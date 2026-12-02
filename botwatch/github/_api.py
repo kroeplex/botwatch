@@ -286,7 +286,8 @@ class GitHubClient:
     Use it as an async context manager. Transient failures, meaning rate
     limiting, server errors and network errors, are retried without limit,
     each logged as a warning. Any other error response raises
-    :class:`GitHubError`.
+    :class:`GitHubError`, except a 422 for a pull request's head (see
+    :meth:`fetch_head`).
 
     Each list page's ``ETag`` is kept, and the same page is asked for again
     conditionally, so a poll that finds nothing changed is answered with 304s,
