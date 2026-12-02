@@ -9,6 +9,13 @@
 
 ## [Unreleased]
 
+## <span id="0-3-2" /> [0.3.2](https://github.com/kroeplex/botwatch/compare/0.3.1...0.3.2) - 2026-12-02
+
+### Changes
+
+* Reserve RFC 0017 - Acknowledge delivery, and keep printed events until it is acknowledged
+* Read a new pull request's head instead of failing the source ([#39](https://github.com/kroeplex/botwatch/pull/39))
+
 ## <span id="0-3-1" /> [0.3.1](https://github.com/kroeplex/botwatch/compare/0.3.0...0.3.1) - 2026-11-23
 
 ### Changes
