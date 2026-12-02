@@ -114,53 +114,71 @@ async def test_GitHubClient__retries_transient_failures(
     assert caplog.text.count('retrying') == 4
 
 
-def _unprocessable() -> httpx.Response:
-    """GitHub's answer for the head of a pull request just opened."""
+_HEAD_PATH = f'/repos/{_REPO}/commits/refs/pull/{_PULL}/head'
+
+_PULL_PATH = f'/repos/{_REPO}/pulls/{_PULL}'
+
+
+def _no_head_ref() -> httpx.Response:
+    """GitHub's answer for the head of a pull request just opened, or of one
+    that doesn't exist."""
     return httpx.Response(
         422,
         json={'message': f'No commit found for SHA: refs/pull/{_PULL}/head'},
     )
 
 
-async def test_GitHubClient__fetch_head__waits_for_a_new_head_ref(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    outcomes = iter(
-        [_unprocessable(), _unprocessable(), httpx.Response(200, text='abc123')],
-    )
-    transport = httpx.MockTransport(lambda _request: next(outcomes))
-
-    with caplog.at_level(logging.WARNING):
-        async with github.GitHubClient('ghp-test', transport=transport) as client:
-            head = await client.fetch_head(_REPO, _PULL)
-
-    assert head == 'abc123'
-    assert caplog.text.count('retrying') == 2
+def _not_found() -> httpx.Response:
+    return httpx.Response(404, json={'message': 'Not Found'})
 
 
-@pytest.mark.parametrize(
-    ('response', 'attempts'),
-    [
-        (_unprocessable(), _api._HEAD_RETRIES + 1),
-        (httpx.Response(404, json={'message': 'Not Found'}), 1),
-    ],
-)
-async def test_GitHubClient__fetch_head__raises_errors(
-    response: httpx.Response,
-    attempts: int,
-) -> None:
-    requests: list[httpx.Request] = []
+def _serve_head_and_pull(
+    head: httpx.Response,
+    pull: httpx.Response,
+    requests: list[httpx.Request],
+) -> httpx.MockTransport:
+    """Answers the head ref with ``head`` and the pull request with ``pull``,
+    recording each request in ``requests``."""
 
     def handle(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        return response
+        return head if request.url.path == _HEAD_PATH else pull
 
-    transport = httpx.MockTransport(handle)
+    return httpx.MockTransport(handle)
+
+
+async def test_GitHubClient__fetch_head__reads_a_new_pull_requests_head() -> None:
+    transport = _serve_head_and_pull(
+        _no_head_ref(),
+        httpx.Response(200, json={'head': {'sha': 'abc123'}}),
+        [],
+    )
+
     async with github.GitHubClient('ghp-test', transport=transport) as client:
-        with pytest.raises(github.GitHubError, match=f'HTTP {response.status_code}'):
+        head = await client.fetch_head(_REPO, _PULL)
+
+    assert head == 'abc123'
+
+
+@pytest.mark.parametrize(
+    ('head', 'paths'),
+    [
+        pytest.param(_no_head_ref(), [_HEAD_PATH, _PULL_PATH], id='missing-pull'),
+        pytest.param(_not_found(), [_HEAD_PATH], id='missing-repo'),
+    ],
+)
+async def test_GitHubClient__fetch_head__raises_errors(
+    head: httpx.Response,
+    paths: list[str],
+) -> None:
+    requests: list[httpx.Request] = []
+    transport = _serve_head_and_pull(head, _not_found(), requests)
+
+    async with github.GitHubClient('ghp-test', transport=transport) as client:
+        with pytest.raises(github.GitHubError, match='HTTP 404'):
             await client.fetch_head(_REPO, _PULL)
 
-    assert len(requests) == attempts
+    assert [request.url.path for request in requests] == paths
 
 
 _DATE = 'Thu, 01 Jan 1970 00:16:40 GMT'

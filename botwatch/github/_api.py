@@ -1,6 +1,5 @@
 """A thin async client for the parts of the GitHub REST API that botwatch reads."""
 
-import asyncio
 import email.utils
 import http
 import httpx
@@ -132,6 +131,14 @@ class Commit(pydantic.BaseModel):
 _COMMITS = pydantic.TypeAdapter(list[Commit])
 
 
+class _PullHead(pydantic.BaseModel):
+    sha: str
+
+
+class _Pull(pydantic.BaseModel):
+    head: _PullHead
+
+
 class _ErrorBody(pydantic.BaseModel):
     message: str = ''
 
@@ -217,11 +224,6 @@ _SECONDARY_LIMIT_WAIT = 60.0
 """Seconds to wait at least on a secondary rate limit that names no wait, as
 GitHub asks."""
 
-_HEAD_RETRIES = 6
-"""How many times to ask again for a pull request's head while GitHub answers
-422, as it does until it has created the head ref of a pull request just
-opened. With the usual backoff, that's about a minute."""
-
 
 def _is_rate_limited(response: httpx.Response) -> bool:
     """GitHub signals its rate limits with a 429, or a 403 that says so in its
@@ -283,8 +285,7 @@ class GitHubClient:
 
     Use it as an async context manager. Transient failures, meaning rate
     limiting, server errors and network errors, are retried without limit,
-    each logged as a warning, and so, for about a minute, is a 422 for a pull
-    request's head (see :meth:`fetch_head`). Any other error response raises
+    each logged as a warning. Any other error response raises
     :class:`GitHubError`.
 
     Each list page's ``ETag`` is kept, and the same page is asked for again
@@ -439,32 +440,26 @@ class GitHubClient:
         ``ETag`` changes only when the head does, so an unchanged head costs
         a free 304.
 
-        For a few seconds after a pull request opens, GitHub answers 422 until
-        it has created the head ref, so a 422 is retried, at most
-        :data:`_HEAD_RETRIES` times.
+        GitHub answers 422 there both for a number that names no pull request
+        and, for a few seconds after a pull request opens, until it has created
+        the head ref. So a 422 is followed by a read of the pull request
+        itself, which raises for a missing one and gives a new one's head.
         """
-        path = f'repos/{repo}/commits/refs/pull/{number}/head'
-        backoff = _utils.http.INITIAL_BACKOFF
-        retries = 0
-        content: bytes | None = None
-        while content is None:
-            try:
-                content = await self._get_conditionally(
-                    path,
-                    {},
-                    accept='application/vnd.github.sha',
-                )
-            except GitHubError as error:
-                if (
-                    error.status != http.HTTPStatus.UNPROCESSABLE_ENTITY
-                    or retries == _HEAD_RETRIES
-                ):
-                    raise
-                _logger.warning('%s; retrying in %.1fs', error, backoff)
-                await asyncio.sleep(backoff)
-                backoff = min(backoff * 2, _utils.http.MAX_BACKOFF)
-                retries += 1
-        return content.decode().strip()
+        try:
+            content = await self._get_conditionally(
+                f'repos/{repo}/commits/refs/pull/{number}/head',
+                {},
+                accept='application/vnd.github.sha',
+            )
+            sha = content.decode().strip()
+        except GitHubError as error:
+            if error.status != http.HTTPStatus.UNPROCESSABLE_CONTENT:
+                raise
+            response = await self._send(
+                self._http.build_request('GET', f'repos/{repo}/pulls/{number}'),
+            )
+            sha = _Pull.model_validate_json(response.content).head.sha
+        return sha
 
     async def fetch_issue_events(
         self,
