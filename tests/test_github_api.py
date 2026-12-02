@@ -114,6 +114,55 @@ async def test_GitHubClient__retries_transient_failures(
     assert caplog.text.count('retrying') == 4
 
 
+def _unprocessable() -> httpx.Response:
+    """GitHub's answer for the head of a pull request just opened."""
+    return httpx.Response(
+        422,
+        json={'message': f'No commit found for SHA: refs/pull/{_PULL}/head'},
+    )
+
+
+async def test_GitHubClient__fetch_head__waits_for_a_new_head_ref(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    outcomes = iter(
+        [_unprocessable(), _unprocessable(), httpx.Response(200, text='abc123')],
+    )
+    transport = httpx.MockTransport(lambda _request: next(outcomes))
+
+    with caplog.at_level(logging.WARNING):
+        async with github.GitHubClient('ghp-test', transport=transport) as client:
+            head = await client.fetch_head(_REPO, _PULL)
+
+    assert head == 'abc123'
+    assert caplog.text.count('retrying') == 2
+
+
+@pytest.mark.parametrize(
+    ('response', 'attempts'),
+    [
+        (_unprocessable(), _api._HEAD_RETRIES + 1),
+        (httpx.Response(404, json={'message': 'Not Found'}), 1),
+    ],
+)
+async def test_GitHubClient__fetch_head__raises_errors(
+    response: httpx.Response,
+    attempts: int,
+) -> None:
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return response
+
+    transport = httpx.MockTransport(handle)
+    async with github.GitHubClient('ghp-test', transport=transport) as client:
+        with pytest.raises(github.GitHubError, match=f'HTTP {response.status_code}'):
+            await client.fetch_head(_REPO, _PULL)
+
+    assert len(requests) == attempts
+
+
 _DATE = 'Thu, 01 Jan 1970 00:16:40 GMT'
 """1000 seconds after the epoch."""
 

@@ -1,5 +1,6 @@
 """A thin async client for the parts of the GitHub REST API that botwatch reads."""
 
+import asyncio
 import email.utils
 import http
 import httpx
@@ -216,6 +217,11 @@ _SECONDARY_LIMIT_WAIT = 60.0
 """Seconds to wait at least on a secondary rate limit that names no wait, as
 GitHub asks."""
 
+_HEAD_RETRIES = 6
+"""How many times to ask again for a pull request's head while GitHub answers
+422, as it does until it has created the head ref of a pull request just
+opened. With the usual backoff, that's about a minute."""
+
 
 def _is_rate_limited(response: httpx.Response) -> bool:
     """GitHub signals its rate limits with a 429, or a 403 that says so in its
@@ -277,7 +283,8 @@ class GitHubClient:
 
     Use it as an async context manager. Transient failures, meaning rate
     limiting, server errors and network errors, are retried without limit,
-    each logged as a warning. Any other error response raises
+    each logged as a warning, and so, for about a minute, is a 422 for a pull
+    request's head (see :meth:`fetch_head`). Any other error response raises
     :class:`GitHubError`.
 
     Each list page's ``ETag`` is kept, and the same page is asked for again
@@ -430,12 +437,33 @@ class GitHubClient:
     async def fetch_head(self, repo: str, number: int) -> str:
         """The SHA of a pull request's head commit, asked for in a form whose
         ``ETag`` changes only when the head does, so an unchanged head costs
-        a free 304."""
-        content = await self._get_conditionally(
-            f'repos/{repo}/commits/refs/pull/{number}/head',
-            {},
-            accept='application/vnd.github.sha',
-        )
+        a free 304.
+
+        For a few seconds after a pull request opens, GitHub answers 422 until
+        it has created the head ref, so a 422 is retried, at most
+        :data:`_HEAD_RETRIES` times.
+        """
+        path = f'repos/{repo}/commits/refs/pull/{number}/head'
+        backoff = _utils.http.INITIAL_BACKOFF
+        retries = 0
+        content: bytes | None = None
+        while content is None:
+            try:
+                content = await self._get_conditionally(
+                    path,
+                    {},
+                    accept='application/vnd.github.sha',
+                )
+            except GitHubError as error:
+                if (
+                    error.status != http.HTTPStatus.UNPROCESSABLE_ENTITY
+                    or retries == _HEAD_RETRIES
+                ):
+                    raise
+                _logger.warning('%s; retrying in %.1fs', error, backoff)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, _utils.http.MAX_BACKOFF)
+                retries += 1
         return content.decode().strip()
 
     async def fetch_issue_events(

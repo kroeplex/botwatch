@@ -206,8 +206,11 @@ conversation doesn't include thread replies.
   An unchanged poll is then answered with 304s, which GitHub doesn't count
   against the rate limit. It retries rate limiting (honouring `Retry-After`,
   the rate limit's reset, or a minute for a secondary limit), server errors and
-  network errors without limit, and follows redirects; any other error raises
-  `GitHubError`.
+  network errors without limit, and follows redirects. It also retries a 422
+  for a pull request's head, for about a minute. GitHub answers 422 there until
+  it has created the head ref of a pull request just opened, so a source added
+  as its pull request opens would otherwise fail its first poll. Any other
+  error raises `GitHubError`.
 
 ## Stages
 
