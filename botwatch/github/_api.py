@@ -131,6 +131,14 @@ class Commit(pydantic.BaseModel):
 _COMMITS = pydantic.TypeAdapter(list[Commit])
 
 
+class _PullHead(pydantic.BaseModel):
+    sha: str
+
+
+class _Pull(pydantic.BaseModel):
+    head: _PullHead
+
+
 class _ErrorBody(pydantic.BaseModel):
     message: str = ''
 
@@ -278,7 +286,8 @@ class GitHubClient:
     Use it as an async context manager. Transient failures, meaning rate
     limiting, server errors and network errors, are retried without limit,
     each logged as a warning. Any other error response raises
-    :class:`GitHubError`.
+    :class:`GitHubError`, except a 422 for a pull request's head (see
+    :meth:`fetch_head`).
 
     Each list page's ``ETag`` is kept, and the same page is asked for again
     conditionally, so a poll that finds nothing changed is answered with 304s,
@@ -430,13 +439,28 @@ class GitHubClient:
     async def fetch_head(self, repo: str, number: int) -> str:
         """The SHA of a pull request's head commit, asked for in a form whose
         ``ETag`` changes only when the head does, so an unchanged head costs
-        a free 304."""
-        content = await self._get_conditionally(
-            f'repos/{repo}/commits/refs/pull/{number}/head',
-            {},
-            accept='application/vnd.github.sha',
-        )
-        return content.decode().strip()
+        a free 304.
+
+        GitHub answers 422 there both for a number that names no pull request
+        and, for a few seconds after a pull request opens, until it has created
+        the head ref. So a 422 is followed by a read of the pull request
+        itself, which raises for a missing one and gives a new one's head.
+        """
+        try:
+            content = await self._get_conditionally(
+                f'repos/{repo}/commits/refs/pull/{number}/head',
+                {},
+                accept='application/vnd.github.sha',
+            )
+            sha = content.decode().strip()
+        except GitHubError as error:
+            if error.status != http.HTTPStatus.UNPROCESSABLE_CONTENT:
+                raise
+            response = await self._send(
+                self._http.build_request('GET', f'repos/{repo}/pulls/{number}'),
+            )
+            sha = _Pull.model_validate_json(response.content).head.sha
+        return sha
 
     async def fetch_issue_events(
         self,

@@ -206,8 +206,13 @@ conversation doesn't include thread replies.
   An unchanged poll is then answered with 304s, which GitHub doesn't count
   against the rate limit. It retries rate limiting (honouring `Retry-After`,
   the rate limit's reset, or a minute for a secondary limit), server errors and
-  network errors without limit, and follows redirects; any other error raises
-  `GitHubError`.
+  network errors without limit, and follows redirects. Any other error raises
+  `GitHubError`, with one exception. GitHub answers 422 for a pull request's
+  head ref until it has created the ref, a few seconds after the pull request
+  opens, and also when no pull request has that number. So on a 422 the client
+  reads the pull request itself, which raises for a missing one and gives a
+  new one's head. A source added as its pull request opens would otherwise
+  fail as it starts.
 
 ## Stages
 
