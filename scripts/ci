@@ -53,19 +53,18 @@ _render_issues() {
 
 _main() {
   cd "${BASE__ROOT_DIR}"
+  # `set -e` stops at the first failing step. Don't wrap the steps in a
+  # command whose status is tested, such as `if ! ( … )`: that turns it off.
+  trap '(( $? == 0 )) || base::log_error "CI failed."' EXIT
 
-  if ! (
-    _init
+  _init
 
-    _mypy
-    _pytest "$@"
-    _pylint
-    _isort
-    _black
-    _render_issues
-  ); then
-    base::abort 'CI failed.'
-  fi
+  _mypy
+  _pytest "$@"
+  _pylint
+  _isort
+  _black
+  _render_issues
 
   base::show_banner 'Done.'
 }
