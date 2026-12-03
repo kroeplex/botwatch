@@ -9,6 +9,12 @@
 
 ## [Unreleased]
 
+## <span id="0-5-2" /> [0.5.2](https://github.com/kroeplex/botwatch/compare/0.5.1...0.5.2) - 2026-12-03
+
+### Changes
+
+* Track turbopipes' latest release rather than a pinned tag ([#45](https://github.com/kroeplex/botwatch/pull/45))
+
 ## <span id="0-5-1" /> [0.5.1](https://github.com/kroeplex/botwatch/compare/0.5.0...0.5.1) - 2026-12-03
 
 ### Changes
