@@ -9,6 +9,12 @@
 
 ## [Unreleased]
 
+## <span id="0-5-1" /> [0.5.1](https://github.com/kroeplex/botwatch/compare/0.5.0...0.5.1) - 2026-12-03
+
+### Changes
+
+* Drop preemptive upper bounds from the dependencies ([#44](https://github.com/kroeplex/botwatch/pull/44))
+
 ## <span id="0-5-0" /> [0.5.0](https://github.com/kroeplex/botwatch/compare/0.4.0...0.5.0) - 2026-12-03
 
 ### Changes
