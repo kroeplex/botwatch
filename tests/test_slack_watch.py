@@ -4,12 +4,16 @@ import asyncio
 import botwatch
 import contextlib
 import httpx
+import pytest
+import time
 from . import _fake_slack
 from botwatch import slack
 from botwatch.slack import _api
 from botwatch.slack import _ts
 from botwatch.slack import _watch
+from datetime import datetime
 from datetime import timedelta
+from datetime import timezone
 
 _CONVERSATION = _fake_slack.CONVERSATION
 
@@ -83,6 +87,113 @@ async def _poll_for(
 
 def _count_calls(fake: _fake_slack.FakeSlack, method: str) -> int:
     return sum(request.url.path.endswith(method) for request in fake.requests)
+
+
+def _ts_ago(seconds: float) -> str:
+    """The ``ts`` of a message posted ``seconds`` ago."""
+    return f'{time.time() - seconds:017.6f}'
+
+
+_FAST = timedelta(seconds=0.05)
+"""An active poll interval the tests can see many polls of."""
+
+_FAST_POLLS = range(2, 10)
+"""How many polls the tests see at :data:`_FAST`, in :data:`_POLL_TIME`; a
+quiet source makes only its first."""
+
+_POLL_TIME = 0.3
+
+
+def _watch_adaptively(
+    client: _api.SlackClient,
+    *,
+    after: str,
+    thread_ts: str | None = None,
+) -> botwatch.Source[slack.SlackState, slack.MessagePosted]:
+    """A source that polls every :data:`_FAST` while active, and too rarely
+    to poll twice in a test while quiet."""
+    return slack.watch(
+        client,
+        _CONVERSATION,
+        state=slack.SlackState(after=after),
+        thread_ts=thread_ts,
+        poll_interval=timedelta(minutes=1),
+        active_poll_interval=_FAST,
+        active_window=timedelta(minutes=10),
+    )
+
+
+_NOW = datetime(2026, 8, 1, 16, 0, tzinfo=timezone.utc)
+"""When ``ts`` 1785600000 was posted."""
+
+
+@pytest.mark.parametrize(
+    ('newest', 'poll_interval', 'active_window', 'interval'),
+    [
+        pytest.param('1785599995.000000', 30, timedelta(minutes=10), 10, id='active'),
+        pytest.param('1785599000.000000', 30, timedelta(minutes=10), 30, id='quiet'),
+        pytest.param('1785600003.000000', 30, timedelta(minutes=10), 10, id='ahead'),
+        pytest.param('1785600003.000000', 30, timedelta(0), 30, id='off'),
+        pytest.param(
+            '1785599995.000000', 5, timedelta(minutes=10), 5, id='never-slower'
+        ),
+    ],
+)
+def test_choose_poll_interval(
+    newest: str,
+    poll_interval: int,
+    active_window: timedelta,
+    interval: int,
+) -> None:
+    assert _watch._choose_poll_interval(
+        newest,
+        now=_NOW,
+        poll_interval=timedelta(seconds=poll_interval),
+        active_poll_interval=timedelta(seconds=10),
+        active_window=active_window,
+    ) == timedelta(seconds=interval)
+
+
+_RECENT = _api.RecentHistory(
+    messages=(
+        _api.Message(ts='1785600001.000000', latest_reply='1785600009.000000'),
+        _api.Message(ts='1785600002.000000'),
+    ),
+    is_complete=False,
+)
+
+
+@pytest.mark.parametrize(
+    ('recent', 'thread_ts', 'is_in_view'),
+    [
+        pytest.param(_RECENT, None, True, id='top-level'),
+        pytest.param(_RECENT, '1785600001.000000', True, id='thread-in-the-page'),
+        pytest.param(_RECENT, '1785600000.000000', False, id='thread-older'),
+        pytest.param(_watch._OUT_OF_VIEW, '1785600000.000000', True, id='empty-page'),
+    ],
+)
+def test_is_in_view(
+    recent: _api.RecentHistory,
+    thread_ts: str | None,
+    is_in_view: bool,
+) -> None:
+    assert _watch._is_in_view(recent, thread_ts) is is_in_view
+
+
+@pytest.mark.parametrize(
+    ('is_in_view', 'newest'),
+    [
+        pytest.param(True, '1785600009.000000', id='in-view'),
+        pytest.param(False, '1785600005.000000', id='out-of-view'),
+    ],
+)
+def test_find_newest_ts(is_in_view: bool, newest: str) -> None:
+    assert (
+        _watch._find_newest_ts(
+            _RECENT, is_in_view=is_in_view, after='1785600005.000000'
+        )
+        == newest
+    )
 
 
 class Test_watch:
@@ -379,3 +490,102 @@ class Test_watch:
             '1785600003.000000',
             '1785600004.000000',
         ]
+
+    @pytest.mark.parametrize(
+        ('age', 'polls'),
+        [
+            pytest.param(5, _FAST_POLLS, id='active'),
+            pytest.param(3600, range(1, 2), id='quiet'),
+        ],
+    )
+    async def test__polls_faster_while_the_conversation_is_active(
+        self,
+        age: float,
+        polls: range,
+    ) -> None:
+        fake = _fake_slack.FakeSlack(page_size=50)
+        parent = fake.post(_ts_ago(7200)).ts
+        fake.post(_ts_ago(age), thread_ts=parent)  # a reply makes it active too
+
+        async with fake.create_client() as client:
+            await _poll_for(
+                {'source': _watch_adaptively(client, after=parent)},
+                _POLL_TIME,
+            )
+
+        assert _count_calls(fake, 'conversations.history') in polls
+
+    async def test__sources_in_view_share_each_history_call_while_active(
+        self,
+    ) -> None:
+        fake = _fake_slack.FakeSlack(page_size=50)
+        parent = fake.post(_ts_ago(7200)).ts
+        reply = fake.post(_ts_ago(5), thread_ts=parent).ts
+
+        async with fake.create_client() as client:
+            sources = {
+                'top': _watch_adaptively(client, after=parent),
+                'thread': _watch_adaptively(client, after=reply, thread_ts=parent),
+            }
+            await _poll_for(sources, _POLL_TIME)
+
+        # About one call per round between them, not one per source.
+        assert _count_calls(fake, 'conversations.history') in _FAST_POLLS
+        assert _count_calls(fake, 'conversations.replies') == 0
+
+    @pytest.mark.parametrize(
+        ('age', 'polls'),
+        [
+            pytest.param(5, _FAST_POLLS, id='active'),
+            pytest.param(3600, range(1, 2), id='quiet'),
+        ],
+    )
+    async def test__a_thread_out_of_view_is_active_only_by_its_own_replies(
+        self,
+        age: float,
+        polls: range,
+    ) -> None:
+        fake = _fake_slack.FakeSlack(page_size=2)
+        parent = fake.post(_ts_ago(7200)).ts
+        reply = fake.post(_ts_ago(age), thread_ts=parent).ts
+        for seconds in [3, 2, 1]:
+            fake.post(_ts_ago(seconds))  # an active top level, hiding the parent
+
+        async with fake.create_client() as client:
+            await _poll_for(
+                {'source': _watch_adaptively(client, after=reply, thread_ts=parent)},
+                _POLL_TIME,
+            )
+
+        assert _count_calls(fake, 'conversations.replies') in polls
+        # Once it has found its parent out of view, it stops reading the page.
+        assert _count_calls(fake, 'conversations.history') == 1
+
+    async def test__an_empty_page_leaves_a_thread_in_view(self) -> None:
+        fake = _fake_slack.FakeSlack(page_size=50)
+        fake.post('1785600001.000000')
+        fake.post('1785600002.000000', thread_ts='1785600001.000000')
+        empty_pages = [{'ok': True, 'messages': [], 'has_more': True}]
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            is_history = request.url.path.endswith('conversations.history')
+            return (
+                httpx.Response(200, json=empty_pages.pop())
+                if is_history and empty_pages
+                else fake._handle(request)
+            )
+
+        transport = httpx.MockTransport(handle)
+        async with slack.SlackClient('xoxb-test', transport=transport) as client:
+            source = slack.watch(
+                client,
+                _CONVERSATION,
+                state=slack.SlackState(after='1785600002.000000'),
+                thread_ts='1785600001.000000',
+                poll_interval=timedelta(seconds=0.05),
+            )
+            await _poll_for({'source': source}, _POLL_TIME)
+
+        # Only the poll that met the empty page needed a call of its own.
+        assert _count_calls(fake, 'conversations.replies') == 1
+        assert _count_calls(fake, 'conversations.history') > 1

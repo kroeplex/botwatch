@@ -21,6 +21,7 @@ from . import slack
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
+from datetime import timedelta
 from pathlib import Path
 from typing import NoReturn
 
@@ -64,7 +65,23 @@ def _add_setting_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         '--poll-interval',
         metavar='DURATION',
-        help='how often to poll, e.g. 15s (built in: 30s for slack, 1m for github)',
+        help=(
+            'how often to poll, e.g. 15s; for slack, while quiet'
+            ' (built in: 30s for slack, 1m for github)'
+        ),
+    )
+    parser.add_argument(
+        '--active-poll-interval',
+        metavar='DURATION',
+        help='slack only: how often to poll while active (built in: 10s)',
+    )
+    parser.add_argument(
+        '--active-window',
+        metavar='DURATION',
+        help=(
+            'slack only: how long a conversation stays active after a message'
+            ' (built in: 10m)'
+        ),
     )
     parser.add_argument(
         '--exclude',
@@ -159,10 +176,11 @@ def _build_parser() -> argparse.ArgumentParser:
         'defaults',
         help='set the settings every source of a type falls back on',
         description=(
-            'Set the defaults for every source of a type: its poll interval,'
-            ' unless a source sets its own, and exclude rules applied ahead of'
-            " each source's own. The options given replace those settings, and"
-            ' the rest are kept; `--exclude` replaces the whole list.'
+            'Set the defaults for every source of a type: its poll intervals'
+            ' and active window, unless a source sets its own, and exclude'
+            " rules applied ahead of each source's own. The options given"
+            ' replace those settings, and the rest are kept; `--exclude`'
+            ' replaces the whole list.'
         ),
     )
     _add_config_argument(defaults)
@@ -337,11 +355,14 @@ def _written(model: pydantic.BaseModel) -> dict[str, object]:
 
 
 def _parse_settings(args: argparse.Namespace) -> dict[str, object]:
-    """The settings ``--poll-interval`` and ``--exclude`` give. Raises
-    :class:`yaml.YAMLError` for a rule that isn't YAML."""
-    settings: dict[str, object] = {}
-    if args.poll_interval is not None:
-        settings['poll_interval'] = args.poll_interval
+    """The settings ``--poll-interval``, ``--active-poll-interval``,
+    ``--active-window`` and ``--exclude`` give. Raises :class:`yaml.YAMLError`
+    for a rule that isn't YAML."""
+    settings: dict[str, object] = {
+        name: value
+        for name in ['poll_interval', 'active_poll_interval', 'active_window']
+        if (value := getattr(args, name)) is not None
+    }
     if args.exclude:
         settings['exclude'] = [yaml.safe_load(rule) for rule in args.exclude]
     return settings
@@ -462,6 +483,22 @@ class _Shown(pydantic.BaseModel):
     """Keys in the state file that are no longer configured."""
 
 
+def _describe_interval(source: _config.SourceConfig) -> str:
+    """How often ``source`` polls, such as ``30s, 10s while active``."""
+    interval = _config.format_duration(source.poll_interval)
+    active = (
+        source.active_poll_interval
+        if isinstance(source, _config.SlackSourceConfig)
+        and source.active_window > timedelta(0)
+        else source.poll_interval
+    )
+    return (
+        f'{interval}, {_config.format_duration(active)} while active'
+        if active < source.poll_interval
+        else interval
+    )
+
+
 def _print_table(shown: _Shown, state_path: Path | None) -> None:
     quiet_timeout = _config.format_duration(shown.quiet_timeout)
     linger = _config.format_duration(shown.linger)
@@ -475,7 +512,7 @@ def _print_table(shown: _Shown, state_path: Path | None) -> None:
             print(f'defaults for {kind}: {json.dumps(_written(defaults))}')
     width = max((len(source.key) for source in shown.sources), default=0)
     for source in shown.sources:
-        interval = _config.format_duration(source.config.poll_interval)
+        interval = _describe_interval(source.config)
         position = (
             f'  {_describe_position(source.state, source.config.start_state)}'
             if state_path is not None

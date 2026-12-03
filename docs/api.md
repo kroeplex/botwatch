@@ -18,7 +18,7 @@ fit together; the docstrings have the details.
 | Name | What it is |
 | --- | --- |
 | `SlackClient(token)` | An async Web API client for one token, used as an async context manager. It retries transient failures. |
-| `watch(client, conversation, *, state, thread_ts=None, poll_interval=DEFAULT_POLL_INTERVAL)` | A source for a conversation's top level, or with `thread_ts` one thread. |
+| `watch(client, conversation, *, state, thread_ts=None, poll_interval=DEFAULT_POLL_INTERVAL, active_poll_interval=DEFAULT_ACTIVE_POLL_INTERVAL, active_window=DEFAULT_ACTIVE_WINDOW)` | A source for a conversation's top level, or with `thread_ts` one thread. It polls every `active_poll_interval` while the conversation has had a message within `active_window`, and every `poll_interval` otherwise. |
 | `SlackState` | A Slack source's state: `after`; the source reports only messages after this `ts`. |
 | `MessagePosted` | The `slack.message_posted` event. |
 | `ExcludeRule` | A rule over `user`, `bot_id`, `username` and a `text` regex. |

@@ -195,6 +195,7 @@ def test_Config__save__reads_back_unchanged(name: str, tmp_path: Path) -> None:
 _DEFAULTS = _config.Defaults(
     slack=_config.SlackDefaults(
         poll_interval=timedelta(seconds=15),
+        active_poll_interval=timedelta(seconds=5),
         exclude=(slack.ExcludeRule(user='U0BOT'),),
     ),
 )
@@ -205,18 +206,28 @@ def test_Config__resolve__applies_the_defaults() -> None:
 
     resolved = config.resolve(config.sources[0])
 
+    assert isinstance(resolved, _config.SlackSourceConfig)
     assert resolved.key == 'slack:C1'
     assert resolved.poll_interval == timedelta(seconds=15)
+    assert resolved.active_poll_interval == timedelta(seconds=5)
+    assert resolved.active_window == slack.DEFAULT_ACTIVE_WINDOW  # no default set
     assert resolved.exclude == (slack.ExcludeRule(user='U0BOT'),)
 
 
 def test_Config__resolve__keeps_the_sources_own_settings() -> None:
-    source = _slack('C1', poll_interval='30s', exclude=[{'text': '^me'}])
+    source = _slack(
+        'C1',
+        poll_interval='30s',
+        active_poll_interval='20s',
+        exclude=[{'text': '^me'}],
+    )
     config = _config.Config(defaults=_DEFAULTS, sources=(source,))
 
     resolved = config.resolve(source)
 
+    assert isinstance(resolved, _config.SlackSourceConfig)
     assert resolved.poll_interval == timedelta(seconds=30)
+    assert resolved.active_poll_interval == timedelta(seconds=20)
     assert resolved.exclude == (
         slack.ExcludeRule(user='U0BOT'),
         slack.ExcludeRule(text=re.compile('^me')),
@@ -247,6 +258,21 @@ def test_Config__resolve__without_defaults() -> None:
     source = _config.GitHubSourceConfig(type='github', repo='o/r', pull=1)
 
     assert _config.Config(defaults=_DEFAULTS).resolve(source) == source
+
+
+@pytest.mark.parametrize(
+    ('defaults', 'source'),
+    [
+        (_config.SlackDefaults, _config.SlackSourceConfig),
+        (_config.GitHubDefaults, _config.GitHubSourceConfig),
+    ],
+)
+def test_TypeDefaults__name_only_settings_of_their_sources(
+    defaults: type[pydantic.BaseModel],
+    source: type[pydantic.BaseModel],
+) -> None:
+    # resolve() copies each default onto the source's field of the same name.
+    assert set(defaults.model_fields) <= set(source.model_fields)
 
 
 def test_Config__to_text__writes_just_the_defaults_given() -> None:

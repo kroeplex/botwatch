@@ -6,11 +6,17 @@ from .. import _source
 from . import _api
 from . import _ts
 from collections.abc import Sequence
+from datetime import datetime
 from datetime import timedelta
+from datetime import timezone
 from typing import Annotated
 from typing import Literal
 
 DEFAULT_POLL_INTERVAL = timedelta(seconds=30)
+
+DEFAULT_ACTIVE_POLL_INTERVAL = timedelta(seconds=10)
+
+DEFAULT_ACTIVE_WINDOW = timedelta(minutes=10)
 
 type ConversationId = Annotated[
     str,
@@ -158,19 +164,18 @@ async def _fetch_start_state(
 async def _fetch_new_messages(
     client: _api.SlackClient,
     conversation: str,
+    recent: _api.RecentHistory,
     *,
     thread_ts: _ts.SlackTs | None,
     after: _ts.SlackTs,
-    max_age: timedelta,
 ) -> list[_api.Message]:
     """The messages after ``after``, at the top level or in one thread.
 
-    The conversation's recent history, shared with every other source on it,
-    answers whenever it can. A thread whose parent there shows no reply after
-    ``after`` has nothing new, and the top level is read straight from it when
-    it reaches back far enough. Anything else takes a call of its own.
+    The conversation's ``recent`` history, shared with every other source on
+    it, answers whenever it can. A thread whose parent there shows no reply
+    after ``after`` has nothing new, and the top level is read straight from it
+    when it reaches back far enough. Anything else takes a call of its own.
     """
-    recent = await client.fetch_recent_history(conversation, max_age=max_age)
     if thread_ts is None:
         if recent.covers(after):
             messages = [message for message in recent.messages if message.ts > after]
@@ -185,6 +190,53 @@ async def _fetch_new_messages(
     return messages
 
 
+_OUT_OF_VIEW = _api.RecentHistory(messages=(), is_complete=False)
+"""What a thread reads in place of the shared history once a page has shown
+its first message to be older than the page: nothing, so the thread calls
+``conversations.replies`` on every poll. The message only ever scrolls further
+out. A short page can still mislead it, which costs a replies call per poll
+until the next run."""
+
+
+def _is_in_view(recent: _api.RecentHistory, thread_ts: _ts.SlackTs | None) -> bool:
+    """Whether ``recent`` leaves the top level, or a thread, in view of the
+    shared history: unless it shows something, and the thread's first message
+    is older than all of it."""
+    return thread_ts is None or not recent.messages or recent.covers(thread_ts)
+
+
+def _find_newest_ts(
+    recent: _api.RecentHistory,
+    *,
+    is_in_view: bool,
+    after: _ts.SlackTs,
+) -> _ts.SlackTs:
+    """The newest message a source can see without a call of its own: any
+    message or reply in ``recent`` while it's in view of the shared history,
+    and otherwise the source's own newest, ``after``."""
+    shared = [message.latest_ts for message in recent.messages] if is_in_view else []
+    return max([after, *shared])
+
+
+def _choose_poll_interval(
+    newest: _ts.SlackTs,
+    *,
+    now: datetime,
+    poll_interval: timedelta,
+    active_poll_interval: timedelta,
+    active_window: timedelta,
+) -> timedelta:
+    """``active_poll_interval``, when it's the shorter, while ``newest`` is
+    within ``active_window`` of ``now``, and ``poll_interval`` otherwise. A
+    ``newest`` after ``now``, by clock skew, counts as just posted."""
+    age = max(now - _ts.ts_to_datetime(newest), timedelta(0))
+    return (
+        min(poll_interval, active_poll_interval)
+        if age < active_window
+        else poll_interval
+    )
+
+
 async def watch(
     client: _api.SlackClient,
     conversation: str,
@@ -192,14 +244,23 @@ async def watch(
     state: SlackState | None,
     thread_ts: _ts.SlackTs | None = None,
     poll_interval: timedelta = DEFAULT_POLL_INTERVAL,
+    active_poll_interval: timedelta = DEFAULT_ACTIVE_POLL_INTERVAL,
+    active_window: timedelta = DEFAULT_ACTIVE_WINDOW,
 ) -> _source.Source[SlackState, MessagePosted]:
     """Watches a conversation's top level, or with ``thread_ts`` one thread,
     forever.
 
     Starts from ``state``, or when it's ``None`` from just after the newest
     message already there, and first yields that starting state as a
-    checkpoint. Then it polls every ``poll_interval`` and yields an update for
-    each poll that finds new messages.
+    checkpoint. Then it polls, and yields an update for each poll that finds
+    new messages.
+
+    It polls every ``active_poll_interval`` while the conversation is active,
+    meaning that the newest message it can see without a call of its own was
+    posted within ``active_window``, and every ``poll_interval`` otherwise. A
+    thread whose first message has scrolled out of the conversation's shared
+    history stops reading it, so each of its polls takes one call of its own,
+    and it sees only its own replies.
 
     Example::
 
@@ -210,9 +271,6 @@ async def watch(
                     for event in update.events:
                         print(event.text)
     """
-    # Sources on one conversation poll in near step, so half an interval is
-    # enough for them to share each history call.
-    max_age = poll_interval / 2
     current = (
         state
         if state is not None
@@ -220,18 +278,28 @@ async def watch(
             client,
             conversation,
             thread_ts=thread_ts,
-            max_age=max_age,
+            max_age=poll_interval / 2,
         )
     )
     yield _source.Update(events=(), state=current)
 
+    interval = poll_interval
+    is_in_view = True
     while True:
+        # The sources reading this page see the same activity, so they poll
+        # in near step, and half an interval is enough for them to share each
+        # history call.
+        recent = (
+            await client.fetch_recent_history(conversation, max_age=interval / 2)
+            if is_in_view
+            else _OUT_OF_VIEW
+        )
         messages = await _fetch_new_messages(
             client,
             conversation,
+            recent,
             thread_ts=thread_ts,
             after=current.after,
-            max_age=max_age,
         )
 
         update = _apply_poll(current, messages, conversation=conversation)
@@ -239,4 +307,12 @@ async def watch(
             yield update
         current = update.state
 
-        await asyncio.sleep(poll_interval.total_seconds())
+        is_in_view = is_in_view and _is_in_view(recent, thread_ts)
+        interval = _choose_poll_interval(
+            _find_newest_ts(recent, is_in_view=is_in_view, after=current.after),
+            now=datetime.now(timezone.utc),
+            poll_interval=poll_interval,
+            active_poll_interval=active_poll_interval,
+            active_window=active_window,
+        )
+        await asyncio.sleep(interval.total_seconds())
