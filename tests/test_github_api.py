@@ -114,6 +114,58 @@ async def test_GitHubClient__retries_transient_failures(
     assert caplog.text.count('retrying') == 4
 
 
+_FLAKY_RETRIES = _utils.http.MAX_FLAKY_RETRIES
+
+
+def _answer_in_turn(
+    statuses: list[int],
+) -> tuple[httpx.MockTransport, Iterator[httpx.Response]]:
+    """A transport that answers each request with the next of ``statuses``,
+    and the responses it has yet to give. A 200 carries an empty list, and a
+    401 GitHub's message."""
+    bodies: dict[int, object] = {200: [], 401: {'message': 'Bad credentials'}}
+    responses = iter(
+        [httpx.Response(status, json=bodies.get(status)) for status in statuses],
+    )
+    return httpx.MockTransport(lambda _request: next(responses)), responses
+
+
+async def test_GitHubClient__retries_a_brief_401(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # The 502 between them doesn't count toward the 401s' retries.
+    statuses = [401, 502, *[401] * (_FLAKY_RETRIES - 1), 200]
+    transport, left = _answer_in_turn(statuses)
+
+    with caplog.at_level(logging.WARNING):
+        async with github.GitHubClient('ghp-test', transport=transport) as client:
+            reviews = await client.fetch_reviews(_REPO, _PULL)
+
+    assert not reviews
+    assert caplog.text.count('retrying') == len(statuses) - 1
+    assert next(left, None) is None
+
+
+@pytest.mark.parametrize(
+    'statuses',
+    [
+        pytest.param([401] * (_FLAKY_RETRIES + 1), id='lasting'),
+        # The 401s' retries are counted in all, not since the last 502.
+        pytest.param([401, 502, *[401] * _FLAKY_RETRIES], id='broken-up'),
+    ],
+)
+async def test_GitHubClient__raises_a_401_after_a_few_retries(
+    statuses: list[int],
+) -> None:
+    transport, left = _answer_in_turn(statuses)
+
+    async with github.GitHubClient('ghp-test', transport=transport) as client:
+        with pytest.raises(github.GitHubError, match='HTTP 401: Bad credentials'):
+            await client.fetch_reviews(_REPO, _PULL)
+
+    assert next(left, None) is None
+
+
 _HEAD_PATH = f'/repos/{_REPO}/commits/refs/pull/{_PULL}/head'
 
 _PULL_PATH = f'/repos/{_REPO}/pulls/{_PULL}'
@@ -219,6 +271,17 @@ _DATE = 'Thu, 01 Jan 1970 00:16:40 GMT'
             60.0,
         ),
         (httpx.Response(502), 4.0),
+        (  # not rate limited, so no wait for the reset
+            httpx.Response(
+                401,
+                headers={
+                    'date': _DATE,
+                    'x-ratelimit-remaining': '0',
+                    'x-ratelimit-reset': '4000',
+                },
+            ),
+            4.0,
+        ),
     ],
 )
 def test_get_retry_delay(response: httpx.Response, delay: float) -> None:
@@ -232,6 +295,7 @@ def test_get_retry_delay(response: httpx.Response, delay: float) -> None:
         (httpx.Response(403, json={'message': 'API rate limit exceeded'}), True),
         (httpx.Response(429), True),
         (httpx.Response(404), False),
+        (httpx.Response(401), False),  # retried a few times only
     ],
 )
 def test_is_transient(response: httpx.Response, is_transient: bool) -> None:
