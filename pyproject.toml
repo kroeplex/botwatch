@@ -10,7 +10,7 @@ dependencies = [
     'httpx (>=0.28)',
     'pydantic (>=2)',
     'pyyaml (>=6)',
-    'turbopipes @ git+https://github.com/kkroening/turbopipes.git@0.4.0',
+    'turbopipes @ git+https://github.com/kkroening/turbopipes.git@latest',
 ]
 
 [project.scripts]
