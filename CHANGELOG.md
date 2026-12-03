@@ -9,6 +9,24 @@
 
 ## [Unreleased]
 
+## <span id="0-4-0" /> [0.4.0](https://github.com/kroeplex/botwatch/compare/0.3.3...0.4.0) - 2026-12-03
+
+### Changes
+
+* Poll a Slack conversation faster while it's active ([#41](https://github.com/kroeplex/botwatch/pull/41))
+
+### Upgrade notes
+
+A Slack source now polls every `active_poll_interval` (10s by default) for
+`active_window` (10m) after any message in its conversation, and every
+`poll_interval` otherwise. A conversation in use therefore costs about three
+times as many `conversations.history` calls while it stays active. A watch set
+already near Slack's rate limit should raise `poll_interval` or shorten
+`active_window`. `active_window: 0s` keeps the old pace.
+
+`botwatch show` prints such a source as `every 30s, 10s while active`, and its
+`--json` output carries the new settings.
+
 ## <span id="0-3-3" /> [0.3.3](https://github.com/kroeplex/botwatch/compare/0.3.2...0.3.3) - 2026-12-03
 
 ### Changes
