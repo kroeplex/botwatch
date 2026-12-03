@@ -7,6 +7,8 @@ from ._api import SlackClient
 from ._api import SlackError
 from ._exclude import ExcludeRule
 from ._ts import SlackTs
+from ._watch import DEFAULT_ACTIVE_POLL_INTERVAL
+from ._watch import DEFAULT_ACTIVE_WINDOW
 from ._watch import DEFAULT_POLL_INTERVAL
 from ._watch import ConversationId
 from ._watch import MessagePosted
@@ -15,6 +17,8 @@ from ._watch import watch
 
 __all__ = [
     'ConversationId',
+    'DEFAULT_ACTIVE_POLL_INTERVAL',
+    'DEFAULT_ACTIVE_WINDOW',
     'DEFAULT_POLL_INTERVAL',
     'ExcludeRule',
     'MessagePosted',

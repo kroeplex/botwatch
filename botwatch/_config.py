@@ -104,6 +104,19 @@ class SlackSourceConfig(pydantic.BaseModel):
         default=slack.DEFAULT_POLL_INTERVAL,
         gt=timedelta(0),
     )
+    """How often to poll while the conversation is quiet."""
+
+    active_poll_interval: Duration = pydantic.Field(
+        default=slack.DEFAULT_ACTIVE_POLL_INTERVAL,
+        gt=timedelta(0),
+    )
+    """How often to poll while the conversation is active, if more often."""
+
+    active_window: Duration = pydantic.Field(
+        default=slack.DEFAULT_ACTIVE_WINDOW,
+        ge=timedelta(0),
+    )
+    """How long a conversation stays active after a message."""
 
     exclude: tuple[slack.ExcludeRule, ...] = ()
     """Messages to skip: those matching any of these rules, such as the
@@ -146,6 +159,8 @@ class SlackSourceConfig(pydantic.BaseModel):
                 ),
                 thread_ts=self.thread_ts,
                 poll_interval=self.poll_interval,
+                active_poll_interval=self.active_poll_interval,
+                active_window=self.active_window,
             ),
             lambda message: any(rule.matches(message) for rule in self.exclude),
         )
@@ -237,6 +252,15 @@ class TypeDefaults[RuleT: pydantic.BaseModel](pydantic.BaseModel):
 class SlackDefaults(TypeDefaults[slack.ExcludeRule]):
     """Settings for every Slack source."""
 
+    active_poll_interval: Duration | None = pydantic.Field(
+        default=None,
+        gt=timedelta(0),
+    )
+    """The active poll interval of each source that doesn't set its own."""
+
+    active_window: Duration | None = pydantic.Field(default=None, ge=timedelta(0))
+    """The active window of each source that doesn't set its own."""
+
 
 class GitHubDefaults(TypeDefaults[github.ExcludeRule]):
     """Settings for every GitHub source."""
@@ -288,8 +312,8 @@ class Config(pydantic.BaseModel):
 
     def resolve(self, source: SourceConfig) -> SourceConfig:
         """``source``, as configured, as it runs: with its type's defaults
-        applied, their exclude rules ahead of its own and their poll interval
-        unless it sets one."""
+        applied, their exclude rules ahead of its own and each of their other
+        settings unless it sets its own."""
         defaults: SlackDefaults | GitHubDefaults
         match source:
             case SlackSourceConfig():
@@ -298,13 +322,16 @@ class Config(pydantic.BaseModel):
                 defaults = self.defaults.github
             case _:
                 assert_never(source)
-        if 'poll_interval' in source.model_fields_set or defaults.poll_interval is None:
-            poll_interval = source.poll_interval
-        else:
-            poll_interval = defaults.poll_interval
+        inherited = {
+            name: value
+            for name, value in defaults
+            if name != 'exclude'
+            and value is not None
+            and name not in source.model_fields_set
+        }
         return source.model_copy(
             update={
-                'poll_interval': poll_interval,
+                **inherited,
                 'exclude': (*defaults.exclude, *source.exclude),
             },
         )

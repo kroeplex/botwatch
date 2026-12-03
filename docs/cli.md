@@ -2,8 +2,8 @@
 
 ```console
 $ botwatch [run] --config CONFIG [--state STATE]
-$ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after TS] [--poll-interval DURATION] [--exclude RULE]…
-$ botwatch defaults --config CONFIG TYPE [--reset] [--poll-interval DURATION] [--exclude RULE]…
+$ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after TS] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--exclude RULE]…
+$ botwatch defaults --config CONFIG TYPE [--reset] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--exclude RULE]…
 $ botwatch remove --config CONFIG KEY…
 $ botwatch show --config CONFIG [--state STATE] [--json]
 ```
@@ -53,7 +53,7 @@ rather than skips.
 ## `add`
 
 ```console
-$ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after TS] [--poll-interval DURATION] [--exclude RULE]…
+$ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after TS] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--exclude RULE]…
 added slack:C0123456789/1785600000.000200
 $ botwatch add --config CONFIG github PULL_REQUEST [--start-after TIME] [--poll-interval DURATION] [--exclude RULE]…
 added github:octo-org/octo-repo#26
@@ -69,7 +69,9 @@ or a GitHub pull request's comments, reviews, pushes and state changes. Prints
 | `PULL_REQUEST` | `OWNER/REPO#NUMBER`, such as `octo-org/octo-repo#26`, or the pull request's URL. |
 | `--thread TS` | Slack only: the `ts` of the thread's first message, such as `1785600000.000200`. |
 | `--start-after POSITION` | Where the source starts until a run has saved its state: the newest `ts` (Slack) or time such as `2026-08-01T16:00:00Z` (GitHub) the caller has read there, not that of its own reply, which can land after messages it hasn't seen. GitHub events in that second are reported again, and pushes are reported from the source's first run on. Without it, the source starts from the run that first watches it. |
-| `--poll-interval DURATION` | How often to poll, such as `15s`. Unset, it falls back to the type's default (see `defaults`), or else `30s` for Slack, `1m` for GitHub. |
+| `--poll-interval DURATION` | How often to poll, such as `15s`, while the conversation is quiet for Slack. Unset, it falls back to the type's default (see `defaults`), or else `30s` for Slack, `1m` for GitHub. |
+| `--active-poll-interval DURATION` | Slack only: how often to poll while the conversation is active, if more often. Unset, it falls back likewise, or else `10s`. |
+| `--active-window DURATION` | Slack only: how long a message keeps its conversation active, such as `5m`; `0s` keeps it quiet. Unset, it falls back likewise, or else `10m`. |
 | `--exclude RULE` | Events to skip, as a YAML mapping, such as `'{user: U0123BOT}'` or `"{text: '^\[op 1\]'}"`. Repeat it for more rules. See [Configuration](../README.md#configuration). |
 
 For a source that's already watched, the options given replace its settings
@@ -85,9 +87,9 @@ updated defaults for slack
 ```
 
 Sets the defaults for every source of a type, `slack` or `github`, and prints
-`updated` or `unchanged`. A default poll interval applies to each source that
-doesn't set its own, and default exclude rules apply ahead of each source's
-own. As with `add`, the options given replace those settings and the rest are
+`updated` or `unchanged`. A default poll interval, active poll interval or
+active window applies to each source that doesn't set its own, and default
+exclude rules apply ahead of each source's own. As with `add`, the options given replace those settings and the rest are
 kept, and the config is created if it doesn't exist. `--reset` drops the type's
 defaults first, so `--reset` alone clears them.
 
@@ -111,8 +113,8 @@ They hold a lock on its directory, so edits made at the same time all land.
 ```console
 $ botwatch show --config CONFIG [--state STATE] [--json]
 quiet_timeout 55m, linger 5s
-  slack:C0123456789                    every 30s  after 2026-08-01 16:02:03 UTC
-  slack:C0123456789/1785600000.000200  every 15s  starts from now on its next run
+  slack:C0123456789                    every 30s, 10s while active  after 2026-08-01 16:02:03 UTC
+  slack:C0123456789/1785600000.000200  every 15s, 10s while active  starts from now on its next run
 In state.yaml but no longer configured, dropped on the next run:
   slack:C0OLD
 ```

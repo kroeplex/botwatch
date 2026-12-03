@@ -51,8 +51,9 @@ a hosted service. botwatch is a small, one-shot command-line tool.
 ## How it works
 
 - **It polls so your agent doesn't.** Each source calls Slack's Web API every
-  `poll_interval` (30s by default), so an event surfaces within about that,
-  plus `linger`. No event subscription or public endpoint is needed.
+  `poll_interval` (30s by default), or every `active_poll_interval` (10s) for
+  `active_window` (10m) after a message, so an event surfaces within about
+  that, plus `linger`. No event subscription or public endpoint is needed.
 - **One run, one wait.** botwatch watches every configured source
   concurrently. It waits up to `quiet_timeout` for the first event. After that
   it keeps collecting for `linger`, so a burst of messages costs one wake
@@ -129,7 +130,9 @@ sources:
     conversation: C0123456789      # channel, private channel, DM or group DM
     thread_ts: '1785600000.000200' # optional: watch just this thread
     start_after: '1785600000.000300' # optional: where it starts until it has saved state
-    poll_interval: 30s             # optional: else the type's default, or 30s
+    poll_interval: 30s             # optional: while quiet; else the type's default, or 30s
+    active_poll_interval: 10s      # optional: while active; likewise, or 10s
+    active_window: 10m             # optional: how long a message keeps it active, or 10m
     exclude:                       # optional: messages to skip
       - user: U0123BOT             # every field in a rule must match
         text: '^\[op 1\]'          # a regex over Slack's raw message text
@@ -150,11 +153,14 @@ Each source watches one thing: a conversation's top level, or one thread.
 Slack's history of a conversation doesn't include thread replies, so watch each
 thread you care about as its own source.
 
-Sources on one conversation share a single history call each
-`poll_interval`. A thread makes a call of its own only when it has a new reply,
-or when its first message is older than the conversation's latest 200 messages.
-Slack rate-limits each method to about 50 calls a minute per app, so with many
-busy or old threads, raise `poll_interval` or prune the watch set.
+Sources on one conversation share a single history call each poll. A thread
+makes a call of its own only when it has a new reply, or when its first message
+is older than the conversation's latest 200 messages. A conversation is polled
+every `active_poll_interval` for `active_window` after any message in it, or
+for such an old thread, after its own newest reply, and every `poll_interval`
+otherwise. Slack rate-limits each method to about 50 calls a minute per app,
+so with many conversations or busy old threads, raise `poll_interval`, shorten
+`active_window`, or prune the watch set.
 
 A GitHub source reports a pull request's conversation comments, each
 submitted review with its comments on the diff (a lone reply on the diff is a

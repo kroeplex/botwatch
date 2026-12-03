@@ -306,6 +306,10 @@ class Test_main__add:
             '1785600000.000200',
             '--poll-interval',
             '15s',
+            '--active-poll-interval',
+            '5s',
+            '--active-window',
+            '2m',
             '--exclude',
             '{user: U0BOT}',
             '--exclude',
@@ -314,7 +318,10 @@ class Test_main__add:
 
         assert out == 'added slack:C0123456789/1785600000.000200\n'
         thread = _config.Config.load(path).sources[1]
+        assert isinstance(thread, _config.SlackSourceConfig)
         assert thread.poll_interval == timedelta(seconds=15)
+        assert thread.active_poll_interval == timedelta(seconds=5)
+        assert thread.active_window == timedelta(minutes=2)
         assert thread.exclude == (
             slack.ExcludeRule(user='U0BOT'),
             slack.ExcludeRule(text=re.compile(r'^\[op 1\]')),
@@ -518,6 +525,26 @@ class Test_main__add:
         err = _fail(capsys, 'add', '--config', path, 'slack', 'C1', *option)
 
         assert 'bad source' in err
+
+    def test__fails_on_a_slack_setting_for_github(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        path = tmp_path / 'watch.yaml'
+
+        err = _fail(
+            capsys,
+            'add',
+            '--config',
+            path,
+            'github',
+            'o/r#1',
+            '--active-window',
+            '2m',
+        )
+
+        assert 'bad source' in err
         assert not path.exists()
 
     def test__leaves_a_bad_config_alone(
@@ -579,7 +606,7 @@ class Test_main__defaults:
             '- type: slack\n'
             '  conversation: C0123456789\n'
         )
-        assert '  slack:C0123456789  every 15s\n' in shown
+        assert '  slack:C0123456789  every 15s, 10s while active\n' in shown
 
     def test__resets(
         self,
@@ -664,6 +691,8 @@ class Test_main__defaults:
             'exclude': [
                 {'user': 'U0BOT', 'bot_id': None, 'username': None, 'text': None},
             ],
+            'active_poll_interval': None,
+            'active_window': None,
         }
         assert document['sources'][0]['config']['poll_interval'] == '30s'
         assert [
@@ -763,8 +792,8 @@ class Test_main__show:
 
         assert out == (
             'quiet_timeout 20m, linger 5s\n'
-            '  slack:C1                    every 30s\n'
-            '  slack:C1/1785600000.000200  every 30s\n'
+            '  slack:C1                    every 30s, 10s while active\n'
+            '  slack:C1/1785600000.000200  every 30s, 10s while active\n'
         )
 
     def test__shows_each_position(
@@ -807,10 +836,11 @@ class Test_main__show:
 
         assert out == (
             'quiet_timeout 20m, linger 5s\n'
-            '  slack:C1  every 30s  after 2026-08-01 16:00:00 UTC\n'
-            '  slack:C2  every 30s  from the beginning\n'
-            '  slack:C3  every 30s  starts from now on its next run\n'
-            '  slack:C4  every 30s  starts after 2026-08-01 16:00:00 UTC on its next run\n'
+            '  slack:C1  every 30s, 10s while active  after 2026-08-01 16:00:00 UTC\n'
+            '  slack:C2  every 30s, 10s while active  from the beginning\n'
+            '  slack:C3  every 30s, 10s while active  starts from now on its next run\n'
+            '  slack:C4  every 30s, 10s while active'
+            '  starts after 2026-08-01 16:00:00 UTC on its next run\n'
             f'In {state_path} but no longer configured, dropped on the next run:\n'
             '  slack:C0OLD\n'
         )
@@ -864,7 +894,12 @@ class Test_main__show:
             'quiet_timeout': '20m',
             'linger': '5s',
             'defaults': {
-                'slack': {'poll_interval': None, 'exclude': []},
+                'slack': {
+                    'poll_interval': None,
+                    'exclude': [],
+                    'active_poll_interval': None,
+                    'active_window': None,
+                },
                 'github': {'poll_interval': None, 'exclude': []},
             },
             'sources': [
@@ -875,6 +910,8 @@ class Test_main__show:
                         'conversation': 'C1',
                         'thread_ts': None,
                         'poll_interval': '30s',
+                        'active_poll_interval': '10s',
+                        'active_window': '10m',
                         'exclude': [],
                         'start_after': None,
                     },
@@ -887,6 +924,8 @@ class Test_main__show:
                         'conversation': 'C2',
                         'thread_ts': None,
                         'poll_interval': '30s',
+                        'active_poll_interval': '10s',
+                        'active_window': '10m',
                         'exclude': [
                             {
                                 'user': 'U0BOT',
