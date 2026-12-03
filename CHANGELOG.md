@@ -9,6 +9,12 @@
 
 ## [Unreleased]
 
+## <span id="0-3-3" /> [0.3.3](https://github.com/kroeplex/botwatch/compare/0.3.2...0.3.3) - 2026-12-03
+
+### Changes
+
+* Retry a GitHub 401 a few times before failing the source ([#40](https://github.com/kroeplex/botwatch/pull/40))
+
 ## <span id="0-3-2" /> [0.3.2](https://github.com/kroeplex/botwatch/compare/0.3.1...0.3.2) - 2026-12-02
 
 ### Changes

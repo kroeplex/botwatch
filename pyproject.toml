@@ -1,6 +1,6 @@
 [project]
 name = 'botwatch'
-version = '0.3.2'
+version = '0.3.3'
 description = 'A one-shot select over many event sources, for agents.'
 readme = 'README.md'
 license = 'Apache-2.0'
