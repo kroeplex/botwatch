@@ -1070,7 +1070,7 @@ develop = false
 [package.source]
 type = "git"
 url = "https://github.com/kkroening/turbopipes.git"
-reference = "0.4.0"
+reference = "latest"
 resolved_reference = "e4edd223e5af0883e5bc0b2a94d86d2728c2ab22"
 
 [[package]]
@@ -1115,4 +1115,4 @@ typing-extensions = ">=4.15.0"
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.14,<4"
-content-hash = "6f7563e25e1c9f58ea5474c565b298825b910fd9c38b9b967f4c9a5ce7f744b7"
+content-hash = "ef56e339be063b0981bbcc49259500dc463318c44a6757732d919a0ae99801b2"
