@@ -90,7 +90,8 @@ def _add_setting_arguments(parser: argparse.ArgumentParser) -> None:
         metavar='RULE',
         help=(
             'skip matching events: a YAML mapping of user and text (a regex),'
-            ' plus bot_id and username for slack, e.g. "{user: U0123BOT}";'
+            ' plus bot_id and username for slack, and type (such as'
+            ' github.head_changed) for github, e.g. "{user: U0123BOT}";'
             ' repeatable'
         ),
     )

@@ -240,8 +240,8 @@ the events a predicate matches but keeps each update's state, so skipped events
 still move the source along. An update whose events are all dropped becomes a
 plain checkpoint. Each source type's `exclude` config is built from it: Slack's
 rules are over `user`, `bot_id`, `username` and a `text` regex, and GitHub's
-over `user` and a `text` regex. A rule matches when every field set in it
-matches, and an event is skipped when any rule matches.
+over the event `type`, `user` and a `text` regex. A rule matches when every
+field set in it matches, and an event is skipped when any rule matches.
 
 ## Code map
 

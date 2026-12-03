@@ -12,6 +12,7 @@ from ._watch import ChecksConcluded
 from ._watch import CommentPosted
 from ._watch import Conclusion
 from ._watch import GitHubEvent
+from ._watch import GitHubEventType
 from ._watch import GitHubState
 from ._watch import HeadChanged
 from ._watch import Repo
@@ -32,6 +33,7 @@ __all__ = [
     'GitHubClient',
     'GitHubError',
     'GitHubEvent',
+    'GitHubEventType',
     'GitHubState',
     'HeadChanged',
     'Repo',

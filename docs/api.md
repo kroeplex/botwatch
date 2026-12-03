@@ -34,7 +34,8 @@ fit together; the docstrings have the details.
 | `GitHubState` | A GitHub source's state: `after`, by GitHub's clock, the `seen` IDs of the events from then on already reported, the last `head`, and the last `checks`, a `CheckResult`. |
 | `CommentPosted`, `ReviewSubmitted` | The `github.comment_posted` and `github.review_submitted` events; a review carries its `ReviewComment`s. |
 | `HeadChanged`, `StateChanged`, `ChecksConcluded` | The `github.head_changed` event, with the `before` and `after` SHAs; the `github.state_changed` event, with a `StateName`; and the `github.checks_concluded` event, with a `Conclusion` and the `failed` and `pending` check names. |
-| `ExcludeRule` | A rule over `user` (a login) and a `text` regex over the body. |
+| `ExcludeRule` | A rule over the event `type`, a `GitHubEventType`; `user`, a login; and a `text` regex over a comment's or review's body or a new head commit's message. A rule can't name a field that events of its type lack. |
+| `GitHubEvent`, `GitHubEventType` | The union of the GitHub events, and their `type` literals. |
 | `GitHubError` | Raised for an error response that retrying won't fix. |
 | `Repo` | A validated `OWNER/REPO` string. |
 

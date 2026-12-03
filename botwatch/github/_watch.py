@@ -268,6 +268,15 @@ type GitHubEvent = (
     CommentPosted | ReviewSubmitted | HeadChanged | StateChanged | ChecksConcluded
 )
 
+type GitHubEventType = Literal[
+    'github.comment_posted',
+    'github.review_submitted',
+    'github.head_changed',
+    'github.state_changed',
+    'github.checks_concluded',
+]
+"""The ``type`` of each event in :data:`GitHubEvent`."""
+
 _FAILED_CONCLUSIONS = frozenset({'failure', 'timed_out', 'action_required'})
 
 _FAILED_SUITE_CONCLUSIONS = frozenset({'failure', 'timed_out', 'startup_failure'})
