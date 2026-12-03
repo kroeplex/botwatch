@@ -119,17 +119,13 @@ _FLAKY_RETRIES = _utils.http.MAX_FLAKY_RETRIES
 
 def _answer_in_turn(
     statuses: list[int],
-) -> tuple[httpx.MockTransport, Iterator[object]]:
-    """A transport answering each request with the next of ``statuses``, a 200
-    with an empty list and an error with GitHub's 401 message, and the
-    responses it has left."""
+) -> tuple[httpx.MockTransport, Iterator[httpx.Response]]:
+    """A transport that answers each request with the next of ``statuses``,
+    and the responses it has yet to give. A 200 carries an empty list, and a
+    401 GitHub's message."""
+    bodies: dict[int, object] = {200: [], 401: {'message': 'Bad credentials'}}
     responses = iter(
-        [
-            httpx.Response(
-                status, json=[] if status == 200 else {'message': 'Bad credentials'}
-            )
-            for status in statuses
-        ],
+        [httpx.Response(status, json=bodies.get(status)) for status in statuses],
     )
     return httpx.MockTransport(lambda _request: next(responses)), responses
 

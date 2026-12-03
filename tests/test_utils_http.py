@@ -5,7 +5,7 @@ from botwatch import _utils
 _logger = logging.getLogger(__name__)
 
 
-async def test_send_until_settled__retries_no_response_as_flaky_by_default() -> None:
+async def test_send_until_settled__treats_no_response_as_flaky_by_default() -> None:
     requests: list[httpx.Request] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
