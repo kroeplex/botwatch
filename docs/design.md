@@ -106,10 +106,9 @@ other.
 `slack.watch(client, conversation, state=…, thread_ts=…, poll_interval=…,
 active_poll_interval=…, active_window=…)` (`slack/_watch.py`) watches a
 conversation's top level through `conversations.history`, or one thread
-through `conversations.replies`. It
-polls because only the Web API covers the gaps between runs: Slack keeps the
-backlog, while the Events API and Socket Mode drop whatever arrives when no run
-is listening.
+through `conversations.replies`. It polls because only the Web API covers the
+gaps between runs: Slack keeps the backlog, while the Events API and Socket
+Mode drop whatever arrives when no run is listening.
 
 - **State.** The state is one position, `after`: the source reports only
   messages after this `ts`. A Slack `ts` is fixed-width, so string order is
@@ -139,12 +138,14 @@ is listening.
   - **A thread** looks up its first message in that page. Slack marks it with
     `latest_reply`, and when that isn't after the thread's `after`, the thread
     has nothing new and makes no call. Otherwise it calls
-    `conversations.replies`. When the first message is older than the page,
-    the thread stops reading the page for the rest of the run, since the
-    message only ever scrolls further out, and calls `conversations.replies`
-    on every poll. A stale page can
-    delay a reply by up to its age, but never skip one, since a thread only
-    advances on its own `conversations.replies` result.
+    `conversations.replies`. Once a page that shows any messages has shown the
+    first message to be older than all of them, the thread stops reading the
+    page for the rest of the run, since the message only ever scrolls further
+    out, and calls `conversations.replies` on every poll. Slack can return a
+    short page while more remain, which can mislead it, at the cost of a call
+    per poll until the next run. A stale page can delay a reply by up to its
+    age, but never skip one, since a thread only advances on its own
+    `conversations.replies` result.
   - **The top level** reads the page directly whenever the page reaches back to
     `after`, and otherwise calls `conversations.history` from `after`,
     following pagination.

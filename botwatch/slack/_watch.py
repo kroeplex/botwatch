@@ -191,22 +191,30 @@ async def _fetch_new_messages(
 
 
 _OUT_OF_VIEW = _api.RecentHistory(messages=(), is_complete=False)
-"""What a thread reads in place of the shared history once its first message
-has scrolled out of it, as the message only ever scrolls further out: nothing,
-so the thread calls ``conversations.replies`` on every poll."""
+"""What a thread reads in place of the shared history once a page has shown
+its first message to be older than the page: nothing, so the thread calls
+``conversations.replies`` on every poll. The message only ever scrolls further
+out. A short page can still mislead it, which costs a replies call per poll
+until the next run."""
+
+
+def _is_in_view(recent: _api.RecentHistory, thread_ts: _ts.SlackTs | None) -> bool:
+    """Whether ``recent`` leaves the top level, or a thread, in view of the
+    shared history: unless it shows something, and the thread's first message
+    is older than all of it."""
+    return thread_ts is None or not recent.messages or recent.covers(thread_ts)
 
 
 def _find_newest_ts(
     recent: _api.RecentHistory,
     *,
-    thread_ts: _ts.SlackTs | None,
+    is_in_view: bool,
     after: _ts.SlackTs,
 ) -> _ts.SlackTs:
     """The newest message a source can see without a call of its own: any
-    message or reply in ``recent`` for the top level, or for a thread whose
-    parent is there, and otherwise the source's own newest, ``after``."""
-    in_view = thread_ts is None or recent.find(thread_ts) is not None
-    shared = [message.latest_ts for message in recent.messages] if in_view else []
+    message or reply in ``recent`` while it's in view of the shared history,
+    and otherwise the source's own newest, ``after``."""
+    shared = [message.latest_ts for message in recent.messages] if is_in_view else []
     return max([after, *shared])
 
 
@@ -299,9 +307,9 @@ async def watch(
             yield update
         current = update.state
 
-        is_in_view = thread_ts is None or recent.find(thread_ts) is not None
+        is_in_view = is_in_view and _is_in_view(recent, thread_ts)
         interval = _choose_poll_interval(
-            _find_newest_ts(recent, thread_ts=thread_ts, after=current.after),
+            _find_newest_ts(recent, is_in_view=is_in_view, after=current.after),
             now=datetime.now(timezone.utc),
             poll_interval=poll_interval,
             active_poll_interval=active_poll_interval,

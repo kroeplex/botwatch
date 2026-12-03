@@ -154,25 +154,44 @@ def test_choose_poll_interval(
     ) == timedelta(seconds=interval)
 
 
+_RECENT = _api.RecentHistory(
+    messages=(
+        _api.Message(ts='1785600001.000000', latest_reply='1785600009.000000'),
+        _api.Message(ts='1785600002.000000'),
+    ),
+    is_complete=False,
+)
+
+
 @pytest.mark.parametrize(
-    ('thread_ts', 'newest'),
+    ('recent', 'thread_ts', 'is_in_view'),
     [
-        pytest.param(None, '1785600009.000000', id='top-level'),
-        pytest.param('1785600001.000000', '1785600009.000000', id='thread-in-view'),
-        pytest.param('1785600000.000000', '1785600005.000000', id='thread-out-of-view'),
+        pytest.param(_RECENT, None, True, id='top-level'),
+        pytest.param(_RECENT, '1785600001.000000', True, id='thread-in-the-page'),
+        pytest.param(_RECENT, '1785600000.000000', False, id='thread-older'),
+        pytest.param(_watch._OUT_OF_VIEW, '1785600000.000000', True, id='empty-page'),
     ],
 )
-def test_find_newest_ts(thread_ts: str | None, newest: str) -> None:
-    recent = _api.RecentHistory(
-        messages=(
-            _api.Message(ts='1785600001.000000', latest_reply='1785600009.000000'),
-            _api.Message(ts='1785600002.000000'),
-        ),
-        is_complete=False,
-    )
+def test_is_in_view(
+    recent: _api.RecentHistory,
+    thread_ts: str | None,
+    is_in_view: bool,
+) -> None:
+    assert _watch._is_in_view(recent, thread_ts) is is_in_view
 
+
+@pytest.mark.parametrize(
+    ('is_in_view', 'newest'),
+    [
+        pytest.param(True, '1785600009.000000', id='in-view'),
+        pytest.param(False, '1785600005.000000', id='out-of-view'),
+    ],
+)
+def test_find_newest_ts(is_in_view: bool, newest: str) -> None:
     assert (
-        _watch._find_newest_ts(recent, thread_ts=thread_ts, after='1785600005.000000')
+        _watch._find_newest_ts(
+            _RECENT, is_in_view=is_in_view, after='1785600005.000000'
+        )
         == newest
     )
 
@@ -541,3 +560,32 @@ class Test_watch:
         assert _count_calls(fake, 'conversations.replies') in polls
         # Once it has found its parent out of view, it stops reading the page.
         assert _count_calls(fake, 'conversations.history') == 1
+
+    async def test__an_empty_page_leaves_a_thread_in_view(self) -> None:
+        fake = _fake_slack.FakeSlack(page_size=50)
+        fake.post('1785600001.000000')
+        fake.post('1785600002.000000', thread_ts='1785600001.000000')
+        empty_pages = [{'ok': True, 'messages': [], 'has_more': True}]
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            is_history = request.url.path.endswith('conversations.history')
+            return (
+                httpx.Response(200, json=empty_pages.pop())
+                if is_history and empty_pages
+                else fake._handle(request)
+            )
+
+        transport = httpx.MockTransport(handle)
+        async with slack.SlackClient('xoxb-test', transport=transport) as client:
+            source = slack.watch(
+                client,
+                _CONVERSATION,
+                state=slack.SlackState(after='1785600002.000000'),
+                thread_ts='1785600001.000000',
+                poll_interval=timedelta(seconds=0.05),
+            )
+            await _poll_for({'source': source}, _POLL_TIME)
+
+        # Only the poll that met the empty page needed a call of its own.
+        assert _count_calls(fake, 'conversations.replies') == 1
+        assert _count_calls(fake, 'conversations.history') > 1
