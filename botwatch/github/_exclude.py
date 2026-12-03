@@ -9,9 +9,12 @@ from typing import assert_never
 
 class ExcludeRule(pydantic.BaseModel):
     """Matches an event when every field set here matches it, such as the
-    caller's own, recognised by its login or a text prefix."""
+    caller's own, recognised by its type and login, or a text prefix."""
 
     model_config = pydantic.ConfigDict(extra='forbid', frozen=True)
+
+    type: _watch.GitHubEventType | None = None
+    """The event's type, such as ``github.head_changed`` for a push."""
 
     user: str | None = None
     """The login of whoever posted the comment or review, committed the new
@@ -28,7 +31,7 @@ class ExcludeRule(pydantic.BaseModel):
     @pydantic.model_validator(mode='after')
     def _check_some_field_is_set(self) -> Self:
         pattern = self.text.pattern if self.text is not None else None
-        if not any((self.user, pattern)):
+        if not any((self.type, self.user, pattern)):
             raise ValueError('an exclude rule needs at least one field')
         return self
 
@@ -56,4 +59,8 @@ class ExcludeRule(pydantic.BaseModel):
         )
 
     def matches(self, event: _watch.GitHubEvent) -> bool:
-        return self._matches_user(event) and self._matches_text(event)
+        return (
+            (self.type is None or event.type == self.type)
+            and self._matches_user(event)
+            and self._matches_text(event)
+        )

@@ -1,7 +1,10 @@
+import pydantic
 import pytest
 import re
+import typing
 from . import _fake_github
 from botwatch import github
+from botwatch.github import _watch
 
 
 def _review(body: str, comments: list[str]) -> github.ReviewSubmitted:
@@ -70,16 +73,20 @@ _PUSH = github.HeadChanged(
         (github.ExcludeRule(user='octo-bot'), True),
         (github.ExcludeRule(text=re.compile(r'^\[bot\]')), True),
         (github.ExcludeRule(user='octo-bot', text=re.compile('^human')), False),
+        (github.ExcludeRule(type='github.head_changed'), True),
+        (github.ExcludeRule(type='github.comment_posted'), False),
+        (github.ExcludeRule(type='github.head_changed', user='octo-bot'), True),
+        (github.ExcludeRule(type='github.head_changed', user='octocat'), False),
     ],
 )
-def test_ExcludeRule__matches_a_push_by_committer_and_message(
+def test_ExcludeRule__matches_a_push_by_type_committer_and_message(
     rule: github.ExcludeRule,
     matches: bool,
 ) -> None:
     assert rule.matches(_PUSH) is matches
 
 
-def test_ExcludeRule__never_matches_a_checks_conclusion() -> None:
+def test_ExcludeRule__matches_a_checks_conclusion_by_type_alone() -> None:
     concluded = github.ChecksConcluded(
         id='checks-1-a',
         time=_fake_github.at(1),
@@ -92,5 +99,20 @@ def test_ExcludeRule__never_matches_a_checks_conclusion() -> None:
         url='https://github.com/',
     )
 
+    assert github.ExcludeRule(type='github.checks_concluded').matches(concluded)
     assert not github.ExcludeRule(user='octo-bot').matches(concluded)
     assert not github.ExcludeRule(text=re.compile('.*')).matches(concluded)
+
+
+def test_ExcludeRule__rejects_an_unknown_type() -> None:
+    with pytest.raises(pydantic.ValidationError):
+        github.ExcludeRule.model_validate({'type': 'github.push'})
+
+
+def test_GitHubEventType__names_each_event_type() -> None:
+    event_types = pydantic.TypeAdapter(_watch.GitHubEventType).json_schema()['enum']
+
+    assert set(event_types) == {
+        model.model_fields['type'].default
+        for model in typing.get_args(_watch.GitHubEvent.__value__)
+    }
