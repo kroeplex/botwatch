@@ -6,6 +6,16 @@ from . import _watch
 from typing import Self
 from typing import assert_never
 
+_WITHOUT_USER: frozenset[_watch.GitHubEventType] = frozenset(
+    {'github.checks_concluded'},
+)
+"""The types of event with no login for a rule's ``user`` to match."""
+
+_WITHOUT_TEXT: frozenset[_watch.GitHubEventType] = frozenset(
+    {'github.state_changed', 'github.checks_concluded'},
+)
+"""The types of event with no text for a rule's ``text`` to match."""
+
 
 class ExcludeRule(pydantic.BaseModel):
     """Matches an event when every field set here matches it, such as the
@@ -14,7 +24,8 @@ class ExcludeRule(pydantic.BaseModel):
     model_config = pydantic.ConfigDict(extra='forbid', frozen=True)
 
     type: _watch.GitHubEventType | None = None
-    """The event's type, such as ``github.head_changed`` for a push."""
+    """The event's type, such as ``github.head_changed`` for a push. A rule
+    can't also name a field that events of this type lack."""
 
     user: str | None = None
     """The login of whoever posted the comment or review, committed the new
@@ -33,6 +44,14 @@ class ExcludeRule(pydantic.BaseModel):
         pattern = self.text.pattern if self.text is not None else None
         if not any((self.type, self.user, pattern)):
             raise ValueError('an exclude rule needs at least one field')
+        return self
+
+    @pydantic.model_validator(mode='after')
+    def _check_the_type_has_each_field(self) -> Self:
+        if self.user is not None and self.type in _WITHOUT_USER:
+            raise ValueError(f'a {self.type} event has no user to match')
+        if self.text is not None and self.type in _WITHOUT_TEXT:
+            raise ValueError(f'a {self.type} event has no text to match')
         return self
 
     def _matches_text(self, event: _watch.GitHubEvent) -> bool:

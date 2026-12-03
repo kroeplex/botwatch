@@ -142,8 +142,8 @@ sources:
     start_after: '2026-08-01T16:00:00Z' # optional: likewise, a time
     exclude:
       - user: octo-bot             # a login; text works here too
-      - type: github.head_changed  # an event type, such as the caller's
-        user: octo-agent           #   own pushes: every field must match
+      - type: github.head_changed  # an event type: here, pushes of commits
+        user: octo-agent           #   the caller committed under its own account
 ```
 
 Both IDs are in the link to a thread's first message:
