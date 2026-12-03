@@ -206,7 +206,9 @@ conversation doesn't include thread replies.
   An unchanged poll is then answered with 304s, which GitHub doesn't count
   against the rate limit. It retries rate limiting (honouring `Retry-After`,
   the rate limit's reset, or a minute for a secondary limit), server errors and
-  network errors without limit, and follows redirects. Any other error raises
+  network errors without limit. It retries a 401 three times, since GitHub
+  now and then briefly rejects a valid token, so a bad or revoked token still
+  fails within seconds. It follows redirects. Any other error raises
   `GitHubError`, with one exception. GitHub answers 422 for a pull request's
   head ref until it has created the ref, a few seconds after the pull request
   opens, and also when no pull request has that number. So on a 422 the client

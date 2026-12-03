@@ -114,6 +114,47 @@ async def test_GitHubClient__retries_transient_failures(
     assert caplog.text.count('retrying') == 4
 
 
+def _bad_credentials() -> httpx.Response:
+    return httpx.Response(401, json={'message': 'Bad credentials'})
+
+
+async def test_GitHubClient__retries_a_brief_401(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    outcomes = iter(
+        [
+            _bad_credentials(),
+            httpx.Response(502),
+            _bad_credentials(),
+            _bad_credentials(),
+            httpx.Response(200, json=[]),
+        ],
+    )
+    transport = httpx.MockTransport(lambda _request: next(outcomes))
+
+    with caplog.at_level(logging.WARNING):
+        async with github.GitHubClient('ghp-test', transport=transport) as client:
+            reviews = await client.fetch_reviews(_REPO, _PULL)
+
+    assert not reviews
+    assert caplog.text.count('retrying') == 4
+
+
+async def test_GitHubClient__raises_a_lasting_401() -> None:
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return _bad_credentials()
+
+    transport = httpx.MockTransport(handle)
+    async with github.GitHubClient('ghp-test', transport=transport) as client:
+        with pytest.raises(github.GitHubError, match='HTTP 401: Bad credentials'):
+            await client.fetch_reviews(_REPO, _PULL)
+
+    assert len(requests) == _api._AUTH_RETRIES + 1
+
+
 _HEAD_PATH = f'/repos/{_REPO}/commits/refs/pull/{_PULL}/head'
 
 _PULL_PATH = f'/repos/{_REPO}/pulls/{_PULL}'
@@ -232,6 +273,7 @@ def test_get_retry_delay(response: httpx.Response, delay: float) -> None:
         (httpx.Response(403, json={'message': 'API rate limit exceeded'}), True),
         (httpx.Response(429), True),
         (httpx.Response(404), False),
+        (httpx.Response(401), False),  # retried a few times only
     ],
 )
 def test_is_transient(response: httpx.Response, is_transient: bool) -> None:

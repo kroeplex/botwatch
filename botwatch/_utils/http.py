@@ -1,4 +1,5 @@
-"""HTTP calls that retry transient failures without limit, for API clients."""
+"""HTTP calls that retry transient failures without limit, and flaky ones a few
+times, for API clients."""
 
 import asyncio
 import httpx
@@ -33,6 +34,10 @@ async def _try_send(
     return outcome
 
 
+def _is_never_flaky(_response: httpx.Response) -> bool:
+    return False
+
+
 async def send_until_settled(
     client: httpx.AsyncClient,
     request: httpx.Request,
@@ -40,16 +45,29 @@ async def send_until_settled(
     is_transient: Callable[[Outcome], bool],
     get_retry_delay: Callable[[Outcome, float], float],
     logger: logging.Logger,
+    is_flaky: Callable[[httpx.Response], bool] = _is_never_flaky,
+    max_flaky_retries: int = 0,
 ) -> httpx.Response:
     """Sends ``request`` until it doesn't fail transiently, logging each retry.
+
+    A flaky error response, one that is usually passing but could be lasting,
+    is retried too, at most ``max_flaky_retries`` times in all, and then
+    returned.
 
     Between attempts it waits ``get_retry_delay(outcome, backoff)`` seconds,
     where ``backoff`` starts at :data:`INITIAL_BACKOFF` and doubles up to
     :data:`MAX_BACKOFF`, for the service to override with what it asked for.
     """
     backoff = INITIAL_BACKOFF
+    flaky_retries = 0
     outcome = await _try_send(client, request)
-    while is_transient(outcome):
+    while is_transient(outcome) or (
+        isinstance(outcome, httpx.Response)
+        and is_flaky(outcome)
+        and flaky_retries < max_flaky_retries
+    ):
+        if not is_transient(outcome):
+            flaky_retries += 1
         delay = get_retry_delay(outcome, backoff)
         logger.warning(
             '%s %s: %s; retrying in %.1fs',

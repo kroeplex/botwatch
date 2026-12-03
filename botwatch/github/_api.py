@@ -224,6 +224,11 @@ _SECONDARY_LIMIT_WAIT = 60.0
 """Seconds to wait at least on a secondary rate limit that names no wait, as
 GitHub asks."""
 
+_AUTH_RETRIES = 3
+"""How many times a call that GitHub answers 401 is retried, since GitHub now
+and then briefly rejects a valid token. A bad or revoked token still raises,
+after a few seconds."""
+
 
 def _is_rate_limited(response: httpx.Response) -> bool:
     """GitHub signals its rate limits with a 429, or a 403 that says so in its
@@ -245,6 +250,10 @@ def _is_transient(outcome: _utils.http.Outcome) -> bool:
         _is_rate_limited(outcome)
         or outcome.status_code >= http.HTTPStatus.INTERNAL_SERVER_ERROR
     )
+
+
+def _is_unauthorized(response: httpx.Response) -> bool:
+    return response.status_code == http.HTTPStatus.UNAUTHORIZED
 
 
 def _get_retry_delay(
@@ -285,7 +294,8 @@ class GitHubClient:
 
     Use it as an async context manager. Transient failures, meaning rate
     limiting, server errors and network errors, are retried without limit,
-    each logged as a warning. Any other error response raises
+    and a 401 up to :data:`_AUTH_RETRIES` times, each retry logged as a
+    warning. Any other error response raises
     :class:`GitHubError`, except a 422 for a pull request's head (see
     :meth:`fetch_head`).
 
@@ -340,6 +350,8 @@ class GitHubClient:
             is_transient=_is_transient,
             get_retry_delay=_get_retry_delay,
             logger=_logger,
+            is_flaky=_is_unauthorized,
+            max_flaky_retries=_AUTH_RETRIES,
         )
         if response.is_error:
             body = _ErrorBody.model_validate_json(response.content or b'{}')
