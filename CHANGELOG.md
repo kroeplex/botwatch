@@ -9,6 +9,13 @@
 
 ## [Unreleased]
 
+## <span id="0-5-0" /> [0.5.0](https://github.com/kroeplex/botwatch/compare/0.4.0...0.5.0) - 2026-12-03
+
+### Changes
+
+* Make scripts/ci fail when a step fails ([#42](https://github.com/kroeplex/botwatch/pull/42))
+* Let a GitHub exclude rule match the event type ([#43](https://github.com/kroeplex/botwatch/pull/43))
+
 ## <span id="0-4-0" /> [0.4.0](https://github.com/kroeplex/botwatch/compare/0.3.3...0.4.0) - 2026-12-03
 
 ### Changes
