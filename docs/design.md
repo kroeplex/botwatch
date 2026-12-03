@@ -104,8 +104,9 @@ other.
 ## The Slack source
 
 `slack.watch(client, conversation, state=…, thread_ts=…, poll_interval=…,
-active_poll_interval=…, active_window=…)` (`slack/_watch.py`) watches a conversation's top level through
-`conversations.history`, or one thread through `conversations.replies`. It
+active_poll_interval=…, active_window=…)` (`slack/_watch.py`) watches a
+conversation's top level through `conversations.history`, or one thread
+through `conversations.replies`. It
 polls because only the Web API covers the gaps between runs: Slack keeps the
 backlog, while the Events API and Socket Mode drop whatever arrives when no run
 is listening.
@@ -125,11 +126,11 @@ is listening.
   quiet, so a conversation in use is noticed quickly while the many quiet ones
   cost little. Active means that the newest message the source can see without
   a call of its own was posted within `active_window` (10m): any message or
-  reply in the shared page below, or for a thread whose first message is older
-  than the page, only its own newest reply, since each of its polls costs a
-  call. The window is measured by the local clock, which only shifts when the
-  pace changes. A poll never skips a message, so the pace changes only how
-  soon one is reported, never which.
+  reply in the shared page below, excluded ones included, or for a thread whose
+  first message is older than the page, only its own newest reply, since each
+  of its polls costs a call. The window is measured by the local clock, so
+  clock skew shifts only when the pace changes, never which messages are
+  reported, and a message posted after the local now counts as just posted.
 - **Sharing a conversation.** Every source on one conversation reads the same
   `conversations.history` page, the conversation's newest 200 top-level
   messages. A caller gets any page fetched up to half its current poll
@@ -137,8 +138,11 @@ is listening.
   same activity, so they poll in step and share one call, even a slow one.
   - **A thread** looks up its first message in that page. Slack marks it with
     `latest_reply`, and when that isn't after the thread's `after`, the thread
-    has nothing new and makes no call. Otherwise, or when the first message is
-    older than the page, it calls `conversations.replies`. A stale page can
+    has nothing new and makes no call. Otherwise it calls
+    `conversations.replies`. When the first message is older than the page,
+    the thread stops reading the page for the rest of the run, since the
+    message only ever scrolls further out, and calls `conversations.replies`
+    on every poll. A stale page can
     delay a reply by up to its age, but never skip one, since a thread only
     advances on its own `conversations.replies` result.
   - **The top level** reads the page directly whenever the page reaches back to

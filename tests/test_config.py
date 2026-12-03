@@ -260,6 +260,21 @@ def test_Config__resolve__without_defaults() -> None:
     assert _config.Config(defaults=_DEFAULTS).resolve(source) == source
 
 
+@pytest.mark.parametrize(
+    ('defaults', 'source'),
+    [
+        (_config.SlackDefaults, _config.SlackSourceConfig),
+        (_config.GitHubDefaults, _config.GitHubSourceConfig),
+    ],
+)
+def test_TypeDefaults__name_only_settings_of_their_sources(
+    defaults: type[pydantic.BaseModel],
+    source: type[pydantic.BaseModel],
+) -> None:
+    # resolve() copies each default onto the source's field of the same name.
+    assert set(defaults.model_fields) <= set(source.model_fields)
+
+
 def test_Config__to_text__writes_just_the_defaults_given() -> None:
     config = _config.Config(
         defaults=_config.Defaults(

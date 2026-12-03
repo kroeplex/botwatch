@@ -66,7 +66,7 @@ def _add_setting_arguments(parser: argparse.ArgumentParser) -> None:
         '--poll-interval',
         metavar='DURATION',
         help=(
-            'how often to poll, e.g. 15s, while quiet for slack'
+            'how often to poll, e.g. 15s; for slack, while quiet'
             ' (built in: 30s for slack, 1m for github)'
         ),
     )
@@ -176,10 +176,11 @@ def _build_parser() -> argparse.ArgumentParser:
         'defaults',
         help='set the settings every source of a type falls back on',
         description=(
-            'Set the defaults for every source of a type: its poll interval,'
-            ' unless a source sets its own, and exclude rules applied ahead of'
-            " each source's own. The options given replace those settings, and"
-            ' the rest are kept; `--exclude` replaces the whole list.'
+            'Set the defaults for every source of a type: its poll intervals'
+            ' and active window, unless a source sets its own, and exclude'
+            " rules applied ahead of each source's own. The options given"
+            ' replace those settings, and the rest are kept; `--exclude`'
+            ' replaces the whole list.'
         ),
     )
     _add_config_argument(defaults)

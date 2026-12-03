@@ -508,6 +508,8 @@ class Test_main__add:
         [
             ['--thread', '1'],
             ['--poll-interval', 'soon'],
+            ['--active-poll-interval', '0s'],
+            ['--active-window', 'soon'],
             ['--exclude', '{nope: 1}'],
             ['--exclude', '{}'],
             ['--exclude', '['],
@@ -525,6 +527,7 @@ class Test_main__add:
         err = _fail(capsys, 'add', '--config', path, 'slack', 'C1', *option)
 
         assert 'bad source' in err
+        assert not path.exists()
 
     def test__fails_on_a_slack_setting_for_github(
         self,

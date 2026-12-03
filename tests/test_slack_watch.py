@@ -11,7 +11,9 @@ from botwatch import slack
 from botwatch.slack import _api
 from botwatch.slack import _ts
 from botwatch.slack import _watch
+from datetime import datetime
 from datetime import timedelta
+from datetime import timezone
 
 _CONVERSATION = _fake_slack.CONVERSATION
 
@@ -95,8 +97,9 @@ def _ts_ago(seconds: float) -> str:
 _FAST = timedelta(seconds=0.05)
 """An active poll interval the tests can see many polls of."""
 
-_FAST_POLLS = range(3, 10)
-"""How many polls the tests see at :data:`_FAST`, in :data:`_POLL_TIME`."""
+_FAST_POLLS = range(2, 10)
+"""How many polls the tests see at :data:`_FAST`, in :data:`_POLL_TIME`; a
+quiet source makes only its first."""
 
 _POLL_TIME = 0.3
 
@@ -106,20 +109,49 @@ def _watch_adaptively(
     *,
     after: str,
     thread_ts: str | None = None,
-) -> dict[str, botwatch.Source[slack.SlackState, slack.MessagePosted]]:
+) -> botwatch.Source[slack.SlackState, slack.MessagePosted]:
     """A source that polls every :data:`_FAST` while active, and too rarely
     to poll twice in a test while quiet."""
-    return {
-        'source': slack.watch(
-            client,
-            _CONVERSATION,
-            state=slack.SlackState(after=after),
-            thread_ts=thread_ts,
-            poll_interval=timedelta(minutes=1),
-            active_poll_interval=_FAST,
-            active_window=timedelta(minutes=10),
+    return slack.watch(
+        client,
+        _CONVERSATION,
+        state=slack.SlackState(after=after),
+        thread_ts=thread_ts,
+        poll_interval=timedelta(minutes=1),
+        active_poll_interval=_FAST,
+        active_window=timedelta(minutes=10),
+    )
+
+
+_NOW = datetime(2026, 8, 1, 16, 0, tzinfo=timezone.utc)
+"""When ``ts`` 1785600000 was posted."""
+
+
+@pytest.mark.parametrize(
+    ('newest', 'poll_interval', 'active_window', 'interval'),
+    [
+        pytest.param('1785599995.000000', 30, timedelta(minutes=10), 10, id='active'),
+        pytest.param('1785599000.000000', 30, timedelta(minutes=10), 30, id='quiet'),
+        pytest.param('1785600003.000000', 30, timedelta(minutes=10), 10, id='ahead'),
+        pytest.param('1785600003.000000', 30, timedelta(0), 30, id='off'),
+        pytest.param(
+            '1785599995.000000', 5, timedelta(minutes=10), 5, id='never-slower'
         ),
-    }
+    ],
+)
+def test_choose_poll_interval(
+    newest: str,
+    poll_interval: int,
+    active_window: timedelta,
+    interval: int,
+) -> None:
+    assert _watch._choose_poll_interval(
+        newest,
+        now=_NOW,
+        poll_interval=timedelta(seconds=poll_interval),
+        active_poll_interval=timedelta(seconds=10),
+        active_window=active_window,
+    ) == timedelta(seconds=interval)
 
 
 @pytest.mark.parametrize(
@@ -457,9 +489,30 @@ class Test_watch:
         fake.post(_ts_ago(age), thread_ts=parent)  # a reply makes it active too
 
         async with fake.create_client() as client:
-            await _poll_for(_watch_adaptively(client, after=parent), _POLL_TIME)
+            await _poll_for(
+                {'source': _watch_adaptively(client, after=parent)},
+                _POLL_TIME,
+            )
 
         assert _count_calls(fake, 'conversations.history') in polls
+
+    async def test__sources_in_view_share_each_history_call_while_active(
+        self,
+    ) -> None:
+        fake = _fake_slack.FakeSlack(page_size=50)
+        parent = fake.post(_ts_ago(7200)).ts
+        reply = fake.post(_ts_ago(5), thread_ts=parent).ts
+
+        async with fake.create_client() as client:
+            sources = {
+                'top': _watch_adaptively(client, after=parent),
+                'thread': _watch_adaptively(client, after=reply, thread_ts=parent),
+            }
+            await _poll_for(sources, _POLL_TIME)
+
+        # About one call per round between them, not one per source.
+        assert _count_calls(fake, 'conversations.history') in _FAST_POLLS
+        assert _count_calls(fake, 'conversations.replies') == 0
 
     @pytest.mark.parametrize(
         ('age', 'polls'),
@@ -481,8 +534,10 @@ class Test_watch:
 
         async with fake.create_client() as client:
             await _poll_for(
-                _watch_adaptively(client, after=reply, thread_ts=parent),
+                {'source': _watch_adaptively(client, after=reply, thread_ts=parent)},
                 _POLL_TIME,
             )
 
         assert _count_calls(fake, 'conversations.replies') in polls
+        # Once it has found its parent out of view, it stops reading the page.
+        assert _count_calls(fake, 'conversations.history') == 1

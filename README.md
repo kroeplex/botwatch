@@ -156,10 +156,16 @@ thread you care about as its own source.
 Sources on one conversation share a single history call each poll. A thread
 makes a call of its own only when it has a new reply, or when its first message
 is older than the conversation's latest 200 messages. A conversation is polled
-every `active_poll_interval` for `active_window` after any message in it, or
-for such an old thread, after its own newest reply, and every `poll_interval`
-otherwise. Slack rate-limits each method to about 50 calls a minute per app,
-so with many conversations or busy old threads, raise `poll_interval`, shorten
+every `active_poll_interval` for `active_window` after any message in it,
+including those `exclude` rules skip, or for such an old thread, after its own
+newest reply, and every `poll_interval` otherwise.
+
+Slack rate-limits each method to about 50 calls a minute per app, counted
+across every process using it. Each run polls for itself, so with the defaults
+each conversation it watches costs about 2 history calls a minute while quiet
+and 6 while active, and an old thread costs as many replies calls. Several
+agents watching one conversation pay that each, and they all speed up when it
+gets busy. To stay under the limit, raise `poll_interval`, shorten
 `active_window`, or prune the watch set.
 
 A GitHub source reports a pull request's conversation comments, each
