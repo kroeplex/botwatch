@@ -224,11 +224,6 @@ _SECONDARY_LIMIT_WAIT = 60.0
 """Seconds to wait at least on a secondary rate limit that names no wait, as
 GitHub asks."""
 
-_AUTH_RETRIES = 3
-"""How many times a call that GitHub answers 401 is retried, since GitHub now
-and then briefly rejects a valid token. A bad or revoked token still raises,
-after a few seconds."""
-
 
 def _is_rate_limited(response: httpx.Response) -> bool:
     """GitHub signals its rate limits with a 429, or a 403 that says so in its
@@ -253,6 +248,8 @@ def _is_transient(outcome: _utils.http.Outcome) -> bool:
 
 
 def _is_unauthorized(response: httpx.Response) -> bool:
+    """A 401, which is flaky: GitHub now and then briefly rejects a valid
+    token."""
     return response.status_code == http.HTTPStatus.UNAUTHORIZED
 
 
@@ -260,21 +257,26 @@ def _get_retry_delay(
     outcome: _utils.http.Outcome,
     backoff: float,
 ) -> float:
-    """GitHub's ``Retry-After`` when it gave one; else at least the backoff, and
-    until the rate limit resets by GitHub's clock when it's exhausted, or a
-    minute on any other rate limit."""
+    """GitHub's ``Retry-After`` when it gave one; else at least the backoff,
+    and on a rate limit, until it resets by GitHub's clock when it's
+    exhausted, or a minute otherwise."""
     response = outcome if isinstance(outcome, httpx.Response) else None
     headers = response.headers if response is not None else httpx.Headers()
+    is_rate_limited = response is not None and _is_rate_limited(response)
     if 'retry-after' in headers:
         delay = float(headers['retry-after'])
-    elif headers.get('x-ratelimit-remaining') == '0' and 'x-ratelimit-reset' in headers:
+    elif (
+        is_rate_limited
+        and headers.get('x-ratelimit-remaining') == '0'
+        and 'x-ratelimit-reset' in headers
+    ):
         now = (
             email.utils.parsedate_to_datetime(headers['date']).timestamp()
             if 'date' in headers
             else time.time()
         )
         delay = max(backoff, float(headers['x-ratelimit-reset']) - now)
-    elif response is not None and _is_rate_limited(response):
+    elif is_rate_limited:
         delay = max(backoff, _SECONDARY_LIMIT_WAIT)
     else:
         delay = backoff
@@ -294,8 +296,8 @@ class GitHubClient:
 
     Use it as an async context manager. Transient failures, meaning rate
     limiting, server errors and network errors, are retried without limit,
-    and a 401 up to :data:`_AUTH_RETRIES` times, each retry logged as a
-    warning. Any other error response raises
+    and a 401 a few times, each retry logged as a warning. Any other error
+    response raises
     :class:`GitHubError`, except a 422 for a pull request's head (see
     :meth:`fetch_head`).
 
@@ -343,7 +345,8 @@ class GitHubClient:
         await self._http.aclose()
 
     async def _send(self, request: httpx.Request) -> httpx.Response:
-        """Sends ``request`` until it doesn't fail transiently."""
+        """Sends ``request`` until it doesn't fail transiently, retrying a 401
+        a few times, and raises :class:`GitHubError` for an error response."""
         response = await _utils.http.send_until_settled(
             self._http,
             request,
@@ -351,7 +354,6 @@ class GitHubClient:
             get_retry_delay=_get_retry_delay,
             logger=_logger,
             is_flaky=_is_unauthorized,
-            max_flaky_retries=_AUTH_RETRIES,
         )
         if response.is_error:
             body = _ErrorBody.model_validate_json(response.content or b'{}')

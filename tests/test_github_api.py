@@ -114,45 +114,60 @@ async def test_GitHubClient__retries_transient_failures(
     assert caplog.text.count('retrying') == 4
 
 
-def _bad_credentials() -> httpx.Response:
-    return httpx.Response(401, json={'message': 'Bad credentials'})
+_FLAKY_RETRIES = _utils.http.MAX_FLAKY_RETRIES
+
+
+def _answer_in_turn(
+    statuses: list[int],
+) -> tuple[httpx.MockTransport, Iterator[object]]:
+    """A transport answering each request with the next of ``statuses``, a 200
+    with an empty list and an error with GitHub's 401 message, and the
+    responses it has left."""
+    responses = iter(
+        [
+            httpx.Response(
+                status, json=[] if status == 200 else {'message': 'Bad credentials'}
+            )
+            for status in statuses
+        ],
+    )
+    return httpx.MockTransport(lambda _request: next(responses)), responses
 
 
 async def test_GitHubClient__retries_a_brief_401(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    outcomes = iter(
-        [
-            _bad_credentials(),
-            httpx.Response(502),
-            _bad_credentials(),
-            _bad_credentials(),
-            httpx.Response(200, json=[]),
-        ],
-    )
-    transport = httpx.MockTransport(lambda _request: next(outcomes))
+    # The 502 between them doesn't count toward the 401s' retries.
+    statuses = [401, 502, *[401] * (_FLAKY_RETRIES - 1), 200]
+    transport, left = _answer_in_turn(statuses)
 
     with caplog.at_level(logging.WARNING):
         async with github.GitHubClient('ghp-test', transport=transport) as client:
             reviews = await client.fetch_reviews(_REPO, _PULL)
 
     assert not reviews
-    assert caplog.text.count('retrying') == 4
+    assert caplog.text.count('retrying') == len(statuses) - 1
+    assert next(left, None) is None
 
 
-async def test_GitHubClient__raises_a_lasting_401() -> None:
-    requests: list[httpx.Request] = []
+@pytest.mark.parametrize(
+    'statuses',
+    [
+        pytest.param([401] * (_FLAKY_RETRIES + 1), id='lasting'),
+        # The 401s' retries are counted in all, not since the last 502.
+        pytest.param([401, 502, *[401] * _FLAKY_RETRIES], id='broken-up'),
+    ],
+)
+async def test_GitHubClient__raises_a_401_after_a_few_retries(
+    statuses: list[int],
+) -> None:
+    transport, left = _answer_in_turn(statuses)
 
-    def handle(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return _bad_credentials()
-
-    transport = httpx.MockTransport(handle)
     async with github.GitHubClient('ghp-test', transport=transport) as client:
         with pytest.raises(github.GitHubError, match='HTTP 401: Bad credentials'):
             await client.fetch_reviews(_REPO, _PULL)
 
-    assert len(requests) == _api._AUTH_RETRIES + 1
+    assert next(left, None) is None
 
 
 _HEAD_PATH = f'/repos/{_REPO}/commits/refs/pull/{_PULL}/head'
@@ -260,6 +275,17 @@ _DATE = 'Thu, 01 Jan 1970 00:16:40 GMT'
             60.0,
         ),
         (httpx.Response(502), 4.0),
+        (  # not rate limited, so no wait for the reset
+            httpx.Response(
+                401,
+                headers={
+                    'date': _DATE,
+                    'x-ratelimit-remaining': '0',
+                    'x-ratelimit-reset': '4000',
+                },
+            ),
+            4.0,
+        ),
     ],
 )
 def test_get_retry_delay(response: httpx.Response, delay: float) -> None:

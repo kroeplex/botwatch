@@ -7,9 +7,12 @@ import logging
 from collections.abc import Callable
 
 INITIAL_BACKOFF = 1.0
-"""Seconds before the first retry of a transient failure; doubles per retry."""
+"""Seconds before the first retry; doubles per retry."""
 
 MAX_BACKOFF = 60.0
+
+MAX_FLAKY_RETRIES = 3
+"""How many times one call retries flaky failures, in all."""
 
 type Outcome = httpx.Response | httpx.TransportError
 """What one attempt at a call produced: a response, or a network error."""
@@ -46,27 +49,27 @@ async def send_until_settled(
     get_retry_delay: Callable[[Outcome, float], float],
     logger: logging.Logger,
     is_flaky: Callable[[httpx.Response], bool] = _is_never_flaky,
-    max_flaky_retries: int = 0,
 ) -> httpx.Response:
     """Sends ``request`` until it doesn't fail transiently, logging each retry.
 
-    A flaky error response, one that is usually passing but could be lasting,
-    is retried too, at most ``max_flaky_retries`` times in all, and then
-    returned.
+    A flaky error response, one usually brief but possibly lasting, is retried
+    too, at most :data:`MAX_FLAKY_RETRIES` times in all, and then returned. A
+    response that is both transient and flaky counts as transient.
 
-    Between attempts it waits ``get_retry_delay(outcome, backoff)`` seconds,
-    where ``backoff`` starts at :data:`INITIAL_BACKOFF` and doubles up to
-    :data:`MAX_BACKOFF`, for the service to override with what it asked for.
+    Between attempts, of either kind, it waits
+    ``get_retry_delay(outcome, backoff)`` seconds, where ``backoff`` starts at
+    :data:`INITIAL_BACKOFF` and doubles up to :data:`MAX_BACKOFF`, for the
+    service to override with what it asked for.
     """
     backoff = INITIAL_BACKOFF
     flaky_retries = 0
     outcome = await _try_send(client, request)
-    while is_transient(outcome) or (
+    while (transient := is_transient(outcome)) or (
         isinstance(outcome, httpx.Response)
         and is_flaky(outcome)
-        and flaky_retries < max_flaky_retries
+        and flaky_retries < MAX_FLAKY_RETRIES
     ):
-        if not is_transient(outcome):
+        if not transient:
             flaky_retries += 1
         delay = get_retry_delay(outcome, backoff)
         logger.warning(
