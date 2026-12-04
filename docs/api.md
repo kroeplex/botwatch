@@ -7,10 +7,10 @@ fit together; the docstrings have the details.
 
 | Name | What it is |
 | --- | --- |
-| `Source[StateT, EventT]` | A source: an async generator of `Update`s that yields forever. Its first update is a checkpoint, and its consumer closes it. |
+| `Source[StateT, EventT]` | A source: an async generator of `Update`s that yields forever. Its first update is a checkpoint, and its consumer closes it. Resumed after a `yield`, it knows its consumer has handled that update; botwatch's run has saved it by then. |
 | `Update[StateT, EventT]` | Zero or more `events`, and the source's full `state` after them. |
 | `Event` | The base of every event model: `type`, `id` and `time`. |
-| `select(sources, *, quiet_timeout, linger)` | Waits on a mapping of sources at once, yielding `(key, task)` pairs as [`turbopipes.aselect`](https://github.com/kkroening/turbopipes) does, until `linger` after the first update with events, or `quiet_timeout` if none comes. |
+| `select(sources, *, quiet_timeout, linger, is_woken=False)` | Waits on a mapping of sources at once, yielding `(key, task)` pairs as [`turbopipes.aselect`](https://github.com/kkroening/turbopipes) does, until `linger` after the first update with events, or `quiet_timeout` if none comes. A caller that `is_woken` already, such as by events it wrote before selecting, departs `linger` after it starts. A source is resumed only once the caller comes back for another update. |
 | `exclude_events(source, is_excluded)` | A stage that drops matching events but keeps each update's state. |
 
 ## `botwatch.slack`
@@ -18,7 +18,7 @@ fit together; the docstrings have the details.
 | Name | What it is |
 | --- | --- |
 | `SlackClient(token)` | An async Web API client for one token, used as an async context manager. It retries transient failures. |
-| `watch(client, conversation, *, state, thread_ts=None, poll_interval=DEFAULT_POLL_INTERVAL, active_poll_interval=DEFAULT_ACTIVE_POLL_INTERVAL, active_window=DEFAULT_ACTIVE_WINDOW, edit_window=DEFAULT_EDIT_WINDOW, doorbell=None, discovery=None)` | A source for a conversation's top level, or with `thread_ts` one thread. It polls every `active_poll_interval` while the conversation has had a message within `active_window`, and every `poll_interval` otherwise; with a `doorbell` that's up, when it rings, and otherwise every `doorbell.poll_interval`. It reports new messages, and edits made within `edit_window` of their posting to messages it has reported. With a `discovery`, a top level also announces replies in the conversation's threads that no source watches. |
+| `watch(client, conversation, *, state, thread_ts=None, poll_interval=DEFAULT_POLL_INTERVAL, active_poll_interval=DEFAULT_ACTIVE_POLL_INTERVAL, active_window=DEFAULT_ACTIVE_WINDOW, edit_window=DEFAULT_EDIT_WINDOW, doorbell=None, discovery=None)` | A source for a conversation's top level, or with `thread_ts` one thread. It polls every `active_poll_interval` while the conversation has had a message within `active_window`, and every `poll_interval` otherwise; with a `doorbell` that's up, when it rings, and otherwise every `doorbell.poll_interval`. It reports new messages, and edits made within `edit_window` of their posting to messages it has reported. With a `discovery`, a top level also announces replies in the conversation's threads that no source watches. It acknowledges a ring only once it's resumed after yielding the update that answers it. |
 | `ThreadDiscovery(watched=frozenset(), seeds={})` | What a top level needs to discover threads: the `thread_ts` of the threads that sources of their own watch, and records to start from, such as a removed thread source's `after`, by `thread_ts`. |
 | `SlackState` | A Slack source's state: `after`, since the source reports only messages after this `ts`; `reported`, each message it has reported that's still young enough to be edited, by `ts`, with the `edited.ts` it was last read at; and for a top level that discovers threads, `threads`, the newest `ts` in each unwatched thread that the caller has been told about, by `thread_ts`, and `unchecked`, the seeded threads whose check is pending. |
 | `MessagePosted`, `MessageEdited` | The `slack.message_posted` and `slack.message_edited` events; an edit carries the message's current text and `edited_ts`. |

@@ -1,19 +1,29 @@
-"""One run: select over the configured sources and write their events.
+"""One run: select over the configured sources, save each update with its
+events in the buffer, and write them.
 
 Held to the design spec "where a run ends never changes what is emitted"; see
 the Design specs section of ``docs/design.md``.
 """
 
+import asyncio
 import contextlib
 import logging
 import pydantic
+import turbopipes
 import uuid
 from . import _config
 from . import _select
 from . import _source
 from . import _state
-from . import github
+from . import _utils
 from . import slack
+from collections.abc import AsyncGenerator
+from collections.abc import Awaitable
+from collections.abc import Callable
+from collections.abc import Collection
+from collections.abc import Sequence
+from dataclasses import dataclass
+from dataclasses import field
 from datetime import datetime
 from datetime import timezone
 from typing import Annotated
@@ -46,20 +56,8 @@ DOORBELL_KEY = _config.SourceKey('botwatch:doorbell')
 """The key a :class:`DoorbellFailed` is written under, reserved for it."""
 
 
-type SourceEvent = (
-    slack.MessagePosted
-    | slack.MessageEdited
-    | slack.ThreadActive
-    | github.CommentPosted
-    | github.ReviewSubmitted
-    | github.HeadChanged
-    | github.StateChanged
-    | github.ChecksConcluded
-)
-"""Every event a source can emit."""
-
 type OutputEvent = Annotated[
-    SourceEvent | SourceFailed | DoorbellFailed,
+    _config.SourceEvent | SourceFailed | DoorbellFailed,
     pydantic.Field(discriminator='type'),
 ]
 """Every event a run can write."""
@@ -70,15 +68,30 @@ class Record(pydantic.BaseModel):
 
     model_config = pydantic.ConfigDict(frozen=True)
 
+    seq: int
+    """What the caller acknowledges, with ``--ack``, to say it has handled
+    this record and every one before it."""
+
+    replay: bool
+    """Whether it repeats a buffered event, printed by an earlier run and not
+    yet acknowledged."""
+
+    wake: bool
+    """Whether it can end the wait: true for a new event, and for a replay
+    that hasn't woken the caller before; false for a replay riding along, and
+    for a failure."""
+
     source: _config.SourceKey
 
     event: OutputEvent
 
 
-def _write_record(out: TextIO, record: Record) -> None:
-    """Writes one JSON line and flushes it, so a reader on a pipe gets it now."""
-    out.write(record.model_dump_json() + '\n')
-    out.flush()
+type Save = Callable[[_state.StateFile], Awaitable[None]]
+"""Saves the state file, as :meth:`botwatch._state.StateStore.save` does."""
+
+
+class OutputError(Exception):
+    """Writing to the output failed, such as because its reader has gone."""
 
 
 def _create_failure(error: BaseException) -> SourceFailed:
@@ -89,44 +102,267 @@ def _create_failure(error: BaseException) -> SourceFailed:
     )
 
 
+def _find_seeding(
+    config: _config.Config,
+    loaded: _state.StateFile,
+    started: Collection[_config.SourceKey],
+) -> dict[_config.SourceKey, _config.SourceState]:
+    """The states in ``loaded`` of the thread sources no longer configured
+    whose conversation's top level discovers threads and hasn't yet delivered
+    its starting checkpoint, which is seeded from them."""
+    discovering = {
+        resolved.conversation
+        for source in config.sources
+        if isinstance(resolved := config.resolve(source), _config.SlackSourceConfig)
+        and resolved.discover_threads
+        and resolved.key not in started
+    }
+    return {
+        key: stored
+        for key, stored in loaded.sources.items()
+        if config.find(key) is None
+        and (parsed := _config.parse_thread_key(key)) is not None
+        and parsed[0] in discovering
+    }
+
+
+@dataclass(eq=False)
+class _Ledger:
+    """The run's state file as it goes, and its output. It's the run's only
+    saver, and saves one thing at a time.
+
+    It saves each update, with its events in the buffer, before writing them,
+    so whatever has been written is in the saved buffer until acknowledged.
+    """
+
+    config: _config.Config
+
+    loaded: _state.StateFile
+    """The state the run started from."""
+
+    save: Save | None
+
+    writer: _utils.lines.LineWriter
+
+    state: _state.StateFile = field(init=False)
+    """The state as last saved, or as loaded."""
+
+    latest: dict[_config.SourceKey, _config.SourceState] = field(init=False)
+    """Each configured source's latest state."""
+
+    replayed: frozenset[int] = frozenset()
+    """The ``seq`` of each buffered event this run replays."""
+
+    started: frozenset[_config.SourceKey] = frozenset()
+    """The configured sources that have delivered their starting checkpoint."""
+
+    def __post_init__(self) -> None:
+        self.state = self.loaded
+        self.latest = {
+            source.key: self.loaded.sources[source.key]
+            for source in self.config.sources
+            if source.key in self.loaded.sources
+        }
+
+    def write(self, record: Record) -> None:
+        self.writer.write(record.model_dump_json() + '\n')
+
+    def replay(self) -> None:
+        """Writes the buffer, in order, noting what it replayed."""
+        self.replayed = frozenset(entry.seq for entry in self.state.buffer)
+        for entry in self.state.buffer:
+            self.write(
+                Record(
+                    seq=entry.seq,
+                    replay=True,
+                    wake=not entry.replayed,
+                    source=entry.source,
+                    event=entry.event,
+                ),
+            )
+
+    def _get_next_seq(self) -> int:
+        """The ``seq`` the next event takes: from the clock in a state file
+        that has issued none."""
+        return (
+            self.state.next_seq
+            if self.state.next_seq is not None
+            else _state.get_clock_seq()
+        )
+
+    def _keep_sources(
+        self,
+        latest: dict[_config.SourceKey, _config.SourceState],
+        started: frozenset[_config.SourceKey],
+    ) -> dict[_config.SourceKey, _config.SourceState]:
+        """The source states to save: each configured source's ``latest``, and
+        each removed thread's, until the discovering top level it seeds has
+        delivered its starting checkpoint."""
+        return {**_find_seeding(self.config, self.loaded, started), **latest}
+
+    async def _commit(
+        self,
+        events: Sequence[_config.SourceEvent | SourceFailed | DoorbellFailed],
+        *,
+        key: _config.SourceKey,
+        latest: dict[_config.SourceKey, _config.SourceState],
+        started: frozenset[_config.SourceKey],
+    ) -> None:
+        """Issues a ``seq`` to each of ``events``, saves them, the source
+        events in the buffer, with ``latest``, and then queues their
+        records."""
+        first = self._get_next_seq()
+        records = [
+            Record(
+                seq=first + index,
+                replay=False,
+                wake=not isinstance(event, SourceFailed | DoorbellFailed),
+                source=key,
+                event=event,
+            )
+            for index, event in enumerate(events)
+        ]
+        state = _state.StateFile(
+            sources=self._keep_sources(latest, started),
+            buffer=(
+                *self.state.buffer,
+                *(
+                    _state.Buffered(seq=record.seq, source=key, event=record.event)
+                    for record in records
+                    if not isinstance(record.event, SourceFailed | DoorbellFailed)
+                ),
+            ),
+            next_seq=first + len(records),
+        )
+        if self.save is not None:
+            await self.save(state)
+        self.state = state
+        self.latest = latest
+        self.started = started
+        for record in records:
+            self.write(record)
+
+    async def deliver(
+        self,
+        key: _config.SourceKey,
+        update: _source.Update[_config.SourceState, _config.SourceEvent],
+    ) -> None:
+        """Saves ``update``, ``key``'s, with its events in the buffer, and then
+        writes them. Nothing else moves a source's state."""
+        await self._commit(
+            update.events,
+            key=key,
+            latest={**self.latest, key: update.state},
+            started=self.started | {key},
+        )
+
+    async def report(
+        self,
+        key: _config.SourceKey,
+        failure: SourceFailed | DoorbellFailed,
+    ) -> None:
+        """Saves the ``seq`` ``failure`` takes, and then writes it. A failure
+        is never buffered."""
+        await self._commit(
+            (failure,),
+            key=key,
+            latest=self.latest,
+            started=self.started,
+        )
+
+    async def finish(self) -> None:
+        """Ends the run normally, once every record is written: under ``ack:
+        exit``, acknowledging everything written, and otherwise marking each
+        event it replayed as replayed, so it no longer wakes the caller.
+        Raises :class:`OutputError`, saving nothing more, if writing
+        failed."""
+        try:
+            await self.writer.drain()
+        except Exception as error:
+            raise OutputError(f'cannot write the output: {error}') from error
+        buffer = (
+            ()
+            if self.config.ack == 'exit'
+            else tuple(
+                (
+                    entry.model_copy(update={'replayed': True})
+                    if entry.seq in self.replayed
+                    else entry
+                )
+                for entry in self.state.buffer
+            )
+        )
+        state = _state.StateFile(
+            sources=self._keep_sources(self.latest, self.started),
+            buffer=buffer,
+            next_seq=self._get_next_seq(),
+        )
+        if self.save is not None:
+            await self.save(state)
+        self.state = state
+
+
 async def run_once(
     config: _config.Config,
     state: _state.StateFile,
     *,
     clients: _config.Clients,
     out: TextIO,
+    save: Save | None = None,
 ) -> _state.StateFile:
-    """Starts every configured source from its state in ``state``, or else from
+    """Writes the buffered events in ``state`` to ``out``, as JSON lines; then
+    starts every configured source from its state in ``state``, or else from
     its ``start_after``, or else from now, selects over them until the run
-    departs, and writes each event to ``out`` as a JSON line.
+    departs, and writes each event too.
 
-    Returns the state to save: each configured source's state from its last
-    update. A source that failed keeps the state of its last update before the
-    failure.
+    Each update is passed to ``save``, if given, with its events in the
+    buffer, before they're written, and so is each failure's ``seq``, one
+    save at a time. If the buffer holds an event that still wakes the caller,
+    the run departs ``linger`` after its select starts, and otherwise as
+    :func:`botwatch.select` does.
+
+    Ending normally, once everything is written, it saves and returns the
+    final state: each configured source's state from its last update, the
+    buffer, and ``next_seq``. Under ``ack: exit`` the buffer is then empty;
+    otherwise the events it replayed are marked replayed. A source that failed
+    keeps the state of its last update before the failure. A source no longer
+    configured keeps its state only while it seeds a top level that hasn't yet
+    delivered its starting checkpoint. Raises :class:`OutputError` if writing
+    to ``out`` failed, without that final save.
 
     A doorbell in ``clients`` is started before any source, and each time it
     goes down a :class:`DoorbellFailed` is written.
     """
+    writer = _utils.lines.LineWriter(out)
+    ledger = _Ledger(config=config, loaded=state, save=save, writer=writer)
+    doorbell_failures: asyncio.Queue[DoorbellFailed] = asyncio.Queue()
 
     def report_doorbell_failure(error: str) -> None:
-        _write_record(
-            out,
-            Record(
-                source=DOORBELL_KEY,
-                event=DoorbellFailed(
-                    id=uuid.uuid4().hex,
-                    time=datetime.now(timezone.utc),
-                    error=error,
-                ),
+        doorbell_failures.put_nowait(
+            DoorbellFailed(
+                id=uuid.uuid4().hex,
+                time=datetime.now(timezone.utc),
+                error=error,
             ),
         )
 
-    async with contextlib.AsyncExitStack() as stack:
-        if clients.doorbell is not None:
-            await clients.doorbell.start(report_doorbell_failure)
-            stack.push_async_callback(clients.doorbell.aclose)
-        latest = await _select_sources(config, state, clients=clients, out=out)
-    return _state.StateFile(sources=latest)
+    try:
+        ledger.replay()
+        async with contextlib.AsyncExitStack() as stack:
+            if clients.doorbell is not None:
+                await clients.doorbell.start(report_doorbell_failure)
+                stack.push_async_callback(clients.doorbell.aclose)
+            await _select_sources(
+                config,
+                state,
+                ledger,
+                doorbell_failures,
+                clients=clients,
+            )
+        await ledger.finish()
+    finally:
+        writer.close()
+    return ledger.state
 
 
 def _find_seeds(
@@ -135,8 +371,8 @@ def _find_seeds(
     conversation: str,
 ) -> dict[slack.SlackTs, slack.SlackTs]:
     """The ``after`` of each thread source on ``conversation`` that ``state``
-    still holds but ``config`` no longer watches, by ``thread_ts``: only the
-    first run without it loads it, since that run's save drops it."""
+    still holds but ``config`` no longer watches, by ``thread_ts``. Its state
+    is kept until the seeded source has saved its starting checkpoint."""
     return {
         parsed[1]: stored.after
         for key, stored in state.sources.items()
@@ -153,7 +389,7 @@ def _watch(
     state: _state.StateFile,
     *,
     clients: _config.Clients,
-) -> _source.Source[_config.SourceState, SourceEvent]:
+) -> _source.Source[_config.SourceState, _config.SourceEvent]:
     """``source``'s source, as it runs, from its state in ``state``. A Slack top
     level that discovers threads is told which of its conversation's threads
     have sources of their own, and is seeded with the positions of those that
@@ -172,37 +408,82 @@ def _watch(
     )
 
 
+async def _end_with_none[ItemT](
+    items: AsyncGenerator[ItemT, None],
+) -> AsyncGenerator[ItemT | None, None]:
+    """Passes ``items`` through, and then ``None``, to mark their end."""
+    async with contextlib.aclosing(items):
+        async for item in items:
+            yield item
+    yield None
+
+
+async def _drain(
+    queue: asyncio.Queue[DoorbellFailed],
+) -> AsyncGenerator[DoorbellFailed, None]:
+    """``queue``'s doorbell failures, as they arrive, forever."""
+    while True:
+        yield await queue.get()
+
+
+type _Selected = tuple[
+    _config.SourceKey,
+    asyncio.Task[_source.Update[_config.SourceState, _config.SourceEvent]],
+]
+
+
 async def _select_sources(
     config: _config.Config,
     state: _state.StateFile,
+    ledger: _Ledger,
+    doorbell_failures: asyncio.Queue[DoorbellFailed],
     *,
     clients: _config.Clients,
-    out: TextIO,
-) -> dict[_config.SourceKey, _config.SourceState]:
-    """Selects over the configured sources until the run departs, writing their
-    events, and returns each one's latest state."""
+) -> None:
+    """Selects over the configured sources until the run departs, saving
+    each update, then writing its events, before the select resumes its
+    source, and reporting each doorbell failure as it comes. Everything the
+    ledger saves goes through here, one at a time."""
     sources: dict[
         _config.SourceKey,
-        _source.Source[_config.SourceState, SourceEvent],
+        _source.Source[_config.SourceState, _config.SourceEvent],
     ] = {
         source.key: _watch(config, source, state, clients=clients)
         for source in config.sources
     }
-    latest = {key: state.sources[key] for key in sources if key in state.sources}
     updates = _select.select(
         sources,
         quiet_timeout=config.quiet_timeout,
         linger=config.linger,
+        is_woken=any(not entry.replayed for entry in state.buffer),
     )
-    async with contextlib.aclosing(updates):
-        async for key, task in updates:
-            error = _select.get_error(task)
-            if error is None:
-                update = task.result()
-                for event in update.events:
-                    _write_record(out, Record(source=key, event=event))
-                latest[key] = update.state
+    # amerge resumes each of its sources only once this loop comes back for
+    # more, so the select still resumes a source only after its update is
+    # handled.
+    merged: list[AsyncGenerator[_Selected | DoorbellFailed | None, None]] = [
+        _end_with_none(updates),
+        _drain(doorbell_failures),
+    ]
+    items = turbopipes.amerge(merged)
+    async with contextlib.aclosing(items):
+        async for item in items:
+            if item is None:  # the select has departed
+                break
+            if isinstance(item, DoorbellFailed):
+                await ledger.report(DOORBELL_KEY, item)
             else:
-                _logger.error('source %s failed', key, exc_info=error)
-                _write_record(out, Record(source=key, event=_create_failure(error)))
-    return latest
+                await _handle(ledger, *item)
+
+
+async def _handle(
+    ledger: _Ledger,
+    key: _config.SourceKey,
+    task: asyncio.Task[_source.Update[_config.SourceState, _config.SourceEvent]],
+) -> None:
+    """Delivers a source's update, or reports its failure."""
+    error = _select.get_error(task)
+    if error is None:
+        await ledger.deliver(key, task.result())
+    else:
+        _logger.error('source %s failed', key, exc_info=error)
+        await ledger.report(key, _create_failure(error))

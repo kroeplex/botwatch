@@ -92,6 +92,25 @@ type SourceState = Annotated[
 """Any source's state."""
 
 
+type SourceEvent = (
+    slack.MessagePosted
+    | slack.MessageEdited
+    | slack.ThreadActive
+    | github.CommentPosted
+    | github.ReviewSubmitted
+    | github.HeadChanged
+    | github.StateChanged
+    | github.ChecksConcluded
+)
+"""Every event a source can emit."""
+
+
+type Ack = Literal['explicit', 'exit']
+"""What acknowledges a run's output: the caller, naming the last event it
+handled as it starts its next run (``explicit``), or the run's own normal end
+(``exit``)."""
+
+
 @dataclass(frozen=True)
 class Clients:
     """One API client per source type, shared by every source of that type, and
@@ -393,6 +412,10 @@ class Config(pydantic.BaseModel):
         ge=timedelta(0),
     )
     """How much longer a run collects events after its first."""
+
+    ack: Ack = 'explicit'
+    """What acknowledges a run's output. Until it's acknowledged, every run
+    prints it again."""
 
     defaults: Defaults = Defaults()
 

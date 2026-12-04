@@ -18,7 +18,9 @@ Three properties shape everything below:
   the caller holds.
 - **Cheap to wait, prompt to wake.** An idle run costs one blocked process. A
   burst of events costs one wake, not one per event.
-- **Nothing lost.** Ending a run, normally or not, never skips an event.
+- **Nothing lost.** However a run ends, and whatever its reader does with the
+  output, no event is skipped, and an event the caller hasn't acknowledged is
+  printed again.
 
 ## Sources, updates and events
 
@@ -38,11 +40,14 @@ class Update[StateT, EventT: Event]:
   its starting state.
 - **Lifetime.** It yields forever. Its consumer stops it by cancelling the pull
   in progress, or by closing it when none is, and its cleanup runs either way.
-  It fails by raising.
+  It fails by raising. A source resumed after yielding an update can count on
+  the run having saved that update; one closed at its `yield` can't, and
+  treats that update as unsaved.
 - **State.** A source's state is a typed model that only the source
-  interprets. Whoever consumes the updates handles each one whole: it writes
-  the events, then keeps the state. The state always accounts for exactly the
-  events written, so no separate step can get them out of step.
+  interprets. Whoever consumes the updates handles each one whole: the run
+  saves its state together with its events, then writes the events. The state
+  always accounts for exactly the events written, each either acknowledged or
+  still buffered, so no separate step can get them out of step.
 
 An **event** is a model with a `type` literal namespaced by its source type
 (`slack.message_posted`), or by `botwatch` for events the run emits itself
@@ -57,36 +62,119 @@ when sources are added or removed.
 
 ## The run
 
-`botwatch --config watch.yaml [--state state.yaml]`:
+`botwatch --config watch.yaml [--state state.yaml] [--ack SEQ]`:
 
-1. **Load.** It loads and validates the config, and the state file if given.
-   Either failing exits 2 before anything starts. So does a state file in a
-   directory botwatch can't write to.
-2. **Start.** It starts the doorbell, if the config has one, and then
+1. **Load.** It loads and validates the config, and the state file if given,
+   noting its generation. Either failing exits 2 before anything starts. So
+   does a state file in a directory botwatch can't write to, and `--ack`
+   without `--state`. It applies `--ack`, dropping the buffered events up to
+   its `seq` ([acknowledgement](#acknowledgement)).
+2. **Replay.** It writes the buffer, in order, before anything new.
+3. **Start.** It starts the doorbell, if the config has one, and then
    creates every configured source from its stored state. A Slack top level
    that discovers threads is also told which of its conversation's threads
    have sources of their own, and given the positions of those just removed
    ([thread discovery](#thread-discovery)).
-3. **Select.** It waits on all of them at once, using turbopipes' `aselect`,
-   through `botwatch.select` (`_select.py`). Each update's events are written
-   to stdout as one JSON line each, flushed immediately, and its state is kept.
-4. **Depart.** `select` waits up to `quiet_timeout` for an update with events,
+4. **Select.** It waits on all of them at once, using turbopipes' `aselect`,
+   through `botwatch.select` (`_select.py`). For each update, it adds the
+   events to the buffer and saves the state file, then hands them to the
+   writer and goes back to the select. `aselect` resumes a source only once
+   the run comes back for another update, so a source resumed after a `yield`
+   knows that update is saved.
+5. **Depart.** `select` waits up to `quiet_timeout` for an update with events,
    then exactly `linger` more, counted from that update, and then closes every
    source.
+   - If the buffer holds an event that still wakes the caller, the linger
+     starts with the select instead. Replays riding along never start it.
    - Checkpoints and failures never start the linger.
    - If every source ends or fails first, the run still lasts the quiet
      timeout, so a loop around botwatch is paced rather than spinning.
-5. **Save.** It writes the state file atomically, through a temporary file and
-   a rename. The new state holds each configured source's state from its last
-   update; entries for unconfigured sources are dropped.
+6. **Save.** Once the writer has written everything, it saves the state file
+   once more: under `ack: exit`, with the buffer emptied; otherwise, with each
+   event it replayed marked `replayed`. The saved state holds each configured
+   source's state from its last update.
+
+**Records.** Each line of output is a `Record` (`_run.py`): `seq`, `replay`,
+`wake`, `source` and `event`. `wake` is true for a new event and for a replay
+that hasn't woken the caller before, and false for a replay riding along and
+for a failure, so a caller can tell a run that printed nothing new.
+
+**Saving.** The select loop is the run's only saver, and saves one thing at
+a time: a source's update, or a failure's `seq`. The doorbell reports going
+down through a queue that the loop drains beside the select, and only a
+source's own update moves its saved state. Each save writes the whole state
+file atomically, through a temporary file and a rename, syncing the file and
+then its directory: the source states, the buffer, `next_seq`, and a fresh
+random `generation`. Before each save, the run checks that the file
+still holds the generation it last read or wrote. If it doesn't, another run
+has saved it, and the run exits 2 before any further save or ring
+acknowledgement. The check and the rename aren't atomic, so two saves moments
+apart can both pass, and the loser is caught at its next save. A save drops
+the state of sources no longer configured, except that a removed thread's
+state is kept until its conversation's discovering top level, which it seeds,
+has saved its starting checkpoint. A save that fails exits 2.
+
+**The writer** drains records to stdout from a thread of its own, flushing
+each line, so a reader that stops draining a pipe holds up only the run's
+exit, never its sources. Its file descriptor is a duplicate of stdout's, so
+that a write stuck on such a reader doesn't hold up exiting either. A run
+whose writer fails, because its reader has gone, doesn't end normally: it
+skips the final save, and exits 2.
+
+**Signals.** SIGINT and SIGTERM cancel the run, which closes its sources and
+doorbell, and exit 130 and 143. Everything the run wrote is already saved, so
+it doesn't save again.
 
 **Failures.** A source that raises is reported as a `botwatch.source_failed`
 event with a fresh id, and stays down for the rest of the run. It keeps the
 state from its last update before the failure. Errors that are only transient
-never get this far: the API client retries them.
+never get this far: the API client retries them. A failure, like a
+`botwatch.doorbell_failed`, carries a `seq`, saved before it's written, but
+is never buffered or replayed: it describes the run it happened in, and the
+next run retries.
 
-**Delivery** is at-least-once. Because the state is written only after a run
-ends normally, a crashed run's events are repeated by the next run.
+### The buffer
+
+The state file holds a **buffer**: every event written and not yet
+acknowledged, in the order written, each with its source key and its `seq`.
+`next_seq` is the `seq` the next record takes. `seq`s increase in print order
+and are never issued twice: each is saved before it's written, and a new state
+file starts `next_seq` from the clock, in milliseconds, so a `seq` from a
+deleted file can't come round again.
+
+The buffer and the source states move only together:
+- An update's events join the buffer in the same save that records its state.
+- An acknowledgement only removes events from the buffer.
+- A replay writes what's in the buffer, and never asks a source.
+
+A removed source's buffered events stay until acknowledged, and are replayed
+like any other, since removing a source means to stop watching it, not to
+forget what it reported.
+
+### Acknowledgement
+
+A config's `ack` chooses what acknowledges a run's output:
+- **`explicit`**, the default: only the caller does, by naming the last record
+  it handled when it starts its next run, as `--ack SEQ`. That drops every
+  buffered event up to and including `SEQ`, and never fails the run: `0`
+  acknowledges nothing, a `SEQ` issued but no longer buffered drops nothing
+  more, and one never issued acknowledges nothing, with a warning on stderr.
+- **`exit`**: a run that ends normally acknowledges everything it wrote, in
+  its final save. The buffer then holds only the events of runs that didn't.
+
+Every run writes the whole buffer before anything new, so a caller that
+acknowledges the last `seq` it read acknowledges exactly what it read. A stale
+`SEQ` acknowledges less, never more.
+
+**Replays wake once.** A replayed record has `replay: true`. Its `wake` is true
+until a run that replayed it has ended normally, which marks it `replayed` in
+the buffer; after that it only rides along with later wakes, with `wake:
+false`, until acknowledged. So a caller that never acknowledges isn't woken
+again and again by the same events.
+
+**Delivery** is at-least-once, with acknowledgement. Every run writes the
+unacknowledged events again, first, until they are acknowledged. A replayed
+event keeps its `seq` and `id`, and callers dedupe on `(source, id)`.
 
 ## Editing the watch set
 
@@ -95,10 +183,13 @@ change it (`Config.with_source`, `Config.without`, or a type's `defaults`), and
 write it back atomically, keeping just the settings it gives, under a lock on
 its directory. They never touch the state file: since keys derive from what a
 source watches, an added source has no entry until a run saves one, and a
-removed source's entry is dropped by the next run's save. That run still
-loads the entry, which is how a removed thread's position reaches a top level
-that discovers threads. `botwatch show`
-reads both files and changes neither.
+removed source's entry is dropped by the next run's first save, or for a
+removed thread, once its conversation's discovering top level has saved its
+starting checkpoint. Its buffered events are kept until
+acknowledged. That run still loads the entry, which is how a removed thread's
+position reaches a top level that discovers threads. `botwatch show` reads
+both files and changes neither, and reports how many events the buffer holds,
+and its oldest.
 
 **Defaults.** A config's `defaults` hold settings for every source of a type.
 `Config.resolve` applies them to a source as it runs: the default exclude rules
@@ -307,7 +398,10 @@ channel rings both views, edited or new. botwatch itself never publishes.
 - **Listening.** Each Slack source gets a `Listener` for its view: the top
   level hears doorbells without a `thread_ts`, and a thread those with its
   own. A listener keeps each ring until the source's `after` reaches its `ts`,
-  or its poll's retries run out, then acknowledges it. A doorbell for a view no
+  or its poll's retries run out, then acknowledges it, once the source is
+  resumed after yielding the update that accounts for it, and so once the run
+  has saved that update. A source closed at its `yield` leaves its rings to be
+  delivered again. A doorbell for a view no
   source watches, short of the unwatched threads below, or of a version or
   type botwatch doesn't know, is acknowledged at once.
 - **Unwatched threads.** A new reply's ring for a thread with no listener of
@@ -436,7 +530,9 @@ channel rings both views, edited or new. botwatch itself never publishes.
 
 ## Stages
 
-A stage wraps a source and is itself a source. `botwatch.exclude_events` drops
+A stage wraps a source and is itself a source. It pulls its inner source only
+when its own consumer asks, since a stage that read ahead would break a
+source's signal that its update was saved. `botwatch.exclude_events` drops
 the events a predicate matches but keeps each update's state, so skipped events
 still move the source along. An update whose events are all dropped becomes a
 plain checkpoint. Each source type's `exclude` config is built from it: Slack's
@@ -454,21 +550,21 @@ rule matches.
 | `_source.py` | `Event`, `Update`, `Source` |
 | `_select.py` | `select`, and the private `_linger` timing combinator |
 | `_exclude.py` | `exclude_events` |
-| `_config.py` | The config models: durations, source keys, each type's source config and state union, per-type `Defaults`, `Clients`, and the edits the commands make |
-| `_state.py` | `StateFile` |
+| `_config.py` | The config models: durations, source keys, each type's source config, the state and event unions, per-type `Defaults`, `Clients`, and the edits the commands make |
+| `_state.py` | `StateFile` and its buffer, and `StateStore`, which saves it with the generation check |
 | `_run.py` | `run_once`, the output `Record`, `SourceFailed` and `DoorbellFailed` |
 | `_doorbell.py` | `PubSubDoorbell`, and each source's `Listener` |
 | `_pubsub.py` | The Pub/Sub REST client |
 | `_adc.py` | Pub/Sub tokens from Application Default Credentials, in the `pubsub` extra |
 | `_cli.py` | The `botwatch` command: `run`, `add`, `defaults`, `remove` and `show` |
-| `_utils/` | Datetime formatting, the atomic file write, and retrying HTTP calls |
+| `_utils/` | Datetime formatting, the atomic file write, the output's writer thread, and retrying HTTP calls |
 | `slack/` | The Slack client, timestamps, the events, the source and its thread discovery, `ExcludeRule`, and the doorbell contract (`doorbells`, `Ring`, `Doorbell`) |
 | `github/` | The GitHub client, the source and `ExcludeRule` |
 
 Adding a source type means adding:
 - a generator that yields updates;
 - its state model, with a `type` literal, to `SourceState` (`_config.py`);
-- its event models, to the output union (`_run.py`);
+- its event models, to `SourceEvent` (`_config.py`);
 - a config model with a `key`, a `start_after` and its `start_state`, and a
   `watch(clients, state=…)` method, to `SourceConfig`;
 - its field in `Defaults`;
@@ -485,10 +581,12 @@ by a test, and a change to one is a deliberate decision.
 
 For every source whose state has been saved, or that has a `start_after`, and
 given the same activity at that source, the events successive runs emit for it
-form the same sequence however each run ends, a crash included, once repeats
-are dropped by `(source, id)` and `botwatch.*` events are ignored. Only a run
-that ends without saving its state, such as a crash, may cause repeats, and no
-event is ever skipped. A GitHub source is held to the same set of events but
+form the same sequence however each run ends, a crash included, and however
+much of each run's output the caller acknowledges, once repeats are dropped by
+`(source, id)` and `botwatch.*` events are ignored. Every later run emits an
+event again until it is acknowledged, and those repeats come first, in their
+original order. Only unacknowledged events are repeated, and no event is ever
+skipped. A GitHub source is held to the same set of events but
 not to one order, since GitHub can reveal events out of time order, and its
 whole-second times don't order the events within one second. Until a state
 with its `head` is first saved, it measures pushes from the head at each run's
@@ -500,27 +598,26 @@ end, while the message is in the shared page, or for a reply in its thread's
 replies, or reached by its edit rings.
 Which earlier edits also surface depends on when polls happen, as with a
 slower poll: edits between two polls fold into the later one. A message's
-reported text is as it read when it was reported, so a post repeated after a
-crash can carry an edit made since, which is then not reported as an event of
-its own.
+reported text is as it read when it was reported, and a repeat carries the
+same text.
 
 A discovering source's announcements are held to it in this form: every reply
 that no thread source has reported, posted after the discovering source's
 first poll, is covered by at least one announcement whose `since` is before
 it, wherever runs end. It holds while the thread's first message is among the
 conversation's newest 200 top-level messages, or, once that has scrolled out,
-while the reply's ring is heard. An off-page announcement's ring is
-acknowledged when it's made, so a run that crashes before saving can lose it.
-Which announcement an earlier reply folds into depends on when polls happen. A
+while the reply's ring is heard. Which announcement an earlier reply folds into depends on when polls happen. A
 fresh source starts from its first page: if that page is short, a thread it
 doesn't show is recorded silently when a later page first shows it, past any
 reply posted in between.
 
-Without either, a new source's state is first saved by a run that ends
-normally after the source has delivered its first update. Until then, each run
-starts it from that run's own now. The gap between runs observes nothing, so
+Without either, a new source's state is first saved as soon as the source
+delivers its first update. Until then, each run starts it from that run's own
+now. The gap between runs observes nothing, so
 several changes made inside it can surface as one, just as they would with a
 slower poll.
 
 Checked by `test_run_once__where_a_run_ends_never_changes_what_is_emitted` in
-`tests/test_run.py`.
+`tests/test_run.py`, which kills every other run in some of its cases, keeping
+the state from each killed run's last save, and acknowledges none, all, or a
+prefix of each run's output, or acknowledges by `ack: exit`.

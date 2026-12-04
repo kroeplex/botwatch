@@ -10,6 +10,7 @@ def write_atomically(
 ) -> None:
     """Writes ``text`` to a temporary file beside ``path``, then renames it over
     ``path``, so a reader sees the old file or the new one, never a torn one.
+    Both the file and the rename are synced to disk.
 
     The temporary file is removed if anything fails, and an existing file's
     permissions carry over. A symlink is written through, to its target.
@@ -28,3 +29,10 @@ def write_atomically(
         if path.exists():
             shutil.copymode(path, temporary.name)
         os.replace(temporary.name, path)
+    # The rename lives in the directory, so it lasts a crash only once that's
+    # synced too.
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)

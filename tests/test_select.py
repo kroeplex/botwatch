@@ -67,13 +67,20 @@ def _read_outcome(task: asyncio.Task[_Update]) -> _Outcome:
 async def _run(
     sources: dict[str, botwatch.Source[int, _Ping]],
     linger: timedelta = _LINGER,
+    *,
+    is_woken: bool = False,
 ) -> tuple[list[tuple[str, _Outcome]], float]:
     """Runs :func:`botwatch.select` to departure, returning what it yielded and
     how long it took."""
     loop = asyncio.get_running_loop()
     started = loop.time()
     received: list[tuple[str, _Outcome]] = []
-    updates = botwatch.select(sources, quiet_timeout=_QUIET, linger=linger)
+    updates = botwatch.select(
+        sources,
+        quiet_timeout=_QUIET,
+        linger=linger,
+        is_woken=is_woken,
+    )
     async with contextlib.aclosing(updates):
         async for key, task in updates:
             received.append((key, _read_outcome(task)))
@@ -114,6 +121,20 @@ class Test_select:
 
         assert [key for key, _ in received] == ['a', 'b']
         assert elapsed < _QUIET.total_seconds()
+        assert sorted(closed) == ['a', 'b', 'c']
+
+    async def test__departs_a_linger_after_it_starts_once_woken(self) -> None:
+        closed: list[str] = []
+        sources = {
+            'a': _play([(0, _create_update(0))], closed, 'a'),
+            'b': _play([(0.1, _create_update(1, 'b1'))], closed, 'b'),
+            'c': _play([(0.3, _create_update(1, 'c1'))], closed, 'c'),
+        }
+
+        received, elapsed = await _run(sources, is_woken=True)
+
+        assert [key for key, _ in received] == ['a', 'b']
+        assert _LINGER.total_seconds() <= elapsed < 0.3
         assert sorted(closed) == ['a', 'b', 'c']
 
     async def test__departs_at_once_without_a_linger(self) -> None:

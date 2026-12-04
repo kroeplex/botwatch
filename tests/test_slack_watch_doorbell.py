@@ -150,8 +150,14 @@ class Test_watch:
                 fake.post('1785600002.000000', text='rung')
                 doorbell.ring('1785600002.000000')
                 texts = await pending
+                unsaved = list(doorbell.acknowledged)
+                await _fake_doorbell.resume_until(
+                    source,
+                    lambda: doorbell.acknowledged,
+                )
 
         assert texts == ['rung']
+        assert not unsaved  # until resumed, the update may be unsaved
         assert [ring.ts for ring in doorbell.acknowledged] == ['1785600002.000000']
 
     async def test__hears_a_real_doorbell(self) -> None:
@@ -185,7 +191,10 @@ class Test_watch:
                     ):
                         fake_pubsub.publish(attributes)
                     texts = await pending
-                    await _until(lambda: len(fake_pubsub.acked) == 1)
+                    await _fake_doorbell.resume_until(
+                        source,
+                        lambda: len(fake_pubsub.acked) == 1,
+                    )
             finally:
                 await doorbell.aclose()
 
@@ -645,6 +654,10 @@ class Test_watch__edit_rings:
                 # The message's own ring was lost.
                 doorbell.ring('1785600002.000000', edited='1785600003.000000')
                 texts = await pending
+                await _fake_doorbell.resume_until(
+                    source,
+                    lambda: doorbell.acknowledged,
+                )
 
         assert texts == ['typo']
         assert [ring.ts for ring in doorbell.acknowledged] == ['1785600002.000000']

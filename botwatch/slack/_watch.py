@@ -799,10 +799,12 @@ class _Watch:
                 started=started,
                 checked=checked,
             )
-            self.doorbell.acknowledge(progress.state.after, progress.state.reported)
-            self.answer_threads(progress.state, checked, heard_before=started)
             if update is not None:
                 yield update
+            # Resumed, the source knows its consumer has handled the update,
+            # and a run has saved it, so the rings it answers can go.
+            self.doorbell.acknowledge(progress.state.after, progress.state.reported)
+            self.answer_threads(progress.state, checked, heard_before=started)
             if self.has_answered(progress.state, targets, heard_before=first_started):
                 break
         else:
@@ -932,6 +934,9 @@ async def watch(
     With a ``doorbell`` that's up, it polls instead when the doorbell rings,
     and otherwise every ``doorbell.poll_interval``, a safety net. While the
     doorbell is down, it paces itself as without one.
+    It acknowledges a ring only once it's resumed after yielding the update
+    that answers it, so a consumer that saves each update before asking for
+    the next has saved whatever an acknowledged ring announced.
 
     With a ``discovery``, the top level also announces a reply in any of the
     conversation's threads that no source of their own watches, as

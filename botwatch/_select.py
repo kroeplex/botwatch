@@ -16,17 +16,18 @@ async def _linger[ItemT](
     quiet_timeout: timedelta,
     linger: timedelta,
     opens: Callable[[ItemT], bool],
+    is_open: bool = False,
 ) -> AsyncGenerator[ItemT, None]:
     """Passes ``items`` through until ``linger`` after the first item that
     ``opens`` the window, or until ``quiet_timeout`` if none does, then closes
-    ``items``.
+    ``items``. A window that ``is_open`` from the start closes ``linger`` after
+    it.
 
     If ``items`` ends before the window opens, waits out the quiet timeout
     anyway, so a caller looping on this is paced by it rather than spinning.
     """
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + quiet_timeout.total_seconds()
-    is_open = False
+    deadline = loop.time() + (linger if is_open else quiet_timeout).total_seconds()
     departed = False
 
     async with contextlib.aclosing(items):
@@ -69,6 +70,7 @@ def select[KeyT, StateT, EventT: _source.Event](
     *,
     quiet_timeout: timedelta,
     linger: timedelta,
+    is_woken: bool = False,
 ) -> AsyncGenerator[tuple[KeyT, asyncio.Task[_source.Update[StateT, EventT]]], None]:
     """Selects over ``sources`` until the run departs, yielding each update as
     it arrives, as a ``(key, task)`` pair.
@@ -81,7 +83,9 @@ def select[KeyT, StateT, EventT: _source.Event](
     Waits up to ``quiet_timeout`` for an update with events, then exactly
     ``linger`` more, counted from that update, and then closes every source.
     Checkpoints and failures never open that window. If every source ends or
-    fails before it opens, the run still lasts the quiet timeout.
+    fails before it opens, the run still lasts the quiet timeout. A caller that
+    ``is_woken`` already, such as by events it printed before selecting, has
+    the window open from the start, so it departs ``linger`` after it.
 
     Example::
 
@@ -109,4 +113,5 @@ def select[KeyT, StateT, EventT: _source.Event](
         quiet_timeout=quiet_timeout,
         linger=linger,
         opens=_has_events,
+        is_open=is_woken,
     )
