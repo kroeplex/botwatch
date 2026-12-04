@@ -516,30 +516,38 @@ class _Watch:
                 self.doorbell.announced(progress.state.after),
             )
             # Only the last try may skip, and only what's being given up on:
-            # a ring heard since the first try gets a poll of its own.
-            given_up = set(
-                self.doorbell.announced(
-                    progress.state.after,
-                    heard_before=first_started,
-                ),
+            # a ring heard since the first try gets a poll of its own. Short
+            # of that, a try applies just what comes before the first message
+            # it mustn't skip, which never puts that message behind `after`.
+            given_up = (
+                set(
+                    self.doorbell.announced(
+                        progress.state.after,
+                        heard_before=first_started,
+                    ),
+                )
+                if attempt == len(_RETRY_DELAYS) - 1
+                else set()
             )
-            may_apply = not skipped or (
-                attempt == len(_RETRY_DELAYS) - 1
-                and all(ts in given_up for ts in skipped)
-            )
-            if skipped and may_apply:
+            blocking = [ts for ts in skipped if ts not in given_up]
+            if skipped and not blocking:
                 _logger.warning(
                     '%s: applying a poll that skips the announced %s',
                     self.key,
                     skipped[0],
                 )
-            update = (
-                self.apply(progress, messages, recent, started=started)
-                if may_apply
-                else None
+            update = self.apply(
+                progress,
+                [
+                    message
+                    for message in messages
+                    if not blocking or message.ts < blocking[0]
+                ],
+                recent,
+                started=started,
             )
             self.doorbell.settle(progress.state.after)
-            if update is not None and update.events:
+            if update.events:
                 yield update
             if all(ts <= progress.state.after for ts in targets):
                 break

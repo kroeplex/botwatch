@@ -339,6 +339,35 @@ class Test_watch:
 
         assert texts == ['third', 'fourth']
 
+    async def test__applies_what_comes_before_a_message_it_mustnt_skip(
+        self,
+    ) -> None:
+        fake = _fake_slack.FakeSlack(page_size=50)
+        fake.post('1785600001.000000')
+        doorbell = _fake_doorbell.FakeDoorbell()
+
+        def ring_two_more() -> None:
+            doorbell.ring('1785600003.000000')  # deleted before it's readable
+            doorbell.ring('1785600004.000000')
+
+        hooks: list[Callable[[], None]] = []
+        async with _client(fake, hooks) as client:
+            source = _watch_with(client, doorbell, after='1785600001.000000')
+            async with contextlib.aclosing(source):
+                pending = await _opened(source, fake)
+                fake.post('1785600002.000000', text='second')
+                fake.post('1785600004.000000', text='fourth')
+                hooks.append(ring_two_more)  # while the first read is in flight
+                started = time.monotonic()
+                doorbell.ring('1785600002.000000')
+                first = await pending
+                first_took = time.monotonic() - started
+                second = await _next(source)
+
+        assert first == ['second']
+        assert first_took < 0.3  # in its own first sequence, not a later one
+        assert second == ['fourth']
+
     async def test__a_doorbell_mid_poll_prompts_another_poll(self) -> None:
         fake = _fake_slack.FakeSlack(page_size=50)
         fake.post('1785600001.000000')

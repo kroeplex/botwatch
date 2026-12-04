@@ -208,6 +208,6 @@ async def test_PubSubDoorbell__counts_a_hung_pull_from_when_it_began(
         await _until(lambda: not doorbell.is_up)
         took = asyncio.get_running_loop().time() - hung_at
 
-    assert took < 0.6 + fake.hold  # its first timed-out pull, not a second
+    assert took < 1.5 * fake.hold  # its first timed-out pull, not a second
     assert len(reports) == 1
     assert 'ReadTimeout' in reports[0]
