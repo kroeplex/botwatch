@@ -1,7 +1,7 @@
 # CLI reference
 
 ```console
-$ botwatch [run] --config CONFIG [--state STATE]
+$ botwatch [run] --config CONFIG [--state STATE] [--ack SEQ]
 $ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after TS] [--[no-]discover-threads] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--exclude RULE]…
 $ botwatch defaults --config CONFIG TYPE [--reset] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--[no-]discover-threads] [--exclude RULE]…
 $ botwatch remove --config CONFIG KEY…
@@ -13,24 +13,29 @@ takes `-h` for its own help, and `botwatch --version` prints the version.
 
 **Exit status**, for every command:
 - **0:** success. For `run`, a normal run, whether or not anything happened.
-- **2:** a bad command line, config, state file or source, or a file that
-  couldn't be written, reported on stderr.
+- **2:** a bad command line, config, state file or source, a file that
+  couldn't be written, stdout's reader gone, or, for `run`, a state file
+  another run has saved, reported on stderr.
+- **130, 143:** `run` was stopped by SIGINT or SIGTERM. It closes its sources
+  first.
 - **Anything else:** botwatch itself crashed. No file it was writing is left
   half-written.
 
 ## `run`
 
 ```console
-$ botwatch [run] --config CONFIG [--state STATE]
+$ botwatch [run] --config CONFIG [--state STATE] [--ack SEQ]
 ```
 
-Waits until something happens at a configured source, then writes the events to
-stdout as JSON lines, saves the state, and exits.
+Writes the events not yet acknowledged, then waits until something happens at
+a configured source, writes the new events to stdout as JSON lines, and exits.
+It saves the state as it goes.
 
 | Option | Meaning |
 | --- | --- |
 | `--config CONFIG` | A YAML (or JSON) file naming the sources to watch. See [Configuration](../README.md#configuration). |
-| `--state STATE` | Where to keep how far each source got between runs. It's created if missing. Without it, every run starts each source from its `start_after`, or else from now. |
+| `--state STATE` | Where to keep how far each source got between runs, and the events written and not yet acknowledged. It's created if missing. Without it, every run starts each source from its `start_after`, or else from now, and nothing is written again. |
+| `--ack SEQ` | Acknowledges the output up to and including the record with this `seq`, the last one the caller handled, before anything is written. `0` acknowledges nothing. A `SEQ` that's no longer buffered drops nothing more, and one never issued acknowledges nothing, with a warning on stderr. Needs `--state`. |
 
 | Environment | Meaning |
 | --- | --- |
@@ -41,14 +46,28 @@ The config is read once, as the run starts, so a source added during a run is
 first watched by the next one. Without a `start_after`, it starts from that
 run's start.
 
-A bad config or state file, a missing token, or a state file in a directory
-botwatch can't write to exits 2 before the run. A state file that can't be
-saved after it also exits 2, and the next run repeats this one's events. If
-botwatch crashes, the state file is left as it was, so the next run repeats
-rather than skips.
+**Acknowledgement.** Until it's acknowledged, every run writes an event again,
+first, as a replay. The config's `ack` chooses what acknowledges it:
+`explicit`, the default, takes only `--ack`, and `exit` takes a run's normal
+end, which acknowledges everything it wrote. A replay wakes the caller once:
+it starts the run's `linger`, and after a run that replayed it has ended
+normally, it only rides along with later wakes. See
+[Output](../README.md#output).
 
-**Output.** stdout carries only JSON lines, one event each. See
-[Output](../README.md#output). Diagnostics and retries are logged to stderr.
+**Saving.** Each update is saved, with its events, before they're written, so
+a run that's killed has saved everything it wrote, and the next run writes it
+again if it wasn't acknowledged. A run that ends normally saves once more. A
+bad config or state file, a missing token, `--ack` without `--state`, or a
+state file in a directory botwatch can't write to exits 2 before the run. A
+state file that can't be saved exits 2 when it happens, as does one that
+another run has saved since this one read or wrote it: only one run may use a
+state file at a time.
+
+**Output.** stdout carries only JSON lines, one record each. See
+[Output](../README.md#output). A reader that stops reading stdout never holds
+up the sources, only the run's exit, and one that has gone ends the run with
+exit status 2, acknowledging nothing. Diagnostics and retries are logged to
+stderr.
 
 ## `add`
 
@@ -107,9 +126,10 @@ removed slack:C0123456789/1785600000.000200
 
 Stops watching the sources with these keys, as `add` and `show` print them.
 Prints `removed` and each key removed; a key that isn't watched is reported on
-stderr and isn't an error. The next run drops their entries from the state file.
-A removed thread's position first seeds its conversation's top level, if that
-discovers threads, so a reply posted in the meantime is still announced.
+stderr and isn't an error. The next run drops their entries from the state file,
+but keeps the events they reported until they're acknowledged. A removed
+thread's position first seeds its conversation's top level, if that discovers
+threads, so a reply posted in the meantime is still announced.
 
 `add`, `defaults` and `remove` rewrite the config atomically, keeping just the
 settings it gives, so comments and formatting in it are lost. A `.json` config stays JSON.
@@ -119,9 +139,10 @@ They hold a lock on its directory, so edits made at the same time all land.
 
 ```console
 $ botwatch show --config CONFIG [--state STATE] [--json]
-quiet_timeout 55m, linger 5s
+quiet_timeout 55m, linger 5s, ack explicit
   slack:C0123456789                    every 30s, 10s while active, edits within 15m, discovers threads  after 2026-08-01 16:02:03 UTC, 12 threads recorded
   slack:C0123456789/1785600000.000200  every 15s, 10s while active, edits within 15m  starts from now on its next run
+2 events awaiting acknowledgement, the oldest seq 1785600200041: slack.message_posted from slack:C0123456789 at 2026-08-01 16:02:03 UTC
 In state.yaml but no longer configured, dropped on the next run:
   slack:C0OLD
 ```
@@ -130,7 +151,8 @@ Validates the config, and the state file if given, and lists the defaults set
 and the doorbell, if any, then each source with the poll interval it runs at,
 how long it reports edits and whether it discovers threads, its type's
 defaults applied, and, given the state, how far it has got, with a
-discovering source's count of recorded threads. It also
+discovering source's count of recorded threads, and how many events
+await acknowledgement, with the oldest. It also
 lists state entries for sources no longer configured. A state file that
 doesn't exist yet is noted on stderr.
 
@@ -140,6 +162,7 @@ With `--json` it prints one JSON object instead:
 {
   "quiet_timeout": "55m",
   "linger": "5s",
+  "ack": "explicit",
   "defaults": {
     "slack": {"poll_interval": null, "exclude": [{"user": "U0123BOT", "bot_id": null, "username": null, "text": null}], "active_poll_interval": null, "active_window": null, "edit_window": null, "discover_threads": null},
     "github": {"poll_interval": null, "exclude": []}
@@ -152,7 +175,9 @@ With `--json` it prints one JSON object instead:
       "state": {"type": "slack", "after": "1785600123.000100", "reported": {"1785600123.000100": null}, "threads": {"1785600123.000100": "1785600123.000100"}}
     }
   ],
-  "unconfigured_state": ["slack:C0OLD"]
+  "unconfigured_state": ["slack:C0OLD"],
+  "buffered": 2,
+  "oldest_buffered": {"seq": 1785600200041, "source": "slack:C0123456789", "event": {"type": "slack.message_posted", "id": "1785600123.000100", …}}
 }
 ```
 
@@ -162,4 +187,6 @@ source with no saved state, or when no `--state` is given. A Slack state's
 `reported` lists the messages it's still watching for edits, `threads` a
 discovering source's records, the newest `ts` in each unwatched thread that
 the caller has been told about, and `unchecked` the seeded threads whose
-check is pending; each is left out when empty.
+check is pending; each is left out when empty. `buffered` counts the events
+awaiting acknowledgement, and `oldest_buffered` is the oldest, or `null`,
+with `"replayed": true` once a run that replayed it has ended normally.

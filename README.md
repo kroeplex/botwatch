@@ -29,12 +29,13 @@ sources:
     thread_ts: '1785600000.000200'         # one thread in it
 
 $ SLACK_TOKEN=xoxb-… botwatch --config watch.yaml --state state.yaml
-{"source":"slack:C0123456789/1785600000.000200","event":{"type":"slack.message_posted","id":"1785600123.000100","time":"2026-08-01T16:02:03.000Z","conversation":"C0123456789","ts":"1785600123.000100","thread_ts":"1785600000.000200","user":"U0456ABC","bot_id":null,"username":null,"subtype":null,"text":"can you take another look?"}}
+{"seq":1785600200041,"replay":false,"wake":true,"source":"slack:C0123456789/1785600000.000200","event":{"type":"slack.message_posted","id":"1785600123.000100","time":"2026-08-01T16:02:03.000Z","conversation":"C0123456789","ts":"1785600123.000100","thread_ts":"1785600000.000200","user":"U0456ABC","bot_id":null,"username":null,"subtype":null,"text":"can you take another look?"}}
 ```
 
 That run blocked until someone replied in the thread, printed the reply, and
-collected for five more seconds in case more arrived. Then it saved each
-source's place in `state.yaml` and exited. Run it again and it carries on where
+collected for five more seconds in case more arrived, saving each source's
+place in `state.yaml` as it went. Then it exited. Run it again with `--ack
+1785600200041`, the `seq` of the last line you handled, and it carries on where
 it left off.
 
 ## Is it for you?
@@ -60,10 +61,13 @@ a hosted service. botwatch is a small, one-shot command-line tool.
   rather than one each. Then it exits. Your loop decides whether to run it
   again.
 - **The state file is its memory.** It records how far each source has got,
-  and is written atomically on exit. Without one, every run starts each source
-  from its `start_after`, or else from now.
-- **At-least-once.** If a run is killed, the next one repeats what it had
-  already printed rather than skipping anything. Dedupe on `(source, id)`.
+  and every event printed that you haven't acknowledged. It's written
+  atomically as the run goes, each event saved before it's printed. Without
+  one, every run starts each source from its `start_after`, or else from now.
+- **Nothing printed is lost.** Each run prints the events you haven't
+  acknowledged again, first, however the last run ended and whatever became of
+  its output. Acknowledge by passing the last `seq` you handled as `--ack` to
+  the next run. Dedupe on `(source, id)`.
 - **Failures don't wake you early.** A source that breaks prints a
   `botwatch.source_failed` line and stays down for that run. A run with nothing
   to report always lasts the full quiet timeout, so a loop around botwatch never
@@ -88,17 +92,33 @@ access to pull requests, checks and commit statuses.
 
 ## Using it from an agent
 
-Run botwatch, hand its output to the agent, and repeat:
+Run botwatch, hand its output to the agent, and run it again, acknowledging
+what the agent handled:
 
 ```bash
+ack=0
 while true; do
-  events="$(botwatch --config watch.yaml --state state.yaml)" || break
-  [ -n "${events}" ] && my-agent --handle "${events}"
+  events="$(botwatch --config watch.yaml --state state.yaml --ack "${ack}")" || break
+  [ -n "${events}" ] || continue
+  my-agent --handle "${events}" || continue    # not acknowledged: printed again
+  ack="$(tail -n 1 <<<"${events}" | jq .seq)"
 done
 ```
 
 With Claude Code, run botwatch as a background command: the session is woken
-when the command exits, and costs nothing while it waits.
+when the command exits, and costs nothing while it waits. The agent reads the
+output, acts on it, and starts its next wait with `--ack` set to the last
+`seq` it read.
+
+- **Acknowledge what you handled.** Until you do, every run prints it again,
+  first, with `"replay": true`. A replay wakes you once: after a run that
+  replayed it ends, it only rides along with later wakes, with `"wake":
+  false`. So an agent that lost its last `seq`, to a restart or a compaction,
+  wakes once to the events it may have missed, and can check whether it
+  already acted on them. A wrapper that wakes its agent only for a run with a
+  `"wake": true` line keeps looping through runs that printed nothing new.
+  To have every run that ends normally acknowledge its own output instead,
+  set `ack: exit` in the config.
 
 - **Keep the next wake cheap.** If your model provider caches prompts for an
   hour, a `quiet_timeout` just under that (say `55m`) means the agent wakes at
@@ -133,6 +153,7 @@ A config is YAML, and JSON works too, since JSON is YAML.
 ```yaml
 quiet_timeout: 55m   # how long to wait for the first event (default 20m)
 linger: 5s           # how much longer to collect after it (default 5s)
+ack: explicit        # what acknowledges output: explicit (--ack, the default) or exit
 defaults:            # optional: settings for every source of a type
   slack:
     exclude: [{user: U0123BOT}]    # applied ahead of each source's own rules
@@ -237,7 +258,8 @@ A source's identity is derived from what it watches, such as
 `slack:C0123456789/1785600000.000200`, so the state file needs no migration as
 the watch set changes. A source you add starts from the run that first watches
 it, or after its `start_after` (a `ts`, or a time for GitHub) when you give
-one. A source you remove has its state dropped on the next run.
+one. A source you remove has its state dropped on the next run, though the
+events it printed are kept until you acknowledge them.
 
 ### Growing and pruning the watch set
 
@@ -262,18 +284,24 @@ quiet_timeout 55m, linger 5s
 
 ## Output
 
-Each event is one JSON line, flushed as it's written:
+Each record is one JSON line:
 
 ```json
-{"source": "slack:C0123456789", "event": {"type": "slack.message_posted", "id": "…", "time": "…", …}}
+{"seq": 1785600200041, "replay": false, "wake": true, "source": "slack:C0123456789", "event": {"type": "slack.message_posted", "id": "…", "time": "…", …}}
 ```
 
 | Field | Meaning |
 | --- | --- |
+| `seq` | An integer that increases through the output and is never reused within a state file. Pass the last one you handled as the next run's `--ack`. |
+| `replay` | Whether it repeats an event an earlier run printed that you haven't acknowledged. A replay keeps its `seq` and its event's `id`. |
+| `wake` | Whether it can end the wait: true for a new event, and for a replay that hasn't woken you before; false for a replay riding along, and for a failure. |
 | `source` | Which source it came from, or `botwatch:doorbell` for the doorbell. |
 | `event.type` | What happened: `slack.message_posted`, `slack.message_edited` or `slack.thread_active`; `github.comment_posted`, `github.review_submitted`, `github.head_changed`, `github.state_changed` or `github.checks_concluded`; or `botwatch.source_failed` or `botwatch.doorbell_failed`. |
 | `event.id` | Unique within its source and stable across runs. Dedupe on `(source, id)`. |
 | `event.time` | When it happened at the source. |
+
+Replays come first, in their original order, then new events. A failure is
+never printed again.
 
 Each event type then carries its own fields: for Slack, `conversation`, `ts`,
 `thread_ts`, `user`, `bot_id`, `username`, `subtype` and `text`, plus an
@@ -289,8 +317,10 @@ and a checks conclusion's `head`, `conclusion` (`success`, `failure` or
 `cancelled`), and `failed` and `pending` check names; for
 `botwatch.source_failed`, `error`, what the source raised, and for
 `botwatch.doorbell_failed`, `error`, why it went down. Diagnostics go to
-stderr. The exit status is 0 after a normal run, and 2 for a bad config, state
-file or environment.
+stderr. The exit status is 0 after a normal run, 2 for a bad config, state
+file or environment, a state file another run saved, or an output nobody
+reads any more, and 130 or 143 after SIGINT or SIGTERM. See the
+[CLI reference](docs/cli.md).
 
 ## Using it from Python
 

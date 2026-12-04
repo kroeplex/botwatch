@@ -9,6 +9,45 @@
 
 ## [Unreleased]
 
+### Upgrade notes
+
+botwatch now keeps every event it prints in the state file until the caller
+acknowledges it, and prints it again, first, on every run until then
+([RFC 0017](docs/issues/0017.md)):
+- **A caller must now pass `--ack` or set `ack: exit`.** By default (`ack:
+  explicit`), only `botwatch run --ack SEQ` acknowledges output: pass the
+  `seq` of the last record the caller handled to its next run. A caller that
+  does neither gets each event replayed on every later run: the first replay
+  wakes it, and later ones only ride along with new events. To keep the old
+  behaviour, where a run that ends normally counts its output as delivered,
+  set `ack: exit` in the config. `--ack` needs `--state`.
+- **New output fields.** Every record gains `seq`, an integer to acknowledge,
+  `replay`, whether it repeats an unacknowledged event, and `wake`, whether it
+  can end the wait. A reader that ignores unknown JSON fields needs no change;
+  one that validates records strictly does. A run whose buffer holds a replay
+  that still wakes the caller departs `linger` after it starts.
+- **The state file** is saved after every update rather than once at the end,
+  and gains `buffer`, `next_seq` and `generation`. A run refuses, exiting 2,
+  to save over a state file another run has saved since it read it, so only
+  one run may use a state file at a time. A tool that reads the state file
+  needs to accept the new keys. A state file from an older botwatch loads as
+  before. `botwatch show` reports `ack`, and how many events await
+  acknowledgement, with the oldest, as `buffered` and `oldest_buffered` in
+  its `--json` output.
+- **Downgrading.** An older botwatch rejects the new state file. To downgrade,
+  delete `buffer`, `next_seq` and `generation` from it first, losing the
+  unacknowledged events.
+- **Signals and stdout.** SIGTERM, like SIGINT, now closes the run's sources
+  before it exits, with status 143 (130 for SIGINT). A reader that stops
+  reading stdout no longer stalls the sources, and one that has gone ends the
+  run with status 2, acknowledging nothing.
+- **Doorbells.** A ring is acknowledged in Pub/Sub only once the update that
+  accounts for it is saved, so a thread announced from a ring off the shared
+  page survives a crash.
+- **The library.** `botwatch.select` takes `is_woken`, to start the linger at
+  once. A `Source` resumed after a `yield` can count on its consumer having
+  handled that update, and `slack.watch` acknowledges a ring only then.
+
 ## <span id="0-8-0" /> [0.8.0](https://github.com/kroeplex/botwatch/compare/0.7.0...0.8.0) - 2026-12-04
 
 ### Changes
