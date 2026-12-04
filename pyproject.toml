@@ -13,11 +13,15 @@ dependencies = [
     'turbopipes @ git+https://github.com/kkroening/turbopipes.git@latest',
 ]
 
+[project.optional-dependencies]
+pubsub = ['google-auth[requests] (>=2)']
+
 [project.scripts]
 botwatch = 'botwatch._cli:main'
 
 [tool.poetry.group.dev.dependencies]
 black = '*'
+google-auth = { extras = ['requests'], version = '*' }
 isort = { extras = ['colors'], version = '*' }
 mypy = '*'
 pylint = '*'

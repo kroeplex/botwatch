@@ -18,11 +18,13 @@ fit together; the docstrings have the details.
 | Name | What it is |
 | --- | --- |
 | `SlackClient(token)` | An async Web API client for one token, used as an async context manager. It retries transient failures. |
-| `watch(client, conversation, *, state, thread_ts=None, poll_interval=DEFAULT_POLL_INTERVAL, active_poll_interval=DEFAULT_ACTIVE_POLL_INTERVAL, active_window=DEFAULT_ACTIVE_WINDOW)` | A source for a conversation's top level, or with `thread_ts` one thread. It polls every `active_poll_interval` while the conversation has had a message within `active_window`, and every `poll_interval` otherwise. |
+| `watch(client, conversation, *, state, thread_ts=None, poll_interval=DEFAULT_POLL_INTERVAL, active_poll_interval=DEFAULT_ACTIVE_POLL_INTERVAL, active_window=DEFAULT_ACTIVE_WINDOW, doorbell=None)` | A source for a conversation's top level, or with `thread_ts` one thread. It polls every `active_poll_interval` while the conversation has had a message within `active_window`, and every `poll_interval` otherwise; with a `doorbell` that's up, when it rings, and otherwise every `doorbell.poll_interval`. |
 | `SlackState` | A Slack source's state: `after`; the source reports only messages after this `ts`. |
 | `MessagePosted` | The `slack.message_posted` event. |
 | `ExcludeRule` | A rule over `user`, `bot_id`, `username` and a `text` regex. |
 | `SlackError` | Raised when Slack answers `"ok": false`. |
+| `doorbells(event)` | The doorbells a publisher sends for an Events API event, as Pub/Sub attribute sets: one for each view of its conversation that a new message lands in. See [RFC 0018](issues/0018.md). |
+| `Doorbell` | What `watch` needs of a doorbell, given as its `doorbell`: the rings heard for its view. |
 | `SlackTs`, `ConversationId` | Validated string types. |
 
 ## `botwatch.github`

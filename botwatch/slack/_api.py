@@ -262,9 +262,11 @@ class SlackClient:
         conversation: str,
         *,
         max_age: timedelta,
+        fetched_after: float | None = None,
     ) -> RecentHistory:
         """The conversation's newest top-level messages, fetched at most once per
-        ``max_age`` however many sources ask.
+        ``max_age`` however many sources ask, and, given ``fetched_after``, by
+        the event loop's clock, by a fetch that began no earlier.
 
         Sources watching one conversation and its threads share this one call:
         a thread's parent carries ``latest_reply``, so a thread with no new
@@ -279,6 +281,7 @@ class SlackClient:
             if (
                 cached is None
                 or requested_at - cached.fetched_at > max_age.total_seconds()
+                or (fetched_after is not None and cached.fetched_at < fetched_after)
             ):
                 fetched_at = loop.time()
                 page = await self._get_messages_page(

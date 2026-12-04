@@ -62,7 +62,8 @@ when sources are added or removed.
 1. **Load.** It loads and validates the config, and the state file if given.
    Either failing exits 2 before anything starts. So does a state file in a
    directory botwatch can't write to.
-2. **Start.** It creates every configured source from its stored state.
+2. **Start.** It starts the doorbell, if the config has one, and then
+   creates every configured source from its stored state.
 3. **Select.** It waits on all of them at once, using turbopipes' `aselect`,
    through `botwatch.select` (`_select.py`). Each update's events are written
    to stdout as one JSON line each, flushed immediately, and its state is kept.
@@ -164,6 +165,50 @@ Mode drop whatever arrives when no run is listening.
 The top level and threads are separate sources because Slack's history of a
 conversation doesn't include thread replies.
 
+## The doorbell
+
+A doorbell wakes a Slack source as soon as its conversation changes, so that
+its poll interval can be a long safety net. [RFC 0018](issues/0018.md) has the
+reasoning. Whoever runs the Slack app publishes a Pub/Sub message for each new
+message, with attributes only: `botwatch`, `type`, `conversation`, `thread_ts`
+for a reply, and `ts`. `slack.doorbells(event)` maps an Events API event to
+them. botwatch itself never publishes.
+
+- **The subscription.** A config's `doorbell.pubsub` names a topic and the
+  caller's own subscription to it. Before any source starts, the run reads the
+  subscription, creating it if it's missing, with no filter, an
+  acknowledgement deadline of 60s, 10 minutes' retention, and expiry after a
+  day without use. `PubSubDoorbell` (`_doorbell.py`) then pulls in the
+  background, through `_pubsub.py`, a REST client on `httpx`. Credentials come
+  from Application Default Credentials through `_adc.py`, which needs the
+  `pubsub` extra.
+- **Listening.** Each Slack source gets a `Listener` for its view: the top
+  level hears doorbells without a `thread_ts`, and a thread those with its
+  own. A listener keeps each ring until the source's `after` reaches its `ts`,
+  then acknowledges it. A doorbell for a view no source watches, or of a
+  version or type botwatch doesn't know, is acknowledged at once.
+- **Pacing.** While the doorbell is up, a source polls when a ring is pending,
+  at once but no sooner than `active_poll_interval` after its last poll, and
+  otherwise every `doorbell.poll_interval`. Down or absent, it paces itself as
+  without one. Every run still opens with a poll of each source, which covers
+  whatever happened between runs.
+- **Polling on a ring.** A thread calls `conversations.replies` straight away;
+  the top level reads a shared page fetched after the ring arrived. The Web API
+  can trail the event that rang, and may make messages readable out of order,
+  so a poll that shows a message after an announced `ts` without that message
+  is discarded rather than applied. Polls retry after 1s, 2s and 4s until
+  `after` reaches every announced `ts`; then the last is applied, and the miss
+  logged. A ring that arrives during a poll prompts another.
+- **Going down.** The doorbell is down when it can't open its subscription
+  within 10s, or when pulls have failed for 30s, and it reopens with backoff
+  up to a minute. Each time it goes down, the run writes a
+  `botwatch.doorbell_failed` under the reserved key `botwatch:doorbell`, which,
+  like a source's failure, never starts the linger.
+- **Missed rings.** A safety-net poll that finds a message posted after the
+  doorbell came up, more than 30s ago, and newer than any ring, logs a warning:
+  a broken publisher, an app missing from the conversation, or a subscription
+  two callers share.
+
 ## The GitHub source
 
 `github.watch(client, repo, pull, state=…, poll_interval=…)`
@@ -252,10 +297,13 @@ field set in it matches, and an event is skipped when any rule matches.
 | `_exclude.py` | `exclude_events` |
 | `_config.py` | The config models: durations, source keys, each type's source config and state union, per-type `Defaults`, `Clients`, and the edits the commands make |
 | `_state.py` | `StateFile` |
-| `_run.py` | `run_once`, the output `Record` and `SourceFailed` |
+| `_run.py` | `run_once`, the output `Record`, `SourceFailed` and `DoorbellFailed` |
+| `_doorbell.py` | `PubSubDoorbell`, and each source's `Listener` |
+| `_pubsub.py` | The Pub/Sub REST client |
+| `_adc.py` | Pub/Sub tokens from Application Default Credentials, in the `pubsub` extra |
 | `_cli.py` | The `botwatch` command: `run`, `add`, `defaults`, `remove` and `show` |
 | `_utils/` | Datetime formatting, the atomic file write, and retrying HTTP calls |
-| `slack/` | The Slack client, timestamps, the source and `ExcludeRule` |
+| `slack/` | The Slack client, timestamps, the source, `ExcludeRule`, and the doorbell contract (`doorbells`, `Doorbell`) |
 | `github/` | The GitHub client, the source and `ExcludeRule` |
 
 Adding a source type means adding:

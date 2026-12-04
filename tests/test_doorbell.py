@@ -1,0 +1,159 @@
+import asyncio
+import contextlib
+import json
+import pytest
+from . import _fake_pubsub
+from botwatch import _doorbell
+from botwatch import slack
+from collections.abc import AsyncIterator
+from collections.abc import Callable
+from datetime import timedelta
+from pytest_mock import MockerFixture
+
+_CONVERSATION = 'C0123456789'
+
+_THREAD = '1785600001.000000'
+
+
+def _ring(ts: str, *, conversation: str = _CONVERSATION) -> dict[str, str]:
+    """A doorbell for a reply in :data:`_THREAD`."""
+    return slack.doorbells(
+        {'type': 'message', 'channel': conversation, 'ts': ts, 'thread_ts': _THREAD},
+    )[0]
+
+
+@contextlib.asynccontextmanager
+async def _started(
+    fake: _fake_pubsub.FakePubSub,
+    reports: list[str],
+) -> AsyncIterator[_doorbell.PubSubDoorbell]:
+    async with fake.create_client() as client:
+        doorbell = _doorbell.PubSubDoorbell(
+            client,
+            topic=_fake_pubsub.TOPIC,
+            subscription=_fake_pubsub.SUBSCRIPTION,
+            poll_interval=timedelta(minutes=5),
+        )
+        listener = doorbell.listen(_CONVERSATION, _THREAD)
+        assert listener.is_up is False
+        await doorbell.start(reports.append)
+        try:
+            yield doorbell
+        finally:
+            await doorbell.aclose()
+
+
+async def _until(condition: Callable[[], object]) -> None:
+    async with asyncio.timeout(2):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
+async def test_PubSubDoorbell__opens_its_subscription() -> None:
+    fake = _fake_pubsub.FakePubSub(
+        subscriptions={_fake_pubsub.SUBSCRIPTION: _fake_pubsub.TOPIC},
+    )
+    reports: list[str] = []
+
+    async with _started(fake, reports) as doorbell:
+        assert doorbell.is_up
+        assert doorbell.up_since is not None
+
+    assert not any(request.method == 'PUT' for request in fake.requests)
+    assert not reports
+
+
+async def test_PubSubDoorbell__creates_a_missing_subscription() -> None:
+    fake = _fake_pubsub.FakePubSub()
+
+    async with _started(fake, []) as doorbell:
+        assert doorbell.is_up
+
+    created = next(request for request in fake.requests if request.method == 'PUT')
+    assert json.loads(created.content) == {
+        'topic': _fake_pubsub.TOPIC,
+        'ackDeadlineSeconds': 60,
+        'messageRetentionDuration': '600s',
+        'expirationPolicy': {'ttl': '86400s'},
+    }
+
+
+async def test_PubSubDoorbell__is_down_on_another_topic() -> None:
+    fake = _fake_pubsub.FakePubSub(
+        subscriptions={_fake_pubsub.SUBSCRIPTION: 'projects/app/topics/other'},
+    )
+    reports: list[str] = []
+
+    async with _started(fake, reports) as doorbell:
+        assert not doorbell.is_up
+
+    assert len(reports) == 1
+    assert 'projects/app/topics/other' in reports[0]
+
+
+async def test_PubSubDoorbell__routes_rings_to_their_listeners() -> None:
+    fake = _fake_pubsub.FakePubSub()
+
+    async with _started(fake, []) as doorbell:
+        listener = doorbell.listen(_CONVERSATION, _THREAD)
+        wanted = fake.publish(_ring('1785600002.000000'))
+        unwatched = fake.publish(_ring('1785600003.000000', conversation='C0OTHER'))
+        unknown = fake.publish({'botwatch': '9', 'type': 'slack'})
+        await _until(lambda: listener.announced('1785600000.000000'))
+        await _until(lambda: len(fake.acked) == 2)
+
+        assert listener.announced('1785600000.000000') == ['1785600002.000000']
+        assert listener.newest_heard == '1785600002.000000'
+        assert sorted(fake.acked) == sorted([unwatched, unknown])
+
+        listener.settle('1785600002.000000')
+        await _until(lambda: wanted in fake.acked)
+
+        assert not listener.announced('1785600000.000000')
+
+
+async def test_Listener__settle__gives_up_on_rings_heard_before_a_poll() -> None:
+    fake = _fake_pubsub.FakePubSub()
+
+    async with _started(fake, []) as doorbell:
+        listener = doorbell.listen(_CONVERSATION, _THREAD)
+        early = fake.publish(_ring('1785600002.000000'))
+        await _until(lambda: listener.announced('1785600000.000000'))
+        listener.settle(
+            '1785600000.000000',
+            heard_before=asyncio.get_running_loop().time(),
+        )
+        await _until(lambda: early in fake.acked)
+
+        assert not listener.announced('1785600000.000000')
+
+
+async def test_PubSubDoorbell__goes_down_and_comes_back(mocker: MockerFixture) -> None:
+    mocker.patch.object(_doorbell, 'DOWN_AFTER', timedelta(seconds=0.1))
+    fake = _fake_pubsub.FakePubSub()
+    reports: list[str] = []
+
+    async with _started(fake, reports) as doorbell:
+        listener = doorbell.listen(_CONVERSATION, _THREAD)
+        fake.failing = True
+        await _until(lambda: not doorbell.is_up)
+        fake.failing = False
+        await _until(lambda: doorbell.is_up)
+        fake.publish(_ring('1785600002.000000'))
+        await _until(lambda: listener.announced('1785600000.000000'))
+
+    assert len(reports) == 1
+    assert 'HTTP 503' in reports[0]
+
+
+@pytest.mark.timeout(5)
+async def test_Listener__wait__wakes_on_a_ring() -> None:
+    fake = _fake_pubsub.FakePubSub()
+
+    async with _started(fake, []) as doorbell:
+        listener = doorbell.listen(_CONVERSATION, _THREAD)
+        await listener.wait(0)  # clears the wake from coming up
+        waiting = asyncio.create_task(listener.wait(60))
+        fake.publish(_ring('1785600002.000000'))
+        async with asyncio.timeout(2):
+            await waiting

@@ -4,6 +4,7 @@ import json
 import pydantic
 import re
 import yaml
+from . import _doorbell
 from . import _exclude
 from . import _source
 from . import _utils
@@ -80,11 +81,49 @@ type SourceState = Annotated[
 
 @dataclass(frozen=True)
 class Clients:
-    """One API client per source type, shared by every source of that type."""
+    """One API client per source type, shared by every source of that type, and
+    the doorbell, if the config has one."""
 
     slack: slack.SlackClient
 
     github: github.GitHubClient
+
+    doorbell: _doorbell.PubSubDoorbell | None = None
+
+
+class PubSubDoorbellConfig(pydantic.BaseModel):
+    """Where a doorbell hears its rings."""
+
+    model_config = pydantic.ConfigDict(extra='forbid', frozen=True)
+
+    topic: Annotated[
+        str,
+        pydantic.StringConstraints(pattern=r'^projects/[^/]+/topics/[^/]+$'),
+    ]
+    """The topic the publisher rings, such as
+    ``projects/app-project/topics/slack-doorbells``."""
+
+    subscription: Annotated[
+        str,
+        pydantic.StringConstraints(pattern=r'^projects/[^/]+/subscriptions/[^/]+$'),
+    ]
+    """The caller's own subscription to it, created if missing, such as
+    ``projects/my-project/subscriptions/botwatch-me``."""
+
+
+class DoorbellConfig(pydantic.BaseModel):
+    """A doorbell, which wakes a Slack source as soon as its conversation
+    changes."""
+
+    model_config = pydantic.ConfigDict(extra='forbid', frozen=True)
+
+    poll_interval: Duration = pydantic.Field(
+        default=timedelta(minutes=5),
+        gt=timedelta(0),
+    )
+    """The safety net while the doorbell is up."""
+
+    pubsub: PubSubDoorbellConfig
 
 
 class SlackSourceConfig(pydantic.BaseModel):
@@ -161,6 +200,11 @@ class SlackSourceConfig(pydantic.BaseModel):
                 poll_interval=self.poll_interval,
                 active_poll_interval=self.active_poll_interval,
                 active_window=self.active_window,
+                doorbell=(
+                    clients.doorbell.listen(self.conversation, self.thread_ts)
+                    if clients.doorbell is not None
+                    else None
+                ),
             ),
             lambda message: any(rule.matches(message) for rule in self.exclude),
         )
@@ -294,6 +338,9 @@ class Config(pydantic.BaseModel):
     """How much longer a run collects events after its first."""
 
     defaults: Defaults = Defaults()
+
+    doorbell: DoorbellConfig | None = None
+    """Wakes Slack sources as soon as their conversations change, if set."""
 
     sources: tuple[SourceConfig, ...] = ()
 

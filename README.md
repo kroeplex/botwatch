@@ -168,7 +168,38 @@ each conversation it watches costs about 2 history calls a minute while quiet
 and 6 while active, and an old thread costs as many replies calls. Several
 agents watching one conversation pay that each, and they all speed up when it
 gets busy. To stay under the limit, raise `poll_interval`, shorten
-`active_window`, or prune the watch set.
+`active_window`, prune the watch set, or add a doorbell (below).
+
+### A doorbell, to notice Slack messages within seconds
+
+A doorbell wakes a Slack source as soon as its conversation changes, so its
+poll interval becomes a safety net and quiet conversations cost almost
+nothing:
+
+```yaml
+doorbell:
+  poll_interval: 5m   # the safety net while the doorbell is up (default 5m)
+  pubsub:
+    topic: projects/app-project/topics/slack-doorbells
+    subscription: projects/my-project/subscriptions/botwatch-me  # yours alone
+```
+
+It needs three things:
+- **A publisher**, run by whoever runs the Slack app. It takes the app's
+  `message.*` events and publishes each one's doorbells to the topic, using
+  `botwatch.slack.doorbells(event)`. [RFC 0018](docs/issues/0018.md) has the
+  contract. The app must be in every conversation you watch.
+- **The `pubsub` extra**, `botwatch[pubsub]`, and Application Default
+  Credentials, such as from `gcloud auth application-default login`.
+- **Permissions:** `pubsub.subscriptions.create` and
+  `pubsub.subscriptions.consume` in the subscription's project, and Pub/Sub
+  Subscriber on the topic. The first run creates the subscription, which
+  expires after a day without use.
+
+Each caller needs a subscription of its own: callers sharing one split its
+doorbells. Polling stays the source of truth, so a doorbell that's down, or
+one that misses a message, costs only latency: sources pace themselves as
+without one, and the run reports `botwatch.doorbell_failed`.
 
 A GitHub source reports a pull request's conversation comments, each
 submitted review with its comments on the diff (a lone reply on the diff is a
@@ -215,8 +246,8 @@ Each event is one JSON line, flushed as it's written:
 
 | Field | Meaning |
 | --- | --- |
-| `source` | Which source it came from. |
-| `event.type` | What happened: `slack.message_posted`; `github.comment_posted`, `github.review_submitted`, `github.head_changed`, `github.state_changed` or `github.checks_concluded`; or `botwatch.source_failed`. |
+| `source` | Which source it came from, or `botwatch:doorbell` for the doorbell. |
+| `event.type` | What happened: `slack.message_posted`; `github.comment_posted`, `github.review_submitted`, `github.head_changed`, `github.state_changed` or `github.checks_concluded`; or `botwatch.source_failed` or `botwatch.doorbell_failed`. |
 | `event.id` | Unique within its source and stable across runs. Dedupe on `(source, id)`. |
 | `event.time` | When it happened at the source. |
 
@@ -229,7 +260,8 @@ commit's `message` (its `user` is the committer), a state change's `state`
 (`merged`, `closed`, `reopened`, `ready_for_review` or `converted_to_draft`),
 and a checks conclusion's `head`, `conclusion` (`success`, `failure` or
 `cancelled`), and `failed` and `pending` check names; for
-`botwatch.source_failed`, `error`, what the source raised. Diagnostics go to
+`botwatch.source_failed`, `error`, what the source raised, and for
+`botwatch.doorbell_failed`, `error`, why it went down. Diagnostics go to
 stderr. The exit status is 0 after a normal run, and 2 for a bad config, state
 file or environment.
 
