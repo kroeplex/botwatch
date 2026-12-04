@@ -9,6 +9,14 @@
 
 ## [Unreleased]
 
+## <span id="0-8-0" /> [0.8.0](https://github.com/kroeplex/botwatch/compare/0.7.0...0.8.0) - 2026-12-04
+
+### Changes
+
+* Reserve RFC 0020 - Announce activity in a conversation's unwatched threads
+* RFC 0020: Announce activity in a conversation's unwatched threads ([#50](https://github.com/kroeplex/botwatch/pull/50))
+* Announce activity in a conversation's unwatched threads ([#51](https://github.com/kroeplex/botwatch/pull/51))
+
 ### Upgrade notes
 
 A Slack top-level source can now announce a reply in any of its
