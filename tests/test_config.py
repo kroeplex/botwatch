@@ -196,6 +196,7 @@ _DEFAULTS = _config.Defaults(
     slack=_config.SlackDefaults(
         poll_interval=timedelta(seconds=15),
         active_poll_interval=timedelta(seconds=5),
+        edit_window=timedelta(minutes=5),
         exclude=(slack.ExcludeRule(user='U0BOT'),),
     ),
 )
@@ -211,6 +212,7 @@ def test_Config__resolve__applies_the_defaults() -> None:
     assert resolved.poll_interval == timedelta(seconds=15)
     assert resolved.active_poll_interval == timedelta(seconds=5)
     assert resolved.active_window == slack.DEFAULT_ACTIVE_WINDOW  # no default set
+    assert resolved.edit_window == timedelta(minutes=5)
     assert resolved.exclude == (slack.ExcludeRule(user='U0BOT'),)
 
 
@@ -219,6 +221,7 @@ def test_Config__resolve__keeps_the_sources_own_settings() -> None:
         'C1',
         poll_interval='30s',
         active_poll_interval='20s',
+        edit_window='0s',
         exclude=[{'text': '^me'}],
     )
     config = _config.Config(defaults=_DEFAULTS, sources=(source,))
@@ -228,6 +231,7 @@ def test_Config__resolve__keeps_the_sources_own_settings() -> None:
     assert isinstance(resolved, _config.SlackSourceConfig)
     assert resolved.poll_interval == timedelta(seconds=30)
     assert resolved.active_poll_interval == timedelta(seconds=20)
+    assert resolved.edit_window == timedelta(0)
     assert resolved.exclude == (
         slack.ExcludeRule(user='U0BOT'),
         slack.ExcludeRule(text=re.compile('^me')),

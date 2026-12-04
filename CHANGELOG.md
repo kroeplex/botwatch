@@ -9,6 +9,40 @@
 
 ## [Unreleased]
 
+### Upgrade notes
+
+A Slack source now reports an edit to a message it has reported, made within
+`edit_window` (15m by default) of the message's posting:
+- **A new event type.** A run may write `slack.message_edited`, carrying the
+  edited message's fields plus `edited_ts`, with an `id` of
+  `<ts>@<edited_ts>`, so a reader that validates records strictly needs to
+  accept it. `exclude` rules apply to edits as to posts.
+- **`edit_window`**, on a Slack source and in its `defaults`, and
+  `--edit-window` on `add` and `defaults`. `edit_window: 0s` reports no edits
+  and keeps the old behaviour. `botwatch show` prints a source with it as
+  `…, edits within 15m`, and its `--json` output carries the setting.
+- **Edit rings.** Once a doorbell's publisher upgrades to this release's
+  `slack.doorbells`, it also rings for edits, with an `edited` attribute, and
+  an edit arrives within seconds. Until then, the top level notices edits on
+  its regular polls, and a thread on its safety net. The contract version
+  stays `1`, so publishers and callers can upgrade in either order.
+- **More `conversations.replies` calls.** A thread source with a reply it
+  reported within `edit_window` reads its replies once per `poll_interval`,
+  or per `doorbell.poll_interval` while the doorbell is up, even when the
+  shared history shows nothing new: about 30 calls per reported reply over
+  the default window without a doorbell, and 2 or 3 with one. A watch set
+  near Slack's rate limit should shorten `edit_window`, or add a doorbell.
+- **The library.** `slack.watch` yields `slack.MessageEdited` too;
+  `slack.SlackEvent` is the union. A custom `slack.Doorbell` renames `settle`
+  to `acknowledge(after, reported, *, heard_before=None)` and adds
+  `rung_edits(after, reported, *, heard_before=None)`.
+- **The state file.** A Slack source's state gains `reported`, the messages
+  it's still watching for edits, left out while empty. A state file without
+  it loads as before. An older botwatch rejects a state file with it, so to
+  downgrade afterwards, remove `reported` from the state file first, unless
+  the last run came more than a minute after every reported message's
+  `edit_window` had lapsed.
+
 ## <span id="0-6-0" /> [0.6.0](https://github.com/kroeplex/botwatch/compare/0.5.2...0.6.0) - 2026-12-03
 
 ### Changes

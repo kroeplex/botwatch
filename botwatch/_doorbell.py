@@ -7,6 +7,7 @@ import logging
 from . import _pubsub
 from . import slack
 from collections.abc import Callable
+from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field
@@ -58,7 +59,7 @@ class _WrongTopic(_pubsub.PubSubError):
 
 @dataclass
 class _Heard:
-    ts: slack.SlackTs
+    ring: slack.Ring
     ack_id: str
     heard_at: float
     """The event loop's clock when it arrived."""
@@ -67,7 +68,11 @@ class _Heard:
 @dataclass(eq=False)
 class Listener:
     """One Slack source's doorbell: the rings it has heard and not yet
-    settled. Satisfies :class:`botwatch.slack.Doorbell`."""
+    acknowledged. Satisfies :class:`botwatch.slack.Doorbell`.
+
+    It keeps an edit's ring apart from a new message's, by its message's
+    ``ts`` and its edit's: ``after`` reaching its message never answers it.
+    """
 
     _doorbell: 'PubSubDoorbell'
 
@@ -97,9 +102,9 @@ class Listener:
     def hear(self, heard: _Heard) -> None:
         self._heard.append(heard)
         self.newest_heard = (
-            max(self.newest_heard, heard.ts)
+            max(self.newest_heard, heard.ring.ts)
             if self.newest_heard is not None
-            else heard.ts
+            else heard.ring.ts
         )
         self._changed.set()
 
@@ -114,27 +119,46 @@ class Listener:
     ) -> list[slack.SlackTs]:
         return sorted(
             {
-                heard.ts
+                heard.ring.ts
                 for heard in self._heard
-                if heard.ts > after
+                if heard.ring.ts > after
                 and (heard_before is None or heard.heard_at < heard_before)
             },
         )
 
-    def settle(
+    def rung_edits(
         self,
         after: slack.SlackTs,
+        reported: Mapping[slack.SlackTs, slack.SlackTs | None],
+        *,
+        heard_before: float | None = None,
+    ) -> list[slack.SlackTs]:
+        return sorted(
+            {
+                heard.ring.ts
+                for heard in self._heard
+                if heard.ring.edited is not None
+                and heard.ring.ts <= after
+                and not heard.ring.is_answered(after, reported)
+                and (heard_before is None or heard.heard_at < heard_before)
+            },
+        )
+
+    def acknowledge(
+        self,
+        after: slack.SlackTs,
+        reported: Mapping[slack.SlackTs, slack.SlackTs | None],
         *,
         heard_before: float | None = None,
     ) -> None:
-        settled = [
+        answered = [
             heard
             for heard in self._heard
-            if heard.ts <= after
+            if heard.ring.is_answered(after, reported)
             or (heard_before is not None and heard.heard_at < heard_before)
         ]
-        self._heard = [heard for heard in self._heard if heard not in settled]
-        self._doorbell.acknowledge([heard.ack_id for heard in settled])
+        self._heard = [heard for heard in self._heard if heard not in answered]
+        self._doorbell.acknowledge([heard.ack_id for heard in answered])
 
     async def wait(self, timeout: float) -> None:
         try:
@@ -272,7 +296,7 @@ class PubSubDoorbell:
                 unwanted.append(message.ack_id)
             else:
                 listener.hear(
-                    _Heard(ts=ring.ts, ack_id=message.ack_id, heard_at=heard_at),
+                    _Heard(ring=ring, ack_id=message.ack_id, heard_at=heard_at),
                 )
         self.acknowledge(unwanted)
 

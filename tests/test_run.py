@@ -5,6 +5,8 @@ import httpx
 import io
 import json
 import pytest
+import re
+import time
 from . import _fake_github
 from . import _fake_pubsub
 from . import _fake_slack
@@ -60,6 +62,16 @@ def _read_records(out: io.StringIO) -> list[tuple[str, str, str]]:
     return [
         (record['source'], record['event']['type'], record['event']['id'])
         for record in records
+    ]
+
+
+def _read_texts(out: io.StringIO) -> list[tuple[str, str, str]]:
+    """Each Slack record's source, event id and text."""
+    records = [json.loads(line) for line in out.getvalue().splitlines()]
+    return [
+        (record['source'], record['event']['id'], record['event']['text'])
+        for record in records
+        if record['event']['type'].startswith('slack.')
     ]
 
 
@@ -147,18 +159,38 @@ async def test_run_once__resumes_each_source_from_its_state() -> None:
     )
 
 
+def _thread_of(number: int) -> str | None:
+    """Where message ``number`` is posted: odd ones in the thread, even ones at
+    the top level."""
+    return _PARENT if number % 2 else None
+
+
+def _create_edited_ts(step: int) -> str:
+    """The ``ts`` of the edits made at a step of :func:`_post_over_time`."""
+    return f'{1785600000 + step}.000500'
+
+
+def _list_edit_steps(number: int, count: int) -> list[int]:
+    """The steps of :func:`_post_over_time` that edit message ``number``."""
+    return [step for step in [number + 1, number + 2] if step <= count]
+
+
 async def _post_over_time(
     fake: _fake_slack.FakeSlack,
     count: int,
 ) -> None:
     """Posts ``count`` messages 20ms apart, alternating between the thread and
-    the top level."""
+    the top level, and edits each at each of the next two steps."""
     for number in range(1, count + 1):
         await asyncio.sleep(0.02)
-        fake.post(
-            _create_ts(number),
-            thread_ts=_PARENT if number % 2 else None,
-        )
+        fake.post(_create_ts(number), thread_ts=_thread_of(number))
+        for edited in [number - 2, number - 1]:
+            if edited >= 1:
+                fake.edit(
+                    _create_ts(edited),
+                    edited_ts=_create_edited_ts(number),
+                    thread_ts=_thread_of(edited),
+                )
 
 
 _PULL_REQUEST = _config.GitHubSourceConfig(
@@ -214,8 +246,17 @@ def _list_github_ids(fake: _fake_github.FakeGitHub) -> list[str]:
     ]
 
 
+_WATCHING_EDITS = {'edit_window': timedelta(days=36500)}
+"""An edit window that reaches back to the long-past ``ts`` the tests post at."""
+
+
 def _start_from_saved_state() -> tuple[_config.Config, _state.StateFile]:
-    return _config.Config(sources=(_TOP, _THREAD, _PULL_REQUEST)), _state.StateFile(
+    sources = (
+        _TOP.model_copy(update=_WATCHING_EDITS),
+        _THREAD.model_copy(update=_WATCHING_EDITS),
+        _PULL_REQUEST,
+    )
+    return _config.Config(sources=sources), _state.StateFile(
         sources={
             _TOP.key: slack.SlackState(after=_PARENT),
             _THREAD.key: slack.SlackState(after=_PARENT),
@@ -231,8 +272,10 @@ def _start_from_start_after() -> tuple[_config.Config, _state.StateFile]:
     return (
         _config.Config(
             sources=(
-                _TOP.model_copy(update={'start_after': _PARENT}),
-                _THREAD.model_copy(update={'start_after': _PARENT}),
+                _TOP.model_copy(update={'start_after': _PARENT, **_WATCHING_EDITS}),
+                _THREAD.model_copy(
+                    update={'start_after': _PARENT, **_WATCHING_EDITS},
+                ),
                 _PULL_REQUEST.model_copy(update={'start_after': _fake_github.at(0)}),
             ),
         ),
@@ -244,10 +287,11 @@ async def _watch_in_runs(
     start: tuple[_config.Config, _state.StateFile],
     linger: timedelta,
     crash_after: timedelta | None,
-) -> tuple[list[tuple[str, str, str]], list[str]]:
+) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]], list[str]]:
     """Runs botwatch again and again from ``start``'s sources and state while
-    messages, comments and reviews arrive, carrying the state from run to run.
-    Returns every record written, and the IDs of the GitHub events posted.
+    messages, edits, comments and reviews arrive, carrying the state from run
+    to run. Returns every record written, every Slack record's text, and the
+    IDs of the GitHub events posted.
 
     With ``crash_after``, every other run is killed that long after it starts,
     before it can return its state.
@@ -290,7 +334,7 @@ async def _watch_in_runs(
             out=out,
         )
 
-    return _read_records(out), _list_github_ids(fake_github)
+    return _read_records(out), _read_texts(out), _list_github_ids(fake_github)
 
 
 @pytest.mark.parametrize(
@@ -314,15 +358,44 @@ async def test_run_once__where_a_run_ends_never_changes_what_is_emitted(
 ) -> None:
     """The design spec "Where a run ends never changes what is emitted", in
     ``docs/design.md``."""
-    records, github_ids = await _watch_in_runs(start, linger, crash_after)
+    records, texts, github_ids = await _watch_in_runs(start, linger, crash_after)
 
     first_seen = list(dict.fromkeys(records))
-    assert [id_ for source, _, id_ in first_seen if source == _TOP.key] == [
-        _create_ts(number) for number in range(2, 13, 2)
-    ]
-    assert [id_ for source, _, id_ in first_seen if source == _THREAD.key] == [
-        _create_ts(number) for number in range(1, 13, 2)
-    ]
+    posted = 'slack.message_posted'
+    assert [
+        id_
+        for source, type_, id_ in first_seen
+        if (source, type_) == (_TOP.key, posted)
+    ] == [_create_ts(number) for number in range(2, 13, 2)]
+    assert [
+        id_
+        for source, type_, id_ in first_seen
+        if (source, type_) == (_THREAD.key, posted)
+    ] == [_create_ts(number) for number in range(1, 13, 2)]
+    for number in range(1, 12):
+        source = _THREAD.key if _thread_of(number) else _TOP.key
+        ts = _create_ts(number)
+        edits = [
+            f'{ts}@{_create_edited_ts(step)}' for step in _list_edit_steps(number, 12)
+        ]
+        reported = [
+            id_
+            for key, type_, id_ in first_seen
+            if (key, type_) == (source, 'slack.message_edited')
+            and id_.startswith(f'{ts}@')
+        ]
+        final_text = f'edited at {_create_edited_ts(_list_edit_steps(number, 12)[-1])}'
+        post_texts = [text for key, id_, text in texts if (key, id_) == (source, ts)]
+        # Edits between two polls fold into the later one, so only the newest
+        # is sure to be reported, unless the message was first read after it.
+        # A crashed run's post may be repeated with a later edit's text.
+        assert set(reported) <= set(edits)
+        assert reported == sorted(reported)
+        assert edits[-1] in reported or (
+            final_text in post_texts
+            if crash_after is not None
+            else post_texts[0] == final_text
+        )
     # GitHub can reveal events out of time order, and its whole-second times
     # don't order the events within one second, so only the set is fixed.
     assert sorted(
@@ -376,6 +449,52 @@ async def test_run_once__skips_excluded_messages_but_moves_past_them(
 
     assert [record[2] for record in _read_records(out)] == [_create_ts(2)]
     assert state.sources[_TOP.key] == slack.SlackState(after=_create_ts(3))
+
+
+async def test_run_once__records_an_excluded_edit_without_reporting_it() -> None:
+    fake = _fake_slack.FakeSlack()
+    drafted = fake.post(f'{time.time() - 10:017.6f}', text='[draft] plan').ts
+    edited_away = fake.post(f'{time.time() - 9:017.6f}', text='plan').ts
+    config = _config.Config(
+        quiet_timeout=timedelta(seconds=0.2),
+        linger=timedelta(0),
+        sources=(
+            _TOP.model_copy(
+                update={
+                    'exclude': (slack.ExcludeRule(text=re.compile(r'^\[draft\]')),)
+                },
+            ),
+        ),
+    )
+    previous = _state.StateFile(
+        sources={
+            _TOP.key: slack.SlackState(
+                after=edited_away,
+                reported={drafted: None, edited_away: None},
+            ),
+        },
+    )
+    edited_ts = f'{time.time():017.6f}'
+    fake.edit(drafted, edited_ts=edited_ts, text='the plan')
+    fake.edit(edited_away, edited_ts=edited_ts, text='[draft] the plan')
+    out = io.StringIO()
+
+    async with fake.create_client() as client:
+        state = await _run.run_once(
+            config,
+            previous,
+            clients=_clients(client),
+            out=out,
+        )
+
+    # An edit to an excluded post is reported; an excluded edit is recorded.
+    assert _read_records(out) == [
+        (_TOP.key, 'slack.message_edited', f'{drafted}@{edited_ts}'),
+    ]
+    assert state.sources[_TOP.key] == slack.SlackState(
+        after=edited_away,
+        reported={drafted: edited_ts, edited_away: edited_ts},
+    )
 
 
 async def test_run_once__writes_github_events() -> None:

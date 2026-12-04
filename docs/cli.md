@@ -2,8 +2,8 @@
 
 ```console
 $ botwatch [run] --config CONFIG [--state STATE]
-$ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after TS] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--exclude RULE]…
-$ botwatch defaults --config CONFIG TYPE [--reset] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--exclude RULE]…
+$ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after TS] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--exclude RULE]…
+$ botwatch defaults --config CONFIG TYPE [--reset] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--exclude RULE]…
 $ botwatch remove --config CONFIG KEY…
 $ botwatch show --config CONFIG [--state STATE] [--json]
 ```
@@ -53,7 +53,7 @@ rather than skips.
 ## `add`
 
 ```console
-$ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after TS] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--exclude RULE]…
+$ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after TS] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--exclude RULE]…
 added slack:C0123456789/1785600000.000200
 $ botwatch add --config CONFIG github PULL_REQUEST [--start-after TIME] [--poll-interval DURATION] [--exclude RULE]…
 added github:octo-org/octo-repo#26
@@ -72,6 +72,7 @@ or a GitHub pull request's comments, reviews, pushes and state changes. Prints
 | `--poll-interval DURATION` | How often to poll, such as `15s`; for Slack, while the conversation is quiet. Unset, it falls back to the type's default (see `defaults`), or else `30s` for Slack, `1m` for GitHub. |
 | `--active-poll-interval DURATION` | Slack only: how often to poll while the conversation is active, if more often. Unset, it falls back likewise, or else `10s`. |
 | `--active-window DURATION` | Slack only: how long a message keeps its conversation active, such as `5m`; `0s` keeps it quiet. Unset, it falls back likewise, or else `10m`. |
+| `--edit-window DURATION` | Slack only: how long after a message's posting an edit to it is reported, as `slack.message_edited`, such as `5m`; `0s` reports none. Unset, it falls back likewise, or else `15m`. |
 | `--exclude RULE` | Events to skip, as a YAML mapping, such as `'{user: U0123BOT}'` or `"{text: '^\[op 1\]'}"`. Repeat it for more rules. See [Configuration](../README.md#configuration). |
 
 For a source that's already watched, the options given replace its settings
@@ -87,11 +88,11 @@ updated defaults for slack
 ```
 
 Sets the defaults for every source of a type, `slack` or `github`, and prints
-`updated` or `unchanged`. A default poll interval, active poll interval or
-active window applies to each source that doesn't set its own, and default
-exclude rules apply ahead of each source's own. As with `add`, the options
-given replace those settings and the rest are kept, and the config is created
-if it doesn't exist. `--reset` drops the type's defaults first, so `--reset`
+`updated` or `unchanged`. A default poll interval, active poll interval,
+active window or edit window applies to each source that doesn't set its own,
+and default exclude rules apply ahead of each source's own. As with `add`, the
+options given replace those settings and the rest are kept, and the config is
+created if it doesn't exist. `--reset` drops the type's defaults first, so `--reset`
 alone clears them.
 
 ## `remove`
@@ -114,15 +115,16 @@ They hold a lock on its directory, so edits made at the same time all land.
 ```console
 $ botwatch show --config CONFIG [--state STATE] [--json]
 quiet_timeout 55m, linger 5s
-  slack:C0123456789                    every 30s, 10s while active  after 2026-08-01 16:02:03 UTC
-  slack:C0123456789/1785600000.000200  every 15s, 10s while active  starts from now on its next run
+  slack:C0123456789                    every 30s, 10s while active, edits within 15m  after 2026-08-01 16:02:03 UTC
+  slack:C0123456789/1785600000.000200  every 15s, 10s while active, edits within 15m  starts from now on its next run
 In state.yaml but no longer configured, dropped on the next run:
   slack:C0OLD
 ```
 
 Validates the config, and the state file if given, and lists the defaults set
-and the doorbell, if any, then each source with the poll interval it runs at,
-its type's defaults applied, and, given the state, how far it has got. It also
+and the doorbell, if any, then each source with the poll interval it runs at
+and how long it reports edits, its type's defaults applied, and, given the
+state, how far it has got. It also
 lists state entries for sources no longer configured. A state file that
 doesn't exist yet is noted on stderr.
 
@@ -133,14 +135,15 @@ With `--json` it prints one JSON object instead:
   "quiet_timeout": "55m",
   "linger": "5s",
   "defaults": {
-    "slack": {"poll_interval": null, "exclude": [{"user": "U0123BOT", "bot_id": null, "username": null, "text": null}]},
+    "slack": {"poll_interval": null, "exclude": [{"user": "U0123BOT", "bot_id": null, "username": null, "text": null}], "active_poll_interval": null, "active_window": null, "edit_window": null},
     "github": {"poll_interval": null, "exclude": []}
   },
+  "doorbell": null,
   "sources": [
     {
       "key": "slack:C0123456789",
-      "config": {"type": "slack", "conversation": "C0123456789", "thread_ts": null, "poll_interval": "30s", "exclude": [{"user": "U0123BOT", "bot_id": null, "username": null, "text": null}], "start_after": null},
-      "state": {"type": "slack", "after": "1785600123.000100"}
+      "config": {"type": "slack", "conversation": "C0123456789", "thread_ts": null, "poll_interval": "30s", "active_poll_interval": "10s", "active_window": "10m", "edit_window": "15m", "exclude": [{"user": "U0123BOT", "bot_id": null, "username": null, "text": null}], "start_after": null},
+      "state": {"type": "slack", "after": "1785600123.000100", "reported": {"1785600123.000100": null}}
     }
   ],
   "unconfigured_state": ["slack:C0OLD"]
@@ -149,4 +152,6 @@ With `--json` it prints one JSON object instead:
 
 A source's `config` is as it runs, so its `exclude` leads with its type's
 default rules; don't repeat those in `add --exclude`. `state` is `null` for a
-source with no saved state, or when no `--state` is given.
+source with no saved state, or when no `--state` is given. A Slack state's
+`reported` lists the messages it's still watching for edits, and is left out
+when there are none.

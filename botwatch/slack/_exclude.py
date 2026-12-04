@@ -7,8 +7,9 @@ from typing import Self
 
 
 class ExcludeRule(pydantic.BaseModel):
-    """Matches a message when every field set here matches it, such as the
-    caller's own posts, recognised by their author or a text prefix."""
+    """Matches a message, posted or edited, when every field set here matches
+    it, such as the caller's own posts, recognised by their author or a text
+    prefix."""
 
     model_config = pydantic.ConfigDict(extra='forbid', frozen=True)
 
@@ -33,7 +34,7 @@ class ExcludeRule(pydantic.BaseModel):
             raise ValueError('an exclude rule needs at least one field')
         return self
 
-    def matches(self, message: _watch.MessagePosted) -> bool:
+    def matches(self, message: _watch.SlackEvent) -> bool:
         return (
             (self.user is None or message.user == self.user)
             and (self.bot_id is None or message.bot_id == self.bot_id)

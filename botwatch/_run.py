@@ -48,6 +48,7 @@ DOORBELL_KEY = _config.SourceKey('botwatch:doorbell')
 
 type SourceEvent = (
     slack.MessagePosted
+    | slack.MessageEdited
     | github.CommentPosted
     | github.ReviewSubmitted
     | github.HeadChanged

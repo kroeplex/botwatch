@@ -22,6 +22,18 @@ def _ring(ts: str, *, conversation: str = _CONVERSATION) -> dict[str, str]:
     )[0]
 
 
+def _edit_ring(ts: str, edited: str) -> dict[str, str]:
+    """A doorbell for an edit, at ``edited``, to a reply in :data:`_THREAD`."""
+    return slack.doorbells(
+        {
+            'type': 'message',
+            'subtype': 'message_changed',
+            'channel': _CONVERSATION,
+            'message': {'ts': ts, 'thread_ts': _THREAD, 'edited': {'ts': edited}},
+        },
+    )[0]
+
+
 @contextlib.asynccontextmanager
 async def _started(
     fake: _fake_pubsub.FakePubSub,
@@ -106,26 +118,64 @@ async def test_PubSubDoorbell__routes_rings_to_their_listeners() -> None:
         assert listener.newest_heard == '1785600002.000000'
         assert sorted(fake.acked) == sorted([unwatched, unknown])
 
-        listener.settle('1785600002.000000')
+        listener.acknowledge('1785600002.000000', {})
         await _until(lambda: wanted in fake.acked)
 
         assert not listener.announced('1785600000.000000')
 
 
-async def test_Listener__settle__gives_up_on_rings_heard_before_a_poll() -> None:
+async def test_Listener__acknowledge__gives_up_on_rings_heard_before_a_poll() -> None:
     fake = _fake_pubsub.FakePubSub()
 
     async with _started(fake, []) as doorbell:
         listener = doorbell.listen(_CONVERSATION, _THREAD)
         early = fake.publish(_ring('1785600002.000000'))
         await _until(lambda: listener.announced('1785600000.000000'))
-        listener.settle(
+        listener.acknowledge(
             '1785600000.000000',
+            {},
             heard_before=asyncio.get_running_loop().time(),
         )
         await _until(lambda: early in fake.acked)
 
         assert not listener.announced('1785600000.000000')
+
+
+async def test_Listener__keeps_edit_rings_apart() -> None:
+    fake = _fake_pubsub.FakePubSub()
+    after = '1785600005.000000'
+
+    async with _started(fake, []) as doorbell:
+        listener = doorbell.listen(_CONVERSATION, _THREAD)
+        reported = fake.publish(_edit_ring('1785600002.000000', '1785600006.000000'))
+        unwatched = fake.publish(_edit_ring('1785600001.000000', '1785600006.000000'))
+        ahead = fake.publish(_edit_ring('1785600007.000000', '1785600008.000000'))
+        await _until(lambda: listener.announced(after))
+        recorded: dict[str, str | None] = {'1785600002.000000': None}
+        await _until(
+            lambda: listener.rung_edits(after, recorded) == ['1785600002.000000'],
+        )
+
+        # `after` reaching a message never answers an edit to it, and an edit
+        # to a message the source doesn't watch for edits is answered at once.
+        listener.acknowledge(after, recorded)
+        await _until(lambda: unwatched in fake.acked)
+
+        assert listener.announced(after) == ['1785600007.000000']
+        assert listener.rung_edits(after, recorded) == ['1785600002.000000']
+        assert reported not in fake.acked
+
+        listener.acknowledge(
+            '1785600007.000000',
+            {'1785600002.000000': '1785600006.000000', '1785600007.000000': None},
+        )
+        await _until(lambda: reported in fake.acked)
+
+        assert listener.rung_edits(
+            '1785600007.000000',
+            {'1785600007.000000': None},
+        ) == ['1785600007.000000']
+        assert ahead not in fake.acked
 
 
 @pytest.fixture(autouse=True)

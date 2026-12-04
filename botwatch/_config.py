@@ -157,9 +157,17 @@ class SlackSourceConfig(pydantic.BaseModel):
     )
     """How long a conversation stays active after a message."""
 
+    edit_window: Duration = pydantic.Field(
+        default=slack.DEFAULT_EDIT_WINDOW,
+        ge=timedelta(0),
+    )
+    """How long after a message's posting an edit to it is reported; ``0s``
+    reports none."""
+
     exclude: tuple[slack.ExcludeRule, ...] = ()
-    """Messages to skip: those matching any of these rules, such as the
-    caller's own posts. Skipped messages still advance the source."""
+    """Messages to skip, posted or edited: those matching any of these rules,
+    such as the caller's own posts. Skipped messages still advance the
+    source."""
 
     start_after: slack.SlackTs | None = None
     """Where the source starts while it has no saved state: after this ``ts``,
@@ -186,7 +194,7 @@ class SlackSourceConfig(pydantic.BaseModel):
         clients: Clients,
         *,
         state: SourceState | None,
-    ) -> _source.Source[slack.SlackState, slack.MessagePosted]:
+    ) -> _source.Source[slack.SlackState, slack.SlackEvent]:
         """Its source, from ``state``, or else its start state; a state of
         another type, which its key rules out, counts as none."""
         return _exclude.exclude_events(
@@ -200,6 +208,7 @@ class SlackSourceConfig(pydantic.BaseModel):
                 poll_interval=self.poll_interval,
                 active_poll_interval=self.active_poll_interval,
                 active_window=self.active_window,
+                edit_window=self.edit_window,
                 doorbell=(
                     clients.doorbell.listen(self.conversation, self.thread_ts)
                     if clients.doorbell is not None
@@ -304,6 +313,9 @@ class SlackDefaults(TypeDefaults[slack.ExcludeRule]):
 
     active_window: Duration | None = pydantic.Field(default=None, ge=timedelta(0))
     """The active window of each source that doesn't set its own."""
+
+    edit_window: Duration | None = pydantic.Field(default=None, ge=timedelta(0))
+    """The edit window of each source that doesn't set its own."""
 
 
 class GitHubDefaults(TypeDefaults[github.ExcludeRule]):

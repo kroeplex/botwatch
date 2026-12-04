@@ -18,12 +18,14 @@ fit together; the docstrings have the details.
 | Name | What it is |
 | --- | --- |
 | `SlackClient(token)` | An async Web API client for one token, used as an async context manager. It retries transient failures. |
-| `watch(client, conversation, *, state, thread_ts=None, poll_interval=DEFAULT_POLL_INTERVAL, active_poll_interval=DEFAULT_ACTIVE_POLL_INTERVAL, active_window=DEFAULT_ACTIVE_WINDOW, doorbell=None)` | A source for a conversation's top level, or with `thread_ts` one thread. It polls every `active_poll_interval` while the conversation has had a message within `active_window`, and every `poll_interval` otherwise; with a `doorbell` that's up, when it rings, and otherwise every `doorbell.poll_interval`. |
-| `SlackState` | A Slack source's state: `after`; the source reports only messages after this `ts`. |
-| `MessagePosted` | The `slack.message_posted` event. |
-| `ExcludeRule` | A rule over `user`, `bot_id`, `username` and a `text` regex. |
+| `watch(client, conversation, *, state, thread_ts=None, poll_interval=DEFAULT_POLL_INTERVAL, active_poll_interval=DEFAULT_ACTIVE_POLL_INTERVAL, active_window=DEFAULT_ACTIVE_WINDOW, edit_window=DEFAULT_EDIT_WINDOW, doorbell=None)` | A source for a conversation's top level, or with `thread_ts` one thread. It polls every `active_poll_interval` while the conversation has had a message within `active_window`, and every `poll_interval` otherwise; with a `doorbell` that's up, when it rings, and otherwise every `doorbell.poll_interval`. It reports new messages, and edits made within `edit_window` of their posting to messages it has reported. |
+| `SlackState` | A Slack source's state: `after`, since the source reports only messages after this `ts`, and `reported`, each message it has reported that's still young enough to be edited, by `ts`, with the `edited.ts` it was last read at. |
+| `MessagePosted`, `MessageEdited` | The `slack.message_posted` and `slack.message_edited` events; an edit carries the message's current text and `edited_ts`. |
+| `SlackEvent` | The union of the Slack events. |
+| `ExcludeRule` | A rule over `user`, `bot_id`, `username` and a `text` regex, applied to posts and edits alike. |
 | `SlackError` | Raised when Slack answers `"ok": false`. |
-| `doorbells(event)` | The doorbells a publisher sends for an Events API event, as Pub/Sub attribute sets: one for each view of its conversation that a new message lands in. See [RFC 0018](issues/0018.md). |
+| `doorbells(event)` | The doorbells a publisher sends for an Events API event, as Pub/Sub attribute sets: one for each view of its conversation that a new message lands in, or that an edited message is in. See [RFC 0018](issues/0018.md) and [RFC 0019](issues/0019.md). |
+| `parse_doorbell(attributes)`, `Ring` | The ring a doorbell's attributes describe: its view, its message's `ts`, and for an edit, `edited`. |
 | `Doorbell` | What `watch` needs of a doorbell, given as its `doorbell`: the rings heard for its view. |
 | `SlackTs`, `ConversationId` | Validated string types. |
 

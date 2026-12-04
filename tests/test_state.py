@@ -43,6 +43,45 @@ def test_StateFile__from_yaml__rejects_invalid(text: str) -> None:
         _state.StateFile.from_yaml(text)
 
 
+def test_StateFile__keeps_reported_messages() -> None:
+    state = _state.StateFile(
+        sources={
+            _config.SourceKey('slack:C1'): slack.SlackState(
+                after='1785600002.000000',
+                reported={
+                    '1785600001.000000': None,
+                    '1785600002.000000': '1785600003.000000',
+                },
+            ),
+        },
+    )
+
+    text = state.to_yaml()
+
+    assert text == (
+        'sources:\n'
+        '  slack:C1:\n'
+        '    type: slack\n'
+        "    after: '1785600002.000000'\n"
+        '    reported:\n'
+        "      '1785600001.000000': null\n"
+        "      '1785600002.000000': '1785600003.000000'\n"
+    )
+    assert _state.StateFile.from_yaml(text) == state
+
+
+def test_StateFile__leaves_out_an_empty_reported() -> None:
+    text = "sources: {'slack:C1': {type: slack, after: '1785600001.000000'}}"
+
+    state = _state.StateFile.from_yaml(text)
+
+    assert state.sources[_config.SourceKey('slack:C1')] == slack.SlackState(
+        after='1785600001.000000',
+        reported={},
+    )
+    assert 'reported' not in state.to_yaml()
+
+
 def test_StateFile__load__treats_a_missing_file_as_empty(tmp_path: Path) -> None:
     assert _state.StateFile.load(tmp_path / 'state.yaml') == _state.StateFile()
 

@@ -46,21 +46,55 @@ class FakeSlack:
             self.replies.setdefault(thread_ts, []).append(message)
         return message
 
+    def edit(
+        self,
+        ts: str,
+        *,
+        edited_ts: str,
+        thread_ts: str | None = None,
+        text: str | None = None,
+    ) -> _api.Message:
+        """Edits a message, as of ``edited_ts``. Without ``text``, the edit
+        changes the text to ``edited at <edited_ts>``."""
+        messages = (
+            self.history if thread_ts is None else self.replies.get(thread_ts, [])
+        )
+        index = next(
+            number for number, message in enumerate(messages) if message.ts == ts
+        )
+        messages[index] = messages[index].model_copy(
+            update={
+                'text': text if text is not None else f'edited at {edited_ts}',
+                'edited': _api.Edited(ts=edited_ts),
+            },
+        )
+        return messages[index]
+
     def _list_matching(
         self,
         method: str,
         params: httpx.QueryParams,
     ) -> list[_api.Message]:
-        oldest = params.get('oldest', '0')
+        oldest: str = params.get('oldest', '0')
+        latest: str = params.get('latest', '9999999999.999999')
+        inclusive = params.get('inclusive') == 'true'
+
+        def is_between(message: _api.Message) -> bool:
+            return (
+                oldest <= message.ts <= latest
+                if inclusive
+                else oldest < message.ts < latest
+            )
+
         if method == 'conversations.history':
             matching = [
                 self._add_latest_reply(message)
                 for message in reversed(self.history)
-                if message.ts > oldest
+                if is_between(message)
             ]
         else:
             thread = self.replies.get(params['ts'], [])
-            matching = [message for message in thread if message.ts > oldest]
+            matching = [message for message in thread if is_between(message)]
         return matching
 
     def _add_latest_reply(self, message: _api.Message) -> _api.Message:
