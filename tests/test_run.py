@@ -10,6 +10,7 @@ import time
 from . import _fake_github
 from . import _fake_pubsub
 from . import _fake_slack
+from ._run_helpers import create_clients
 from botwatch import _config
 from botwatch import _doorbell
 from botwatch import _run
@@ -40,16 +41,6 @@ _FAILING_KEY = _config.SourceKey('slack:C0NO')
 
 _FAILING_STATE = slack.SlackState(after=_PARENT)
 """The saved state of a source that fails, which it must keep."""
-
-
-def _clients(
-    slack_client: slack.SlackClient,
-    github_client: github.GitHubClient | None = None,
-) -> _config.Clients:
-    return _config.Clients(
-        slack=slack_client,
-        github=github_client or _fake_github.FakeGitHub().create_client(),
-    )
 
 
 def _create_ts(number: int) -> str:
@@ -94,7 +85,7 @@ async def test_run_once() -> None:
         state = await _run.run_once(
             config,
             _state.StateFile(sources={_FAILING_KEY: _FAILING_STATE}),
-            clients=_clients(client),
+            clients=create_clients(client),
             out=out,
         )
         await poster
@@ -146,7 +137,7 @@ async def test_run_once__resumes_each_source_from_its_state() -> None:
         state = await _run.run_once(
             config,
             previous,
-            clients=_clients(client),
+            clients=create_clients(client),
             out=out,
         )
 
@@ -249,10 +240,12 @@ def _list_github_ids(fake: _fake_github.FakeGitHub) -> list[str]:
 _WATCHING_EDITS = {'edit_window': timedelta(days=36500)}
 """An edit window that reaches back to the long-past ``ts`` the tests post at."""
 
+_DISCOVERING = {'discover_threads': True, **_WATCHING_EDITS}
+
 
 def _start_from_saved_state() -> tuple[_config.Config, _state.StateFile]:
     sources = (
-        _TOP.model_copy(update=_WATCHING_EDITS),
+        _TOP.model_copy(update=_DISCOVERING),
         _THREAD.model_copy(update=_WATCHING_EDITS),
         _PULL_REQUEST,
     )
@@ -272,7 +265,7 @@ def _start_from_start_after() -> tuple[_config.Config, _state.StateFile]:
     return (
         _config.Config(
             sources=(
-                _TOP.model_copy(update={'start_after': _PARENT, **_WATCHING_EDITS}),
+                _TOP.model_copy(update={'start_after': _PARENT, **_DISCOVERING}),
                 _THREAD.model_copy(
                     update={'start_after': _PARENT, **_WATCHING_EDITS},
                 ),
@@ -283,15 +276,51 @@ def _start_from_start_after() -> tuple[_config.Config, _state.StateFile]:
     )
 
 
+_REPORTED = _create_ts(13)
+"""A top-level message whose first reply comes a run after it's reported."""
+
+
+def _read_announcements(out: io.StringIO) -> set[tuple[str, str, str]]:
+    """Each announcement's thread, ``since`` and ``latest_reply``."""
+    records = [json.loads(line) for line in out.getvalue().splitlines()]
+    return {
+        (
+            record['event']['thread_ts'],
+            record['event']['since'],
+            record['event']['latest_reply'],
+        )
+        for record in records
+        if record['event']['type'] == 'slack.thread_active'
+    }
+
+
+@dataclasses.dataclass(frozen=True)
+class _Watched:
+    records: list[tuple[str, str, str]]
+    """Every record written: its source, event type and event id."""
+
+    texts: list[tuple[str, str, str]]
+    """Every Slack record's source, event id and text."""
+
+    announcements: set[tuple[str, str, str]]
+
+    github_ids: list[str]
+    """The IDs of the GitHub events posted."""
+
+    removed_after: str
+    """The thread source's ``after`` when it was removed."""
+
+
 async def _watch_in_runs(
     start: tuple[_config.Config, _state.StateFile],
     linger: timedelta,
     crash_after: timedelta | None,
-) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]], list[str]]:
+) -> _Watched:
     """Runs botwatch again and again from ``start``'s sources and state while
     messages, edits, comments and reviews arrive, carrying the state from run
-    to run. Returns every record written, every Slack record's text, and the
-    IDs of the GitHub events posted.
+    to run. Then, with a run between each, it posts :data:`_REPORTED`, its
+    first reply, and, having removed the thread source, a reply to that
+    thread.
 
     With ``crash_after``, every other run is killed that long after it starts,
     before it can return its state.
@@ -304,37 +333,60 @@ async def _watch_in_runs(
         update={'quiet_timeout': timedelta(seconds=0.1), 'linger': linger},
     )
     out = io.StringIO()
+    crashes = crash_after is not None
 
     async with (
         fake.create_client() as client,
         fake_github.create_client() as github_client,
     ):
-        posters = asyncio.gather(
-            _post_over_time(fake, 12),
-            _post_to_github_over_time(fake_github, 12),
-        )
-        crashes = crash_after is not None
-        while not posters.done():
-            run = _run.run_once(
+
+        async def run(
+            config: _config.Config, state: _state.StateFile
+        ) -> _state.StateFile:
+            """One run, which returns its state, or crashes on every other
+            turn."""
+            nonlocal crashes
+            running = _run.run_once(
                 config,
                 state,
-                clients=_clients(client, github_client),
+                clients=create_clients(client, github_client),
                 out=out,
             )
             if crash_after is not None and crashes:
                 with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(run, crash_after.total_seconds())
+                    await asyncio.wait_for(running, crash_after.total_seconds())
             else:
-                state = await run
-            crashes = not crashes
-        state = await _run.run_once(
-            config,
-            state,
-            clients=_clients(client, github_client),
-            out=out,
-        )
+                state = await running
+            crashes = crash_after is not None and not crashes
+            return state
 
-    return _read_records(out), _read_texts(out), _list_github_ids(fake_github)
+        posters = asyncio.gather(
+            _post_over_time(fake, 12),
+            _post_to_github_over_time(fake_github, 12),
+        )
+        while not posters.done():
+            state = await run(config, state)
+        crashes = False
+        state = await run(config, state)
+        fake.post(_REPORTED)
+        state = await run(config, state)
+        fake.post(_create_ts(14), thread_ts=_REPORTED)
+        state = await run(config, state)
+        removed = state.sources[_THREAD.key]
+        assert isinstance(removed, slack.SlackState)
+        config = config.without([_THREAD.key])
+        fake.post(_create_ts(15), thread_ts=_PARENT)
+        state = await run(config, state)
+        crashes = False
+        await run(config, state)
+
+    return _Watched(
+        records=_read_records(out),
+        texts=_read_texts(out),
+        announcements=_read_announcements(out),
+        github_ids=_list_github_ids(fake_github),
+        removed_after=removed.after,
+    )
 
 
 @pytest.mark.parametrize(
@@ -358,20 +410,29 @@ async def test_run_once__where_a_run_ends_never_changes_what_is_emitted(
 ) -> None:
     """The design spec "Where a run ends never changes what is emitted", in
     ``docs/design.md``."""
-    records, texts, github_ids = await _watch_in_runs(start, linger, crash_after)
+    watched = await _watch_in_runs(start, linger, crash_after)
 
-    first_seen = list(dict.fromkeys(records))
+    first_seen = list(dict.fromkeys(watched.records))
     posted = 'slack.message_posted'
     assert [
         id_
         for source, type_, id_ in first_seen
         if (source, type_) == (_TOP.key, posted)
-    ] == [_create_ts(number) for number in range(2, 13, 2)]
-    assert [
+    ] == [*(_create_ts(number) for number in range(2, 13, 2)), _REPORTED]
+    thread_posts = [
         id_
         for source, type_, id_ in first_seen
         if (source, type_) == (_THREAD.key, posted)
-    ] == [_create_ts(number) for number in range(1, 13, 2)]
+    ]
+    assert thread_posts == [_create_ts(number) for number in range(1, 13, 2)]
+    # Every reply no thread source reported is covered by an announcement from
+    # before it: the reply to the removed thread from the source's `after`,
+    # and the first reply to a reported message from that message's `ts`.
+    assert watched.announcements == {
+        (_PARENT, watched.removed_after, _create_ts(15)),
+        (_REPORTED, _REPORTED, _create_ts(14)),
+    }
+    assert watched.removed_after == thread_posts[-1]
     for number in range(1, 12):
         source = _THREAD.key if _thread_of(number) else _TOP.key
         ts = _create_ts(number)
@@ -385,7 +446,9 @@ async def test_run_once__where_a_run_ends_never_changes_what_is_emitted(
             and id_.startswith(f'{ts}@')
         ]
         final_text = f'edited at {_create_edited_ts(_list_edit_steps(number, 12)[-1])}'
-        post_texts = [text for key, id_, text in texts if (key, id_) == (source, ts)]
+        post_texts = [
+            text for key, id_, text in watched.texts if (key, id_) == (source, ts)
+        ]
         # Edits between two polls fold into the later one, so only the newest
         # is sure to be reported, unless the message was first read after it.
         # A crashed run's post may be repeated with a later edit's text.
@@ -400,11 +463,11 @@ async def test_run_once__where_a_run_ends_never_changes_what_is_emitted(
     # don't order the events within one second, so only the set is fixed.
     assert sorted(
         id_ for source, _, id_ in first_seen if source == _PULL_REQUEST.key
-    ) == sorted(github_ids)
+    ) == sorted(watched.github_ids)
     if crash_after is None:
-        assert records == first_seen
+        assert watched.records == first_seen
     else:
-        assert len(records) > len(first_seen)  # the crashed runs did replay
+        assert len(watched.records) > len(first_seen)  # the crashed runs did replay
 
 
 _EXCLUDING_ME = (slack.ExcludeRule(user='U0ME'),)
@@ -443,7 +506,7 @@ async def test_run_once__skips_excluded_messages_but_moves_past_them(
         state = await _run.run_once(
             config,
             previous,
-            clients=_clients(client),
+            clients=create_clients(client),
             out=out,
         )
 
@@ -483,7 +546,7 @@ async def test_run_once__records_an_excluded_edit_without_reporting_it() -> None
         state = await _run.run_once(
             config,
             previous,
-            clients=_clients(client),
+            clients=create_clients(client),
             out=out,
         )
 
@@ -523,7 +586,7 @@ async def test_run_once__writes_github_events() -> None:
             _state.StateFile(
                 sources={source.key: github.GitHubState(after=_fake_github.at(2))},
             ),
-            clients=_clients(slack_client, github_client),
+            clients=create_clients(slack_client, github_client),
             out=out,
         )
 
@@ -567,7 +630,7 @@ async def test_run_once__starts_a_new_source_at_its_start_position() -> None:
         await _run.run_once(
             config,
             _state.StateFile(),
-            clients=_clients(client, github_client),
+            clients=create_clients(client, github_client),
             out=out,
         )
 
@@ -598,7 +661,7 @@ async def test_run_once__resumes_from_saved_state_over_start_after() -> None:
     out = io.StringIO()
 
     async with fake.create_client() as client:
-        await _run.run_once(config, saved, clients=_clients(client), out=out)
+        await _run.run_once(config, saved, clients=create_clients(client), out=out)
 
     assert [id_ for _, _, id_ in _read_records(out)] == [_create_ts(3)]
 
@@ -659,7 +722,7 @@ async def test_run_once__wakes_a_source_on_its_doorbell() -> None:
         fake_pubsub.create_client() as pubsub_client,
     ):
         clients = dataclasses.replace(
-            _clients(slack_client),
+            create_clients(slack_client),
             doorbell=_doorbell.PubSubDoorbell(
                 pubsub_client,
                 topic=_fake_pubsub.TOPIC,
@@ -695,7 +758,7 @@ async def test_run_once__reports_a_doorbell_that_goes_down() -> None:
         fake_pubsub.create_client() as pubsub_client,
     ):
         clients = dataclasses.replace(
-            _clients(slack_client),
+            create_clients(slack_client),
             doorbell=_doorbell.PubSubDoorbell(
                 pubsub_client,
                 topic=_fake_pubsub.TOPIC,

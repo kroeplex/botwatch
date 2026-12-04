@@ -5,6 +5,8 @@ import pytest
 import re
 import sys
 from . import _fake_slack
+from ._cli_helpers import fail
+from ._cli_helpers import invoke
 from botwatch import _cli
 from botwatch import _config
 from botwatch import _state
@@ -240,37 +242,9 @@ def test_main__prints_the_version(capsys: pytest.CaptureFixture[str]) -> None:
 def test_main__suggests_a_command_for_a_typo(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    err = _fail(capsys, 'shwo', '--config', 'watch.yaml')
+    err = fail(capsys, 'shwo', '--config', 'watch.yaml')
 
     assert "maybe you meant 'show'?" in err
-
-
-def _invoke(
-    capsys: pytest.CaptureFixture[str],
-    *arguments: str | Path,
-) -> tuple[str, str]:
-    _cli.main([str(argument) for argument in arguments])
-    captured = capsys.readouterr()
-    return captured.out, captured.err
-
-
-def _fail(
-    capsys: pytest.CaptureFixture[str],
-    *arguments: str | Path,
-) -> str:
-    with pytest.raises(SystemExit) as exited:
-        _cli.main([str(argument) for argument in arguments])
-    assert exited.value.code == 2
-    return capsys.readouterr().err
-
-
-def _save_state(path: Path, **positions: str) -> None:
-    _state.StateFile(
-        sources={
-            _config.SourceKey(key): slack.SlackState(after=after)
-            for key, after in positions.items()
-        },
-    ).save(path)
 
 
 class Test_main__add:
@@ -281,7 +255,7 @@ class Test_main__add:
     ) -> None:
         path = tmp_path / 'watch.yaml'
 
-        out, _ = _invoke(capsys, 'add', '--config', path, 'slack', 'C0123456789')
+        out, _ = invoke(capsys, 'add', '--config', path, 'slack', 'C0123456789')
 
         assert out == 'added slack:C0123456789\n'
         assert (
@@ -296,7 +270,7 @@ class Test_main__add:
         path = tmp_path / 'watch.yaml'
         path.write_text(_CONFIG)
 
-        out, _ = _invoke(
+        out, _ = invoke(
             capsys,
             'add',
             '--config',
@@ -337,10 +311,10 @@ class Test_main__add:
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         path = tmp_path / 'watch.yaml'
-        _invoke(capsys, 'add', '--config', path, 'slack', 'C1')
-        _invoke(capsys, 'add', '--config', path, 'slack', 'C2')
+        invoke(capsys, 'add', '--config', path, 'slack', 'C1')
+        invoke(capsys, 'add', '--config', path, 'slack', 'C2')
 
-        updated, _ = _invoke(
+        updated, _ = invoke(
             capsys,
             'add',
             '--config',
@@ -350,7 +324,7 @@ class Test_main__add:
             '--poll-interval',
             '1m',
         )
-        unchanged, _ = _invoke(
+        unchanged, _ = invoke(
             capsys,
             'add',
             '--config',
@@ -384,7 +358,7 @@ class Test_main__add:
     ) -> None:
         path = tmp_path / 'watch.yaml'
 
-        out, _ = _invoke(capsys, 'add', '--config', path, 'github', target)
+        out, _ = invoke(capsys, 'add', '--config', path, 'github', target)
 
         assert out == 'added github:octo-org/octo-repo#26\n'
         assert path.read_text() == (
@@ -412,7 +386,7 @@ class Test_main__add:
     ) -> None:
         path = tmp_path / 'watch.yaml'
 
-        _invoke(capsys, 'add', '--config', path, *arguments, '--start-after', position)
+        invoke(capsys, 'add', '--config', path, *arguments, '--start-after', position)
 
         assert f'  start_after: {written}\n' in path.read_text()
 
@@ -431,7 +405,7 @@ class Test_main__add:
         tmp_path: Path,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        err = _fail(capsys, 'add', '--config', tmp_path / 'watch.yaml', *arguments)
+        err = fail(capsys, 'add', '--config', tmp_path / 'watch.yaml', *arguments)
 
         assert 'bad source' in err
 
@@ -449,7 +423,7 @@ class Test_main__add:
         tmp_path: Path,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        err = _fail(capsys, 'add', '--config', tmp_path / 'watch.yaml', *arguments)
+        err = fail(capsys, 'add', '--config', tmp_path / 'watch.yaml', *arguments)
 
         assert message in err
 
@@ -459,7 +433,7 @@ class Test_main__add:
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         path = tmp_path / 'watch.yaml'
-        _invoke(
+        invoke(
             capsys,
             'add',
             '--config',
@@ -470,7 +444,7 @@ class Test_main__add:
             '{user: U0BOT}',
         )
 
-        out, _ = _invoke(
+        out, _ = invoke(
             capsys,
             'add',
             '--config',
@@ -518,6 +492,7 @@ class Test_main__add:
             ['--exclude', '{}'],
             ['--exclude', '['],
             ['--exclude', 'U0BOT'],
+            ['--thread', '1785600000.000200', '--discover-threads'],
         ],
     )
     def test__fails_on_a_bad_source(
@@ -528,10 +503,39 @@ class Test_main__add:
     ) -> None:
         path = tmp_path / 'watch.yaml'
 
-        err = _fail(capsys, 'add', '--config', path, 'slack', 'C1', *option)
+        err = fail(capsys, 'add', '--config', path, 'slack', 'C1', *option)
 
         assert 'bad source' in err
         assert not path.exists()
+
+    def test__turns_thread_discovery_on_and_off(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        path = tmp_path / 'watch.yaml'
+
+        invoke(capsys, 'add', '--config', path, 'slack', 'C1', '--discover-threads')
+        turned_on = path.read_text()
+        kept, _ = invoke(capsys, 'add', '--config', path, 'slack', 'C1')
+        invoke(
+            capsys,
+            'add',
+            '--config',
+            path,
+            'slack',
+            'C1',
+            '--no-discover-threads',
+        )
+
+        assert turned_on == (
+            'sources:\n'
+            '- type: slack\n'
+            '  conversation: C1\n'
+            '  discover_threads: true\n'
+        )
+        assert kept == 'unchanged slack:C1\n'
+        assert 'discover_threads: false' in path.read_text()
 
     def test__fails_on_a_slack_setting_for_github(
         self,
@@ -540,7 +544,7 @@ class Test_main__add:
     ) -> None:
         path = tmp_path / 'watch.yaml'
 
-        err = _fail(
+        err = fail(
             capsys,
             'add',
             '--config',
@@ -562,7 +566,7 @@ class Test_main__add:
         path = tmp_path / 'watch.yaml'
         path.write_text('sources: [')
 
-        err = _fail(capsys, 'add', '--config', path, 'slack', 'C1')
+        err = fail(capsys, 'add', '--config', path, 'slack', 'C1')
 
         assert 'bad config' in err
         assert path.read_text() == 'sources: ['
@@ -577,7 +581,7 @@ class Test_main__defaults:
         path = tmp_path / 'watch.yaml'
         path.write_text(_CONFIG)
 
-        added, _ = _invoke(
+        added, _ = invoke(
             capsys,
             'defaults',
             '--config',
@@ -586,7 +590,7 @@ class Test_main__defaults:
             '--exclude',
             '{user: U0BOT}',
         )
-        interval, _ = _invoke(
+        interval, _ = invoke(
             capsys,
             'defaults',
             '--config',
@@ -595,8 +599,8 @@ class Test_main__defaults:
             '--poll-interval',
             '15s',
         )
-        unchanged, _ = _invoke(capsys, 'defaults', '--config', path, 'slack')
-        shown, _ = _invoke(capsys, 'show', '--config', path)
+        unchanged, _ = invoke(capsys, 'defaults', '--config', path, 'slack')
+        shown, _ = invoke(capsys, 'show', '--config', path)
 
         assert [added, interval, unchanged] == [
             'updated defaults for slack\n',
@@ -624,7 +628,7 @@ class Test_main__defaults:
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         path = tmp_path / 'watch.yaml'
-        _invoke(
+        invoke(
             capsys,
             'defaults',
             '--config',
@@ -636,7 +640,7 @@ class Test_main__defaults:
             '{user: U0BOT}',
         )
 
-        out, _ = _invoke(
+        out, _ = invoke(
             capsys,
             'defaults',
             '--config',
@@ -658,7 +662,7 @@ class Test_main__defaults:
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         path = tmp_path / 'watch.yaml'
-        _invoke(
+        invoke(
             capsys,
             'defaults',
             '--config',
@@ -669,12 +673,10 @@ class Test_main__defaults:
             '--exclude',
             '{user: U0BOT}',
         )
-        _invoke(capsys, 'add', '--config', path, 'slack', 'C1')
-        _invoke(
-            capsys, 'add', '--config', path, 'slack', 'C1', '--exclude', '{text: x}'
-        )
+        invoke(capsys, 'add', '--config', path, 'slack', 'C1')
+        invoke(capsys, 'add', '--config', path, 'slack', 'C1', '--exclude', '{text: x}')
 
-        pinned, _ = _invoke(
+        pinned, _ = invoke(
             capsys,
             'add',
             '--config',
@@ -684,7 +686,7 @@ class Test_main__defaults:
             '--poll-interval',
             '30s',  # the built-in interval, pinned over the default
         )
-        shown, _ = _invoke(capsys, 'show', '--config', path, '--json')
+        shown, _ = invoke(capsys, 'show', '--config', path, '--json')
 
         assert pinned == 'updated slack:C1\n'
         assert _config.Config.load(path).sources == (
@@ -704,6 +706,7 @@ class Test_main__defaults:
             'active_poll_interval': None,
             'active_window': None,
             'edit_window': None,
+            'discover_threads': None,
         }
         assert document['sources'][0]['config']['poll_interval'] == '30s'
         assert [
@@ -718,7 +721,7 @@ class Test_main__defaults:
     ) -> None:
         path = tmp_path / 'watch.yaml'
 
-        err = _fail(
+        err = fail(
             capsys, 'defaults', '--config', path, 'github', '--exclude', '{nope: 1}'
         )
 
@@ -734,9 +737,9 @@ class Test_main__remove:
     ) -> None:
         path = tmp_path / 'watch.yaml'
         for conversation in ['C1', 'C2', 'C3']:
-            _invoke(capsys, 'add', '--config', path, 'slack', conversation)
+            invoke(capsys, 'add', '--config', path, 'slack', conversation)
 
-        out, err = _invoke(
+        out, err = invoke(
             capsys,
             'remove',
             '--config',
@@ -759,7 +762,7 @@ class Test_main__remove:
         path = tmp_path / 'watch.yaml'
         path.write_text(f'# watched by hand\n{_CONFIG}')
 
-        _, err = _invoke(capsys, 'remove', '--config', path, 'slack:C9')
+        _, err = invoke(capsys, 'remove', '--config', path, 'slack:C9')
 
         assert err == 'botwatch: not watched: slack:C9\n'
         assert path.read_text() == f'# watched by hand\n{_CONFIG}'
@@ -774,225 +777,7 @@ class Test_main__remove:
         path.write_text(_CONFIG)
         mocker.patch.object(_config.Config, 'save', side_effect=PermissionError())
 
-        err = _fail(capsys, 'remove', '--config', path, 'slack:C0123456789')
+        err = fail(capsys, 'remove', '--config', path, 'slack:C0123456789')
 
         assert 'cannot save the config' in err
         assert not capsys.readouterr().out
-
-
-class Test_main__show:
-    def test__lists_the_sources(
-        self,
-        tmp_path: Path,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        path = tmp_path / 'watch.yaml'
-        _invoke(capsys, 'add', '--config', path, 'slack', 'C1')
-        _invoke(
-            capsys,
-            'add',
-            '--config',
-            path,
-            'slack',
-            'C1',
-            '--thread',
-            '1785600000.000200',
-        )
-        _invoke(capsys, 'add', '--config', path, 'slack', 'C2', '--edit-window', '0s')
-
-        out, _ = _invoke(capsys, 'show', '--config', path)
-
-        assert out == (
-            'quiet_timeout 20m, linger 5s\n'
-            '  slack:C1                    every 30s, 10s while active, edits within 15m\n'
-            '  slack:C1/1785600000.000200  every 30s, 10s while active, edits within 15m\n'
-            '  slack:C2                    every 30s, 10s while active\n'
-        )
-
-    def test__shows_each_position(
-        self,
-        tmp_path: Path,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        config_path = tmp_path / 'watch.yaml'
-        _invoke(capsys, 'add', '--config', config_path, 'slack', 'C1')
-        _invoke(capsys, 'add', '--config', config_path, 'slack', 'C2')
-        _invoke(capsys, 'add', '--config', config_path, 'slack', 'C3')
-        _invoke(
-            capsys,
-            'add',
-            '--config',
-            config_path,
-            'slack',
-            'C4',
-            '--start-after',
-            '1785600000.000300',
-        )
-        state_path = tmp_path / 'state.yaml'
-        _save_state(
-            state_path,
-            **{
-                'slack:C1': '1785600000.000200',
-                'slack:C2': '0000000000.000000',
-                'slack:C0OLD': '1785600000.000100',
-            },
-        )
-
-        out, _ = _invoke(
-            capsys,
-            'show',
-            '--config',
-            config_path,
-            '--state',
-            state_path,
-        )
-
-        assert out == (
-            'quiet_timeout 20m, linger 5s\n'
-            '  slack:C1  every 30s, 10s while active, edits within 15m'
-            '  after 2026-08-01 16:00:00 UTC\n'
-            '  slack:C2  every 30s, 10s while active, edits within 15m'
-            '  from the beginning\n'
-            '  slack:C3  every 30s, 10s while active, edits within 15m'
-            '  starts from now on its next run\n'
-            '  slack:C4  every 30s, 10s while active, edits within 15m'
-            '  starts after 2026-08-01 16:00:00 UTC on its next run\n'
-            f'In {state_path} but no longer configured, dropped on the next run:\n'
-            '  slack:C0OLD\n'
-        )
-
-    def test__an_empty_config(
-        self,
-        tmp_path: Path,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        path = tmp_path / 'watch.yaml'
-        path.write_text('{}')
-
-        out, _ = _invoke(capsys, 'show', '--config', path)
-
-        assert out == 'quiet_timeout 20m, linger 5s\n  no sources\n'
-
-    def test__json(
-        self,
-        tmp_path: Path,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        config_path = tmp_path / 'watch.yaml'
-        _invoke(capsys, 'add', '--config', config_path, 'slack', 'C1')
-        _invoke(
-            capsys,
-            'add',
-            '--config',
-            config_path,
-            'slack',
-            'C2',
-            '--exclude',
-            '{user: U0BOT}',
-        )
-        state_path = tmp_path / 'state.yaml'
-        _save_state(
-            state_path,
-            **{'slack:C1': '1785600000.000200', 'slack:C0OLD': '0000000000.000000'},
-        )
-
-        out, _ = _invoke(
-            capsys,
-            'show',
-            '--config',
-            config_path,
-            '--state',
-            state_path,
-            '--json',
-        )
-
-        assert json.loads(out) == {
-            'quiet_timeout': '20m',
-            'linger': '5s',
-            'defaults': {
-                'slack': {
-                    'poll_interval': None,
-                    'exclude': [],
-                    'active_poll_interval': None,
-                    'active_window': None,
-                    'edit_window': None,
-                },
-                'github': {'poll_interval': None, 'exclude': []},
-            },
-            'doorbell': None,
-            'sources': [
-                {
-                    'key': 'slack:C1',
-                    'config': {
-                        'type': 'slack',
-                        'conversation': 'C1',
-                        'thread_ts': None,
-                        'poll_interval': '30s',
-                        'active_poll_interval': '10s',
-                        'active_window': '10m',
-                        'edit_window': '15m',
-                        'exclude': [],
-                        'start_after': None,
-                    },
-                    'state': {'type': 'slack', 'after': '1785600000.000200'},
-                },
-                {
-                    'key': 'slack:C2',
-                    'config': {
-                        'type': 'slack',
-                        'conversation': 'C2',
-                        'thread_ts': None,
-                        'poll_interval': '30s',
-                        'active_poll_interval': '10s',
-                        'active_window': '10m',
-                        'edit_window': '15m',
-                        'exclude': [
-                            {
-                                'user': 'U0BOT',
-                                'bot_id': None,
-                                'username': None,
-                                'text': None,
-                            },
-                        ],
-                        'start_after': None,
-                    },
-                    'state': None,
-                },
-            ],
-            'unconfigured_state': ['slack:C0OLD'],
-        }
-
-    def test__notes_a_missing_state_file(
-        self,
-        tmp_path: Path,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        config_path = tmp_path / 'watch.yaml'
-        config_path.write_text(_CONFIG)
-        state_path = tmp_path / 'state.yaml'
-
-        out, err = _invoke(
-            capsys,
-            'show',
-            '--config',
-            config_path,
-            '--state',
-            state_path,
-        )
-
-        assert err == f'botwatch: no state file at {state_path} yet\n'
-        assert 'starts from now on its next run' in out
-
-    def test__fails_on_a_bad_state_file(
-        self,
-        tmp_path: Path,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        config_path = tmp_path / 'watch.yaml'
-        config_path.write_text(_CONFIG)
-        state_path = tmp_path / 'state.yaml'
-        state_path.write_text('sources: [')
-
-        err = _fail(capsys, 'show', '--config', config_path, '--state', state_path)
-
-        assert 'bad state file' in err

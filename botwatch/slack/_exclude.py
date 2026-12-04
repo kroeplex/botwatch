@@ -2,7 +2,7 @@
 
 import pydantic
 import re
-from . import _watch
+from . import _events
 from typing import Self
 
 
@@ -34,7 +34,7 @@ class ExcludeRule(pydantic.BaseModel):
             raise ValueError('an exclude rule needs at least one field')
         return self
 
-    def matches(self, message: _watch.SlackEvent) -> bool:
+    def matches(self, message: _events.SlackEvent) -> bool:
         return (
             (self.user is None or message.user == self.user)
             and (self.bot_id is None or message.bot_id == self.bot_id)

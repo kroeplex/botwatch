@@ -7,6 +7,7 @@ import logging
 from . import _pubsub
 from . import slack
 from collections.abc import Callable
+from collections.abc import Collection
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -72,11 +73,16 @@ class Listener:
 
     It keeps an edit's ring apart from a new message's, by its message's
     ``ts`` and its edit's: ``after`` reaching its message never answers it.
+    A top-level listener that discovers threads keeps the rings it hears for
+    unwatched threads apart from its own.
     """
 
     _doorbell: 'PubSubDoorbell'
 
     _heard: list[_Heard] = field(default_factory=list)
+
+    _thread_heard: list[_Heard] = field(default_factory=list)
+    """Rings for threads no source watches, which nothing else here sees."""
 
     _changed: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -106,6 +112,10 @@ class Listener:
             if self.newest_heard is not None
             else heard.ring.ts
         )
+        self._changed.set()
+
+    def hear_thread(self, heard: _Heard) -> None:
+        self._thread_heard.append(heard)
         self._changed.set()
 
     def notify(self) -> None:
@@ -160,6 +170,23 @@ class Listener:
         self._heard = [heard for heard in self._heard if heard not in answered]
         self._doorbell.acknowledge([heard.ack_id for heard in answered])
 
+    def rung_threads(self, *, heard_before: float | None = None) -> list[slack.Ring]:
+        return sorted(
+            (
+                heard.ring
+                for heard in self._thread_heard
+                if heard_before is None or heard.heard_at < heard_before
+            ),
+            key=lambda ring: ring.ts,
+        )
+
+    def acknowledge_threads(self, rings: Collection[slack.Ring]) -> None:
+        answered = [heard for heard in self._thread_heard if heard.ring in rings]
+        self._thread_heard = [
+            heard for heard in self._thread_heard if heard not in answered
+        ]
+        self._doorbell.acknowledge([heard.ack_id for heard in answered])
+
     async def wait(self, timeout: float) -> None:
         try:
             async with asyncio.timeout(max(0.0, timeout)):
@@ -198,14 +225,28 @@ class PubSubDoorbell:
         init=False,
     )
 
+    _discovering: set[str] = field(default_factory=set, init=False)
+    """The conversations whose top-level listener hears unwatched threads."""
+
     _report: Report = field(default=lambda _error: None, init=False)
 
     _runner: asyncio.Task[None] | None = field(default=None, init=False)
 
     _acks: set[asyncio.Task[None]] = field(default_factory=set, init=False)
 
-    def listen(self, conversation: str, thread_ts: slack.SlackTs | None) -> Listener:
-        """The listener for a conversation's top level, or one thread."""
+    def listen(
+        self,
+        conversation: str,
+        thread_ts: slack.SlackTs | None,
+        *,
+        discovers_threads: bool = False,
+    ) -> Listener:
+        """The listener for a conversation's top level, or one thread. A
+        top-level listener that ``discovers_threads`` also hears new replies'
+        rings for the conversation's threads that have no listener of their
+        own."""
+        if discovers_threads and thread_ts is None:
+            self._discovering.add(conversation)
         return self._listeners.setdefault((conversation, thread_ts), Listener(self))
 
     async def _open_once(self) -> None:
@@ -282,6 +323,18 @@ class PubSubDoorbell:
         if error is not None:
             self._go_down(error)
 
+    def _find_discoverer(self, ring: slack.Ring) -> Listener | None:
+        """The top-level listener that hears ``ring``, a ring for a thread with
+        no listener of its own, if its conversation's top level discovers
+        threads and ``ring`` is a new reply's."""
+        return (
+            self._listeners.get((ring.conversation, None))
+            if ring.thread_ts is not None
+            and ring.edited is None
+            and ring.conversation in self._discovering
+            else None
+        )
+
     def _dispatch(self, messages: Sequence[_pubsub.ReceivedMessage]) -> None:
         heard_at = asyncio.get_running_loop().time()
         unwanted: list[str] = []
@@ -292,12 +345,21 @@ class PubSubDoorbell:
                 if ring is not None
                 else None
             )
-            if ring is None or listener is None:
-                unwanted.append(message.ack_id)
-            else:
+            discoverer = (
+                self._find_discoverer(ring)
+                if ring is not None and listener is None
+                else None
+            )
+            if ring is not None and listener is not None:
                 listener.hear(
                     _Heard(ring=ring, ack_id=message.ack_id, heard_at=heard_at),
                 )
+            elif ring is not None and discoverer is not None:
+                discoverer.hear_thread(
+                    _Heard(ring=ring, ack_id=message.ack_id, heard_at=heard_at),
+                )
+            else:
+                unwanted.append(message.ack_id)
         self.acknowledge(unwanted)
 
     async def _run(self) -> None:

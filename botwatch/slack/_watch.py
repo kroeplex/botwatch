@@ -7,14 +7,16 @@ import pydantic
 from .. import _source
 from . import _api
 from . import _doorbells
+from . import _events
+from . import _threads
 from . import _ts
 from collections.abc import AsyncGenerator
+from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
-from typing import Annotated
 from typing import Literal
 
 DEFAULT_POLL_INTERVAL = timedelta(seconds=30)
@@ -31,13 +33,6 @@ _EDIT_WINDOW_MARGIN = timedelta(minutes=1)
 edit."""
 
 _logger = logging.getLogger(__name__)
-
-type ConversationId = Annotated[
-    str,
-    pydantic.StringConstraints(pattern=r'^[A-Z0-9]+$'),
-]
-"""A conversation's ID, such as ``C0123456789``: a channel, private channel, DM
-or group DM."""
 
 
 class SlackState(pydantic.BaseModel):
@@ -58,6 +53,16 @@ class SlackState(pydantic.BaseModel):
     edited within its ``edit_window``, by ``ts``, with the ``edited.ts`` it was
     last read at, if it had been edited. Left out when empty."""
 
+    threads: dict[_ts.SlackTs, _ts.SlackTs] = pydantic.Field(
+        default_factory=dict,
+        exclude_if=lambda threads: not threads,
+    )
+    """For a top-level source that discovers threads, each top-level message
+    no source watches, by ``ts``, with the newest ``ts`` in its thread the
+    caller has been told about: the ``latest_reply`` last announced or
+    recorded, or the message's own ``ts`` while it has no replies. Left out
+    when empty."""
+
     def describe(self) -> str:
         """Where the source is up to, for people."""
         return (
@@ -67,58 +72,11 @@ class SlackState(pydantic.BaseModel):
         )
 
 
-class _MessageEvent(_source.Event):
-    """An event about one message, carrying the message as it was read."""
-
-    conversation: ConversationId
-
-    ts: _ts.SlackTs
-    """The message's ``ts``, its ID within the conversation."""
-
-    thread_ts: _ts.SlackTs | None
-    """The thread's parent ``ts``, on a reply or on a parent with replies."""
-
-    user: str | None
-    """The author's user ID. An app's bot user has one too."""
-
-    bot_id: str | None
-    """The app integration that posted it, if an app did."""
-
-    username: str | None
-    """The display name an app set when posting with ``chat:write.customize``."""
-
-    subtype: str | None
-    """Slack's message subtype, such as ``thread_broadcast``. ``None`` on
-    ordinary messages."""
-
-    text: str
-
-
-class MessagePosted(_MessageEvent):
-    """A message was posted to a conversation's top level, or to a thread."""
-
-    type: Literal['slack.message_posted'] = 'slack.message_posted'
-
-
-class MessageEdited(_MessageEvent):
-    """A message the source reported was edited within its ``edit_window``.
-    It carries the message's text as of that edit."""
-
-    type: Literal['slack.message_edited'] = 'slack.message_edited'
-
-    edited_ts: _ts.SlackTs
-    """The edit's own ``ts``, which Slack gives as ``edited.ts``."""
-
-
-type SlackEvent = MessagePosted | MessageEdited
-"""Every event a Slack source reports."""
-
-
 def _message_to_event(
     message: _api.Message,
     conversation: str,
-) -> MessagePosted:
-    return MessagePosted(
+) -> _events.MessagePosted:
+    return _events.MessagePosted(
         id=message.ts,
         time=_ts.ts_to_datetime(message.ts),
         conversation=conversation,
@@ -136,9 +94,9 @@ def _edit_to_event(
     message: _api.Message,
     edited_ts: _ts.SlackTs,
     conversation: str,
-) -> MessageEdited:
+) -> _events.MessageEdited:
     posted = _message_to_event(message, conversation)
-    return MessageEdited(
+    return _events.MessageEdited(
         **posted.model_dump(exclude={'type', 'id', 'time'}),
         id=f'{message.ts}@{edited_ts}',
         time=_ts.ts_to_datetime(edited_ts),
@@ -166,7 +124,7 @@ def _apply_poll(
     conversation: str,
     edit_window: timedelta,
     fetched_at: datetime,
-) -> _source.Update[SlackState, SlackEvent]:
+) -> _source.Update[SlackState, _events.SlackEvent]:
     """Folds one poll's messages into the state, and returns its events and
     the state after them.
 
@@ -366,6 +324,10 @@ class _Progress:
     """When a thread last called ``conversations.replies``, by the local
     clock."""
 
+    seeds: frozenset[_ts.SlackTs] = frozenset()
+    """The threads seeded into the starting state's records that its first
+    poll hasn't checked yet."""
+
 
 @dataclass(frozen=True)
 class _Watch:
@@ -386,6 +348,10 @@ class _Watch:
     edit_window: timedelta
 
     doorbell: _doorbells.Doorbell | None
+
+    discovery: _threads.ThreadDiscovery | None
+    """For a top level that discovers threads, the threads with sources of
+    their own, and its seeds."""
 
     @property
     def key(self) -> str:
@@ -506,12 +472,16 @@ class _Watch:
         recent: _api.RecentHistory | None,
         *,
         started: float,
-    ) -> _source.Update[SlackState, SlackEvent] | None:
+        checked: Mapping[_ts.SlackTs, _threads.Checked],
+    ) -> _source.Update[SlackState, _events.SlackEvent] | None:
         """Folds a completed poll, which began fetching at ``started``, into
         ``progress``, and returns its update, unless it changes nothing. One
-        that only records or drops messages in ``reported`` is a checkpoint. A
-        poll that read no page, such as a thread reading its replies directly,
-        takes its pace from its own ``after``.
+        that only records or drops messages in ``reported``, or records
+        threads, is a checkpoint. A poll that read no page, such as a thread
+        reading its replies directly, takes its pace from its own ``after``.
+        A source that discovers threads compares its records against the page
+        and the threads ``checked`` off it, and its announcements follow the
+        poll's other events.
 
         Messages too old to edit are dropped as of when what the poll compared
         ``reported`` against was fetched: for the top level, the shared page,
@@ -532,6 +502,22 @@ class _Watch:
             fetched_at=(
                 compared if compared is not None else datetime.now(timezone.utc)
             ),
+        )
+        announcements, threads = (
+            _threads.discover(
+                previous.threads,
+                recent,
+                conversation=self.conversation,
+                after=previous.after,
+                watched=self.discovery.watched,
+                checked=checked,
+            )
+            if self.discovery is not None and recent is not None
+            else ([], dict(previous.threads))
+        )
+        update = _source.Update(
+            events=(*update.events, *announcements),
+            state=update.state.model_copy(update={'threads': threads}),
         )
         progress.state = update.state
         progress.last_poll = asyncio.get_running_loop().time()
@@ -563,9 +549,10 @@ class _Watch:
         """Waits until the next poll is due, and returns whether a doorbell
         prompted it. A doorbell prompts one at once, but no sooner than
         ``active_poll_interval`` after the last, whether it rang for a new
-        message or for an edit to a reported one. A doorbell that comes up
-        after the source's last poll calls for one at once, since nothing rang
-        for what came before."""
+        message, for an edit to a reported one, or for a reply in an unwatched
+        thread past its record. A doorbell that comes up after the source's
+        last poll calls for one at once, since nothing rang for what came
+        before."""
         loop = asyncio.get_running_loop()
         await asyncio.sleep(0)  # a poll that's due at once still lets others run
         is_prompted: bool | None = None
@@ -574,6 +561,7 @@ class _Watch:
             state = progress.state
             if self.doorbell is not None and is_up:
                 self.doorbell.acknowledge(state.after, state.reported)
+                self.doorbell.acknowledge_threads(self.find_recorded(state))
             now = loop.time()
             up_at = self.doorbell.up_at if self.doorbell is not None and is_up else None
             interval = (
@@ -593,7 +581,8 @@ class _Watch:
                 and is_up
                 and bool(
                     self.doorbell.announced(state.after)
-                    or self.doorbell.rung_edits(state.after, state.reported),
+                    or self.doorbell.rung_edits(state.after, state.reported)
+                    or self.doorbell.rung_threads(),
                 )
             )
             earliest = (
@@ -610,6 +599,64 @@ class _Watch:
             else:
                 await asyncio.sleep(due - now)
         return is_prompted
+
+    def find_recorded(self, state: SlackState) -> set[_doorbells.Ring]:
+        """The rings heard for unwatched threads that ``state``'s records
+        reach, which are answered."""
+        assert self.doorbell is not None
+        return _threads.find_recorded(self.doorbell.rung_threads(), state.threads)
+
+    async def check_threads(
+        self,
+        progress: _Progress,
+        recent: _api.RecentHistory | None,
+        *,
+        heard_before: float | None,
+    ) -> dict[_ts.SlackTs, _threads.Checked]:
+        """Checks each thread off ``recent``, the poll's page, that needs it,
+        with one ``conversations.replies`` call: each seeded thread the first
+        poll finds off the page, and, given ``heard_before``, each thread with
+        a ring heard before then that its record doesn't reach."""
+        rings = (
+            self.doorbell.rung_threads(heard_before=heard_before)
+            if self.doorbell is not None and heard_before is not None
+            else []
+        )
+        sinces = (
+            _threads.find_sinces(
+                progress.state.threads,
+                recent,
+                rings=rings,
+                seeds=progress.seeds,
+            )
+            if self.discovery is not None and recent is not None
+            else {}
+        )
+        if recent is not None:
+            progress.seeds = frozenset()
+        return await _threads.check(self.client, self.conversation, sinces)
+
+    def answer_threads(
+        self,
+        state: SlackState,
+        checked: Mapping[_ts.SlackTs, _threads.Checked],
+        *,
+        heard_before: float,
+    ) -> None:
+        """Acknowledges the rings for unwatched threads that a poll answered:
+        those ``state``'s records reach, and those heard before
+        ``heard_before``, the poll's start, for each thread ``checked`` that
+        showed a reply."""
+        assert self.doorbell is not None
+        self.doorbell.acknowledge_threads(
+            {
+                *self.find_recorded(state),
+                *_threads.find_confirmed(
+                    self.doorbell.rung_threads(heard_before=heard_before),
+                    checked,
+                ),
+            },
+        )
 
     def warn_of_missed_rings(self, messages: Sequence[_api.Message]) -> None:
         """Logs a message that its doorbell should have announced long since,
@@ -631,7 +678,7 @@ class _Watch:
     async def poll_on_schedule(
         self,
         progress: _Progress,
-    ) -> AsyncGenerator[_source.Update[SlackState, SlackEvent], None]:
+    ) -> AsyncGenerator[_source.Update[SlackState, _events.SlackEvent], None]:
         """Polls once, as the source's pace or safety net has it."""
         is_up = self.is_up
         interval = (
@@ -653,11 +700,13 @@ class _Watch:
             self.warn_of_missed_rings(
                 [message for message in messages if message.ts > progress.state.after],
             )
+        checked = await self.check_threads(progress, recent, heard_before=None)
         update = self.apply(
             progress,
             messages,
             recent,
             started=started,
+            checked=checked,
         )
         if update is not None:
             yield update
@@ -665,12 +714,14 @@ class _Watch:
     async def poll_on_doorbell(
         self,
         progress: _Progress,
-    ) -> AsyncGenerator[_source.Update[SlackState, SlackEvent], None]:
+    ) -> AsyncGenerator[_source.Update[SlackState, _events.SlackEvent], None]:
         """Polls until ``after`` reaches every message announced as it began,
-        and ``reported`` shows every edit rung by then, retrying while the Web
-        API trails them. Every try checks all the rings pending then, those
-        rung meanwhile included, so that it never applies a poll that skips
-        one.
+        ``reported`` shows every edit rung by then, and every ring for an
+        unwatched thread heard by then is answered, retrying while the Web API
+        trails them. Every try checks all the rings pending then, those rung
+        meanwhile included, so that it never applies a poll that skips one,
+        and checks each thread off the page that a ring pending then calls
+        for.
 
         Once the retries run out, it gives up on what was rung before the
         first try. Anything rung since stays pending, and prompts a poll of
@@ -714,6 +765,7 @@ class _Watch:
                 else set()
             )
             blocking = [ts for ts in skipped if ts not in given_up]
+            checked = await self.check_threads(progress, recent, heard_before=started)
             if skipped and not blocking:
                 _logger.warning(
                     '%s: applying a poll that skips the announced %s',
@@ -729,8 +781,10 @@ class _Watch:
                 ],
                 recent,
                 started=started,
+                checked=checked,
             )
             self.doorbell.acknowledge(progress.state.after, progress.state.reported)
+            self.answer_threads(progress.state, checked, heard_before=started)
             if update is not None:
                 yield update
             if self.has_answered(progress.state, targets, heard_before=first_started):
@@ -746,14 +800,17 @@ class _Watch:
         heard_before: float,
     ) -> bool:
         """Whether ``state`` reaches every one of ``targets``, and shows every
-        edit rung before ``heard_before``."""
+        edit rung before ``heard_before``, and every ring for an unwatched
+        thread heard before then is answered."""
         assert self.doorbell is not None
-        return all(ts <= state.after for ts in targets) and not (
-            self.doorbell.rung_edits(
+        return (
+            all(ts <= state.after for ts in targets)
+            and not self.doorbell.rung_edits(
                 state.after,
                 state.reported,
                 heard_before=heard_before,
             )
+            and not self.doorbell.rung_threads(heard_before=heard_before)
         )
 
     def give_up(
@@ -765,7 +822,8 @@ class _Watch:
     ) -> None:
         """Acknowledges the rings heard before ``heard_before``, once a poll's
         retries have run out, logging the first of ``targets`` it didn't
-        reach and the first rung edit it didn't show."""
+        reach, the first rung edit it didn't show, and the first unwatched
+        thread whose ring it didn't answer."""
         assert self.doorbell is not None
         unreached = [ts for ts in targets if ts > state.after]
         if unreached:
@@ -785,11 +843,35 @@ class _Watch:
                 self.key,
                 unshown[0],
             )
+        unanswered = self.doorbell.rung_threads(heard_before=heard_before)
+        if unanswered:
+            _logger.warning(
+                '%s: no poll could read the reply announced in thread %s',
+                self.key,
+                unanswered[0].thread_ts,
+            )
         self.doorbell.acknowledge(
             state.after,
             state.reported,
             heard_before=heard_before,
         )
+        self.doorbell.acknowledge_threads(unanswered)
+
+
+def _start_records(
+    state: SlackState,
+    discovery: _threads.ThreadDiscovery | None,
+) -> SlackState:
+    """``state`` with the records a source starts from: its own and the
+    seeds, without watched threads, for a source that discovers threads, and
+    none for one that doesn't."""
+    return state.model_copy(
+        update={
+            'threads': (
+                discovery.start(state.threads) if discovery is not None else {}
+            ),
+        },
+    )
 
 
 async def watch(
@@ -803,7 +885,8 @@ async def watch(
     active_window: timedelta = DEFAULT_ACTIVE_WINDOW,
     edit_window: timedelta = DEFAULT_EDIT_WINDOW,
     doorbell: _doorbells.Doorbell | None = None,
-) -> _source.Source[SlackState, SlackEvent]:
+    discovery: _threads.ThreadDiscovery | None = None,
+) -> _source.Source[SlackState, _events.SlackEvent]:
     """Watches a conversation's top level, or with ``thread_ts`` one thread,
     forever.
 
@@ -829,6 +912,16 @@ async def watch(
     and otherwise every ``doorbell.poll_interval``, a safety net. While the
     doorbell is down, it paces itself as without one.
 
+    With a ``discovery``, the top level also announces a reply in any of the
+    conversation's threads that no source of their own watches, as
+    :class:`~botwatch.slack.ThreadActive`. It compares a record per thread
+    against the shared history on each poll, and with a doorbell, checks a
+    thread that rings once it's scrolled out of the history. A fresh record
+    is taken silently, at the thread's newest reply, so discovery starts from
+    now. Each thread seeded from ``discovery`` that has scrolled out of the
+    history is checked once, at the first poll. Without one, the source drops
+    any records in ``state``.
+
     Example::
 
         async with slack.SlackClient(token) as client:
@@ -838,15 +931,20 @@ async def watch(
                     for event in update.events:
                         print(event.text)
     """
-    current = (
-        state
-        if state is not None
-        else await _fetch_start_state(
-            client,
-            conversation,
-            thread_ts=thread_ts,
-            max_age=poll_interval / 2,
-        )
+    if discovery is not None and thread_ts is not None:
+        raise ValueError('only a top-level source discovers threads')
+    current = _start_records(
+        (
+            state
+            if state is not None
+            else await _fetch_start_state(
+                client,
+                conversation,
+                thread_ts=thread_ts,
+                max_age=poll_interval / 2,
+            )
+        ),
+        discovery,
     )
     yield _source.Update(events=(), state=current)
 
@@ -862,8 +960,13 @@ async def watch(
         active_window=active_window,
         edit_window=edit_window,
         doorbell=doorbell,
+        discovery=discovery,
     )
-    progress = _Progress(state=current, own_interval=poll_interval)
+    progress = _Progress(
+        state=current,
+        own_interval=poll_interval,
+        seeds=discovery.list_seeds() if discovery is not None else frozenset(),
+    )
     while True:
         polls = (
             watched.poll_on_doorbell(progress)

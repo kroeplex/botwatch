@@ -70,7 +70,7 @@ def test_StateFile__keeps_reported_messages() -> None:
     assert _state.StateFile.from_yaml(text) == state
 
 
-def test_StateFile__leaves_out_an_empty_reported() -> None:
+def test_StateFile__leaves_out_an_empty_reported_and_threads() -> None:
     text = "sources: {'slack:C1': {type: slack, after: '1785600001.000000'}}"
 
     state = _state.StateFile.from_yaml(text)
@@ -78,8 +78,37 @@ def test_StateFile__leaves_out_an_empty_reported() -> None:
     assert state.sources[_config.SourceKey('slack:C1')] == slack.SlackState(
         after='1785600001.000000',
         reported={},
+        threads={},
     )
     assert 'reported' not in state.to_yaml()
+    assert 'threads' not in state.to_yaml()
+
+
+def test_StateFile__keeps_recorded_threads() -> None:
+    state = _state.StateFile(
+        sources={
+            _config.SourceKey('slack:C1'): slack.SlackState(
+                after='1785600002.000000',
+                threads={
+                    '1785600001.000000': '1785600003.000000',
+                    '1785600002.000000': '1785600002.000000',
+                },
+            ),
+        },
+    )
+
+    text = state.to_yaml()
+
+    assert text == (
+        'sources:\n'
+        '  slack:C1:\n'
+        '    type: slack\n'
+        "    after: '1785600002.000000'\n"
+        '    threads:\n'
+        "      '1785600001.000000': '1785600003.000000'\n"
+        "      '1785600002.000000': '1785600002.000000'\n"
+    )
+    assert _state.StateFile.from_yaml(text) == state
 
 
 def test_StateFile__load__treats_a_missing_file_as_empty(tmp_path: Path) -> None:

@@ -23,3 +23,10 @@ def ts_to_datetime(ts: SlackTs) -> datetime:
     return datetime.fromtimestamp(int(seconds), timezone.utc).replace(
         microsecond=int(microseconds),
     )
+
+
+def just_before(ts: SlackTs) -> SlackTs:
+    """The ``ts`` one microsecond before ``ts``, or ``EPOCH`` for ``EPOCH``."""
+    seconds, microseconds = ts.split('.')
+    total = max(int(seconds) * 1_000_000 + int(microseconds) - 1, 0)
+    return f'{total // 1_000_000:010d}.{total % 1_000_000:06d}'

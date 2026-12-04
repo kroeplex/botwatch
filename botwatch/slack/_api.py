@@ -129,6 +129,17 @@ class RecentHistory:
 
 
 @dataclass(frozen=True)
+class ThreadStart:
+    """A thread's first message, and the replies after a position that one
+    ``conversations.replies`` page shows."""
+
+    first: Message
+
+    replies: tuple[Message, ...]
+    """Oldest first."""
+
+
+@dataclass(frozen=True)
 class _CachedHistory:
     fetched_at: float
     """The event loop's clock when the fetch started."""
@@ -281,6 +292,45 @@ class SlackClient:
             **({'inclusive': 'true'} if inclusive else {}),
         )
         return [message for message in messages if message.ts != thread_ts]
+
+    async def fetch_thread_start(
+        self,
+        conversation: str,
+        thread_ts: _ts.SlackTs,
+        *,
+        oldest: _ts.SlackTs,
+    ) -> ThreadStart | None:
+        """A thread's first message and its replies after ``oldest``, from one
+        ``conversations.replies`` call, which is enough to confirm a reply, or
+        ``None`` if the thread is gone."""
+        try:
+            page: _MessagesPage | None = await self._get_messages_page(
+                'conversations.replies',
+                {
+                    'channel': conversation,
+                    'ts': thread_ts,
+                    'oldest': oldest,
+                    'limit': str(_PAGE_SIZE),
+                },
+            )
+        except SlackError as error:
+            if error.error != 'thread_not_found':
+                raise
+            page = None
+        messages = _combine_message_pages([page]) if page is not None else []
+        first = next((message for message in messages if message.ts == thread_ts), None)
+        return (
+            ThreadStart(
+                first=first,
+                replies=tuple(
+                    message
+                    for message in messages
+                    if message.ts != thread_ts and message.ts > oldest
+                ),
+            )
+            if first is not None
+            else None
+        )
 
     async def fetch_message(
         self,

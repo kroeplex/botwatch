@@ -63,7 +63,10 @@ when sources are added or removed.
    Either failing exits 2 before anything starts. So does a state file in a
    directory botwatch can't write to.
 2. **Start.** It starts the doorbell, if the config has one, and then
-   creates every configured source from its stored state.
+   creates every configured source from its stored state. A Slack top level
+   that discovers threads is also told which of its conversation's threads
+   have sources of their own, and given the positions of those just removed
+   ([thread discovery](#thread-discovery)).
 3. **Select.** It waits on all of them at once, using turbopipes' `aselect`,
    through `botwatch.select` (`_select.py`). Each update's events are written
    to stdout as one JSON line each, flushed immediately, and its state is kept.
@@ -92,7 +95,9 @@ change it (`Config.with_source`, `Config.without`, or a type's `defaults`), and
 write it back atomically, keeping just the settings it gives, under a lock on
 its directory. They never touch the state file: since keys derive from what a
 source watches, an added source has no entry until a run saves one, and a
-removed source's entry is dropped by the next run's save. `botwatch show`
+removed source's entry is dropped by the next run's save. That run still
+loads the entry, which is how a removed thread's position reaches a top level
+that discovers threads. `botwatch show`
 reads both files and changes neither.
 
 **Defaults.** A config's `defaults` hold settings for every source of a type.
@@ -105,8 +110,8 @@ other.
 ## The Slack source
 
 `slack.watch(client, conversation, state=…, thread_ts=…, poll_interval=…,
-active_poll_interval=…, active_window=…, edit_window=…)`
-(`slack/_watch.py`) watches a conversation's top level through
+active_poll_interval=…, active_window=…, edit_window=…, doorbell=…,
+discovery=…)` (`slack/_watch.py`) watches a conversation's top level through
 `conversations.history`, or one thread through `conversations.replies`. It
 polls because only the Web API covers the gaps between runs: Slack keeps the
 backlog, while the Events API and Socket Mode drop whatever arrives when no run
@@ -126,6 +131,9 @@ is listening.
     Slack's clock, not on when polls happen, and a little skew costs nothing.
   - It's bounded by how many messages a conversation gets in `edit_window`,
     and left out of the state file while empty.
+  - A top level that discovers threads also holds `threads`, a record per
+    thread ([thread discovery](#thread-discovery)), likewise left out while
+    empty. A source that doesn't discover threads drops it.
 - **Starting.** A fresh source starts just after the newest message already
   there. That position comes from Slack rather than the local clock, so clock
   skew can't skip or repeat a message. An empty conversation starts at the
@@ -191,15 +199,83 @@ is listening.
   models. It retries rate limiting (honouring `Retry-After`), server errors and
   network errors without limit, through `_utils/http.py`, logging each retry
   to stderr. A Slack error response raises `SlackError`.
-- **Events** are botwatch's own models. `slack.MessagePosted` carries
-  `conversation`, `ts`, `thread_ts`, `user`, `bot_id`, `username`, `subtype`
-  and `text`. `slack.MessageEdited` carries the same, with the message's
-  current text, plus `edited_ts`, the edit's own `ts`; its `id` is
-  `<ts>@<edited_ts>`, so each edit is its own event, and its `time` is
-  `edited_ts`'s. Slack's own response objects never leave the client.
+- **Events** are botwatch's own models (`slack/_events.py`).
+  `slack.MessagePosted` carries `conversation`, `ts`, `thread_ts`, `user`,
+  `bot_id`, `username`, `subtype` and `text`. `slack.MessageEdited` carries
+  the same, with the message's current text, plus `edited_ts`, the edit's own
+  `ts`; its `id` is `<ts>@<edited_ts>`, so each edit is its own event, and its
+  `time` is `edited_ts`'s. `slack.ThreadActive` is a discovering top level's
+  announcement ([thread discovery](#thread-discovery)). Slack's own response
+  objects never leave the client.
 
 The top level and threads are separate sources because Slack's history of a
 conversation doesn't include thread replies.
+
+### Thread discovery
+
+A thread is watched only if the caller added a source for it, so a reply in any
+other thread would go unseen, including in one the caller stopped watching.
+A top-level source with `discover_threads` announces such a reply as
+`slack.thread_active`, and the caller decides what to do, typically adding a
+thread source. botwatch never edits the config itself. [RFC
+0020](issues/0020.md) has the reasoning. The logic is in `slack/_threads.py`.
+
+- **The announcement.** `slack.ThreadActive` carries `conversation`,
+  `thread_ts`, `since`, `latest_reply` (the newest reply's `ts` as the source
+  saw it), and the thread's first message's `user`, `bot_id`, `username` and
+  `text`. `since` is a position to pass as a new thread source's
+  `start_after`: every reply after it is one the caller hasn't been told
+  about. Its `id` is `<thread_ts>/<latest_reply>`, and its `time` is
+  `latest_reply`'s. Exclude rules describe messages, and never apply to it.
+- **Which threads are watched.** The run gives each discovering source, as
+  `slack.ThreadDiscovery`, the `thread_ts` of every thread source on its
+  conversation, fixed for the run.
+- **The record.** `threads` holds, for each top-level message no source
+  watches, the newest `ts` in its thread the caller has been told about: the
+  `latest_reply` last announced or recorded, or the message's own `ts` while
+  it has no replies. Every first message on the shared page is recorded; a
+  reply also sent to the channel isn't one. Records are kept until 200 newer
+  ones exist, by `thread_ts`. One the page doesn't show is otherwise left
+  alone, so a short page costs nothing. A record is dropped once its thread
+  has a source. A poll that changes only `threads` yields a checkpoint.
+- **On the page.** Each poll compares each record the page shows against
+  the page, at no extra cost. A message newer than the poll's starting
+  `after`, whether or not the poll reports it, is first recorded at its own
+  `ts`, so one that arrives with replies is announced from its own `ts`. A
+  message whose `latest_reply` is newer than its record is announced from the
+  record, which moves to it. An unrecorded message older than that is
+  recorded silently at its newest `ts`, which is how a fresh source, or one
+  turning discovery on, starts from now. Announcements follow a poll's posts
+  and edits, oldest `latest_reply` first.
+- **Seeds.** The first run without a thread source still loads its state, and
+  hands its `after` to the conversation's discovering source as the thread's
+  record, merged into the state the source starts from. A reply posted while
+  the caller was removing the thread is thus announced from just after the
+  last reply its source reported. A seeded thread off the page is checked
+  once, at the source's first poll, with one `conversations.replies` call
+  from the seed.
+- **Off the page** means older than the oldest message of an incomplete page.
+  Missing from the page isn't enough, since a new message and its first reply
+  can ring before the message is readable. Without a doorbell, a thread off
+  the page isn't discovered.
+- **Rings.** The doorbell routes a new reply's ring for a thread with no
+  source of its own to the discovering top level, which keeps it apart from
+  its own rings ([the doorbell](#the-doorbell)). It prompts a poll, under the
+  same floor as any ring. A ring at or before its thread's record is
+  answered at once. A ring for a thread on the page, or not yet on it, is
+  answered once the record reaches it, and retried with the poll's retries.
+  For a thread off the page, each try makes one `conversations.replies` call,
+  returning the first message, from the thread's record, or else from one
+  microsecond before the oldest `ts` rung for it, which is safe since
+  `start_after` is exclusive and a `ts` is unique within a conversation. A
+  call that shows a reply after that announces the thread, answers every ring
+  for it heard before the try, and moves a record it has to the newest reply
+  it returned. Rings the retries never answer are given up and logged.
+- **Costs.** Nothing while nothing happens. Off the page, one call per burst
+  of rings, plus retries while the Web API trails, and one call, once, per
+  removed thread. An on-page ring prompts a top-level poll at the active
+  floor, so a conversation busy only in its unwatched threads pays
+  `conversations.history` at the active pace.
 
 ## The doorbell
 
@@ -226,8 +302,16 @@ channel rings both views, edited or new. botwatch itself never publishes.
   level hears doorbells without a `thread_ts`, and a thread those with its
   own. A listener keeps each ring until the source's `after` reaches its `ts`,
   or its poll's retries run out, then acknowledges it. A doorbell for a view no
-  source watches, or of a version or type botwatch doesn't know, is
-  acknowledged at once.
+  source watches, short of the unwatched threads below, or of a version or
+  type botwatch doesn't know, is acknowledged at once.
+- **Unwatched threads.** A new reply's ring for a thread with no listener of
+  its own goes to its conversation's top-level listener when that source
+  discovers threads, and is otherwise acknowledged at once, as is an edit's
+  ring for such a thread. The top-level listener keeps these rings in a set
+  of their own, `rung_threads`, which `announced`, `rung_edits` and
+  `newest_heard` never see, so they can't hold back a poll, or hide a missed
+  ring, at the top level. The source answers them by its records
+  ([thread discovery](#thread-discovery)).
 - **Edit rings.** A listener keeps an edit's ring apart from a new message's,
   by its message's `ts` and its `edited`, and `after` never acknowledges it.
   - A ring for an edit to a message in `reported` is acknowledged once a poll
@@ -239,10 +323,10 @@ channel rings both views, edited or new. botwatch itself never publishes.
     reads an edit ring as a ring for its message: acknowledged at once if
     it's already reported, and a harmless poll if not.
 - **Pacing.** While the doorbell is up, a source polls when a ring is pending,
-  a new message's or an edit's to a message in `reported`, at once but no
-  sooner than `active_poll_interval` after its last poll finished, and
-  otherwise every `doorbell.poll_interval`, reading a page fetched after the
-  doorbell came up. Down or absent, it paces itself as without one. Every run
+  a new message's, an edit's to a message in `reported`, or an unwatched
+  thread's past its record, at once but no sooner than `active_poll_interval`
+  after its last poll finished, and otherwise every `doorbell.poll_interval`,
+  reading a page fetched after the doorbell came up. Down or absent, it paces itself as without one. Every run
   still opens with a poll of each source, which covers whatever happened
   between runs, and when the doorbell comes up mid-run, every source whose
   last poll began before then polls once, since nothing rang for what came
@@ -372,7 +456,7 @@ rule matches.
 | `_adc.py` | Pub/Sub tokens from Application Default Credentials, in the `pubsub` extra |
 | `_cli.py` | The `botwatch` command: `run`, `add`, `defaults`, `remove` and `show` |
 | `_utils/` | Datetime formatting, the atomic file write, and retrying HTTP calls |
-| `slack/` | The Slack client, timestamps, the source, `ExcludeRule`, and the doorbell contract (`doorbells`, `Ring`, `Doorbell`) |
+| `slack/` | The Slack client, timestamps, the events, the source and its thread discovery, `ExcludeRule`, and the doorbell contract (`doorbells`, `Ring`, `Doorbell`) |
 | `github/` | The GitHub client, the source and `ExcludeRule` |
 
 Adding a source type means adding:
@@ -413,6 +497,15 @@ slower poll: edits between two polls fold into the later one. A message's
 reported text is as it read when it was reported, so a post repeated after a
 crash can carry an edit made since, which is then not reported as an event of
 its own.
+
+A discovering source's announcements are held to it in this form: every reply
+that no thread source has reported, posted after the discovering source's
+first poll, is covered by at least one announcement whose `since` is before
+it, wherever runs end. It holds while the thread's first message is among the
+conversation's newest 200 top-level messages, or, once that has scrolled out,
+while the reply's ring is heard. An off-page announcement's ring is
+acknowledged when it's made, so a run that crashes before saving can lose it.
+Which announcement an earlier reply folds into depends on when polls happen.
 
 Without either, a new source's state is first saved by a run that ends
 normally after the source has delivered its first update. Until then, each run

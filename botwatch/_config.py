@@ -11,6 +11,7 @@ from . import _utils
 from . import github
 from . import slack
 from collections.abc import Collection
+from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
@@ -24,6 +25,18 @@ from typing import assert_never
 SourceKey = NewType('SourceKey', str)
 """A source's identity across runs, derived from what it watches, such as
 ``slack:C0123456789`` or ``slack:C0123456789/1785600000.000200``."""
+
+_SLACK_THREAD_KEY = re.compile(
+    r'slack:(?P<conversation>[A-Z0-9]+)/(?P<ts>\d{10}\.\d{6})'
+)
+
+
+def parse_thread_key(key: SourceKey) -> tuple[str, slack.SlackTs] | None:
+    """The conversation and ``thread_ts`` a Slack thread source's key names, or
+    ``None`` for any other key."""
+    match = _SLACK_THREAD_KEY.fullmatch(key)
+    return (match['conversation'], match['ts']) if match is not None else None
+
 
 _DURATION_PATTERN = re.compile(r'(\d+(?:\.\d+)?)(ms|s|m|h)')
 
@@ -175,6 +188,16 @@ class SlackSourceConfig(pydantic.BaseModel):
     own reply. Without it, the source starts from the run that first watches
     it."""
 
+    discover_threads: bool = False
+    """For a top level: also announce a reply in any of the conversation's
+    threads that no source watches, as ``slack.thread_active``."""
+
+    @pydantic.model_validator(mode='after')
+    def _check_discovery_is_top_level(self) -> Self:
+        if self.discover_threads and self.thread_ts is not None:
+            raise ValueError("only a conversation's top level discovers threads")
+        return self
+
     @property
     def key(self) -> SourceKey:
         thread = f'/{self.thread_ts}' if self.thread_ts is not None else ''
@@ -194,9 +217,14 @@ class SlackSourceConfig(pydantic.BaseModel):
         clients: Clients,
         *,
         state: SourceState | None,
+        watched_threads: Collection[slack.SlackTs] = (),
+        seeds: Mapping[slack.SlackTs, slack.SlackTs] | None = None,
     ) -> _source.Source[slack.SlackState, slack.SlackEvent]:
         """Its source, from ``state``, or else its start state; a state of
-        another type, which its key rules out, counts as none."""
+        another type, which its key rules out, counts as none. A top level that
+        discovers threads skips ``watched_threads``, those with sources of
+        their own, and starts from the records in ``seeds``. Exclude rules
+        never apply to its announcements."""
         return _exclude.exclude_events(
             slack.watch(
                 clients.slack,
@@ -210,12 +238,25 @@ class SlackSourceConfig(pydantic.BaseModel):
                 active_window=self.active_window,
                 edit_window=self.edit_window,
                 doorbell=(
-                    clients.doorbell.listen(self.conversation, self.thread_ts)
+                    clients.doorbell.listen(
+                        self.conversation,
+                        self.thread_ts,
+                        discovers_threads=self.discover_threads,
+                    )
                     if clients.doorbell is not None
                     else None
                 ),
+                discovery=(
+                    slack.ThreadDiscovery(
+                        watched=frozenset(watched_threads),
+                        seeds=seeds or {},
+                    )
+                    if self.discover_threads
+                    else None
+                ),
             ),
-            lambda message: any(rule.matches(message) for rule in self.exclude),
+            lambda event: not isinstance(event, slack.ThreadActive)
+            and any(rule.matches(event) for rule in self.exclude),
         )
 
 
@@ -317,6 +358,10 @@ class SlackDefaults(TypeDefaults[slack.ExcludeRule]):
     edit_window: Duration | None = pydantic.Field(default=None, ge=timedelta(0))
     """The edit window of each source that doesn't set its own."""
 
+    discover_threads: bool | None = None
+    """Whether each top-level source that doesn't set its own discovers
+    threads. Thread sources never do."""
+
 
 class GitHubDefaults(TypeDefaults[github.ExcludeRule]):
     """Settings for every GitHub source."""
@@ -375,6 +420,10 @@ class Config(pydantic.BaseModel):
         settings unless it sets its own."""
         defaults: SlackDefaults | GitHubDefaults
         match source:
+            case SlackSourceConfig() if source.thread_ts is not None:
+                defaults = self.defaults.slack.model_copy(
+                    update={'discover_threads': None},
+                )
             case SlackSourceConfig():
                 defaults = self.defaults.slack
             case GitHubSourceConfig():
@@ -393,6 +442,16 @@ class Config(pydantic.BaseModel):
                 **inherited,
                 'exclude': (*defaults.exclude, *source.exclude),
             },
+        )
+
+    def list_threads(self, conversation: str) -> frozenset[slack.SlackTs]:
+        """The ``thread_ts`` of each thread source on ``conversation``."""
+        return frozenset(
+            source.thread_ts
+            for source in self.sources
+            if isinstance(source, SlackSourceConfig)
+            and source.conversation == conversation
+            and source.thread_ts is not None
         )
 
     def with_defaults(self, defaults: Defaults) -> Self:

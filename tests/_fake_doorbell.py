@@ -5,6 +5,7 @@ import contextlib
 from . import _fake_slack
 from botwatch import slack
 from botwatch.slack import _ts
+from collections.abc import Collection
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
@@ -34,6 +35,10 @@ class FakeDoorbell:
     heard: list[tuple[slack.Ring, float]] = field(default_factory=list)
     """Each ring not yet acknowledged, and when it arrived."""
 
+    thread_heard: list[tuple[slack.Ring, float]] = field(default_factory=list)
+    """Each ring for an unwatched thread not yet acknowledged, and when it
+    arrived."""
+
     acknowledged: list[slack.Ring] = field(default_factory=list)
 
     _changed: asyncio.Event = field(default_factory=asyncio.Event)
@@ -48,6 +53,17 @@ class FakeDoorbell:
         )
         self.heard.append((ring, asyncio.get_running_loop().time()))
         self.newest_heard = max(self.newest_heard or ts, ts)
+        self._changed.set()
+
+    def ring_thread(self, thread_ts: _ts.SlackTs, ts: _ts.SlackTs) -> None:
+        """Rings for a new reply in a thread no source watches, as the hub
+        routes it to a top level that discovers threads."""
+        ring = slack.Ring(
+            conversation=_fake_slack.CONVERSATION,
+            thread_ts=thread_ts,
+            ts=ts,
+        )
+        self.thread_heard.append((ring, asyncio.get_running_loop().time()))
         self._changed.set()
 
     def go(self, *, up: bool) -> None:
@@ -102,6 +118,23 @@ class FakeDoorbell:
             or (heard_before is not None and heard_at < heard_before)
         ]
         self.heard = [heard for heard in self.heard if heard not in done]
+        self.acknowledged.extend(ring for ring, _heard_at in done)
+
+    def rung_threads(self, *, heard_before: float | None = None) -> list[slack.Ring]:
+        return sorted(
+            (
+                ring
+                for ring, heard_at in self.thread_heard
+                if heard_before is None or heard_at < heard_before
+            ),
+            key=lambda ring: ring.ts,
+        )
+
+    def acknowledge_threads(self, rings: Collection[slack.Ring]) -> None:
+        done = [
+            (ring, heard_at) for ring, heard_at in self.thread_heard if ring in rings
+        ]
+        self.thread_heard = [heard for heard in self.thread_heard if heard not in done]
         self.acknowledged.extend(ring for ring, _heard_at in done)
 
     async def wait(self, timeout: float) -> None:
