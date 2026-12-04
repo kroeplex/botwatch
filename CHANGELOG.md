@@ -9,6 +9,24 @@
 
 ## [Unreleased]
 
+## <span id="0-6-0" /> [0.6.0](https://github.com/kroeplex/botwatch/compare/0.5.2...0.6.0) - 2026-12-03
+
+### Changes
+
+* Reserve RFC 0018 - Wake a Slack source as soon as its conversation changes, through a doorbell
+* RFC 0018: Wake a Slack source as soon as its conversation changes, through a doorbell ([#46](https://github.com/kroeplex/botwatch/pull/46))
+* Wake a Slack source as soon as its conversation changes, through a doorbell ([#47](https://github.com/kroeplex/botwatch/pull/47))
+
+### Upgrade notes
+
+Nothing changes without a `doorbell` in the config. With one:
+- **The extra.** botwatch needs its `pubsub` extra, `botwatch[pubsub]`, and
+  Application Default Credentials. Without the extra, a run exits 2.
+- **A new event type.** A run may write `botwatch.doorbell_failed`, under the
+  source key `botwatch:doorbell`, so a reader that validates records strictly
+  needs to accept it.
+- **`show --json`** now carries a `doorbell` key, `null` without one.
+
 ## <span id="0-5-2" /> [0.5.2](https://github.com/kroeplex/botwatch/compare/0.5.1...0.5.2) - 2026-12-03
 
 ### Changes
