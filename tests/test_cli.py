@@ -9,11 +9,13 @@ from ._cli_helpers import fail
 from ._cli_helpers import invoke
 from botwatch import _cli
 from botwatch import _config
+from botwatch import _run
 from botwatch import _state
 from botwatch import slack
 from datetime import timedelta
 from pathlib import Path
 from pytest_mock import MockerFixture
+from typing import Any
 
 _CONFIG = 'sources:\n  - type: slack\n    conversation: C0123456789\n'
 
@@ -28,7 +30,7 @@ def test_main(
     path = tmp_path / 'watch.yaml'
     path.write_text(_CONFIG)
     monkeypatch.setenv('SLACK_TOKEN', 'xoxb-test')
-    watch = mocker.patch.object(_cli, '_watch', return_value=_state.StateFile())
+    watch = mocker.patch.object(_cli, '_watch', return_value=None)
 
     _cli.main([*command, '--config', str(path)])
 
@@ -37,6 +39,7 @@ def test_main(
     assert state == _state.StateFile()
     assert tokens['slack'] == 'xoxb-test'
     assert get_pubsub_headers is None  # no doorbell configured
+    assert watch.call_args.kwargs['save'] is None  # no state file
 
 
 def test_main__keeps_the_state(
@@ -63,12 +66,16 @@ def test_main__keeps_the_state(
         },
     )
     monkeypatch.setenv('SLACK_TOKEN', 'xoxb-test')
-    watch = mocker.patch.object(_cli, '_watch', return_value=following)
+
+    async def watch(*_args: Any, save: _run.Save, **_kwargs: Any) -> None:
+        await save(following)
+
+    watched = mocker.patch.object(_cli, '_watch', side_effect=watch)
 
     _cli.main(['--config', str(config_path), '--state', str(state_path)])
 
-    assert watch.call_args.args[1] == previous
-    assert _state.StateFile.load(state_path) == following
+    assert watched.call_args.args[1] == previous
+    assert _state.StateFile.load(state_path).sources == following.sources
 
 
 @pytest.mark.parametrize('state', [b'sources: [', b'sources: {"\xff": 1}'])
@@ -196,7 +203,11 @@ def test_main__fails_when_saving_fails(
     config_path = tmp_path / 'watch.yaml'
     config_path.write_text(_CONFIG)
     monkeypatch.setenv('SLACK_TOKEN', 'xoxb-test')
-    mocker.patch.object(_cli, '_watch', return_value=_state.StateFile())
+
+    async def watch(*_args: Any, save: _run.Save, **_kwargs: Any) -> None:
+        await save(_state.StateFile())
+
+    mocker.patch.object(_cli, '_watch', side_effect=watch)
     mocker.patch.object(_state.StateFile, 'save', side_effect=OSError('disk full'))
 
     with pytest.raises(SystemExit) as exited:

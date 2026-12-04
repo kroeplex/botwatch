@@ -378,3 +378,22 @@ def test_Config__doorbell__round_trips(tmp_path: Path) -> None:
 def test_Config__doorbell__needs_full_names(pubsub: dict[str, str]) -> None:
     with pytest.raises(pydantic.ValidationError):
         _config.Config.model_validate({'doorbell': {'pubsub': pubsub}})
+
+
+@pytest.mark.parametrize(
+    ('text', 'ack'),
+    [('{}', 'explicit'), ('ack: exit', 'exit'), ('ack: explicit', 'explicit')],
+)
+def test_Config__ack(text: str, ack: str, tmp_path: Path) -> None:
+    path = tmp_path / 'watch.yaml'
+    path.write_text(text)
+
+    assert _config.Config.load(path).ack == ack
+
+
+def test_Config__rejects_an_unknown_ack(tmp_path: Path) -> None:
+    path = tmp_path / 'watch.yaml'
+    path.write_text('ack: write')
+
+    with pytest.raises(pydantic.ValidationError):
+        _config.Config.load(path)

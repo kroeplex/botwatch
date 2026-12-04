@@ -1,5 +1,4 @@
 import asyncio
-import contextlib
 import dataclasses
 import httpx
 import io
@@ -10,14 +9,19 @@ import time
 from . import _fake_github
 from . import _fake_pubsub
 from . import _fake_slack
+from . import _run_helpers
 from ._run_helpers import create_clients
+from ._run_helpers import create_doorbell_config
+from ._run_helpers import create_rung_config
+from ._run_helpers import post_and_ring
 from botwatch import _config
-from botwatch import _doorbell
 from botwatch import _run
 from botwatch import _state
 from botwatch import github
 from botwatch import slack
 from datetime import timedelta
+from typing import Any
+from typing import Literal
 
 _PARENT = '1785600000.000000'
 
@@ -94,8 +98,12 @@ async def test_run_once() -> None:
         ('slack:C0NO', 'botwatch.source_failed'),
         ('slack:C0123456789', 'slack.message_posted'),
     ]
-    record = json.loads(out.getvalue().splitlines()[1])['event']
-    assert record == {
+    failure, record = [json.loads(line) for line in out.getvalue().splitlines()]
+    assert list(record) == ['seq', 'replay', 'wake', 'source', 'event']
+    assert (failure['replay'], failure['wake']) == (False, False)
+    assert (record['replay'], record['wake']) == (False, True)
+    assert record['seq'] == failure['seq'] + 1
+    assert record['event'] == {
         'type': 'slack.message_posted',
         'id': _create_ts(2),
         'time': '2026-08-01T16:00:02.000Z',
@@ -108,12 +116,15 @@ async def test_run_once() -> None:
         'subtype': None,
         'text': 'during the run',
     }
-    assert state == _state.StateFile(
-        sources={
-            _FAILING_KEY: _FAILING_STATE,
-            _TOP.key: slack.SlackState(after=_create_ts(2)),
-        },
-    )
+    assert state.sources == {
+        _FAILING_KEY: _FAILING_STATE,
+        _TOP.key: slack.SlackState(after=_create_ts(2)),
+    }
+    # The post is kept until acknowledged; the failure never is.
+    assert [(entry.seq, entry.event.id) for entry in state.buffer] == [
+        (record['seq'], _create_ts(2)),
+    ]
+    assert state.next_seq == record['seq'] + 1
 
 
 async def test_run_once__resumes_each_source_from_its_state() -> None:
@@ -145,9 +156,7 @@ async def test_run_once__resumes_each_source_from_its_state() -> None:
         _create_ts(2),
         _create_ts(3),
     ]
-    assert state == _state.StateFile(
-        sources={_TOP.key: slack.SlackState(after=_create_ts(3))},
-    )
+    assert state.sources == {_TOP.key: slack.SlackState(after=_create_ts(3))}
 
 
 def _thread_of(number: int) -> str | None:
@@ -295,7 +304,28 @@ def _read_announcements(out: io.StringIO) -> set[tuple[str, str, str]]:
 
 
 @dataclasses.dataclass(frozen=True)
+class _Run:
+    """One run's output, as the caller read it."""
+
+    replays: list[_state.Buffered]
+    """The buffer the run started with, which it replays first."""
+
+    lines: list[dict[str, Any]]
+    """Each record written, as JSON."""
+
+    is_killed: bool
+
+
+type _Ack = Literal['exit', 'none', 'all', 'prefix']
+"""How a simulated caller acknowledges: by the run's normal end, under ``ack:
+exit``; or with ``--ack``, nothing, everything it read, or the first half of
+it."""
+
+
+@dataclasses.dataclass(frozen=True)
 class _Watched:
+    runs: list[_Run]
+
     records: list[tuple[str, str, str]]
     """Every record written: its source, event type and event id."""
 
@@ -310,77 +340,140 @@ class _Watched:
     removed_after: str
     """The thread source's ``after`` when it was removed."""
 
+    @property
+    def first_seen(self) -> list[tuple[str, str, str]]:
+        """Each record's first appearance."""
+        return list(dict.fromkeys(self.records))
+
+
+def _choose_ack(ack: _Ack, lines: list[dict[str, Any]], previous: int) -> int:
+    """The ``--ack`` a caller passes after reading ``lines``: the last
+    ``seq`` it handled, or ``previous`` again if it handled none."""
+    handled = (
+        lines
+        if ack == 'all'
+        else lines[: (len(lines) + 1) // 2] if ack == 'prefix' else []
+    )
+    return handled[-1]['seq'] if handled else previous
+
+
+@dataclasses.dataclass
+class _Caller:
+    """Runs botwatch as a caller does, carrying the state from run to run as
+    each saves it, and acknowledging as :attr:`ack` says. With
+    :attr:`crash_after`, every other run is killed that long after it starts,
+    leaving the state of its last save."""
+
+    clients: _config.Clients
+
+    ack: _Ack
+
+    crash_after: timedelta | None
+
+    runs: list[_Run] = dataclasses.field(default_factory=list)
+
+    crashes: bool = False
+    """Whether the next run is killed."""
+
+    acked: int = 0
+    """The ``--ack`` it passes next."""
+
+    async def run(
+        self,
+        config: _config.Config,
+        state: _state.StateFile,
+    ) -> _state.StateFile:
+        """One run, from ``state`` with the last ``--ack`` applied, which
+        returns its last save."""
+        state = state.acknowledge(self.acked)
+        saved = [state]
+
+        async def save(state: _state.StateFile) -> None:
+            saved.append(state)
+
+        out = io.StringIO()
+        running = _run.run_once(
+            config,
+            state,
+            clients=self.clients,
+            out=out,
+            save=save,
+        )
+        is_killed = False
+        if self.crash_after is not None and self.crashes:
+            try:
+                await asyncio.wait_for(running, self.crash_after.total_seconds())
+            except TimeoutError:
+                is_killed = True
+                await asyncio.sleep(0.01)  # lines already queued still land
+        else:
+            await running
+        lines = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.runs.append(_Run(list(state.buffer), lines, is_killed))
+        self.acked = (
+            _choose_ack(self.ack, lines, self.acked) if self.ack != 'exit' else 0
+        )
+        self.crashes = self.crash_after is not None and not self.crashes
+        return saved[-1]
+
 
 async def _watch_in_runs(
     start: tuple[_config.Config, _state.StateFile],
     linger: timedelta,
     crash_after: timedelta | None,
+    ack: _Ack,
 ) -> _Watched:
-    """Runs botwatch again and again from ``start``'s sources and state while
-    messages, edits, comments and reviews arrive, carrying the state from run
-    to run. Then, with a run between each, it posts :data:`_REPORTED`, its
-    first reply, and, having removed the thread source, a reply to that
-    thread.
-
-    With ``crash_after``, every other run is killed that long after it starts,
-    before it can return its state.
-    """
+    """Runs botwatch again and again, as a :class:`_Caller`, from ``start``'s
+    sources and state while messages, edits, comments and reviews arrive.
+    Then, with a run between each, it posts :data:`_REPORTED`, its first
+    reply, and, having removed the thread source, a reply to that thread."""
     fake = _fake_slack.FakeSlack()
     fake.post(_PARENT)
     fake_github = _fake_github.FakeGitHub()
     sources, state = start
     config = sources.model_copy(
-        update={'quiet_timeout': timedelta(seconds=0.1), 'linger': linger},
+        update={
+            'quiet_timeout': timedelta(seconds=0.1),
+            'linger': linger,
+            'ack': 'exit' if ack == 'exit' else 'explicit',
+        },
     )
-    out = io.StringIO()
-    crashes = crash_after is not None
 
     async with (
         fake.create_client() as client,
         fake_github.create_client() as github_client,
     ):
-
-        async def run(
-            config: _config.Config, state: _state.StateFile
-        ) -> _state.StateFile:
-            """One run, which returns its state, or crashes on every other
-            turn."""
-            nonlocal crashes
-            running = _run.run_once(
-                config,
-                state,
-                clients=create_clients(client, github_client),
-                out=out,
-            )
-            if crash_after is not None and crashes:
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(running, crash_after.total_seconds())
-            else:
-                state = await running
-            crashes = crash_after is not None and not crashes
-            return state
-
+        caller = _Caller(
+            create_clients(client, github_client),
+            ack,
+            crash_after,
+            crashes=crash_after is not None,
+        )
         posters = asyncio.gather(
             _post_over_time(fake, 12),
             _post_to_github_over_time(fake_github, 12),
         )
         while not posters.done():
-            state = await run(config, state)
-        crashes = False
-        state = await run(config, state)
+            state = await caller.run(config, state)
+        caller.crashes = False
+        state = await caller.run(config, state)
         fake.post(_REPORTED)
-        state = await run(config, state)
+        state = await caller.run(config, state)
         fake.post(_create_ts(14), thread_ts=_REPORTED)
-        state = await run(config, state)
+        state = await caller.run(config, state)
         removed = state.sources[_THREAD.key]
         assert isinstance(removed, slack.SlackState)
         config = config.without([_THREAD.key])
         fake.post(_create_ts(15), thread_ts=_PARENT)
-        state = await run(config, state)
-        crashes = False
-        await run(config, state)
+        state = await caller.run(config, state)
+        caller.crashes = False
+        await caller.run(config, state)
 
+    out = io.StringIO(
+        ''.join(json.dumps(line) + '\n' for run in caller.runs for line in run.lines),
+    )
     return _Watched(
+        runs=caller.runs,
         records=_read_records(out),
         texts=_read_texts(out),
         announcements=_read_announcements(out),
@@ -389,30 +482,100 @@ async def _watch_in_runs(
     )
 
 
+def _check_delivery(runs: list[_Run], ack: _Ack) -> None:
+    """Each run writes the buffer it started with first, in order, as
+    replays, and then only events never written before, under ``seq``s never
+    issued before. Only an unacknowledged event is written again, and once a
+    run that replayed it has ended normally, it no longer wakes the caller."""
+    written: dict[int, dict[str, Any]] = {}
+    calmed: set[int] = set()
+    for run in runs:
+        replays = run.lines[: len(run.replays)]
+        assert [(line['seq'], line['replay']) for line in replays] == [
+            (entry.seq, True) for entry in run.replays
+        ]
+        for line in replays:
+            assert line['wake'] == (line['seq'] not in calmed)
+            assert {**written[line['seq']], 'replay': True, 'wake': line['wake']} == (
+                line
+            )
+        new = run.lines[len(run.replays) :]
+        assert all(not line['replay'] and line['wake'] for line in new)
+        assert all(line['seq'] > max(written, default=0) for line in new[:1])
+        assert [line['seq'] for line in new] == sorted({line['seq'] for line in new})
+        assert not {(line['source'], line['event']['id']) for line in new} & {
+            (line['source'], line['event']['id']) for line in written.values()
+        }
+        written.update((line['seq'], line) for line in new)
+        if not run.is_killed and ack != 'exit':
+            calmed.update(entry.seq for entry in run.replays)
+    replayed = sum(len(run.replays) for run in runs)
+    if ack in ('none', 'prefix'):
+        assert replayed > len(runs)  # the unacknowledged were written again
+    if ack == 'all' or (ack == 'exit' and not any(run.is_killed for run in runs)):
+        assert not replayed
+
+
+def _check_edits(watched: _Watched) -> None:
+    """Each message's newest edit is reported, unless the message was first
+    read after it, and only edits that were made are."""
+    for number in range(1, 12):
+        source = _THREAD.key if _thread_of(number) else _TOP.key
+        ts = _create_ts(number)
+        edits = [
+            f'{ts}@{_create_edited_ts(step)}' for step in _list_edit_steps(number, 12)
+        ]
+        reported = [
+            id_
+            for key, type_, id_ in watched.first_seen
+            if (key, type_) == (source, 'slack.message_edited')
+            and id_.startswith(f'{ts}@')
+        ]
+        final_text = f'edited at {_create_edited_ts(_list_edit_steps(number, 12)[-1])}'
+        post_texts = [
+            text for key, id_, text in watched.texts if (key, id_) == (source, ts)
+        ]
+        # Edits between two polls fold into the later one, so only the newest
+        # is sure to be reported, unless the message was first read after it.
+        # A replay repeats the text as first written.
+        assert set(reported) <= set(edits)
+        assert reported == sorted(reported)
+        assert set(post_texts) == {post_texts[0]}
+        assert edits[-1] in reported or post_texts[0] == final_text
+
+
 @pytest.mark.parametrize(
     'start',
     [_start_from_saved_state(), _start_from_start_after()],
     ids=['saved_state', 'start_after'],
 )
 @pytest.mark.parametrize(
-    ('linger', 'crash_after'),
+    ('linger', 'crash_after', 'ack'),
     [
-        (timedelta(0), None),
-        (timedelta(seconds=0.03), None),
-        (timedelta(seconds=0.3), None),
-        (timedelta(seconds=0.03), timedelta(seconds=0.05)),
+        (timedelta(0), None, 'all'),
+        (timedelta(seconds=0.03), None, 'exit'),
+        (timedelta(seconds=0.3), None, 'prefix'),
+        (timedelta(seconds=0.03), None, 'none'),
+        (timedelta(seconds=0.03), timedelta(seconds=0.05), 'all'),
+        (timedelta(seconds=0.03), timedelta(seconds=0.05), 'exit'),
+        (timedelta(seconds=0.03), timedelta(seconds=0.05), 'prefix'),
+        (timedelta(seconds=0.03), timedelta(seconds=0.05), 'none'),
     ],
 )
 async def test_run_once__where_a_run_ends_never_changes_what_is_emitted(
     start: tuple[_config.Config, _state.StateFile],
     linger: timedelta,
     crash_after: timedelta | None,
+    ack: _Ack,
 ) -> None:
     """The design spec "Where a run ends never changes what is emitted", in
     ``docs/design.md``."""
-    watched = await _watch_in_runs(start, linger, crash_after)
+    watched = await _watch_in_runs(start, linger, crash_after, ack)
 
-    first_seen = list(dict.fromkeys(watched.records))
+    _check_delivery(watched.runs, ack)
+    if crash_after is not None:
+        assert any(run.is_killed and run.lines for run in watched.runs)
+    first_seen = watched.first_seen
     posted = 'slack.message_posted'
     assert [
         id_
@@ -433,41 +596,12 @@ async def test_run_once__where_a_run_ends_never_changes_what_is_emitted(
         (_REPORTED, _REPORTED, _create_ts(14)),
     }
     assert watched.removed_after == thread_posts[-1]
-    for number in range(1, 12):
-        source = _THREAD.key if _thread_of(number) else _TOP.key
-        ts = _create_ts(number)
-        edits = [
-            f'{ts}@{_create_edited_ts(step)}' for step in _list_edit_steps(number, 12)
-        ]
-        reported = [
-            id_
-            for key, type_, id_ in first_seen
-            if (key, type_) == (source, 'slack.message_edited')
-            and id_.startswith(f'{ts}@')
-        ]
-        final_text = f'edited at {_create_edited_ts(_list_edit_steps(number, 12)[-1])}'
-        post_texts = [
-            text for key, id_, text in watched.texts if (key, id_) == (source, ts)
-        ]
-        # Edits between two polls fold into the later one, so only the newest
-        # is sure to be reported, unless the message was first read after it.
-        # A crashed run's post may be repeated with a later edit's text.
-        assert set(reported) <= set(edits)
-        assert reported == sorted(reported)
-        assert edits[-1] in reported or (
-            final_text in post_texts
-            if crash_after is not None
-            else post_texts[0] == final_text
-        )
+    _check_edits(watched)
     # GitHub can reveal events out of time order, and its whole-second times
     # don't order the events within one second, so only the set is fixed.
     assert sorted(
         id_ for source, _, id_ in first_seen if source == _PULL_REQUEST.key
     ) == sorted(watched.github_ids)
-    if crash_after is None:
-        assert watched.records == first_seen
-    else:
-        assert len(watched.records) > len(first_seen)  # the crashed runs did replay
 
 
 _EXCLUDING_ME = (slack.ExcludeRule(user='U0ME'),)
@@ -666,53 +800,21 @@ async def test_run_once__resumes_from_saved_state_over_start_after() -> None:
     assert [id_ for _, _, id_ in _read_records(out)] == [_create_ts(3)]
 
 
-def _doorbell_config(poll_interval: timedelta) -> _config.DoorbellConfig:
-    return _config.DoorbellConfig(
-        poll_interval=poll_interval,
-        pubsub=_config.PubSubDoorbellConfig(
-            topic=_fake_pubsub.TOPIC,
-            subscription=_fake_pubsub.SUBSCRIPTION,
-        ),
-    )
-
-
 async def test_run_once__wakes_a_source_on_its_doorbell() -> None:
     fake_slack = _fake_slack.FakeSlack()
     fake_slack.post(_create_ts(1))
     fake_pubsub = _fake_pubsub.FakePubSub()
-    quiet = timedelta(minutes=1)
-    config = _config.Config(
+    config = create_rung_config(
+        _TOP,
         quiet_timeout=timedelta(seconds=5),
         linger=timedelta(seconds=0.1),
-        doorbell=_doorbell_config(quiet),
-        sources=(
-            _TOP.model_copy(
-                update={
-                    'poll_interval': quiet,
-                    'active_poll_interval': timedelta(seconds=0.05),
-                },
-            ),
-        ),
     )
-    out = io.StringIO()
     opened_first: list[bool] = []
 
     def handle_slack(request: httpx.Request) -> httpx.Response:
         if not opened_first:
             opened_first.append(bool(fake_pubsub.requests))
         return fake_slack._handle(request)  # pylint: disable=protected-access
-
-    async def post_and_ring() -> None:
-        await asyncio.sleep(0.2)
-        fake_slack.post(_create_ts(2), text='rung')
-        for attributes in slack.doorbells(
-            {
-                'type': 'message',
-                'channel': _fake_slack.CONVERSATION,
-                'ts': _create_ts(2),
-            },
-        ):
-            fake_pubsub.publish(attributes)
 
     async with (
         slack.SlackClient(
@@ -721,17 +823,15 @@ async def test_run_once__wakes_a_source_on_its_doorbell() -> None:
         ) as slack_client,
         fake_pubsub.create_client() as pubsub_client,
     ):
-        clients = dataclasses.replace(
-            create_clients(slack_client),
-            doorbell=_doorbell.PubSubDoorbell(
-                pubsub_client,
-                topic=_fake_pubsub.TOPIC,
-                subscription=_fake_pubsub.SUBSCRIPTION,
-                poll_interval=quiet,
-            ),
+        ringer = asyncio.create_task(
+            post_and_ring(fake_slack, fake_pubsub, _create_ts(2), delay=0.2),
         )
-        ringer = asyncio.create_task(post_and_ring())
-        await _run.run_once(config, _state.StateFile(), clients=clients, out=out)
+        _, out = await _run_helpers.run(
+            config,
+            _state.StateFile(),
+            slack_client,
+            pubsub_client=pubsub_client,
+        )
         await ringer
 
     assert opened_first == [True]  # the doorbell opened before any source read
@@ -748,31 +848,30 @@ async def test_run_once__reports_a_doorbell_that_goes_down() -> None:
     config = _config.Config(
         quiet_timeout=timedelta(seconds=0.3),
         linger=timedelta(seconds=0.1),
-        doorbell=_doorbell_config(timedelta(minutes=1)),
+        doorbell=create_doorbell_config(timedelta(minutes=1)),
         sources=(_TOP,),
     )
-    out = io.StringIO()
 
     async with (
         fake_slack.create_client() as slack_client,
         fake_pubsub.create_client() as pubsub_client,
     ):
-        clients = dataclasses.replace(
-            create_clients(slack_client),
-            doorbell=_doorbell.PubSubDoorbell(
-                pubsub_client,
-                topic=_fake_pubsub.TOPIC,
-                subscription=_fake_pubsub.SUBSCRIPTION,
-                poll_interval=timedelta(minutes=1),
-            ),
-        )
         started = asyncio.get_running_loop().time()
-        await _run.run_once(config, _state.StateFile(), clients=clients, out=out)
+        state, out = await _run_helpers.run(
+            config,
+            _state.StateFile(next_seq=7),
+            slack_client,
+            pubsub_client=pubsub_client,
+        )
         lasted = asyncio.get_running_loop().time() - started
 
     assert [record[:2] for record in _read_records(out)] == [
         ('botwatch:doorbell', 'botwatch.doorbell_failed'),
     ]
+    [record] = [json.loads(line) for line in out.getvalue().splitlines()]
+    assert (record['seq'], record['replay'], record['wake']) == (7, False, False)
+    assert not state.buffer  # never replayed
+    assert state.next_seq == 8
     assert lasted >= 0.3  # the failure didn't wake the caller
     # Without its doorbell, the source paced itself as usual.
     assert sum(r.url.path.endswith('history') for r in fake_slack.requests) > 2

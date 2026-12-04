@@ -103,7 +103,11 @@ async def test_run_once__announces_a_reply_to_a_removed_thread_from_its_after(
     assert _announced(out) == [(_TOP.key, _PARENT, _reply(1), _reply(2))]
     assert set(state.sources) == {_TOP.key}
     assert replies_calls == (1 if page_size == 2 else 0)
-    assert not _read_events(again)
+    # The next run only replays the unacknowledged announcement.
+    assert [
+        (json.loads(line)['replay'], json.loads(line)['event']['type'])
+        for line in again.getvalue().splitlines()
+    ] == [(True, 'slack.thread_active')]
     assert _calls(fake, 'conversations.replies') == replies_calls
 
 

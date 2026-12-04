@@ -1,10 +1,12 @@
 """A doorbell a test rings by hand, for a Slack source."""
 
 import asyncio
+import botwatch
 import contextlib
 from . import _fake_slack
 from botwatch import slack
 from botwatch.slack import _ts
+from collections.abc import Callable
 from collections.abc import Collection
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -141,3 +143,20 @@ class FakeDoorbell:
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self._changed.wait(), max(0.0, timeout))
         self._changed.clear()
+
+
+async def resume_until(
+    source: botwatch.Source[slack.SlackState, slack.SlackEvent],
+    condition: Callable[[], object],
+) -> None:
+    """Asks ``source`` for its next update, as a consumer that has saved the
+    last one does, until ``condition`` holds, then cancels the pull."""
+    pull = asyncio.ensure_future(anext(source))
+    try:
+        async with asyncio.timeout(2):
+            while not condition():
+                await asyncio.sleep(0.01)
+    finally:
+        pull.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await pull

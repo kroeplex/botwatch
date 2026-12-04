@@ -1,9 +1,11 @@
 import pydantic
 import pytest
+from ._run_helpers import create_posted
 from botwatch import _config
 from botwatch import _state
 from botwatch import slack
 from pathlib import Path
+from pytest_mock import MockerFixture
 
 _STATE = _state.StateFile(
     sources={
@@ -123,3 +125,112 @@ def test_StateFile__save(tmp_path: Path) -> None:
 
     assert _state.StateFile.load(path) == _STATE
     assert [child.name for child in tmp_path.iterdir()] == ['state.yaml']
+
+
+_BUFFERED = _state.StateFile(
+    sources={
+        _config.SourceKey('slack:C1'): slack.SlackState(after='1785600002.000000')
+    },
+    buffer=(
+        _state.Buffered(
+            seq=41,
+            source=_config.SourceKey('slack:C1'),
+            replayed=True,
+            event=create_posted('1785600001.000000'),
+        ),
+        _state.Buffered(
+            seq=43,
+            source=_config.SourceKey('slack:C0GONE'),
+            event=create_posted('1785600002.000000'),
+        ),
+    ),
+    next_seq=44,
+    generation='0123abcd',
+)
+
+
+def test_StateFile__keeps_the_buffer() -> None:
+    text = _BUFFERED.to_yaml()
+
+    assert _state.StateFile.from_yaml(text) == _BUFFERED
+    assert text.count('replayed: true') == 1
+    assert 'replayed: false' not in text
+    assert 'next_seq: 44\n' in text
+    assert 'buffer' not in _STATE.to_yaml()  # left out while empty
+
+
+@pytest.mark.parametrize(
+    ('seq', 'kept'),
+    [(0, [41, 43]), (41, [43]), (42, [43]), (43, []), (100, [])],
+)
+def test_StateFile__acknowledge(seq: int, kept: list[int]) -> None:
+    assert [entry.seq for entry in _BUFFERED.acknowledge(seq).buffer] == kept
+
+
+@pytest.mark.parametrize(
+    ('seq', 'is_issued'),
+    [(1, True), (43, True), (44, False), (100, False)],
+)
+def test_StateFile__is_issued(seq: int, is_issued: bool) -> None:
+    assert _BUFFERED.is_issued(seq) == is_issued
+    assert not _state.StateFile().is_issued(seq)  # a new file has issued none
+
+
+class Test_StateStore:
+    async def test__saves_with_a_fresh_generation(self, tmp_path: Path) -> None:
+        path = tmp_path / 'state.yaml'
+        store, state = _state.StateStore.open(path)
+
+        await store.save(_STATE)
+        first = _state.StateFile.load(path).generation
+        await store.save(_STATE)
+        second = _state.StateFile.load(path)
+
+        assert state == _state.StateFile()
+        assert first is not None
+        assert second.generation not in (None, first)
+        assert second.model_copy(update={'generation': None}) == _STATE
+        assert store.generation == second.generation
+
+    @pytest.mark.parametrize('previous', [None, _STATE], ids=['new', 'existing'])
+    async def test__refuses_to_save_over_another_runs_save(
+        self,
+        previous: _state.StateFile | None,
+        tmp_path: Path,
+    ) -> None:
+        path = tmp_path / 'state.yaml'
+        if previous is not None:
+            previous.save(path)
+        store, _ = _state.StateStore.open(path)
+        other, _ = _state.StateStore.open(path)
+        await other.save(_BUFFERED)
+
+        with pytest.raises(_state.ConflictError, match='another run'):
+            await store.save(_STATE)
+
+        assert _state.StateFile.load(path).buffer == _BUFFERED.buffer
+
+    async def test__refuses_once_the_file_is_deleted(self, tmp_path: Path) -> None:
+        path = tmp_path / 'state.yaml'
+        store, _ = _state.StateStore.open(path)
+        await store.save(_STATE)
+        path.unlink()
+
+        with pytest.raises(_state.ConflictError):
+            await store.save(_STATE)
+
+        assert not path.exists()
+
+    async def test__fails_when_saving_fails(
+        self,
+        tmp_path: Path,
+        mocker: MockerFixture,
+    ) -> None:
+        path = tmp_path / 'state.yaml'
+        store, _ = _state.StateStore.open(path)
+        mocker.patch.object(_state.StateFile, 'save', side_effect=OSError('full'))
+
+        with pytest.raises(_state.SaveError, match='cannot save.*full'):
+            await store.save(_STATE)
+
+        assert store.generation is None  # the next save expects the old file

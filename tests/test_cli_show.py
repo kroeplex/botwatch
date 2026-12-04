@@ -4,6 +4,7 @@ from ._cli_helpers import add
 from ._cli_helpers import fail
 from ._cli_helpers import invoke
 from ._cli_helpers import save_state
+from ._run_helpers import create_posted
 from botwatch import _config
 from botwatch import _state
 from botwatch import slack
@@ -33,7 +34,7 @@ class Test_main__show:
         out, _ = invoke(capsys, 'show', '--config', path)
 
         assert out == (
-            'quiet_timeout 20m, linger 5s\n'
+            'quiet_timeout 20m, linger 5s, ack explicit\n'
             '  slack:C1                    every 30s, 10s while active, edits within 15m\n'
             '  slack:C1/1785600000.000200  every 30s, 10s while active, edits within 15m\n'
             '  slack:C2                    every 30s, 10s while active\n'
@@ -76,7 +77,7 @@ class Test_main__show:
         )
 
         assert out == (
-            'quiet_timeout 20m, linger 5s\n'
+            'quiet_timeout 20m, linger 5s, ack explicit\n'
             '  slack:C1  every 30s, 10s while active, edits within 15m'
             '  after 2026-08-01 16:00:00 UTC\n'
             '  slack:C2  every 30s, 10s while active, edits within 15m'
@@ -85,6 +86,7 @@ class Test_main__show:
             '  starts from now on its next run\n'
             '  slack:C4  every 30s, 10s while active, edits within 15m'
             '  starts after 2026-08-01 16:00:00 UTC on its next run\n'
+            'no events awaiting acknowledgement\n'
             f'In {state_path} but no longer configured, dropped on the next run:\n'
             '  slack:C0OLD\n'
         )
@@ -125,12 +127,13 @@ class Test_main__show:
 
         settings = 'every 30s, 10s while active, edits within 15m, discovers threads'
         assert out == (
-            'quiet_timeout 20m, linger 5s\n'
+            'quiet_timeout 20m, linger 5s, ack explicit\n'
             f'  slack:C1  {settings}  after 2026-08-01 16:00:00 UTC,'
             ' 2 threads recorded\n'
             f'  slack:C2  {settings}  after 2026-08-01 16:00:00 UTC,'
             ' 0 threads recorded\n'
             f'  slack:C3  {settings}  starts from now on its next run\n'
+            'no events awaiting acknowledgement\n'
         )
 
     def test__an_empty_config(
@@ -143,7 +146,7 @@ class Test_main__show:
 
         out, _ = invoke(capsys, 'show', '--config', path)
 
-        assert out == 'quiet_timeout 20m, linger 5s\n  no sources\n'
+        assert out == 'quiet_timeout 20m, linger 5s, ack explicit\n  no sources\n'
 
     def test__json(
         self,
@@ -179,6 +182,7 @@ class Test_main__show:
         assert json.loads(out) == {
             'quiet_timeout': '20m',
             'linger': '5s',
+            'ack': 'explicit',
             'defaults': {
                 'slack': {
                     'poll_interval': None,
@@ -233,7 +237,63 @@ class Test_main__show:
                 },
             ],
             'unconfigured_state': ['slack:C0OLD'],
+            'buffered': 0,
+            'oldest_buffered': None,
         }
+
+    def test__shows_the_buffer(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        config_path = tmp_path / 'watch.yaml'
+        config_path.write_text('ack: exit\n' + _CONFIG)
+        state_path = tmp_path / 'state.yaml'
+        events = [
+            create_posted(ts) for ts in ['1785600123.000100', '1785600124.000100']
+        ]
+        _state.StateFile(
+            buffer=tuple(
+                _state.Buffered(
+                    seq=1785600200041 + index,
+                    source=_config.SourceKey('slack:C0123456789'),
+                    event=event,
+                )
+                for index, event in enumerate(events)
+            ),
+            next_seq=1785600200043,
+        ).save(state_path)
+
+        out, _ = invoke(
+            capsys,
+            'show',
+            '--config',
+            config_path,
+            '--state',
+            state_path,
+        )
+        shown, _ = invoke(
+            capsys,
+            'show',
+            '--config',
+            config_path,
+            '--state',
+            state_path,
+            '--json',
+        )
+
+        assert out.splitlines()[0] == 'quiet_timeout 20m, linger 5s, ack exit'
+        assert out.splitlines()[-1] == (
+            '2 events awaiting acknowledgement, the oldest seq 1785600200041:'
+            ' slack.message_posted from slack:C0123456789 at 2026-08-01 16:02:03 UTC'
+        )
+        oldest = json.loads(shown)['oldest_buffered']
+        assert json.loads(shown)['buffered'] == 2
+        assert (oldest['seq'], oldest['source'], oldest['event']['id']) == (
+            1785600200041,
+            'slack:C0123456789',
+            '1785600123.000100',
+        )
 
     def test__notes_a_missing_state_file(
         self,

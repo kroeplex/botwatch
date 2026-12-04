@@ -132,7 +132,13 @@ class Test_watch__thread_rings:
                 doorbell.ring_thread(_A, _reply(3))  # rings can arrive out of order
                 doorbell.ring_thread(_A, _reply(2))
                 announced = await _announced(pending)
+                unsaved = list(doorbell.acknowledged)
+                await _fake_doorbell.resume_until(
+                    source,
+                    lambda: len(doorbell.acknowledged) == 2,
+                )
 
+        assert not unsaved  # until resumed, the announcement may be unsaved
         assert announced == [(_A, _ts.just_before(_reply(2)), _reply(3))]
         assert _calls(fake, 'conversations.replies') == 1
         assert sorted(ring.ts for ring in doorbell.acknowledged) == [
@@ -228,6 +234,10 @@ class Test_watch__thread_rings:
                 _later(0.08, post_both)
                 async with asyncio.timeout(2):
                     update = await pending
+                await _fake_doorbell.resume_until(
+                    source,
+                    lambda: doorbell.acknowledged,
+                )
 
         posted, announced = update.events
         assert isinstance(posted, slack.MessagePosted) and posted.ts == _B
