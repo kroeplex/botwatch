@@ -9,6 +9,14 @@
 
 ## [Unreleased]
 
+## <span id="0-7-0" /> [0.7.0](https://github.com/kroeplex/botwatch/compare/0.6.0...0.7.0) - 2026-12-04
+
+### Changes
+
+* Reserve RFC 0019 - Let a Slack message settle before it's reported, and report its edits
+* RFC 0019: Report edits to recently reported Slack messages ([#48](https://github.com/kroeplex/botwatch/pull/48))
+* Report edits to recently reported Slack messages ([#49](https://github.com/kroeplex/botwatch/pull/49))
+
 ### Upgrade notes
 
 A Slack source now reports an edit to a message it has reported, made within
