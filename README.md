@@ -106,6 +106,12 @@ when the command exits, and costs nothing while it waits.
 - **Don't wake yourself.** If the agent posts to the conversations it watches,
   skip its own messages with an `exclude` rule in `defaults` (below), set once
   with `botwatch defaults`. Otherwise every reply it sends wakes it again.
+- **Expect edits.** People fix a Slack message just after sending it. An edit
+  made within `edit_window` (15m) of a reported message's posting arrives as
+  `slack.message_edited`, with the whole message as edited. Answer a quick
+  message at once, and follow up on an edit or ignore it; for a bigger
+  request, keep botwatch running while you work, so an edit reaches you
+  promptly.
 - **Let it manage its own watch set.** Have the agent run `botwatch add`,
   `remove` and `show --json` rather than edit the YAML: they validate as they
   go. When it adds a source, pass `--start-after` with the newest `ts` (or, for
@@ -133,6 +139,7 @@ sources:
     poll_interval: 30s             # optional: while quiet; else the type's default, or 30s
     active_poll_interval: 10s      # optional: while active; likewise, or 10s
     active_window: 10m             # optional: how long a message keeps it active, or 10m
+    edit_window: 15m               # optional: how long edits are reported after posting, or 15m
     exclude:                       # optional: messages to skip
       - user: U0123BOT             # every field in a rule must match
         text: '^\[op 1\]'          # a regex over Slack's raw message text
@@ -156,11 +163,12 @@ Slack's history of a conversation doesn't include thread replies, so watch each
 thread you care about as its own source.
 
 Sources on one conversation share a single history call each poll. A thread
-makes a call of its own only when it has a new reply, or when its first message
-is older than the conversation's latest 200 messages. A conversation is polled
-every `active_poll_interval` for `active_window` after any message in it,
-including those `exclude` rules skip, or for such an old thread, after its own
-newest reply, and every `poll_interval` otherwise.
+makes a call of its own only when it has a new reply, when its first message
+is older than the conversation's latest 200 messages, or, to catch edits, once
+per `poll_interval` while it has a reply it reported within `edit_window`. A
+conversation is polled every `active_poll_interval` for `active_window` after
+any message in it, including those `exclude` rules skip, or for such an old
+thread, after its own newest reply, and every `poll_interval` otherwise.
 
 Slack rate-limits each method to about 50 calls a minute per app, counted
 across every process using it. Each run polls for itself, so with the defaults
@@ -188,7 +196,8 @@ It needs three things:
 - **A publisher**, run by whoever runs the Slack app. It takes the app's
   `message.*` events and publishes each one's doorbells to the topic, using
   `botwatch.slack.doorbells(event)`. [RFC 0018](docs/issues/0018.md) has the
-  contract. The app must be in every conversation you watch.
+  contract, and [RFC 0019](docs/issues/0019.md) its rings for edits. The app
+  must be in every conversation you watch.
 - **The `pubsub` extra**, `botwatch[pubsub]`, and Application Default
   Credentials, such as from `gcloud auth application-default login`.
 - **Permissions:** `pubsub.subscriptions.get`, `pubsub.subscriptions.create`
@@ -230,7 +239,7 @@ $ botwatch remove --config watch.yaml slack:C0123456789/1785600000.000200
 removed slack:C0123456789/1785600000.000200
 $ botwatch show --config watch.yaml --state state.yaml
 quiet_timeout 55m, linger 5s
-  slack:C0123456789  every 30s  after 2026-08-01 16:02:03 UTC
+  slack:C0123456789  every 30s, 10s while active, edits within 15m  after 2026-08-01 16:02:03 UTC
 ```
 
 `add` and `remove` never touch the state file. See the
@@ -247,13 +256,14 @@ Each event is one JSON line, flushed as it's written:
 | Field | Meaning |
 | --- | --- |
 | `source` | Which source it came from, or `botwatch:doorbell` for the doorbell. |
-| `event.type` | What happened: `slack.message_posted`; `github.comment_posted`, `github.review_submitted`, `github.head_changed`, `github.state_changed` or `github.checks_concluded`; or `botwatch.source_failed` or `botwatch.doorbell_failed`. |
+| `event.type` | What happened: `slack.message_posted` or `slack.message_edited`; `github.comment_posted`, `github.review_submitted`, `github.head_changed`, `github.state_changed` or `github.checks_concluded`; or `botwatch.source_failed` or `botwatch.doorbell_failed`. |
 | `event.id` | Unique within its source and stable across runs. Dedupe on `(source, id)`. |
 | `event.time` | When it happened at the source. |
 
 Each event type then carries its own fields: for Slack, `conversation`, `ts`,
-`thread_ts`, `user`, `bot_id`, `username`, `subtype` and `text`; for GitHub,
-`repo`, `pull` and `url`, and `user` on all but a checks conclusion; plus a
+`thread_ts`, `user`, `bot_id`, `username`, `subtype` and `text`, plus an
+edit's `edited_ts`; for GitHub, `repo`, `pull` and `url`, and `user` on all
+but a checks conclusion; plus a
 comment's or review's `body`, a review's `state` and `comments` (each with its
 `path` and `line`), a head change's `before` and `after` SHAs and new head
 commit's `message` (its `user` is the committer), a state change's `state`
@@ -281,10 +291,10 @@ The same pieces work as a library: sources are async generators, and
 
 ## Status
 
-Early, but working: new messages in Slack conversations and threads, and new
-comments, reviews, pushes, state changes and checks on GitHub pull requests.
-Edits, deletions and reactions aren't reported yet. Expiring sources that have
-gone quiet is next.
+Early, but working: new messages in Slack conversations and threads, and edits
+made soon after their posting, and new comments, reviews, pushes, state
+changes and checks on GitHub pull requests. Deletions and reactions aren't
+reported yet. Expiring sources that have gone quiet is next.
 
 ## License
 

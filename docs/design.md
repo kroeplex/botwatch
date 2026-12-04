@@ -105,22 +105,52 @@ other.
 ## The Slack source
 
 `slack.watch(client, conversation, state=…, thread_ts=…, poll_interval=…,
-active_poll_interval=…, active_window=…)` (`slack/_watch.py`) watches a
-conversation's top level through `conversations.history`, or one thread
-through `conversations.replies`. It polls because only the Web API covers the
-gaps between runs: Slack keeps the backlog, while the Events API and Socket
-Mode drop whatever arrives when no run is listening.
+active_poll_interval=…, active_window=…, edit_window=…)`
+(`slack/_watch.py`) watches a conversation's top level through
+`conversations.history`, or one thread through `conversations.replies`. It
+polls because only the Web API covers the gaps between runs: Slack keeps the
+backlog, while the Events API and Socket Mode drop whatever arrives when no run
+is listening.
 
-- **State.** The state is one position, `after`: the source reports only
+- **State.** The state is a position, `after`: the source reports only
   messages after this `ts`. A Slack `ts` is fixed-width, so string order is
-  time order.
+  time order. It also holds `reported`: each message the source has reported,
+  by `ts`, with the `edited.ts` it was last read at, if any, while the message
+  is young enough to be edited within `edit_window` (15m by default; `0s`
+  records none).
+  - An entry is dropped once the source applies a poll whose fetch began, by
+    the local clock, more than a minute after the message's `ts` plus
+    `edit_window`. So whether a late edit is reported depends on Slack's
+    clock, not on when polls happen, and a little skew costs nothing.
+  - It's bounded by how many messages a conversation gets in `edit_window`,
+    and left out of the state file while empty.
 - **Starting.** A fresh source starts just after the newest message already
   there. That position comes from Slack rather than the local clock, so clock
   skew can't skip or repeat a message. An empty conversation starts at the
   beginning.
-- **Polling.** Each poll gets the messages after `after`, and a pure step,
-  `_apply_poll`, turns them into events and the next state. A poll that finds
-  nothing yields nothing.
+- **Polling.** Each poll gets the messages after `after`, and those in
+  `reported` that it reads, and a pure step, `_apply_poll`, turns them into
+  events and the next state. A poll that changes nothing yields nothing, and
+  one that only drops or records entries in `reported` yields a checkpoint,
+  so the state file never keeps entries past their window.
+- **Edits.** A message in `reported` whose `edited.ts` is newer than the one
+  recorded has been edited, whoever edited it. The edit is recorded, and
+  reported if it was made within `edit_window` of the message's posting.
+  - An update's edits follow its posts, oldest edit first. Edits that one poll
+    sees together fold into one, for the newer.
+  - An edit made before a message is reported is in the text that reports
+    it, and is never reported again.
+  - Unfurls, a parent's reply metadata and the tombstone that replaces a
+    deleted parent leave `edited` alone, so they aren't edits.
+  - The top level compares the shared page below on every poll. A message
+    that has scrolled out of it is noticed only through its doorbell.
+  - A thread can't use the page, since its parent shows when it gained a
+    reply but not when one changed. While it has a `reported` entry, it reads
+    `conversations.replies` from its oldest entry, inclusively: whenever it
+    calls it anyway, and otherwise at most once per `poll_interval`, or per
+    `doorbell.poll_interval` while the doorbell is up. A reported reply
+    therefore costs about 30 calls over the default window without a
+    doorbell, and 2 or 3 with one.
 - **Pacing.** A source polls every `active_poll_interval` (10s by default)
   while its conversation is active, and every `poll_interval` (30s) while it's
   quiet, so a conversation in use is noticed quickly while the many quiet ones
@@ -152,15 +182,19 @@ Mode drop whatever arrives when no run is listening.
     following pagination.
 
   Idle threads, the common case, therefore cost nothing beyond the shared
-  call. All of this stays inside the client and `_watch.py`: each source is
-  still its own generator.
+  call, once their reported replies have aged out of `edit_window`. All of
+  this stays inside the client and `_watch.py`: each source is still its own
+  generator.
 - **The client** (`slack/_api.py`) parses Slack's responses into private
   models. It retries rate limiting (honouring `Retry-After`), server errors and
   network errors without limit, through `_utils/http.py`, logging each retry
   to stderr. A Slack error response raises `SlackError`.
-- **Events** are `slack.MessagePosted`, botwatch's own model: `conversation`,
-  `ts`, `thread_ts`, `user`, `bot_id`, `username`, `subtype` and `text`.
-  Slack's own response objects never leave the client.
+- **Events** are botwatch's own models. `slack.MessagePosted` carries
+  `conversation`, `ts`, `thread_ts`, `user`, `bot_id`, `username`, `subtype`
+  and `text`. `slack.MessageEdited` carries the same, with the message's
+  current text, plus `edited_ts`, the edit's own `ts`; its `id` is
+  `<ts>@<edited_ts>`, so each edit is its own event, and its `time` is
+  `edited_ts`'s. Slack's own response objects never leave the client.
 
 The top level and threads are separate sources because Slack's history of a
 conversation doesn't include thread replies.
@@ -169,10 +203,14 @@ conversation doesn't include thread replies.
 
 A doorbell wakes a Slack source as soon as its conversation changes, so that
 its poll interval can be a long safety net. [RFC 0018](issues/0018.md) has the
-reasoning. Whoever runs the Slack app publishes a Pub/Sub message for each new
-message, with attributes only: `botwatch`, `type`, `conversation`, `thread_ts`
-for a reply, and `ts`. `slack.doorbells(event)` maps an Events API event to
-them. botwatch itself never publishes.
+reasoning, and [RFC 0019](issues/0019.md) adds edits. Whoever runs the Slack
+app publishes a Pub/Sub message for each new message and each edit, with
+attributes only: `botwatch`, `type`, `conversation`, `thread_ts` for a reply,
+`ts`, and `edited`, the `message.edited.ts`, for an edit.
+`slack.doorbells(event)` maps an Events API event to them: a
+`message_changed` rings only when its message's `edited.ts` differs from its
+previous message's, or it has no previous message. A reply also sent to the
+channel rings both views, edited or new. botwatch itself never publishes.
 
 - **The subscription.** A config's `doorbell.pubsub` names a topic and the
   caller's own subscription to it. Before any source starts, the run reads the
@@ -188,25 +226,38 @@ them. botwatch itself never publishes.
   or its poll's retries run out, then acknowledges it. A doorbell for a view no
   source watches, or of a version or type botwatch doesn't know, is
   acknowledged at once.
+- **Edit rings.** A listener keeps an edit's ring apart from a new message's,
+  by its message's `ts` and its `edited`, and `after` never acknowledges it.
+  - A ring for an edit to a message in `reported` is acknowledged once a poll
+    shows the message at that edit or later, or its poll's retries run out.
+  - A ring for an edit to a message after `after` counts as a ring for that
+    message, which catches the message if its own ring was lost.
+  - Any other edit ring is acknowledged at once.
+  - The contract version stays `1`, since a botwatch that ignores `edited`
+    reads an edit ring as a ring for its message: acknowledged at once if
+    it's already reported, and a harmless poll if not.
 - **Pacing.** While the doorbell is up, a source polls when a ring is pending,
-  at once but no sooner than `active_poll_interval` after its last poll
-  finished, and otherwise every `doorbell.poll_interval`, reading a page
-  fetched after the doorbell came up. Down or absent, it paces itself as
-  without one. Every run still opens with a poll of each source, which covers
-  whatever happened between runs, and when the doorbell comes up mid-run,
-  every source whose last poll began before then polls once, since nothing
-  rang for what came before.
+  a new message's or an edit's to a message in `reported`, at once but no
+  sooner than `active_poll_interval` after its last poll finished, and
+  otherwise every `doorbell.poll_interval`, reading a page fetched after the
+  doorbell came up. Down or absent, it paces itself as without one. Every run
+  still opens with a poll of each source, which covers whatever happened
+  between runs, and when the doorbell comes up mid-run, every source whose
+  last poll began before then polls once, since nothing rang for what came
+  before.
 - **Polling on a ring.** A thread calls `conversations.replies` straight away;
-  the top level reads a shared page fetched after the ring arrived. The Web API
-  can trail the event that rang, and may make messages readable out of order,
-  so a poll that shows a message after an announced `ts` without that message
-  is applied only up to it, which never puts it behind `after`. Every try
-  checks all the rings pending then, so one heard during the retries is checked
-  too. Polls retry after 1s, 2s and 4s until `after` reaches every `ts`
-  announced when they began, or the retries run out, when the last is applied
-  in full and the miss logged, unless it skips a ring heard since the first
-  try. A ring that arrives during a poll, and isn't reached by it, prompts a
-  poll of its own.
+  the top level reads a shared page fetched after the ring arrived, and each
+  rung edit's message that has scrolled out of it on its own, through
+  `conversations.history` with `latest` and `inclusive`. The Web API can trail
+  the event that rang, and may make messages readable out of order, so a poll
+  that shows a message after an announced `ts` without that message is
+  applied only up to it, which never puts it behind `after`. Every try checks
+  all the rings pending then, so one heard during the retries is checked too.
+  Polls retry after 1s, 2s and 4s until `after` reaches every `ts` announced
+  when they began and `reported` shows every edit rung by then, or the retries
+  run out, when the last is applied in full and the miss logged, unless it
+  skips a ring heard since the first try. A ring that arrives during a poll,
+  and isn't reached by it, prompts a poll of its own.
 - **Going down.** The doorbell is down when it can't open its subscription
   within 10s, trying again meanwhile, or when pulls have failed for 30s in a
   row. Pub/Sub documents no bound on how long it holds a pull, so a hung one
@@ -297,9 +348,12 @@ A stage wraps a source and is itself a source. `botwatch.exclude_events` drops
 the events a predicate matches but keeps each update's state, so skipped events
 still move the source along. An update whose events are all dropped becomes a
 plain checkpoint. Each source type's `exclude` config is built from it: Slack's
-rules are over `user`, `bot_id`, `username` and a `text` regex, and GitHub's
-over the event `type`, `user` and a `text` regex. A rule matches when every
-field set in it matches, and an event is skipped when any rule matches.
+rules are over `user`, `bot_id`, `username` and a `text` regex, and apply to an
+edit as to a post, so an excluded edit is still recorded in `reported`, and an
+edit to a message whose post was excluded is reported unless it's excluded
+too. GitHub's are over the event `type`, `user` and a `text` regex. A rule
+matches when every field set in it matches, and an event is skipped when any
+rule matches.
 
 ## Code map
 
@@ -316,7 +370,7 @@ field set in it matches, and an event is skipped when any rule matches.
 | `_adc.py` | Pub/Sub tokens from Application Default Credentials, in the `pubsub` extra |
 | `_cli.py` | The `botwatch` command: `run`, `add`, `defaults`, `remove` and `show` |
 | `_utils/` | Datetime formatting, the atomic file write, and retrying HTTP calls |
-| `slack/` | The Slack client, timestamps, the source, `ExcludeRule`, and the doorbell contract (`doorbells`, `Doorbell`) |
+| `slack/` | The Slack client, timestamps, the source, `ExcludeRule`, and the doorbell contract (`doorbells`, `Ring`, `Doorbell`) |
 | `github/` | The GitHub client, the source and `ExcludeRule` |
 
 Adding a source type means adding:
@@ -347,6 +401,15 @@ not to one order, since GitHub can reveal events out of time order, and its
 whole-second times don't order the events within one second. Until a state
 with its `head` is first saved, it measures pushes from the head at each run's
 start.
+
+A Slack source's edits are held to it too, in this form: each reported
+message's newest edit within `edit_window` is reported once, wherever runs
+end, while the message is in the shared page or reached by its edit rings.
+Which earlier edits also surface depends on when polls happen, as with a
+slower poll: edits between two polls fold into the later one. A message's
+reported text is as it read when it was reported, so a post repeated after a
+crash can carry an edit made since, which is then not reported as an event of
+its own.
 
 Without either, a new source's state is first saved by a run that ends
 normally after the source has delivered its first update. Until then, each run
