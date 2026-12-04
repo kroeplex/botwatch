@@ -9,6 +9,13 @@
 
 ## [Unreleased]
 
+## <span id="0-9-0" /> [0.9.0](https://github.com/kroeplex/botwatch/compare/0.8.0...0.9.0) - 2026-12-04
+
+### Changes
+
+* RFC 0017: Acknowledge delivery, and keep printed events until it is acknowledged ([#38](https://github.com/kroeplex/botwatch/pull/38))
+* Keep printed events until the caller acknowledges them ([#52](https://github.com/kroeplex/botwatch/pull/52))
+
 ### Upgrade notes
 
 botwatch now keeps every event it prints in the state file until the caller
