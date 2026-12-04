@@ -106,8 +106,20 @@ class Listener:
     def notify(self) -> None:
         self._changed.set()
 
-    def announced(self, after: slack.SlackTs) -> list[slack.SlackTs]:
-        return sorted({heard.ts for heard in self._heard if heard.ts > after})
+    def announced(
+        self,
+        after: slack.SlackTs,
+        *,
+        heard_before: float | None = None,
+    ) -> list[slack.SlackTs]:
+        return sorted(
+            {
+                heard.ts
+                for heard in self._heard
+                if heard.ts > after
+                and (heard_before is None or heard.heard_at < heard_before)
+            },
+        )
 
     def settle(
         self,
@@ -242,8 +254,9 @@ class PubSubDoorbell:
     def _on_runner_done(self, runner: asyncio.Task[None]) -> None:
         """Takes the doorbell down if its runner dies, which only a bug in it
         would cause, rather than leaving it up and deaf."""
-        if not runner.cancelled() and runner.exception() is not None:
-            self._go_down(runner.exception() or 'its runner stopped')
+        error = runner.exception() if not runner.cancelled() else None
+        if error is not None:
+            self._go_down(error)
 
     def _dispatch(self, messages: Sequence[_pubsub.ReceivedMessage]) -> None:
         heard_at = asyncio.get_running_loop().time()
@@ -278,10 +291,17 @@ class PubSubDoorbell:
                     self._set_up(True)
                     failing_since = None
             else:
+                pull_started = loop.time()
                 try:
                     messages = await self.client.pull(self.subscription)
                 except _pubsub.PubSubError as error:
-                    failing_since = failing_since or loop.time()
+                    if failing_since is None:
+                        # A pull that hung was failing from when it began.
+                        failing_since = (
+                            pull_started
+                            if isinstance(error, _pubsub.PubSubTimeout)
+                            else loop.time()
+                        )
                     if loop.time() - failing_since > DOWN_AFTER.total_seconds():
                         self._go_down(error)
                     else:

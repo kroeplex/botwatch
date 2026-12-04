@@ -32,6 +32,10 @@ class PubSubError(Exception):
     reached."""
 
 
+class PubSubTimeout(PubSubError):
+    """A call outlasted its timeout, such as a pull that hung."""
+
+
 class _Error(pydantic.BaseModel):
     message: str = ''
 
@@ -148,6 +152,8 @@ class PubSubClient:
                 json=body,
                 headers=headers,
             )
+        except httpx.TimeoutException as error:
+            raise PubSubTimeout(f'{method} {path}: {error!r}') from error
         except httpx.TransportError as error:
             raise PubSubError(f'{method} {path}: {error!r}') from error
         if response.status_code == httpx.codes.NOT_FOUND and allow_not_found:

@@ -203,8 +203,9 @@ them. botwatch itself never publishes.
   is discarded rather than applied. Every try checks all the rings pending
   then, so one heard during the retries is checked too. Polls retry after 1s,
   2s and 4s until `after` reaches every `ts` announced when they began, or the
-  retries run out, when the last is applied and the miss logged. A ring that
-  arrives during a poll, and isn't reached by it, prompts a poll of its own.
+  retries run out, when the last is applied and the miss logged, unless it
+  skips a ring heard since the first try. A ring that arrives during a poll,
+  and isn't reached by it, prompts a poll of its own.
 - **Going down.** The doorbell is down when it can't open its subscription
   within 10s, trying again meanwhile, or when pulls have failed for 30s in a
   row. Pub/Sub documents no bound on how long it holds a pull, so a hung one

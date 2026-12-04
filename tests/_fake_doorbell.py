@@ -46,8 +46,19 @@ class FakeDoorbell:
         self.up_at = asyncio.get_running_loop().time() if up else None
         self._changed.set()
 
-    def announced(self, after: _ts.SlackTs) -> list[_ts.SlackTs]:
-        return sorted({ts for ts, _heard_at in self.heard if ts > after})
+    def announced(
+        self,
+        after: _ts.SlackTs,
+        *,
+        heard_before: float | None = None,
+    ) -> list[_ts.SlackTs]:
+        return sorted(
+            {
+                ts
+                for ts, heard_at in self.heard
+                if ts > after and (heard_before is None or heard_at < heard_before)
+            },
+        )
 
     def settle(self, after: _ts.SlackTs, *, heard_before: float | None = None) -> None:
         done = [

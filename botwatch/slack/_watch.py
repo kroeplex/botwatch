@@ -253,17 +253,18 @@ _MISSED_AFTER = timedelta(seconds=30)
 doorbell as having missed it."""
 
 
-def _skips_an_announced_message(
+def _find_skipped(
     messages: Sequence[_api.Message],
     announced: Sequence[_ts.SlackTs],
-) -> bool:
-    """Whether ``messages`` show one after an announced message without showing
-    that one, which applying would put behind ``after`` for good."""
+) -> list[_ts.SlackTs]:
+    """Each announced ``ts`` that ``messages`` show a message after without
+    showing it, which applying them would put behind ``after`` for good."""
     shown = {message.ts for message in messages}
-    return any(
-        ts not in shown and any(message.ts > ts for message in messages)
+    return [
+        ts
         for ts in announced
-    )
+        if ts not in shown and any(message.ts > ts for message in messages)
+    ]
 
 
 @dataclass
@@ -501,7 +502,6 @@ class _Watch:
         targets = self.doorbell.announced(progress.state.after)
         for attempt, delay in enumerate(_RETRY_DELAYS):
             await asyncio.sleep(delay)
-            announced = self.doorbell.announced(progress.state.after)
             started = loop.time()
             messages, recent = await self.read(
                 progress,
@@ -509,17 +509,33 @@ class _Watch:
                 fetched_after=started,
                 is_direct=self.thread_ts is not None,
             )
-            is_last = attempt == len(_RETRY_DELAYS) - 1
-            is_skipping = _skips_an_announced_message(messages, announced)
-            if is_skipping and is_last:
+            # Read after the fetch, so that a ring heard while it was in
+            # flight is checked against what it returned.
+            skipped = _find_skipped(
+                messages,
+                self.doorbell.announced(progress.state.after),
+            )
+            # Only the last try may skip, and only what's being given up on:
+            # a ring heard since the first try gets a poll of its own.
+            given_up = set(
+                self.doorbell.announced(
+                    progress.state.after,
+                    heard_before=first_started,
+                ),
+            )
+            may_apply = not skipped or (
+                attempt == len(_RETRY_DELAYS) - 1
+                and all(ts in given_up for ts in skipped)
+            )
+            if skipped and may_apply:
                 _logger.warning(
                     '%s: applying a poll that skips the announced %s',
                     self.key,
-                    announced[0],
+                    skipped[0],
                 )
             update = (
                 self.apply(progress, messages, recent, started=started)
-                if not is_skipping or is_last
+                if may_apply
                 else None
             )
             self.doorbell.settle(progress.state.after)
@@ -528,12 +544,12 @@ class _Watch:
             if all(ts <= progress.state.after for ts in targets):
                 break
         else:
-            unread = self.doorbell.announced(progress.state.after)
-            if unread:
+            unreached = [ts for ts in targets if ts > progress.state.after]
+            if unreached:
                 _logger.warning(
                     '%s: no poll could read the announced %s',
                     self.key,
-                    unread[0],
+                    unreached[0],
                 )
             self.doorbell.settle(progress.state.after, heard_before=first_started)
 

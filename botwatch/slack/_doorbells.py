@@ -58,9 +58,15 @@ class Doorbell(Protocol):
     def newest_heard(self) -> _ts.SlackTs | None:
         """The newest ``ts`` any ring has announced, if one has."""
 
-    def announced(self, after: _ts.SlackTs) -> list[_ts.SlackTs]:
+    def announced(
+        self,
+        after: _ts.SlackTs,
+        *,
+        heard_before: float | None = None,
+    ) -> list[_ts.SlackTs]:
         """The ``ts`` of each message rung and not yet reached by ``after``,
-        oldest first."""
+        oldest first; given ``heard_before``, by the event loop's clock, only
+        of those rung before then."""
 
     def settle(self, after: _ts.SlackTs, *, heard_before: float | None = None) -> None:
         """Acknowledges the rings ``after`` has reached, and those heard before

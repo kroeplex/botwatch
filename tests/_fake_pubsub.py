@@ -37,6 +37,9 @@ class FakePubSub:
     """Seconds an empty pull is held open, as Pub/Sub holds one until a message
     arrives."""
 
+    hanging: bool = False
+    """Whether a pull hangs for :attr:`hold` and then times out."""
+
     _published: asyncio.Event = field(default_factory=asyncio.Event)
 
     _next_id: int = 0
@@ -49,7 +52,10 @@ class FakePubSub:
         self._published.set()
         return ack_id
 
-    async def _pull(self) -> httpx.Response:
+    async def _pull(self, request: httpx.Request) -> httpx.Response:
+        if self.hanging:
+            await asyncio.sleep(self.hold)
+            raise httpx.ReadTimeout('timed out', request=request)
         if not self.waiting:
             try:
                 async with asyncio.timeout(self.hold):
@@ -93,7 +99,7 @@ class FakePubSub:
                 json={'name': name, 'topic': self.subscriptions[name]},
             )
         elif verb == 'pull':
-            response = await self._pull()
+            response = await self._pull(request)
         else:
             self.acked.extend(json.loads(request.content)['ackIds'])
             response = httpx.Response(200, json={})

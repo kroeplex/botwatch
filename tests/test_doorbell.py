@@ -193,3 +193,21 @@ async def test_PubSubDoorbell__goes_down_if_its_runner_dies(
 
     assert len(reports) == 1
     assert 'bug' in reports[0]
+
+
+async def test_PubSubDoorbell__counts_a_hung_pull_from_when_it_began(
+    mocker: MockerFixture,
+) -> None:
+    mocker.patch.object(_doorbell, 'DOWN_AFTER', timedelta(seconds=0.2))
+    fake = _fake_pubsub.FakePubSub(hold=0.3)
+    reports: list[str] = []
+
+    async with _started(fake, reports) as doorbell:
+        fake.hanging = True
+        hung_at = asyncio.get_running_loop().time()
+        await _until(lambda: not doorbell.is_up)
+        took = asyncio.get_running_loop().time() - hung_at
+
+    assert took < 0.6 + fake.hold  # its first timed-out pull, not a second
+    assert len(reports) == 1
+    assert 'ReadTimeout' in reports[0]

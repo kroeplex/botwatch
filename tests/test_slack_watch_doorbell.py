@@ -316,6 +316,29 @@ class Test_watch:
 
         assert texts == ['second', 'third']
 
+    async def test__the_last_try_never_skips_a_ring_heard_since_the_first(
+        self,
+    ) -> None:
+        fake = _fake_slack.FakeSlack(page_size=50)
+        fake.post('1785600001.000000')
+        doorbell = _fake_doorbell.FakeDoorbell()
+
+        def ring_two_more() -> None:
+            fake.post('1785600004.000000', text='fourth')  # readable at once
+            doorbell.ring('1785600003.000000')
+            doorbell.ring('1785600004.000000')
+
+        async with fake.create_client() as client:
+            source = _watch_with(client, doorbell, after='1785600001.000000')
+            async with contextlib.aclosing(source):
+                pending = await _opened(source, fake)
+                doorbell.ring('1785600002.000000')  # deleted before it's readable
+                _later(0.3, ring_two_more)  # just before the last try, at 0.35s
+                _later(0.45, lambda: _post_in_order(fake, '1785600003.000000', 'third'))
+                texts = await _texts_until(source, 'fourth', pending)
+
+        assert texts == ['third', 'fourth']
+
     async def test__a_doorbell_mid_poll_prompts_another_poll(self) -> None:
         fake = _fake_slack.FakeSlack(page_size=50)
         fake.post('1785600001.000000')
