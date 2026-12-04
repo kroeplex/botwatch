@@ -501,12 +501,14 @@ class _Watch:
         *,
         started: float,
         fetched_at: datetime,
-    ) -> _source.Update[SlackState, SlackEvent]:
+    ) -> _source.Update[SlackState, SlackEvent] | None:
         """Folds a completed poll, which began fetching at ``started`` by the
         event loop's clock and ``fetched_at`` by the local clock, into
-        ``progress``, and returns its update. A poll that read no page, such as
-        a thread reading its replies directly, takes its pace from its own
-        ``after``."""
+        ``progress``, and returns its update, unless it changes nothing. One
+        that only records or drops messages in ``reported`` is a checkpoint. A
+        poll that read no page, such as a thread reading its replies directly,
+        takes its pace from its own ``after``."""
+        previous = progress.state
         update = _apply_poll(
             progress.state,
             messages,
@@ -538,7 +540,7 @@ class _Watch:
             active_poll_interval=self.active_poll_interval,
             active_window=self.active_window,
         )
-        return update
+        return update if update.events or update.state != previous else None
 
     async def wait_for_poll(self, progress: _Progress) -> bool:
         """Waits until the next poll is due, and returns whether a doorbell
@@ -642,7 +644,7 @@ class _Watch:
             started=started,
             fetched_at=fetched_at,
         )
-        if update.events:
+        if update is not None:
             yield update
 
     async def poll_on_doorbell(
@@ -716,7 +718,7 @@ class _Watch:
                 fetched_at=fetched_at,
             )
             self.doorbell.acknowledge(progress.state.after, progress.state.reported)
-            if update.events:
+            if update is not None:
                 yield update
             if self.has_answered(progress.state, targets, heard_before=first_started):
                 break
@@ -796,11 +798,12 @@ async def watch(
     message already there, and first yields that starting state as a
     checkpoint. Then it polls, and yields an update for each poll that finds
     new messages, or new edits, made within ``edit_window`` of their posting,
-    to messages it has reported. The top level notices an edit in the
-    conversation's shared history, or through a doorbell; a thread, while it
-    has reported messages young enough, reads its replies at least once per
-    ``poll_interval``, or per ``doorbell.poll_interval`` while the doorbell is
-    up.
+    to messages it has reported, and a checkpoint for each that only drops
+    messages too old to edit, or records an edit it doesn't report. The top
+    level notices an edit in the conversation's shared history, or through a
+    doorbell; a thread, while it has reported messages young enough, reads its
+    replies at least once per ``poll_interval``, or per
+    ``doorbell.poll_interval`` while the doorbell is up.
 
     It polls every ``active_poll_interval`` while the conversation is active,
     meaning that the newest message it can see without a call of its own was

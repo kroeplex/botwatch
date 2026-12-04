@@ -937,3 +937,22 @@ class Test_watch__edits:
         assert len(replies) in range(2, 5)
         assert replies[0].url.params['oldest'] == reply
         assert replies[0].url.params['inclusive'] == 'true'
+
+    async def test__drops_messages_too_old_to_edit_in_a_checkpoint(self) -> None:
+        fake = _fake_slack.FakeSlack(page_size=50)
+        message = fake.post(_ts_ago(90)).ts
+
+        async with fake.create_client() as client:
+            source = slack.watch(
+                client,
+                _CONVERSATION,
+                state=slack.SlackState(after=message, reported={message: None}),
+                poll_interval=_NO_WAIT,
+                edit_window=timedelta(seconds=20),  # lapsed, with its minute's margin
+            )
+            async with contextlib.aclosing(source), asyncio.timeout(2):
+                await anext(source)
+                checkpoint = await anext(source)
+
+        assert not checkpoint.events
+        assert checkpoint.state == slack.SlackState(after=message)
