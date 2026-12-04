@@ -2,10 +2,10 @@
 that its sources can poll at once. See ``docs/design.md``."""
 
 import asyncio
+import contextlib
 import logging
 from . import _pubsub
-from .slack import _doorbells
-from .slack import _ts
+from . import slack
 from collections.abc import Callable
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -32,6 +32,14 @@ RETENTION = timedelta(minutes=10)
 """The shortest Pub/Sub allows, since a run's opening poll covers anything
 older."""
 
+_RETRY_PAUSE = timedelta(seconds=1)
+"""How long to wait before trying a failed call again, while the doorbell is
+up or still opening."""
+
+_FIRST_BACKOFF = timedelta(seconds=1)
+"""How long a doorbell that's down waits before reopening; it doubles each
+time it fails, up to :data:`_MAX_BACKOFF`, until a pull succeeds."""
+
 _MAX_BACKOFF = timedelta(minutes=1)
 
 _ACK_TIMEOUT = timedelta(seconds=5)
@@ -43,9 +51,14 @@ type Report = Callable[[str], None]
 """Reports why the doorbell went down."""
 
 
+class _WrongTopic(_pubsub.PubSubError):
+    """The subscription is attached to another topic, which trying again won't
+    change."""
+
+
 @dataclass
 class _Heard:
-    ts: _ts.SlackTs
+    ts: slack.SlackTs
     ack_id: str
     heard_at: float
     """The event loop's clock when it arrived."""
@@ -54,7 +67,7 @@ class _Heard:
 @dataclass(eq=False)
 class Listener:
     """One Slack source's doorbell: the rings it has heard and not yet
-    settled."""
+    settled. Satisfies :class:`botwatch.slack.Doorbell`."""
 
     _doorbell: 'PubSubDoorbell'
 
@@ -62,8 +75,8 @@ class Listener:
 
     _changed: asyncio.Event = field(default_factory=asyncio.Event)
 
-    newest_heard: _ts.SlackTs = _ts.EPOCH
-    """The newest ``ts`` any ring has announced."""
+    newest_heard: slack.SlackTs | None = None
+    """The newest ``ts`` any ring has announced, if one has."""
 
     @property
     def is_up(self) -> bool:
@@ -74,27 +87,34 @@ class Listener:
         return self._doorbell.up_since
 
     @property
+    def up_at(self) -> float | None:
+        return self._doorbell.up_at
+
+    @property
     def poll_interval(self) -> timedelta:
-        """The safety net while the doorbell is up."""
         return self._doorbell.poll_interval
 
     def hear(self, heard: _Heard) -> None:
         self._heard.append(heard)
-        self.newest_heard = max(self.newest_heard, heard.ts)
+        self.newest_heard = (
+            max(self.newest_heard, heard.ts)
+            if self.newest_heard is not None
+            else heard.ts
+        )
         self._changed.set()
 
     def notify(self) -> None:
         self._changed.set()
 
-    def announced(self, after: _ts.SlackTs) -> list[_ts.SlackTs]:
-        """The ``ts`` of each message rung and not yet reached by ``after``,
-        oldest first."""
+    def announced(self, after: slack.SlackTs) -> list[slack.SlackTs]:
         return sorted({heard.ts for heard in self._heard if heard.ts > after})
 
-    def settle(self, after: _ts.SlackTs, *, heard_before: float | None = None) -> None:
-        """Acknowledges the rings ``after`` has reached, and those heard
-        before ``heard_before``, which a poll that began then has had its
-        chance to answer."""
+    def settle(
+        self,
+        after: slack.SlackTs,
+        *,
+        heard_before: float | None = None,
+    ) -> None:
         settled = [
             heard
             for heard in self._heard
@@ -105,8 +125,6 @@ class Listener:
         self._doorbell.acknowledge([heard.ack_id for heard in settled])
 
     async def wait(self, timeout: float) -> None:
-        """Waits up to ``timeout`` seconds for a ring, or for the doorbell to
-        go up or down."""
         try:
             async with asyncio.timeout(max(0.0, timeout)):
                 await self._changed.wait()
@@ -134,8 +152,12 @@ class PubSubDoorbell:
     is_up: bool = field(default=False, init=False)
 
     up_since: datetime | None = field(default=None, init=False)
+    """When it last came up, by the local clock."""
 
-    _listeners: dict[tuple[str, _ts.SlackTs | None], Listener] = field(
+    up_at: float | None = field(default=None, init=False)
+    """When it last came up, by the event loop's clock."""
+
+    _listeners: dict[tuple[str, slack.SlackTs | None], Listener] = field(
         default_factory=dict,
         init=False,
     )
@@ -146,12 +168,11 @@ class PubSubDoorbell:
 
     _acks: set[asyncio.Task[None]] = field(default_factory=set, init=False)
 
-    def listen(self, conversation: str, thread_ts: _ts.SlackTs | None) -> Listener:
+    def listen(self, conversation: str, thread_ts: slack.SlackTs | None) -> Listener:
         """The listener for a conversation's top level, or one thread."""
         return self._listeners.setdefault((conversation, thread_ts), Listener(self))
 
-    async def _open(self) -> None:
-        """Finds the subscription, or creates it."""
+    async def _open_once(self) -> None:
         found = await self.client.get_subscription(self.subscription)
         subscription = (
             found
@@ -165,40 +186,70 @@ class PubSubDoorbell:
             )
         )
         if subscription.topic != self.topic:
-            raise _pubsub.PubSubError(
+            raise _WrongTopic(
                 f'{self.subscription} is attached to {subscription.topic},'
                 f' not {self.topic}',
             )
 
+    async def _open(self) -> None:
+        """Finds the subscription, or creates it, trying a failed call again
+        until :data:`START_TIMEOUT` runs out, and then raising its error."""
+        last_error: _pubsub.PubSubError | None = None
+        try:
+            async with asyncio.timeout(START_TIMEOUT.total_seconds()):
+                is_open = False
+                while not is_open:
+                    try:
+                        await self._open_once()
+                    except _WrongTopic:
+                        raise
+                    except _pubsub.PubSubError as error:
+                        last_error = error
+                        await asyncio.sleep(_RETRY_PAUSE.total_seconds())
+                    else:
+                        is_open = True
+        except TimeoutError as error:
+            raise _pubsub.PubSubError(
+                f'{self.subscription}: not open within {START_TIMEOUT}:'
+                f' {last_error}',
+            ) from error
+
     def _set_up(self, is_up: bool) -> None:
         self.is_up = is_up
         self.up_since = datetime.now(timezone.utc) if is_up else None
+        self.up_at = asyncio.get_running_loop().time() if is_up else None
         for listener in self._listeners.values():
             listener.notify()
 
-    def _go_down(self, error: BaseException) -> None:
-        _logger.warning('doorbell %s is down: %r', self.subscription, error)
+    def _go_down(self, error: BaseException | str) -> None:
+        _logger.warning('doorbell %s is down: %s', self.subscription, error)
         self._set_up(False)
-        self._report(repr(error))
+        self._report(error if isinstance(error, str) else repr(error))
 
     async def start(self, report: Report) -> None:
         """Opens the subscription, within :data:`START_TIMEOUT`, and starts
         hearing rings. A doorbell that can't open is down, and keeps trying."""
         self._report = report
         try:
-            async with asyncio.timeout(START_TIMEOUT.total_seconds()):
-                await self._open()
-        except (TimeoutError, _pubsub.PubSubError) as error:
+            await self._open()
+        except _pubsub.PubSubError as error:
             self._go_down(error)
         else:
             self._set_up(True)
         self._runner = asyncio.create_task(self._run())
+        self._runner.add_done_callback(self._on_runner_done)
+
+    def _on_runner_done(self, runner: asyncio.Task[None]) -> None:
+        """Takes the doorbell down if its runner dies, which only a bug in it
+        would cause, rather than leaving it up and deaf."""
+        if not runner.cancelled() and runner.exception() is not None:
+            self._go_down(runner.exception() or 'its runner stopped')
 
     def _dispatch(self, messages: Sequence[_pubsub.ReceivedMessage]) -> None:
         heard_at = asyncio.get_running_loop().time()
         unwanted: list[str] = []
         for message in messages:
-            ring = _doorbells.parse_doorbell(message.attributes)
+            ring = slack.parse_doorbell(message.attributes)
             listener = (
                 self._listeners.get((ring.conversation, ring.thread_ts))
                 if ring is not None
@@ -212,33 +263,33 @@ class PubSubDoorbell:
                 )
         self.acknowledge(unwanted)
 
-    async def _reopen(self, backoff: float) -> None:
-        await asyncio.sleep(backoff)
-        async with asyncio.timeout(START_TIMEOUT.total_seconds()):
-            await self._open()
-        self._set_up(True)
-
     async def _run(self) -> None:
+        """Pulls while up; while down, reopens with backoff. Up turns down once
+        pulls have kept failing for :data:`DOWN_AFTER`."""
         loop = asyncio.get_running_loop()
-        backoff = 1.0
-        last_success = loop.time()
+        backoff = _FIRST_BACKOFF.total_seconds()
+        failing_since: float | None = None
         while True:
-            try:
-                if not self.is_up:
-                    await self._reopen(backoff)
-                    backoff = 1.0
-                    last_success = loop.time()
-                messages = await self.client.pull(self.subscription)
-            except (TimeoutError, _pubsub.PubSubError) as error:
-                if not self.is_up:
-                    backoff = min(backoff * 2, _MAX_BACKOFF.total_seconds())
-                elif loop.time() - last_success > DOWN_AFTER.total_seconds():
-                    self._go_down(error)
-                else:
-                    await asyncio.sleep(1.0)
+            if not self.is_up:
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, _MAX_BACKOFF.total_seconds())
+                with contextlib.suppress(_pubsub.PubSubError):
+                    await self._open()
+                    self._set_up(True)
+                    failing_since = None
             else:
-                last_success = loop.time()
-                self._dispatch(messages)
+                try:
+                    messages = await self.client.pull(self.subscription)
+                except _pubsub.PubSubError as error:
+                    failing_since = failing_since or loop.time()
+                    if loop.time() - failing_since > DOWN_AFTER.total_seconds():
+                        self._go_down(error)
+                    else:
+                        await asyncio.sleep(_RETRY_PAUSE.total_seconds())
+                else:
+                    failing_since = None
+                    backoff = _FIRST_BACKOFF.total_seconds()
+                    self._dispatch(messages)
 
     def acknowledge(self, ack_ids: Sequence[str]) -> None:
         """Acknowledges in the background; a failure only means that Pub/Sub
@@ -252,13 +303,20 @@ class PubSubDoorbell:
         try:
             await self.client.acknowledge(self.subscription, ack_ids)
         except _pubsub.PubSubError as error:
-            _logger.warning('doorbell %s: %r', self.subscription, error)
+            _logger.warning('doorbell %s: %s', self.subscription, error)
 
     async def aclose(self) -> None:
         """Stops hearing rings, and waits briefly for acknowledgements in
-        flight."""
+        flight, cancelling any that outlast the wait."""
         if self._runner is not None:
+            self._runner.remove_done_callback(self._on_runner_done)
             self._runner.cancel()
             await asyncio.gather(self._runner, return_exceptions=True)
         if self._acks:
-            await asyncio.wait(self._acks, timeout=_ACK_TIMEOUT.total_seconds())
+            _done, pending = await asyncio.wait(
+                self._acks,
+                timeout=_ACK_TIMEOUT.total_seconds(),
+            )
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)

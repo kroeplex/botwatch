@@ -291,7 +291,7 @@ async def _watch(
     config: _config.Config,
     state: _state.StateFile,
     tokens: Mapping[str, str],
-    get_pubsub_token: _pubsub.GetToken | None,
+    get_pubsub_headers: _pubsub.GetHeaders | None,
 ) -> _state.StateFile:
     async with contextlib.AsyncExitStack() as stack:
         slack_client = await stack.enter_async_context(
@@ -303,13 +303,13 @@ async def _watch(
         doorbell = (
             _doorbell.PubSubDoorbell(
                 await stack.enter_async_context(
-                    _pubsub.PubSubClient(get_pubsub_token),
+                    _pubsub.PubSubClient(get_pubsub_headers),
                 ),
                 topic=config.doorbell.pubsub.topic,
                 subscription=config.doorbell.pubsub.subscription,
                 poll_interval=config.doorbell.poll_interval,
             )
-            if config.doorbell is not None and get_pubsub_token is not None
+            if config.doorbell is not None and get_pubsub_headers is not None
             else None
         )
         new_state = await _run.run_once(
@@ -325,7 +325,7 @@ async def _watch(
     return new_state
 
 
-def _get_pubsub_token_getter() -> _pubsub.GetToken:
+def _get_pubsub_headers_getter() -> _pubsub.GetHeaders:
     """Pub/Sub tokens from Application Default Credentials, which need the
     ``pubsub`` extra."""
     try:
@@ -333,7 +333,7 @@ def _get_pubsub_token_getter() -> _pubsub.GetToken:
         from . import _adc  # pylint: disable=import-outside-toplevel
     except ImportError as error:
         _fail(f"a doorbell needs botwatch's pubsub extra: {error}")
-    return _adc.get_token_getter()
+    return _adc.get_headers_getter()
 
 
 def _read_tokens(config: _config.Config) -> dict[str, str]:
@@ -361,10 +361,10 @@ def _run_command(args: argparse.Namespace) -> None:
     state = _read_state(args.state) if args.state is not None else _state.StateFile()
 
     tokens = _read_tokens(config)
-    get_pubsub_token = (
-        _get_pubsub_token_getter() if config.doorbell is not None else None
+    get_pubsub_headers = (
+        _get_pubsub_headers_getter() if config.doorbell is not None else None
     )
-    new_state = asyncio.run(_watch(config, state, tokens, get_pubsub_token))
+    new_state = asyncio.run(_watch(config, state, tokens, get_pubsub_headers))
     if args.state is not None:
         _save_state(new_state, args.state)
 

@@ -72,10 +72,23 @@ async def test_PubSubClient__raises_network_errors() -> None:
     def handle(_request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError('refused')
 
-    async def get_token() -> str:
-        return 'ya29.test'
+    async def get_headers() -> dict[str, str]:
+        return {'Authorization': 'Bearer ya29.test'}
 
     transport = httpx.MockTransport(handle)
-    async with _pubsub.PubSubClient(get_token, transport=transport) as client:
+    async with _pubsub.PubSubClient(get_headers, transport=transport) as client:
         with pytest.raises(_pubsub.PubSubError, match='refused'):
+            await client.pull(_SUBSCRIPTION)
+
+
+async def test_PubSubClient__raises_on_an_error_page() -> None:
+    def handle(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(502, text='<html>Bad Gateway</html>')
+
+    async def get_headers() -> dict[str, str]:
+        return {}
+
+    transport = httpx.MockTransport(handle)
+    async with _pubsub.PubSubClient(get_headers, transport=transport) as client:
+        with pytest.raises(_pubsub.PubSubError, match='HTTP 502: Bad Gateway'):
             await client.pull(_SUBSCRIPTION)

@@ -191,9 +191,9 @@ It needs three things:
   contract. The app must be in every conversation you watch.
 - **The `pubsub` extra**, `botwatch[pubsub]`, and Application Default
   Credentials, such as from `gcloud auth application-default login`.
-- **Permissions:** `pubsub.subscriptions.create` and
-  `pubsub.subscriptions.consume` in the subscription's project, and Pub/Sub
-  Subscriber on the topic. The first run creates the subscription, which
+- **Permissions:** `pubsub.subscriptions.get`, `pubsub.subscriptions.create`
+  and `pubsub.subscriptions.consume` in the subscription's project, and
+  Pub/Sub Subscriber on the topic. The first run creates the subscription, which
   expires after a day without use.
 
 Each caller needs a subscription of its own: callers sharing one split its

@@ -43,15 +43,20 @@ class Doorbell(Protocol):
     def is_up(self) -> bool: ...
 
     @property
-    def up_since(self) -> datetime | None: ...
+    def up_since(self) -> datetime | None:
+        """When it last came up, by the local clock, while it's up."""
+
+    @property
+    def up_at(self) -> float | None:
+        """When it last came up, by the event loop's clock, while it's up."""
 
     @property
     def poll_interval(self) -> timedelta:
         """The safety net while the doorbell is up."""
 
     @property
-    def newest_heard(self) -> _ts.SlackTs:
-        """The newest ``ts`` any ring has announced."""
+    def newest_heard(self) -> _ts.SlackTs | None:
+        """The newest ``ts`` any ring has announced, if one has."""
 
     def announced(self, after: _ts.SlackTs) -> list[_ts.SlackTs]:
         """The ``ts`` of each message rung and not yet reached by ``after``,

@@ -5,6 +5,7 @@ import httpx
 import pydantic
 from collections.abc import Awaitable
 from collections.abc import Callable
+from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import InitVar
 from dataclasses import dataclass
@@ -14,18 +15,21 @@ from typing import Self
 
 _BASE_URL = 'https://pubsub.googleapis.com/v1/'
 
-_PULL_TIMEOUT = httpx.Timeout(10.0, read=120.0)
-"""Long enough to outlast a pull that Pub/Sub holds open until a message
-arrives."""
+_TIMEOUT = httpx.Timeout(10.0, read=120.0)
+"""Reads long enough to outlast a pull that Pub/Sub holds open until a message
+arrives, for which it documents no bound."""
 
 _MAX_MESSAGES = 100
 
-type GetToken = Callable[[], Awaitable[str]]
-"""Returns an OAuth access token for Pub/Sub, refreshing it as needed."""
+type GetHeaders = Callable[[], Awaitable[Mapping[str, str]]]
+"""Returns the headers that authorize a call to Pub/Sub, refreshing them as
+needed: ``Authorization``, and a quota project when the credentials name
+one."""
 
 
 class PubSubError(Exception):
-    """Pub/Sub answered with an error, or couldn't be reached."""
+    """Pub/Sub answered with an error or with nonsense, or couldn't be
+    reached."""
 
 
 class _Error(pydantic.BaseModel):
@@ -75,16 +79,38 @@ def _to_seconds(duration: timedelta) -> str:
     return f'{int(duration.total_seconds())}s'
 
 
+def _describe_error(response: httpx.Response) -> str:
+    """The message in an error response, or its status line when the body
+    isn't Pub/Sub's JSON, as for an HTML page from a front end."""
+    try:
+        message = _ErrorBody.model_validate_json(
+            response.content or b'{}'
+        ).error.message
+    except pydantic.ValidationError:
+        message = response.reason_phrase
+    return f'HTTP {response.status_code}: {message}'
+
+
+def _parse[ModelT: pydantic.BaseModel](
+    model: type[ModelT],
+    response: httpx.Response,
+) -> ModelT:
+    try:
+        parsed = model.model_validate_json(response.content)
+    except pydantic.ValidationError as error:
+        raise PubSubError(f'{response.request.url.path}: {error}') from error
+    return parsed
+
+
 @dataclass
 class PubSubClient:
     """An async client for the Pub/Sub REST API.
 
     Use it as an async context manager. It doesn't retry: a doorbell decides
-    for itself how long to keep trying, and any error raises
-    :class:`PubSubError`.
+    for itself how long to keep trying. It raises only :class:`PubSubError`.
     """
 
-    get_token: GetToken
+    get_headers: GetHeaders
 
     transport: InitVar[httpx.AsyncBaseTransport | None] = None
     """Replaces the network, e.g. with :class:`httpx.MockTransport` in tests."""
@@ -94,7 +120,7 @@ class PubSubClient:
     def __post_init__(self, transport: httpx.AsyncBaseTransport | None) -> None:
         self._http = httpx.AsyncClient(
             base_url=_BASE_URL,
-            timeout=_PULL_TIMEOUT,
+            timeout=_TIMEOUT,
             transport=transport,
         )
 
@@ -114,20 +140,20 @@ class PubSubClient:
     ) -> httpx.Response | None:
         """Sends one request, returning its response, or ``None`` for a 404 when
         ``allow_not_found``."""
-        headers = {'Authorization': f'Bearer {await self.get_token()}'}
+        headers = dict(await self.get_headers())
         try:
             response = await self._http.request(
-                method, path, json=body, headers=headers
+                method,
+                path,
+                json=body,
+                headers=headers,
             )
         except httpx.TransportError as error:
             raise PubSubError(f'{method} {path}: {error!r}') from error
         if response.status_code == httpx.codes.NOT_FOUND and allow_not_found:
             result = None
         elif response.is_error:
-            body_error = _ErrorBody.model_validate_json(response.content or b'{}').error
-            raise PubSubError(
-                f'{method} {path}: HTTP {response.status_code}: {body_error.message}',
-            )
+            raise PubSubError(f'{method} {path}: {_describe_error(response)}')
         else:
             result = response
         return result
@@ -135,11 +161,7 @@ class PubSubClient:
     async def get_subscription(self, name: str) -> Subscription | None:
         """The subscription, or ``None`` if it doesn't exist."""
         response = await self._send('GET', name, allow_not_found=True)
-        return (
-            Subscription.model_validate_json(response.content)
-            if response is not None
-            else None
-        )
+        return _parse(Subscription, response) if response is not None else None
 
     async def create_subscription(
         self,
@@ -162,16 +184,18 @@ class PubSubClient:
             },
         )
         assert response is not None
-        return Subscription.model_validate_json(response.content)
+        return _parse(Subscription, response)
 
     async def pull(self, name: str) -> tuple[ReceivedMessage, ...]:
         """The messages waiting on the subscription, which Pub/Sub may hold
         the request open for until one arrives; possibly none."""
         response = await self._send(
-            'POST', f'{name}:pull', {'maxMessages': _MAX_MESSAGES}
+            'POST',
+            f'{name}:pull',
+            {'maxMessages': _MAX_MESSAGES},
         )
         assert response is not None
-        return _PullResponse.model_validate_json(response.content).received_messages
+        return _parse(_PullResponse, response).received_messages
 
     async def acknowledge(self, name: str, ack_ids: Sequence[str]) -> None:
         if ack_ids:

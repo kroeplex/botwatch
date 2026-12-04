@@ -128,6 +128,12 @@ async def test_Listener__settle__gives_up_on_rings_heard_before_a_poll() -> None
         assert not listener.announced('1785600000.000000')
 
 
+@pytest.fixture(autouse=True)
+def _quick_retries(mocker: MockerFixture) -> None:
+    mocker.patch.object(_doorbell, '_RETRY_PAUSE', timedelta(seconds=0.01))
+    mocker.patch.object(_doorbell, '_FIRST_BACKOFF', timedelta(seconds=0.01))
+
+
 async def test_PubSubDoorbell__goes_down_and_comes_back(mocker: MockerFixture) -> None:
     mocker.patch.object(_doorbell, 'DOWN_AFTER', timedelta(seconds=0.1))
     fake = _fake_pubsub.FakePubSub()
@@ -157,3 +163,33 @@ async def test_Listener__wait__wakes_on_a_ring() -> None:
         fake.publish(_ring('1785600002.000000'))
         async with asyncio.timeout(2):
             await waiting
+
+
+async def test_PubSubDoorbell__stays_up_through_a_blip(mocker: MockerFixture) -> None:
+    mocker.patch.object(_doorbell, 'DOWN_AFTER', timedelta(seconds=0.2))
+    fake = _fake_pubsub.FakePubSub(hold=0.3)  # held longer than DOWN_AFTER
+    reports: list[str] = []
+
+    async with _started(fake, reports) as doorbell:
+        await asyncio.sleep(0.4)
+        fake.fail_next = 1
+        await asyncio.sleep(0.4)
+
+        assert doorbell.is_up
+
+    assert not reports
+
+
+async def test_PubSubDoorbell__goes_down_if_its_runner_dies(
+    mocker: MockerFixture,
+) -> None:
+    fake = _fake_pubsub.FakePubSub()
+    reports: list[str] = []
+
+    async with _started(fake, reports) as doorbell:
+        mocker.patch.object(doorbell, '_dispatch', side_effect=RuntimeError('bug'))
+        fake.publish(_ring('1785600002.000000'))
+        await _until(lambda: not doorbell.is_up)
+
+    assert len(reports) == 1
+    assert 'bug' in reports[0]

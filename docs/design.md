@@ -185,25 +185,36 @@ them. botwatch itself never publishes.
 - **Listening.** Each Slack source gets a `Listener` for its view: the top
   level hears doorbells without a `thread_ts`, and a thread those with its
   own. A listener keeps each ring until the source's `after` reaches its `ts`,
-  then acknowledges it. A doorbell for a view no source watches, or of a
-  version or type botwatch doesn't know, is acknowledged at once.
+  or its poll's retries run out, then acknowledges it. A doorbell for a view no
+  source watches, or of a version or type botwatch doesn't know, is
+  acknowledged at once.
 - **Pacing.** While the doorbell is up, a source polls when a ring is pending,
-  at once but no sooner than `active_poll_interval` after its last poll, and
-  otherwise every `doorbell.poll_interval`. Down or absent, it paces itself as
+  at once but no sooner than `active_poll_interval` after its last poll
+  finished, and otherwise every `doorbell.poll_interval`, reading a page
+  fetched after the doorbell came up. Down or absent, it paces itself as
   without one. Every run still opens with a poll of each source, which covers
-  whatever happened between runs.
+  whatever happened between runs, and when the doorbell comes up mid-run,
+  every source whose last poll began before then polls once, since nothing
+  rang for what came before.
 - **Polling on a ring.** A thread calls `conversations.replies` straight away;
   the top level reads a shared page fetched after the ring arrived. The Web API
   can trail the event that rang, and may make messages readable out of order,
   so a poll that shows a message after an announced `ts` without that message
-  is discarded rather than applied. Polls retry after 1s, 2s and 4s until
-  `after` reaches every announced `ts`; then the last is applied, and the miss
-  logged. A ring that arrives during a poll prompts another.
+  is discarded rather than applied. Every try checks all the rings pending
+  then, so one heard during the retries is checked too. Polls retry after 1s,
+  2s and 4s until `after` reaches every `ts` announced when they began, or the
+  retries run out, when the last is applied and the miss logged. A ring that
+  arrives during a poll, and isn't reached by it, prompts a poll of its own.
 - **Going down.** The doorbell is down when it can't open its subscription
-  within 10s, or when pulls have failed for 30s, and it reopens with backoff
-  up to a minute. Each time it goes down, the run writes a
-  `botwatch.doorbell_failed` under the reserved key `botwatch:doorbell`, which,
-  like a source's failure, never starts the linger.
+  within 10s, trying again meanwhile, or when pulls have failed for 30s in a
+  row. Pub/Sub documents no bound on how long it holds a pull, so a hung one
+  shows only at the client's 120s read timeout. While down, it reopens with a
+  backoff that doubles up to a minute, reset once a pull succeeds. A
+  subscription on another topic is down at once. Each time it goes down, the
+  run writes a `botwatch.doorbell_failed` under the reserved key
+  `botwatch:doorbell`, which, like a source's failure, never starts the
+  linger. Should its runner ever die, it goes down too, rather than staying up
+  and deaf.
 - **Missed rings.** A safety-net poll that finds a message posted after the
   doorbell came up, more than 30s ago, and newer than any ring, logs a warning:
   a broken publisher, an app missing from the conversation, or a subscription

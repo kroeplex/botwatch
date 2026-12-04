@@ -11,10 +11,6 @@ TOPIC = 'projects/app/topics/slack-doorbells'
 
 SUBSCRIPTION = 'projects/me/subscriptions/botwatch-me'
 
-_HOLD = 0.05
-"""Seconds an empty pull is held open, as Pub/Sub holds one until a message
-arrives."""
-
 
 @dataclass
 class FakePubSub:
@@ -34,6 +30,13 @@ class FakePubSub:
     failing: bool = False
     """Whether every call fails, as in an outage."""
 
+    fail_next: int = 0
+    """How many of the next calls fail, as with a blip."""
+
+    hold: float = 0.05
+    """Seconds an empty pull is held open, as Pub/Sub holds one until a message
+    arrives."""
+
     _published: asyncio.Event = field(default_factory=asyncio.Event)
 
     _next_id: int = 0
@@ -49,7 +52,7 @@ class FakePubSub:
     async def _pull(self) -> httpx.Response:
         if not self.waiting:
             try:
-                async with asyncio.timeout(_HOLD):
+                async with asyncio.timeout(self.hold):
                     await self._published.wait()
             except TimeoutError:
                 pass
@@ -73,7 +76,8 @@ class FakePubSub:
         self.requests.append(request)
         path = request.url.path.removeprefix('/v1/')
         name, _, verb = path.partition(':')
-        if self.failing:
+        if self.failing or self.fail_next:
+            self.fail_next = max(0, self.fail_next - 1)
             response = httpx.Response(503, json={'error': {'message': 'down'}})
         elif request.method == 'GET':
             topic = self.subscriptions.get(name)
@@ -96,10 +100,10 @@ class FakePubSub:
         return response
 
     def create_client(self) -> _pubsub.PubSubClient:
-        async def get_token() -> str:
-            return 'ya29.test'
+        async def get_headers() -> dict[str, str]:
+            return {'Authorization': 'Bearer ya29.test'}
 
         return _pubsub.PubSubClient(
-            get_token,
+            get_headers,
             transport=httpx.MockTransport(self._handle),
         )
