@@ -1,6 +1,7 @@
 """A run's thread discovery: RFC 0020, across sources and runs."""
 
 import asyncio
+import httpx
 import io
 import json
 import pytest
@@ -104,6 +105,60 @@ async def test_run_once__announces_a_reply_to_a_removed_thread_from_its_after(
     assert replies_calls == (1 if page_size == 2 else 0)
     assert not _read_events(again)
     assert _calls(fake, 'conversations.replies') == replies_calls
+
+
+async def test_run_once__keeps_a_seed_unchecked_past_a_run_that_fails_first() -> None:
+    fake = _conversation(2)
+    pages = 0
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        nonlocal pages
+        pages += request.url.path.endswith('conversations.history')
+        return (
+            httpx.Response(200, json={'ok': False, 'error': 'internal_error'})
+            if pages == 1
+            else fake._handle(request)  # pylint: disable=protected-access
+        )
+
+    config = _config.Config(
+        quiet_timeout=timedelta(seconds=0.2),
+        linger=timedelta(0),
+        sources=(_TOP,),  # the thread source has just been removed
+    )
+    previous = _state.StateFile(
+        sources={
+            _TOP.key: slack.SlackState(after=_NEWEST),
+            _THREAD.key: slack.SlackState(after=_reply(1)),
+        },
+    )
+    fake.post(_reply(2), thread_ts=_PARENT)
+
+    async with slack.SlackClient(
+        'xoxb-test',
+        transport=httpx.MockTransport(handle),
+    ) as client:
+        # The first run's source fails at its first poll, and the run saves.
+        failed, failed_out = await run(config, previous, client)
+        state, out = await run(
+            config.model_copy(update={'quiet_timeout': timedelta(seconds=2)}),
+            failed,
+            client,
+        )
+
+    assert [event['type'] for _, event in _read_events(failed_out)] == [
+        'botwatch.source_failed',
+    ]
+    assert failed.sources == {
+        _TOP.key: slack.SlackState(
+            after=_NEWEST,
+            threads={_PARENT: _reply(1)},
+            unchecked=[_PARENT],
+        ),
+    }
+    assert _announced(out) == [(_TOP.key, _PARENT, _reply(1), _reply(2))]
+    top = state.sources[_TOP.key]
+    assert isinstance(top, slack.SlackState)
+    assert not top.unchecked
 
 
 async def test_run_once__never_announces_a_watched_thread() -> None:

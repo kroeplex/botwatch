@@ -90,5 +90,9 @@ class ThreadActive(_source.Event):
     """The first message's text."""
 
 
+type SlackMessageEvent = MessagePosted | MessageEdited
+"""The Slack events about one message, which exclude rules match."""
+
+
 type SlackEvent = MessagePosted | MessageEdited | ThreadActive
 """Every event a Slack source reports."""

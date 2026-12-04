@@ -28,8 +28,14 @@ class ThreadDiscovery:
     """Records to start from, by ``thread_ts``, such as a removed thread
     source's ``after``."""
 
-    def list_seeds(self) -> frozenset[_ts.SlackTs]:
-        return frozenset(self.seeds.keys() - self.watched)
+    def start_unchecked(
+        self,
+        unchecked: Collection[_ts.SlackTs],
+    ) -> list[_ts.SlackTs]:
+        """The seeds whose checks are pending as a source starts: those still
+        ``unchecked`` from an earlier run, and the seeds, without watched
+        threads."""
+        return sorted({*unchecked, *self.seeds} - self.watched)
 
     def start(
         self,
@@ -108,15 +114,18 @@ def discover(
     *,
     conversation: str,
     after: _ts.SlackTs,
+    new_messages: Sequence[_api.Message],
     watched: Collection[_ts.SlackTs],
     checked: Mapping[_ts.SlackTs, Checked],
 ) -> tuple[list[_events.ThreadActive], dict[_ts.SlackTs, _ts.SlackTs]]:
     """Compares the records of threads no source watches against a poll's
-    shared page, and against the threads off the page that it ``checked``,
-    and returns the announcements, oldest ``latest_reply`` first, and the
-    records after them.
+    shared page and ``new_messages``, those after ``after`` it read, some
+    perhaps beyond the page, and against the threads off the page that it
+    ``checked``, and returns the announcements, oldest ``latest_reply``
+    first, and the records after them.
 
-    Every first message on the page that no source watches is compared. One
+    Every first message on the page or among ``new_messages`` that no source
+    watches is compared. One
     newer than ``after``, the poll's starting position, and not yet recorded,
     is recorded at its own ``ts``; any other unrecorded one, silently at its
     newest. One whose ``latest_reply`` is newer than its record is then
@@ -129,7 +138,13 @@ def discover(
         thread_ts: ts for thread_ts, ts in threads.items() if thread_ts not in watched
     }
     announcements: list[_events.ThreadActive] = []
-    for message in recent.messages:
+    beyond_page = [
+        message for message in new_messages if recent.find(message.ts) is None
+    ]
+    for message in sorted(
+        [*recent.messages, *beyond_page],
+        key=lambda message: message.ts,
+    ):
         if _is_first_message(message) and message.ts not in watched:
             recorded = records.setdefault(
                 message.ts,

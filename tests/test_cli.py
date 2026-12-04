@@ -573,6 +573,40 @@ class Test_main__add:
 
 
 class Test_main__defaults:
+    def test__turns_thread_discovery_on_for_top_levels(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        path = tmp_path / 'watch.yaml'
+        path.write_text(
+            'sources:\n'
+            '- {type: slack, conversation: C1}\n'
+            "- {type: slack, conversation: C1, thread_ts: '1785600000.000200'}\n",
+        )
+
+        updated, _ = invoke(
+            capsys, 'defaults', '--config', path, 'slack', '--discover-threads'
+        )
+        shown, _ = invoke(capsys, 'show', '--config', path)
+        turned_off, _ = invoke(
+            capsys, 'defaults', '--config', path, 'slack', '--no-discover-threads'
+        )
+        github = fail(
+            capsys, 'defaults', '--config', path, 'github', '--discover-threads'
+        )
+
+        assert [updated, turned_off] == ['updated defaults for slack\n'] * 2
+        assert shown.splitlines()[1:] == [
+            'defaults for slack: {"discover_threads": true}',
+            '  slack:C1                    every 30s, 10s while active, edits'
+            ' within 15m, discovers threads',
+            '  slack:C1/1785600000.000200  every 30s, 10s while active, edits'
+            ' within 15m',
+        ]
+        assert _config.Config.load(path).defaults.slack.discover_threads is False
+        assert 'bad defaults' in github
+
     def test__sets_and_keeps_settings(
         self,
         tmp_path: Path,

@@ -13,6 +13,7 @@ from ._events import ConversationId
 from ._events import MessageEdited
 from ._events import MessagePosted
 from ._events import SlackEvent
+from ._events import SlackMessageEvent
 from ._events import ThreadActive
 from ._exclude import ExcludeRule
 from ._threads import ThreadDiscovery
@@ -38,6 +39,7 @@ __all__ = [
     'SlackClient',
     'SlackError',
     'SlackEvent',
+    'SlackMessageEvent',
     'SlackState',
     'SlackTs',
     'ThreadActive',

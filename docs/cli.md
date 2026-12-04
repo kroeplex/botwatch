@@ -3,7 +3,7 @@
 ```console
 $ botwatch [run] --config CONFIG [--state STATE]
 $ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after TS] [--[no-]discover-threads] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--exclude RULE]…
-$ botwatch defaults --config CONFIG TYPE [--reset] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--exclude RULE]…
+$ botwatch defaults --config CONFIG TYPE [--reset] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--[no-]discover-threads] [--exclude RULE]…
 $ botwatch remove --config CONFIG KEY…
 $ botwatch show --config CONFIG [--state STATE] [--json]
 ```
@@ -69,7 +69,7 @@ or a GitHub pull request's comments, reviews, pushes and state changes. Prints
 | `PULL_REQUEST` | `OWNER/REPO#NUMBER`, such as `octo-org/octo-repo#26`, or the pull request's URL. |
 | `--thread TS` | Slack only: the `ts` of the thread's first message, such as `1785600000.000200`. |
 | `--start-after POSITION` | Where the source starts until a run has saved its state: the newest `ts` (Slack) or time such as `2026-08-01T16:00:00Z` (GitHub) the caller has read there, not that of its own reply, which can land after messages it hasn't seen. GitHub events in that second are reported again, and pushes are reported from the source's first run on. Without it, the source starts from the run that first watches it. |
-| `--discover-threads`, `--no-discover-threads` | Slack only, for a conversation's top level: also announce a reply in any of its threads that no source watches, as `slack.thread_active`, or stop. Its `since` is the `--start-after` for a thread source that reads the reply. Unset, it falls back to the type's default (set in the config's `defaults`), or else off. |
+| `--discover-threads`, `--no-discover-threads` | Slack only, for a conversation's top level: also announce a reply in any of its threads that no source watches, as `slack.thread_active`, or stop. Its `since` is the `--start-after` for a thread source that reads the reply. Unset, it falls back to the type's default (see `defaults`), or else off. |
 | `--poll-interval DURATION` | How often to poll, such as `15s`; for Slack, while the conversation is quiet. Unset, it falls back to the type's default (see `defaults`), or else `30s` for Slack, `1m` for GitHub. |
 | `--active-poll-interval DURATION` | Slack only: how often to poll while the conversation is active, if more often. Unset, it falls back likewise, or else `10s`. |
 | `--active-window DURATION` | Slack only: how long a message keeps its conversation active, such as `5m`; `0s` keeps it quiet. Unset, it falls back likewise, or else `10m`. |
@@ -91,7 +91,9 @@ updated defaults for slack
 Sets the defaults for every source of a type, `slack` or `github`, and prints
 `updated` or `unchanged`. A default poll interval, active poll interval,
 active window or edit window applies to each source that doesn't set its own,
-and default exclude rules apply ahead of each source's own. As with `add`, the
+`--discover-threads` (or `--no-discover-threads`) applies to each Slack top
+level that doesn't set its own, and default exclude rules apply ahead of each
+source's own. As with `add`, the
 options given replace those settings and the rest are kept, and the config is
 created if it doesn't exist. `--reset` drops the type's defaults first, so `--reset`
 alone clears them.
@@ -157,6 +159,7 @@ With `--json` it prints one JSON object instead:
 A source's `config` is as it runs, so its `exclude` leads with its type's
 default rules; don't repeat those in `add --exclude`. `state` is `null` for a
 source with no saved state, or when no `--state` is given. A Slack state's
-`reported` lists the messages it's still watching for edits, and `threads`
-a discovering source's records, the newest `ts` in each unwatched thread that
-the caller has been told about; each is left out when empty.
+`reported` lists the messages it's still watching for edits, `threads` a
+discovering source's records, the newest `ts` in each unwatched thread that
+the caller has been told about, and `unchecked` the seeded threads whose
+check is pending; each is left out when empty.

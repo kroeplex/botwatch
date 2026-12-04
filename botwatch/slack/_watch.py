@@ -63,6 +63,15 @@ class SlackState(pydantic.BaseModel):
     recorded, or the message's own ``ts`` while it has no replies. Left out
     when empty."""
 
+    unchecked: list[_ts.SlackTs] = pydantic.Field(
+        default_factory=list,
+        exclude_if=lambda unchecked: not unchecked,
+    )
+    """For a top-level source that discovers threads, the seeded threads in
+    ``threads`` that no page showing messages has yet found on or off the
+    page, so that a seed off the page is checked even if a run ends before
+    its first poll. Left out when empty."""
+
     def describe(self) -> str:
         """Where the source is up to, for people."""
         return (
@@ -324,10 +333,6 @@ class _Progress:
     """When a thread last called ``conversations.replies``, by the local
     clock."""
 
-    seeds: frozenset[_ts.SlackTs] = frozenset()
-    """The threads seeded into the starting state's records that its first
-    poll hasn't checked yet."""
-
 
 @dataclass(frozen=True)
 class _Watch:
@@ -479,9 +484,10 @@ class _Watch:
         that only records or drops messages in ``reported``, or records
         threads, is a checkpoint. A poll that read no page, such as a thread
         reading its replies directly, takes its pace from its own ``after``.
-        A source that discovers threads compares its records against the page
-        and the threads ``checked`` off it, and its announcements follow the
-        poll's other events.
+        A source that discovers threads compares its records against the page,
+        the poll's new messages, and the threads ``checked`` off the page, and
+        its announcements follow the poll's other events. A page that shows
+        messages settles every seed still ``unchecked``.
 
         Messages too old to edit are dropped as of when what the poll compared
         ``reported`` against was fetched: for the top level, the shared page,
@@ -509,6 +515,9 @@ class _Watch:
                 recent,
                 conversation=self.conversation,
                 after=previous.after,
+                new_messages=[
+                    message for message in messages if message.ts > previous.after
+                ],
                 watched=self.discovery.watched,
                 checked=checked,
             )
@@ -517,7 +526,16 @@ class _Watch:
         )
         update = _source.Update(
             events=(*update.events, *announcements),
-            state=update.state.model_copy(update={'threads': threads}),
+            state=update.state.model_copy(
+                update={
+                    'threads': threads,
+                    'unchecked': (
+                        []
+                        if recent is not None and recent.messages
+                        else list(previous.unchecked)
+                    ),
+                },
+            ),
         )
         progress.state = update.state
         progress.last_poll = asyncio.get_running_loop().time()
@@ -614,9 +632,9 @@ class _Watch:
         heard_before: float | None,
     ) -> dict[_ts.SlackTs, _threads.Checked]:
         """Checks each thread off ``recent``, the poll's page, that needs it,
-        with one ``conversations.replies`` call: each seeded thread the first
-        poll finds off the page, and, given ``heard_before``, each thread with
-        a ring heard before then that its record doesn't reach."""
+        with one ``conversations.replies`` call: each seed still unchecked that
+        the page finds off it, and, given ``heard_before``, each thread with a
+        ring heard before then that its record doesn't reach."""
         rings = (
             self.doorbell.rung_threads(heard_before=heard_before)
             if self.doorbell is not None and heard_before is not None
@@ -627,13 +645,11 @@ class _Watch:
                 progress.state.threads,
                 recent,
                 rings=rings,
-                seeds=progress.seeds,
+                seeds=progress.state.unchecked,
             )
             if self.discovery is not None and recent is not None
             else {}
         )
-        if recent is not None:
-            progress.seeds = frozenset()
         return await _threads.check(self.client, self.conversation, sinces)
 
     def answer_threads(
@@ -863,12 +879,17 @@ def _start_records(
     discovery: _threads.ThreadDiscovery | None,
 ) -> SlackState:
     """``state`` with the records a source starts from: its own and the
-    seeds, without watched threads, for a source that discovers threads, and
-    none for one that doesn't."""
+    seeds, without watched threads, with the seeds' checks pending, for a
+    source that discovers threads, and none for one that doesn't."""
     return state.model_copy(
         update={
             'threads': (
                 discovery.start(state.threads) if discovery is not None else {}
+            ),
+            'unchecked': (
+                discovery.start_unchecked(state.unchecked)
+                if discovery is not None
+                else []
             ),
         },
     )
@@ -962,11 +983,7 @@ async def watch(
         doorbell=doorbell,
         discovery=discovery,
     )
-    progress = _Progress(
-        state=current,
-        own_interval=poll_interval,
-        seeds=discovery.list_seeds() if discovery is not None else frozenset(),
-    )
+    progress = _Progress(state=current, own_interval=poll_interval)
     while True:
         polls = (
             watched.poll_on_doorbell(progress)

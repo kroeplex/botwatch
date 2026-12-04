@@ -94,6 +94,15 @@ def _add_setting_arguments(parser: argparse.ArgumentParser) -> None:
         ),
     )
     parser.add_argument(
+        '--discover-threads',
+        action=argparse.BooleanOptionalAction,
+        help=(
+            "slack only: on a conversation's top level, also announce a reply in"
+            ' any of its threads that no source watches, as slack.thread_active'
+            ' (built in: off)'
+        ),
+    )
+    parser.add_argument(
         '--exclude',
         action='append',
         default=[],
@@ -181,24 +190,16 @@ def _build_parser() -> argparse.ArgumentParser:
             ' it)'
         ),
     )
-    add.add_argument(
-        '--discover-threads',
-        action=argparse.BooleanOptionalAction,
-        help=(
-            "slack only: on a conversation's top level, also announce a reply in"
-            ' any of its threads that no source watches, as slack.thread_active'
-            ' (built in: off)'
-        ),
-    )
     _add_setting_arguments(add)
 
     defaults = commands.add_parser(
         'defaults',
         help='set the settings every source of a type falls back on',
         description=(
-            'Set the defaults for every source of a type: its poll intervals'
-            ' and active and edit windows, unless a source sets its own, and'
-            " exclude rules applied ahead of each source's own. The options given"
+            'Set the defaults for every source of a type: its poll intervals,'
+            ' active and edit windows, and for Slack top levels thread'
+            ' discovery, unless a source sets its own, and exclude rules'
+            " applied ahead of each source's own. The options given"
             ' replace those settings, and the rest are kept; `--exclude`'
             ' replaces the whole list.'
         ),
@@ -410,7 +411,8 @@ def _written(model: pydantic.BaseModel) -> dict[str, object]:
 
 def _parse_settings(args: argparse.Namespace) -> dict[str, object]:
     """The settings ``--poll-interval``, ``--active-poll-interval``,
-    ``--active-window``, ``--edit-window`` and ``--exclude`` give. Raises
+    ``--active-window``, ``--edit-window``, ``--[no-]discover-threads`` and
+    ``--exclude`` give. Raises
     :class:`yaml.YAMLError` for a rule that isn't YAML."""
     settings: dict[str, object] = {
         name: value
@@ -419,6 +421,7 @@ def _parse_settings(args: argparse.Namespace) -> dict[str, object]:
             'active_poll_interval',
             'active_window',
             'edit_window',
+            'discover_threads',
         ]
         if (value := getattr(args, name)) is not None
     }
@@ -437,8 +440,6 @@ def _parse_source(
         given = {**_describe_target(args), **_parse_settings(args)}
         if args.start_after is not None:
             given['start_after'] = args.start_after
-        if args.discover_threads is not None:
-            given['discover_threads'] = args.discover_threads
         existing = config.find(_SOURCE_CONFIG.validate_python(given).key)
         kept = (
             existing.model_dump(mode='json', exclude_unset=True)

@@ -132,8 +132,9 @@ is listening.
   - It's bounded by how many messages a conversation gets in `edit_window`,
     and left out of the state file while empty.
   - A top level that discovers threads also holds `threads`, a record per
-    thread ([thread discovery](#thread-discovery)), likewise left out while
-    empty. A source that doesn't discover threads drops it.
+    thread, and `unchecked`, the seeded threads whose check is still pending
+    ([thread discovery](#thread-discovery)), each likewise left out while
+    empty. A source that doesn't discover threads drops both.
 - **Starting.** A fresh source starts just after the newest message already
   there. That position comes from Slack rather than the local clock, so clock
   skew can't skip or repeat a message. An empty conversation starts at the
@@ -239,9 +240,11 @@ thread source. botwatch never edits the config itself. [RFC
   alone, so a short page costs nothing. A record is dropped once its thread
   has a source. A poll that changes only `threads` yields a checkpoint.
 - **On the page.** Each poll compares each record the page shows against
-  the page, at no extra cost. A message newer than the poll's starting
-  `after`, whether or not the poll reports it, is first recorded at its own
-  `ts`, so one that arrives with replies is announced from its own `ts`. A
+  the page, at no extra cost, along with any message newer than its starting
+  `after` that it read further back because the page didn't reach `after`.
+  A message newer than the poll's starting `after`, whether or not the poll
+  reports it, is first recorded at its own `ts`, so one that arrives with
+  replies is announced from its own `ts`. A
   message whose `latest_reply` is newer than its record is announced from the
   record, which moves to it. An unrecorded message older than that is
   recorded silently at its newest `ts`, which is how a fresh source, or one
@@ -251,9 +254,12 @@ thread source. botwatch never edits the config itself. [RFC
   hands its `after` to the conversation's discovering source as the thread's
   record, merged into the state the source starts from. A reply posted while
   the caller was removing the thread is thus announced from just after the
-  last reply its source reported. A seeded thread off the page is checked
-  once, at the source's first poll, with one `conversations.replies` call
-  from the seed.
+  last reply its source reported. Each seed is also listed in `unchecked`
+  until a page that shows messages has found its thread on or off it, and a
+  seeded thread off the page is then checked once, with one
+  `conversations.replies` call from the seed. The pending check is saved with
+  the starting state, so a run that ends before its first poll, or whose
+  first page is empty, leaves it to the next poll or run.
 - **Off the page** means older than the oldest message of an incomplete page.
   Missing from the page isn't enough, since a new message and its first reply
   can ring before the message is readable. Without a doorbell, a thread off
@@ -505,7 +511,10 @@ it, wherever runs end. It holds while the thread's first message is among the
 conversation's newest 200 top-level messages, or, once that has scrolled out,
 while the reply's ring is heard. An off-page announcement's ring is
 acknowledged when it's made, so a run that crashes before saving can lose it.
-Which announcement an earlier reply folds into depends on when polls happen.
+Which announcement an earlier reply folds into depends on when polls happen. A
+fresh source starts from its first page: if that page is short, a thread it
+doesn't show is recorded silently when a later page first shows it, past any
+reply posted in between.
 
 Without either, a new source's state is first saved by a run that ends
 normally after the source has delivered its first update. Until then, each run

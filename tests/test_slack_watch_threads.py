@@ -3,6 +3,7 @@
 import asyncio
 import botwatch
 import contextlib
+import httpx
 import pytest
 from . import _fake_slack
 from botwatch import slack
@@ -49,6 +50,7 @@ def _discover(
     *messages: _api.Message,
     is_complete: bool = True,
     after: str = _C,
+    new_messages: tuple[_api.Message, ...] = (),
     watched: frozenset[str] = frozenset(),
     checked: Mapping[str, _threads.Checked] | None = None,
 ) -> tuple[list[slack.ThreadActive], dict[str, str]]:
@@ -57,6 +59,7 @@ def _discover(
         _api.RecentHistory(messages=messages, is_complete=is_complete),
         conversation=_CONVERSATION,
         after=after,
+        new_messages=new_messages,
         watched=watched,
         checked=checked or {},
     )
@@ -120,6 +123,19 @@ class Test_discover_threads:
         # The message that arrived with a reply is announced from its own ts.
         assert _announced(announcements) == [(_B, _B, _reply(2))]
         assert records == {_A: _reply(1), _B: _reply(2), _C: _C}
+
+    def test__records_new_messages_beyond_the_page_at_their_own_ts(self) -> None:
+        on_page = _message(_C)
+        announcements, records = _discover(
+            {_A: _A},
+            on_page,
+            is_complete=False,
+            after=_A,
+            new_messages=(_message(_B, latest_reply=_reply(1)), on_page),
+        )
+
+        assert _announced(announcements) == [(_B, _B, _reply(1))]
+        assert records == {_A: _A, _B: _reply(1), _C: _C}
 
     def test__records_older_messages_silently_at_their_newest(self) -> None:
         announcements, records = _discover(
@@ -367,22 +383,84 @@ class Test_watch__discover_threads:
                 announced = await anext(source)
 
         assert started.state.threads == {_A: _reply(1)}
+        assert started.state.unchecked == [_A]
         assert [
             (event.since, event.latest_reply)
             for event in announced.events
             if isinstance(event, slack.ThreadActive)
         ] == [(_reply(1), _reply(2))]
+        assert not announced.state.unchecked
         assert _calls(fake, 'conversations.replies') == 0  # on the page
 
-    async def test__checks_a_seed_off_the_page_once(self) -> None:
+    async def test__records_new_messages_read_beyond_the_page(self) -> None:
+        fake = _fake_slack.FakeSlack(page_size=2)
+        fake.post(_A)
+
+        async with fake.create_client() as client:
+            source = _discovering(
+                client,
+                slack.SlackState(after=_A, threads={_A: _A}),
+            )
+            async with contextlib.aclosing(source), asyncio.timeout(2):
+                await anext(source)
+                fake.post(_B)
+                fake.post(_reply(1), thread_ts=_B)
+                for ts in [_C, '1785600004.000000', '1785600005.000000']:
+                    fake.post(ts)
+                update = await anext(source)
+
+        assert [(event.type, event.id) for event in update.events] == [
+            *(
+                ('slack.message_posted', ts)
+                for ts in [_B, _C, '1785600004.000000', '1785600005.000000']
+            ),
+            ('slack.thread_active', f'{_B}/{_reply(1)}'),
+        ]
+        assert update.state.threads[_B] == _reply(1)
+        assert update.state.threads[_C] == _C
+        # The page held only the newest two, so the rest came from further back.
+        assert any(
+            request.url.path.endswith('conversations.history')
+            and 'oldest' in request.url.params
+            for request in fake.requests
+        )
+
+    @pytest.mark.parametrize(
+        'is_first_page_empty',
+        [False, True],
+        ids=['first-page', 'past-an-empty-first-page'],
+    )
+    async def test__checks_a_seed_off_the_page_once(
+        self,
+        is_first_page_empty: bool,
+    ) -> None:
         fake = _fake_slack.FakeSlack(page_size=2)
         fake.post(_A)
         fake.post(_reply(1), thread_ts=_A)
         fake.post(_reply(2), thread_ts=_A)
         for ts in [_B, _C, '1785600004.000000']:
             fake.post(ts)
+        pages = 0
 
-        async with fake.create_client() as client:
+        def handle(request: httpx.Request) -> httpx.Response:
+            nonlocal pages
+            is_page = (
+                request.url.path.endswith('conversations.history')
+                and 'oldest' not in request.url.params
+            )
+            pages += is_page
+            # Slack can return an empty page while more remain, which shows
+            # neither way whether the seed is on the page.
+            return (
+                httpx.Response(200, json={'ok': True, 'messages': [], 'has_more': True})
+                if is_first_page_empty and is_page and pages == 1
+                else fake._handle(request)  # pylint: disable=protected-access
+            )
+
+        async with slack.SlackClient(
+            'xoxb-test',
+            transport=httpx.MockTransport(handle),
+        ) as client:
             source = _discovering(
                 client,
                 slack.SlackState(after='1785600004.000000'),
