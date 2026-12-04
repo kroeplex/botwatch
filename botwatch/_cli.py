@@ -14,6 +14,8 @@ import sys
 import yaml
 from . import __version__
 from . import _config
+from . import _doorbell
+from . import _pubsub
 from . import _run
 from . import _state
 from . import github
@@ -289,18 +291,49 @@ async def _watch(
     config: _config.Config,
     state: _state.StateFile,
     tokens: Mapping[str, str],
+    get_pubsub_headers: _pubsub.GetHeaders | None,
 ) -> _state.StateFile:
-    async with (
-        slack.SlackClient(tokens['slack']) as slack_client,
-        github.GitHubClient(tokens['github']) as github_client,
-    ):
+    async with contextlib.AsyncExitStack() as stack:
+        slack_client = await stack.enter_async_context(
+            slack.SlackClient(tokens['slack']),
+        )
+        github_client = await stack.enter_async_context(
+            github.GitHubClient(tokens['github']),
+        )
+        doorbell = (
+            _doorbell.PubSubDoorbell(
+                await stack.enter_async_context(
+                    _pubsub.PubSubClient(get_pubsub_headers),
+                ),
+                topic=config.doorbell.pubsub.topic,
+                subscription=config.doorbell.pubsub.subscription,
+                poll_interval=config.doorbell.poll_interval,
+            )
+            if config.doorbell is not None and get_pubsub_headers is not None
+            else None
+        )
         new_state = await _run.run_once(
             config,
             state,
-            clients=_config.Clients(slack=slack_client, github=github_client),
+            clients=_config.Clients(
+                slack=slack_client,
+                github=github_client,
+                doorbell=doorbell,
+            ),
             out=sys.stdout,
         )
     return new_state
+
+
+def _get_pubsub_headers_getter() -> _pubsub.GetHeaders:
+    """Pub/Sub tokens from Application Default Credentials, which need the
+    ``pubsub`` extra."""
+    try:
+        # Imported here: only a config with a doorbell needs the extra.
+        from . import _adc  # pylint: disable=import-outside-toplevel
+    except ImportError as error:
+        _fail(f"a doorbell needs botwatch's pubsub extra: {error}")
+    return _adc.get_headers_getter()
 
 
 def _read_tokens(config: _config.Config) -> dict[str, str]:
@@ -328,7 +361,10 @@ def _run_command(args: argparse.Namespace) -> None:
     state = _read_state(args.state) if args.state is not None else _state.StateFile()
 
     tokens = _read_tokens(config)
-    new_state = asyncio.run(_watch(config, state, tokens))
+    get_pubsub_headers = (
+        _get_pubsub_headers_getter() if config.doorbell is not None else None
+    )
+    new_state = asyncio.run(_watch(config, state, tokens, get_pubsub_headers))
     if args.state is not None:
         _save_state(new_state, args.state)
 
@@ -478,6 +514,8 @@ class _Shown(pydantic.BaseModel):
 
     defaults: _config.Defaults
 
+    doorbell: _config.DoorbellConfig | None
+
     sources: tuple[_ShownSource, ...]
 
     unconfigured_state: tuple[_config.SourceKey, ...]
@@ -511,6 +549,12 @@ def _print_table(shown: _Shown, state_path: Path | None) -> None:
     for kind, defaults in type_defaults:
         if _written(defaults):
             print(f'defaults for {kind}: {json.dumps(_written(defaults))}')
+    if shown.doorbell is not None:
+        safety_net = _config.format_duration(shown.doorbell.poll_interval)
+        print(
+            f'doorbell {shown.doorbell.pubsub.subscription}'
+            f' on {shown.doorbell.pubsub.topic}, safety net {safety_net}',
+        )
     width = max((len(source.key) for source in shown.sources), default=0)
     for source in shown.sources:
         interval = _describe_interval(source.config)
@@ -538,6 +582,7 @@ def _show_command(args: argparse.Namespace) -> None:
         quiet_timeout=config.quiet_timeout,
         linger=config.linger,
         defaults=config.defaults,
+        doorbell=config.doorbell,
         sources=tuple(
             _ShownSource(
                 key=source.key,

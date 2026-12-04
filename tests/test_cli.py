@@ -30,10 +30,11 @@ def test_main(
 
     _cli.main([*command, '--config', str(path)])
 
-    config, state, tokens = watch.call_args.args
+    config, state, tokens, get_pubsub_headers = watch.call_args.args
     assert [source.key for source in config.sources] == ['slack:C0123456789']
     assert state == _state.StateFile()
     assert tokens['slack'] == 'xoxb-test'
+    assert get_pubsub_headers is None  # no doorbell configured
 
 
 def test_main__keeps_the_state(
@@ -905,6 +906,7 @@ class Test_main__show:
                 },
                 'github': {'poll_interval': None, 'exclude': []},
             },
+            'doorbell': None,
             'sources': [
                 {
                     'key': 'slack:C1',

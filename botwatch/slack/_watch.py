@@ -1,11 +1,16 @@
 """The Slack source: a conversation's top level, or one thread."""
 
 import asyncio
+import contextlib
+import logging
 import pydantic
 from .. import _source
 from . import _api
+from . import _doorbells
 from . import _ts
+from collections.abc import AsyncGenerator
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
@@ -17,6 +22,8 @@ DEFAULT_POLL_INTERVAL = timedelta(seconds=30)
 DEFAULT_ACTIVE_POLL_INTERVAL = timedelta(seconds=10)
 
 DEFAULT_ACTIVE_WINDOW = timedelta(minutes=10)
+
+_logger = logging.getLogger(__name__)
 
 type ConversationId = Annotated[
     str,
@@ -237,6 +244,324 @@ def _choose_poll_interval(
     )
 
 
+_RETRY_DELAYS = (0.0, 1.0, 2.0, 4.0)
+"""Seconds before each try at reading the messages a doorbell announced, since
+the Web API can briefly trail the event that rang it."""
+
+_MISSED_AFTER = timedelta(seconds=30)
+"""How old an unannounced message must be for a safety-net poll to log the
+doorbell as having missed it."""
+
+
+def _find_skipped(
+    messages: Sequence[_api.Message],
+    announced: Sequence[_ts.SlackTs],
+) -> list[_ts.SlackTs]:
+    """Each announced ``ts`` that ``messages`` show a message after without
+    showing it, which applying them would put behind ``after`` for good."""
+    shown = {message.ts for message in messages}
+    return [
+        ts
+        for ts in announced
+        if ts not in shown and any(message.ts > ts for message in messages)
+    ]
+
+
+@dataclass
+class _Progress:
+    """How far a source has got, and how it paces itself."""
+
+    state: SlackState
+
+    own_interval: timedelta
+    """Its pace without a doorbell."""
+
+    is_in_view: bool = True
+
+    last_poll: float | None = None
+    """When its last completed poll finished, by the event loop's clock."""
+
+    last_fetch: float | None = None
+    """When its last completed poll began fetching, by the event loop's
+    clock."""
+
+
+@dataclass(frozen=True)
+class _Watch:
+    """What one Slack source watches, and its settings."""
+
+    client: _api.SlackClient
+
+    conversation: str
+
+    thread_ts: _ts.SlackTs | None
+
+    poll_interval: timedelta
+
+    active_poll_interval: timedelta
+
+    active_window: timedelta
+
+    doorbell: _doorbells.Doorbell | None
+
+    @property
+    def key(self) -> str:
+        """The source's key, for log messages."""
+        thread = f'/{self.thread_ts}' if self.thread_ts is not None else ''
+        return f'slack:{self.conversation}{thread}'
+
+    @property
+    def is_up(self) -> bool:
+        return self.doorbell is not None and self.doorbell.is_up
+
+    async def read(
+        self,
+        progress: _Progress,
+        *,
+        max_age: timedelta,
+        fetched_after: float | None = None,
+        is_direct: bool = False,
+    ) -> tuple[list[_api.Message], _api.RecentHistory | None]:
+        """One poll's messages after ``progress``, and the shared page it read,
+        if any: none for a thread reading its replies directly."""
+        recent = (
+            await self.client.fetch_recent_history(
+                self.conversation,
+                max_age=max_age,
+                fetched_after=fetched_after,
+            )
+            if progress.is_in_view and not is_direct
+            else _OUT_OF_VIEW
+        )
+        messages = (
+            await self.client.fetch_replies(
+                self.conversation,
+                self.thread_ts,
+                oldest=progress.state.after,
+            )
+            if is_direct and self.thread_ts is not None
+            else await _fetch_new_messages(
+                self.client,
+                self.conversation,
+                recent,
+                thread_ts=self.thread_ts,
+                after=progress.state.after,
+            )
+        )
+        return (
+            [message for message in messages if message.ts > progress.state.after],
+            recent if not is_direct else None,
+        )
+
+    def apply(
+        self,
+        progress: _Progress,
+        messages: Sequence[_api.Message],
+        recent: _api.RecentHistory | None,
+        *,
+        started: float,
+    ) -> _source.Update[SlackState, MessagePosted]:
+        """Folds a completed poll, which began fetching at ``started``, into
+        ``progress``, and returns its update. A poll that read no page, such as
+        a thread reading its replies directly, takes its pace from its own
+        ``after``."""
+        update = _apply_poll(progress.state, messages, conversation=self.conversation)
+        progress.state = update.state
+        progress.last_poll = asyncio.get_running_loop().time()
+        progress.last_fetch = started
+        if recent is not None:
+            progress.is_in_view = progress.is_in_view and _is_in_view(
+                recent,
+                self.thread_ts,
+            )
+        newest = (
+            _find_newest_ts(
+                recent,
+                is_in_view=progress.is_in_view,
+                after=progress.state.after,
+            )
+            if recent is not None
+            else progress.state.after
+        )
+        progress.own_interval = _choose_poll_interval(
+            newest,
+            now=datetime.now(timezone.utc),
+            poll_interval=self.poll_interval,
+            active_poll_interval=self.active_poll_interval,
+            active_window=self.active_window,
+        )
+        return update
+
+    async def wait_for_poll(self, progress: _Progress) -> bool:
+        """Waits until the next poll is due, and returns whether a doorbell
+        prompted it. A doorbell prompts one at once, but no sooner than
+        ``active_poll_interval`` after the last. A doorbell that comes up after
+        the source's last poll calls for one at once, since nothing rang for
+        what came before."""
+        loop = asyncio.get_running_loop()
+        await asyncio.sleep(0)  # a poll that's due at once still lets others run
+        is_prompted: bool | None = None
+        while is_prompted is None:
+            is_up = self.is_up
+            if self.doorbell is not None and is_up:
+                self.doorbell.settle(progress.state.after)
+            now = loop.time()
+            up_at = self.doorbell.up_at if self.doorbell is not None and is_up else None
+            interval = (
+                self.doorbell.poll_interval
+                if self.doorbell is not None and is_up
+                else progress.own_interval
+            )
+            due = (
+                now
+                if progress.last_poll is None
+                or progress.last_fetch is None
+                or (up_at is not None and progress.last_fetch < up_at)
+                else progress.last_poll + interval.total_seconds()
+            )
+            is_rung = (
+                self.doorbell is not None
+                and is_up
+                and bool(self.doorbell.announced(progress.state.after))
+            )
+            earliest = (
+                progress.last_poll + self.active_poll_interval.total_seconds()
+                if progress.last_poll is not None
+                else now
+            )
+            if is_rung and now >= earliest:
+                is_prompted = True
+            elif now >= due:
+                is_prompted = False
+            elif self.doorbell is not None:
+                await self.doorbell.wait((min(due, earliest) if is_rung else due) - now)
+            else:
+                await asyncio.sleep(due - now)
+        return is_prompted
+
+    def warn_of_missed_rings(self, messages: Sequence[_api.Message]) -> None:
+        """Logs a message that its doorbell should have announced long since,
+        such as when the publisher is down."""
+        doorbell = self.doorbell
+        up_since = doorbell.up_since if doorbell is not None else None
+        now = datetime.now(timezone.utc)
+        missed = [
+            message
+            for message in messages
+            if doorbell is not None
+            and up_since is not None
+            and (doorbell.newest_heard is None or message.ts > doorbell.newest_heard)
+            and up_since < _ts.ts_to_datetime(message.ts) < now - _MISSED_AFTER
+        ]
+        if missed:
+            _logger.warning('%s: no doorbell announced %s', self.key, missed[0].ts)
+
+    async def poll_on_schedule(
+        self,
+        progress: _Progress,
+    ) -> AsyncGenerator[_source.Update[SlackState, MessagePosted], None]:
+        """Polls once, as the source's pace or safety net has it."""
+        is_up = self.is_up
+        interval = (
+            self.doorbell.poll_interval
+            if self.doorbell is not None and is_up
+            else progress.own_interval
+        )
+        started = asyncio.get_running_loop().time()
+        # While up, a page from before the doorbell came up won't do: nothing
+        # rang for what came before.
+        messages, recent = await self.read(
+            progress,
+            max_age=interval / 2,
+            fetched_after=(
+                self.doorbell.up_at if self.doorbell is not None and is_up else None
+            ),
+        )
+        if is_up:
+            self.warn_of_missed_rings(messages)
+        update = self.apply(progress, messages, recent, started=started)
+        if update.events:
+            yield update
+
+    async def poll_on_doorbell(
+        self,
+        progress: _Progress,
+    ) -> AsyncGenerator[_source.Update[SlackState, MessagePosted], None]:
+        """Polls until ``after`` reaches every message announced as it began,
+        retrying while the Web API trails it. Every try checks all the rings
+        pending then, those rung meanwhile included, so that it never applies
+        a poll that skips one.
+
+        Once the retries run out, it gives up on what was rung before the
+        first try. Anything rung since stays pending, and prompts a poll of
+        its own.
+        """
+        assert self.doorbell is not None
+        loop = asyncio.get_running_loop()
+        first_started = loop.time()
+        targets = self.doorbell.announced(progress.state.after)
+        for attempt, delay in enumerate(_RETRY_DELAYS):
+            await asyncio.sleep(delay)
+            started = loop.time()
+            messages, recent = await self.read(
+                progress,
+                max_age=self.doorbell.poll_interval / 2,
+                fetched_after=started,
+                is_direct=self.thread_ts is not None,
+            )
+            # Read after the fetch, so that a ring heard while it was in
+            # flight is checked against what it returned.
+            skipped = _find_skipped(
+                messages,
+                self.doorbell.announced(progress.state.after),
+            )
+            # Only the last try may skip, and only what's being given up on:
+            # a ring heard since the first try gets a poll of its own. Short
+            # of that, a try applies just what comes before the first message
+            # it mustn't skip, which never puts that message behind `after`.
+            given_up = (
+                set(
+                    self.doorbell.announced(
+                        progress.state.after,
+                        heard_before=first_started,
+                    ),
+                )
+                if attempt == len(_RETRY_DELAYS) - 1
+                else set()
+            )
+            blocking = [ts for ts in skipped if ts not in given_up]
+            if skipped and not blocking:
+                _logger.warning(
+                    '%s: applying a poll that skips the announced %s',
+                    self.key,
+                    skipped[0],
+                )
+            update = self.apply(
+                progress,
+                [
+                    message
+                    for message in messages
+                    if not blocking or message.ts < blocking[0]
+                ],
+                recent,
+                started=started,
+            )
+            self.doorbell.settle(progress.state.after)
+            if update.events:
+                yield update
+            if all(ts <= progress.state.after for ts in targets):
+                break
+        else:
+            unreached = [ts for ts in targets if ts > progress.state.after]
+            if unreached:
+                _logger.warning(
+                    '%s: no poll could read the announced %s',
+                    self.key,
+                    unreached[0],
+                )
+            self.doorbell.settle(progress.state.after, heard_before=first_started)
+
+
 async def watch(
     client: _api.SlackClient,
     conversation: str,
@@ -246,6 +571,7 @@ async def watch(
     poll_interval: timedelta = DEFAULT_POLL_INTERVAL,
     active_poll_interval: timedelta = DEFAULT_ACTIVE_POLL_INTERVAL,
     active_window: timedelta = DEFAULT_ACTIVE_WINDOW,
+    doorbell: _doorbells.Doorbell | None = None,
 ) -> _source.Source[SlackState, MessagePosted]:
     """Watches a conversation's top level, or with ``thread_ts`` one thread,
     forever.
@@ -261,6 +587,10 @@ async def watch(
     thread whose first message has scrolled out of the conversation's shared
     history stops reading it, so each of its polls takes one call of its own,
     and it sees only its own replies.
+
+    With a ``doorbell`` that's up, it polls instead when the doorbell rings,
+    and otherwise every ``doorbell.poll_interval``, a safety net. While the
+    doorbell is down, it paces itself as without one.
 
     Example::
 
@@ -283,36 +613,25 @@ async def watch(
     )
     yield _source.Update(events=(), state=current)
 
-    interval = poll_interval
-    is_in_view = True
+    # The sources reading one page see the same activity, so they poll in
+    # near step, and half an interval is enough for them to share each
+    # history call.
+    watched = _Watch(
+        client=client,
+        conversation=conversation,
+        thread_ts=thread_ts,
+        poll_interval=poll_interval,
+        active_poll_interval=active_poll_interval,
+        active_window=active_window,
+        doorbell=doorbell,
+    )
+    progress = _Progress(state=current, own_interval=poll_interval)
     while True:
-        # The sources reading this page see the same activity, so they poll
-        # in near step, and half an interval is enough for them to share each
-        # history call.
-        recent = (
-            await client.fetch_recent_history(conversation, max_age=interval / 2)
-            if is_in_view
-            else _OUT_OF_VIEW
+        polls = (
+            watched.poll_on_doorbell(progress)
+            if await watched.wait_for_poll(progress)
+            else watched.poll_on_schedule(progress)
         )
-        messages = await _fetch_new_messages(
-            client,
-            conversation,
-            recent,
-            thread_ts=thread_ts,
-            after=current.after,
-        )
-
-        update = _apply_poll(current, messages, conversation=conversation)
-        if update.events:
-            yield update
-        current = update.state
-
-        is_in_view = is_in_view and _is_in_view(recent, thread_ts)
-        interval = _choose_poll_interval(
-            _find_newest_ts(recent, is_in_view=is_in_view, after=current.after),
-            now=datetime.now(timezone.utc),
-            poll_interval=poll_interval,
-            active_poll_interval=active_poll_interval,
-            active_window=active_window,
-        )
-        await asyncio.sleep(interval.total_seconds())
+        async with contextlib.aclosing(polls):
+            async for update in polls:
+                yield update

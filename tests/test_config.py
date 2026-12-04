@@ -287,3 +287,34 @@ def test_Config__to_text__writes_just_the_defaults_given() -> None:
     assert config.to_text() == (
         'defaults:\n  github:\n    exclude:\n    - user: octo-bot\n'
     )
+
+
+_DOORBELL = {
+    'pubsub': {
+        'topic': 'projects/app/topics/slack-doorbells',
+        'subscription': 'projects/me/subscriptions/botwatch-me',
+    },
+}
+
+
+def test_Config__doorbell__round_trips(tmp_path: Path) -> None:
+    config = _config.Config.model_validate({'doorbell': _DOORBELL})
+    path = tmp_path / 'watch.yaml'
+
+    config.save(path)
+
+    assert _config.Config.load(path) == config
+    assert config.doorbell is not None
+    assert config.doorbell.poll_interval == timedelta(minutes=5)
+
+
+@pytest.mark.parametrize(
+    'pubsub',
+    [
+        {**_DOORBELL['pubsub'], 'topic': 'slack-doorbells'},
+        {**_DOORBELL['pubsub'], 'subscription': 'botwatch-me'},
+    ],
+)
+def test_Config__doorbell__needs_full_names(pubsub: dict[str, str]) -> None:
+    with pytest.raises(pydantic.ValidationError):
+        _config.Config.model_validate({'doorbell': {'pubsub': pubsub}})

@@ -120,11 +120,11 @@ In state.yaml but no longer configured, dropped on the next run:
   slack:C0OLD
 ```
 
-Validates the config, and the state file if given, and lists the defaults set,
-then each source with the poll interval it runs at, its type's defaults
-applied, and, given the state, how far it has got. It also lists state entries
-for sources no longer configured. A state file that doesn't exist yet is noted
-on stderr.
+Validates the config, and the state file if given, and lists the defaults set
+and the doorbell, if any, then each source with the poll interval it runs at,
+its type's defaults applied, and, given the state, how far it has got. It also
+lists state entries for sources no longer configured. A state file that
+doesn't exist yet is noted on stderr.
 
 With `--json` it prints one JSON object instead:
 

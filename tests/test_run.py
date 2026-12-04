@@ -1,11 +1,15 @@
 import asyncio
 import contextlib
+import dataclasses
+import httpx
 import io
 import json
 import pytest
 from . import _fake_github
+from . import _fake_pubsub
 from . import _fake_slack
 from botwatch import _config
+from botwatch import _doorbell
 from botwatch import _run
 from botwatch import _state
 from botwatch import github
@@ -478,3 +482,115 @@ async def test_run_once__resumes_from_saved_state_over_start_after() -> None:
         await _run.run_once(config, saved, clients=_clients(client), out=out)
 
     assert [id_ for _, _, id_ in _read_records(out)] == [_create_ts(3)]
+
+
+def _doorbell_config(poll_interval: timedelta) -> _config.DoorbellConfig:
+    return _config.DoorbellConfig(
+        poll_interval=poll_interval,
+        pubsub=_config.PubSubDoorbellConfig(
+            topic=_fake_pubsub.TOPIC,
+            subscription=_fake_pubsub.SUBSCRIPTION,
+        ),
+    )
+
+
+async def test_run_once__wakes_a_source_on_its_doorbell() -> None:
+    fake_slack = _fake_slack.FakeSlack()
+    fake_slack.post(_create_ts(1))
+    fake_pubsub = _fake_pubsub.FakePubSub()
+    quiet = timedelta(minutes=1)
+    config = _config.Config(
+        quiet_timeout=timedelta(seconds=5),
+        linger=timedelta(seconds=0.1),
+        doorbell=_doorbell_config(quiet),
+        sources=(
+            _TOP.model_copy(
+                update={
+                    'poll_interval': quiet,
+                    'active_poll_interval': timedelta(seconds=0.05),
+                },
+            ),
+        ),
+    )
+    out = io.StringIO()
+    opened_first: list[bool] = []
+
+    def handle_slack(request: httpx.Request) -> httpx.Response:
+        if not opened_first:
+            opened_first.append(bool(fake_pubsub.requests))
+        return fake_slack._handle(request)  # pylint: disable=protected-access
+
+    async def post_and_ring() -> None:
+        await asyncio.sleep(0.2)
+        fake_slack.post(_create_ts(2), text='rung')
+        for attributes in slack.doorbells(
+            {
+                'type': 'message',
+                'channel': _fake_slack.CONVERSATION,
+                'ts': _create_ts(2),
+            },
+        ):
+            fake_pubsub.publish(attributes)
+
+    async with (
+        slack.SlackClient(
+            'xoxb-test',
+            transport=httpx.MockTransport(handle_slack),
+        ) as slack_client,
+        fake_pubsub.create_client() as pubsub_client,
+    ):
+        clients = dataclasses.replace(
+            _clients(slack_client),
+            doorbell=_doorbell.PubSubDoorbell(
+                pubsub_client,
+                topic=_fake_pubsub.TOPIC,
+                subscription=_fake_pubsub.SUBSCRIPTION,
+                poll_interval=quiet,
+            ),
+        )
+        ringer = asyncio.create_task(post_and_ring())
+        await _run.run_once(config, _state.StateFile(), clients=clients, out=out)
+        await ringer
+
+    assert opened_first == [True]  # the doorbell opened before any source read
+    assert [record[:2] for record in _read_records(out)] == [
+        (_TOP.key, 'slack.message_posted'),
+    ]
+
+
+async def test_run_once__reports_a_doorbell_that_goes_down() -> None:
+    fake_slack = _fake_slack.FakeSlack()
+    fake_pubsub = _fake_pubsub.FakePubSub(
+        subscriptions={_fake_pubsub.SUBSCRIPTION: 'projects/app/topics/other'},
+    )
+    config = _config.Config(
+        quiet_timeout=timedelta(seconds=0.3),
+        linger=timedelta(seconds=0.1),
+        doorbell=_doorbell_config(timedelta(minutes=1)),
+        sources=(_TOP,),
+    )
+    out = io.StringIO()
+
+    async with (
+        fake_slack.create_client() as slack_client,
+        fake_pubsub.create_client() as pubsub_client,
+    ):
+        clients = dataclasses.replace(
+            _clients(slack_client),
+            doorbell=_doorbell.PubSubDoorbell(
+                pubsub_client,
+                topic=_fake_pubsub.TOPIC,
+                subscription=_fake_pubsub.SUBSCRIPTION,
+                poll_interval=timedelta(minutes=1),
+            ),
+        )
+        started = asyncio.get_running_loop().time()
+        await _run.run_once(config, _state.StateFile(), clients=clients, out=out)
+        lasted = asyncio.get_running_loop().time() - started
+
+    assert [record[:2] for record in _read_records(out)] == [
+        ('botwatch:doorbell', 'botwatch.doorbell_failed'),
+    ]
+    assert lasted >= 0.3  # the failure didn't wake the caller
+    # Without its doorbell, the source paced itself as usual.
+    assert sum(r.url.path.endswith('history') for r in fake_slack.requests) > 2

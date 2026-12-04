@@ -4,6 +4,7 @@ import asyncio
 import botwatch
 import contextlib
 import httpx
+import itertools
 import pytest
 import time
 from . import _fake_slack
@@ -589,3 +590,28 @@ class Test_watch:
         # Only the poll that met the empty page needed a call of its own.
         assert _count_calls(fake, 'conversations.replies') == 1
         assert _count_calls(fake, 'conversations.history') > 1
+
+    async def test__counts_its_poll_interval_from_when_a_poll_finished(self) -> None:
+        fake = _fake_slack.FakeSlack(page_size=50)
+        fake.post('1785600001.000000')
+        answered: list[float] = []
+
+        async def handle(request: httpx.Request) -> httpx.Response:
+            await asyncio.sleep(0.15)  # a slow call
+            answered.append(asyncio.get_running_loop().time())
+            return fake._handle(request)
+
+        transport = httpx.MockTransport(handle)
+        async with slack.SlackClient('xoxb-test', transport=transport) as client:
+            source = slack.watch(
+                client,
+                _CONVERSATION,
+                state=slack.SlackState(after='1785600001.000000'),
+                poll_interval=timedelta(seconds=0.2),
+                active_poll_interval=timedelta(seconds=0.2),
+            )
+            await _poll_for({'source': source}, 1.2)
+
+        gaps = [later - earlier for earlier, later in itertools.pairwise(answered)]
+        assert len(gaps) >= 2
+        assert min(gaps) >= 0.3  # the call's 0.15s, then the interval's 0.2s

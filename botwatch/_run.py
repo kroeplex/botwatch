@@ -32,6 +32,20 @@ class SourceFailed(_source.Event):
     """What the source raised."""
 
 
+class DoorbellFailed(_source.Event):
+    """The doorbell went down. Slack sources pace themselves without it until it
+    comes back up."""
+
+    type: Literal['botwatch.doorbell_failed'] = 'botwatch.doorbell_failed'
+
+    error: str
+    """Why it went down."""
+
+
+DOORBELL_KEY = _config.SourceKey('botwatch:doorbell')
+"""The key a :class:`DoorbellFailed` is written under, reserved for it."""
+
+
 type SourceEvent = (
     slack.MessagePosted
     | github.CommentPosted
@@ -43,7 +57,7 @@ type SourceEvent = (
 """Every event a source can emit."""
 
 type OutputEvent = Annotated[
-    SourceEvent | SourceFailed,
+    SourceEvent | SourceFailed | DoorbellFailed,
     pydantic.Field(discriminator='type'),
 ]
 """Every event a run can write."""
@@ -87,7 +101,41 @@ async def run_once(
     Returns the state to save: each configured source's state from its last
     update. A source that failed keeps the state of its last update before the
     failure.
+
+    A doorbell in ``clients`` is started before any source, and each time it
+    goes down a :class:`DoorbellFailed` is written.
     """
+
+    def report_doorbell_failure(error: str) -> None:
+        _write_record(
+            out,
+            Record(
+                source=DOORBELL_KEY,
+                event=DoorbellFailed(
+                    id=uuid.uuid4().hex,
+                    time=datetime.now(timezone.utc),
+                    error=error,
+                ),
+            ),
+        )
+
+    async with contextlib.AsyncExitStack() as stack:
+        if clients.doorbell is not None:
+            await clients.doorbell.start(report_doorbell_failure)
+            stack.push_async_callback(clients.doorbell.aclose)
+        latest = await _select_sources(config, state, clients=clients, out=out)
+    return _state.StateFile(sources=latest)
+
+
+async def _select_sources(
+    config: _config.Config,
+    state: _state.StateFile,
+    *,
+    clients: _config.Clients,
+    out: TextIO,
+) -> dict[_config.SourceKey, _config.SourceState]:
+    """Selects over the configured sources until the run departs, writing their
+    events, and returns each one's latest state."""
     sources: dict[
         _config.SourceKey,
         _source.Source[_config.SourceState, SourceEvent],
@@ -115,4 +163,4 @@ async def run_once(
             else:
                 _logger.error('source %s failed', key, exc_info=error)
                 _write_record(out, Record(source=key, event=_create_failure(error)))
-    return _state.StateFile(sources=latest)
+    return latest
