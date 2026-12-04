@@ -118,10 +118,12 @@ is listening.
   by `ts`, with the `edited.ts` it was last read at, if any, while the message
   is young enough to be edited within `edit_window` (15m by default; `0s`
   records none).
-  - An entry is dropped once the source applies a poll whose fetch began, by
-    the local clock, more than a minute after the message's `ts` plus
-    `edit_window`. So whether a late edit is reported depends on Slack's
-    clock, not on when polls happen, and a little skew costs nothing.
+  - An entry is dropped once the source applies a poll that compared it
+    against data fetched, by the local clock, more than a minute after the
+    message's `ts` plus `edit_window`: for the top level, the shared page,
+    which can be older than the poll; for a thread, its last replies call,
+    which the poll can skip. So whether a late edit is reported depends on
+    Slack's clock, not on when polls happen, and a little skew costs nothing.
   - It's bounded by how many messages a conversation gets in `edit_window`,
     and left out of the state file while empty.
 - **Starting.** A fresh source starts just after the newest message already
@@ -404,7 +406,8 @@ start.
 
 A Slack source's edits are held to it too, in this form: each reported
 message's newest edit within `edit_window` is reported once, wherever runs
-end, while the message is in the shared page or reached by its edit rings.
+end, while the message is in the shared page, or for a reply in its thread's
+replies, or reached by its edit rings.
 Which earlier edits also surface depends on when polls happen, as with a
 slower poll: edits between two polls fold into the later one. A message's
 reported text is as it read when it was reported, so a post repeated after a

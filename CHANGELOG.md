@@ -32,6 +32,10 @@ A Slack source now reports an edit to a message it has reported, made within
   shared history shows nothing new: about 30 calls per reported reply over
   the default window without a doorbell, and 2 or 3 with one. A watch set
   near Slack's rate limit should shorten `edit_window`, or add a doorbell.
+- **The library.** `slack.watch` yields `slack.MessageEdited` too;
+  `slack.SlackEvent` is the union. A custom `slack.Doorbell` renames `settle`
+  to `acknowledge(after, reported, *, heard_before=None)` and adds
+  `rung_edits(after, reported, *, heard_before=None)`.
 - **The state file.** A Slack source's state gains `reported`, the messages
   it's still watching for edits, left out while empty. A state file without
   it loads as before. An older botwatch rejects a state file with it, so to

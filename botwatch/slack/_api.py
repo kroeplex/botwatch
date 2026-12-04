@@ -13,7 +13,9 @@ from collections.abc import Mapping
 from dataclasses import InitVar
 from dataclasses import dataclass
 from dataclasses import field
+from datetime import datetime
 from datetime import timedelta
+from datetime import timezone
 from typing import Self
 
 _BASE_URL = 'https://slack.com/api/'
@@ -111,6 +113,10 @@ class RecentHistory:
 
     is_complete: bool
     """Whether these are all of the conversation's top-level messages."""
+
+    fetched_at: datetime | None = None
+    """When its fetch began, by the local clock; ``None`` for one not
+    fetched."""
 
     def covers(self, after: _ts.SlackTs) -> bool:
         """Whether every top-level message after ``after`` is here."""
@@ -315,6 +321,7 @@ class SlackClient:
                 or (fetched_after is not None and cached.fetched_at < fetched_after)
             ):
                 fetched_at = loop.time()
+                fetched_at_locally = datetime.now(timezone.utc)
                 page = await self._get_messages_page(
                     'conversations.history',
                     {'channel': conversation, 'limit': str(_PAGE_SIZE)},
@@ -324,6 +331,7 @@ class SlackClient:
                     history=RecentHistory(
                         messages=tuple(_combine_message_pages([page])),
                         is_complete=not page.has_more,
+                        fetched_at=fetched_at_locally,
                     ),
                 )
                 self._recent_histories[conversation] = cached

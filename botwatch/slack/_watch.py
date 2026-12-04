@@ -175,9 +175,9 @@ def _apply_poll(
     message in ``state.reported`` that shows a newer edit is recorded at it,
     and the edit, if made within ``edit_window`` of the posting, is reported,
     oldest edit first. A message read twice counts at its newest edit.
-    Recorded messages are dropped once ``fetched_at``, when the poll began
-    fetching, by the local clock, is more than a margin past their
-    ``edit_window``, and none are recorded while it's zero.
+    Recorded messages are dropped once ``fetched_at``, when what the poll
+    compared them against was fetched, by the local clock, is more than a
+    margin past their ``edit_window``, and none are recorded while it's zero.
     """
     by_ts = {
         message.ts: message
@@ -362,6 +362,10 @@ class _Progress:
     """When a thread last called ``conversations.replies``, by the event loop's
     clock."""
 
+    replies_fetched_at: datetime | None = None
+    """When a thread last called ``conversations.replies``, by the local
+    clock."""
+
 
 @dataclass(frozen=True)
 class _Watch:
@@ -467,9 +471,10 @@ class _Watch:
         ``reported``, by one ``conversations.replies`` call from the oldest
         reported, inclusively.
 
-        It calls unless ``recent`` shows the thread's first message without a
-        reply after ``after``, or, while anything is reported, it has called
-        within the safety net, which catches an edit whose ring was lost.
+        It calls when ``recent`` doesn't show the thread's first message
+        without a reply after ``after``, and, while anything is reported, when
+        it hasn't called within the safety net, which catches an edit whose
+        ring was lost.
         """
         assert self.thread_ts is not None
         state = progress.state
@@ -482,6 +487,7 @@ class _Watch:
         )
         if has_new or checks_edits:
             progress.last_replies = now
+            progress.replies_fetched_at = datetime.now(timezone.utc)
         return (
             await self.client.fetch_replies(
                 self.conversation,
@@ -500,21 +506,32 @@ class _Watch:
         recent: _api.RecentHistory | None,
         *,
         started: float,
-        fetched_at: datetime,
     ) -> _source.Update[SlackState, SlackEvent] | None:
-        """Folds a completed poll, which began fetching at ``started`` by the
-        event loop's clock and ``fetched_at`` by the local clock, into
+        """Folds a completed poll, which began fetching at ``started``, into
         ``progress``, and returns its update, unless it changes nothing. One
         that only records or drops messages in ``reported`` is a checkpoint. A
         poll that read no page, such as a thread reading its replies directly,
-        takes its pace from its own ``after``."""
+        takes its pace from its own ``after``.
+
+        Messages too old to edit are dropped as of when what the poll compared
+        ``reported`` against was fetched: for the top level, the shared page,
+        which can be older than the poll; for a thread, its last replies call,
+        which the poll can skip. So no message is dropped before a read from
+        after its window has been compared."""
         previous = progress.state
+        compared = (
+            recent.fetched_at
+            if self.thread_ts is None and recent is not None
+            else progress.replies_fetched_at
+        )
         update = _apply_poll(
             progress.state,
             messages,
             conversation=self.conversation,
             edit_window=self.edit_window,
-            fetched_at=fetched_at,
+            fetched_at=(
+                compared if compared is not None else datetime.now(timezone.utc)
+            ),
         )
         progress.state = update.state
         progress.last_poll = asyncio.get_running_loop().time()
@@ -623,7 +640,6 @@ class _Watch:
             else progress.own_interval
         )
         started = asyncio.get_running_loop().time()
-        fetched_at = datetime.now(timezone.utc)
         # While up, a page from before the doorbell came up won't do: nothing
         # rang for what came before.
         messages, recent = await self.read(
@@ -642,7 +658,6 @@ class _Watch:
             messages,
             recent,
             started=started,
-            fetched_at=fetched_at,
         )
         if update is not None:
             yield update
@@ -668,7 +683,6 @@ class _Watch:
         for attempt, delay in enumerate(_RETRY_DELAYS):
             await asyncio.sleep(delay)
             started = loop.time()
-            fetched_at = datetime.now(timezone.utc)
             messages, recent = await self.read(
                 progress,
                 max_age=self.doorbell.poll_interval / 2,
@@ -715,7 +729,6 @@ class _Watch:
                 ],
                 recent,
                 started=started,
-                fetched_at=fetched_at,
             )
             self.doorbell.acknowledge(progress.state.after, progress.state.reported)
             if update is not None:
