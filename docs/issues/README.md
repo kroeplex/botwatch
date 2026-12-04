@@ -7,7 +7,7 @@ Conventions and how to write a good issue: **[the shared issue tracker guide](ht
 
 | # | Title | Kind | Status |
 |---|---|---|---|
-| [0019](0019.md) | (reserved) Let a Slack message settle before it's reported, and report its edits | RFC | Open |
+| [0019](0019.md) | Report edits to recently reported Slack messages | RFC | Open |
 | [0018](0018.md) | Wake a Slack source as soon as its conversation changes, through a doorbell | RFC | Resolved |
 | [0017](0017.md) | (reserved) Acknowledge delivery, and keep printed events until it is acknowledged | RFC | Open |
 | [0016](0016.md) | (reserved) Retire sources that have gone quiet, with a heads-up one run ahead | Enhancement | Open |
