@@ -21,14 +21,15 @@ class LineWriter:
     """Writes lines to ``out`` from a thread of its own, flushing each, so that
     a reader that stops draining ``out`` never holds up the event loop.
 
-    Once a write fails, the rest are dropped, and :meth:`drain` raises what it
-    raised. The thread is a daemon, so a reader that never drains holds up only
-    a caller that waits for it. :meth:`close` it when done.
+    Once a write fails, however it fails, the rest are dropped, and
+    :meth:`drain` raises what it raised. The thread is a daemon, so a reader
+    that never drains holds up only a caller that waits for it. :meth:`close`
+    it when done.
     """
 
     out: TextIO
 
-    error: OSError | ValueError | None = field(default=None, init=False)
+    error: Exception | None = field(default=None, init=False)
     """What the first failed write raised."""
 
     _queue: queue.SimpleQueue[str | _Drained | None] = field(
@@ -79,7 +80,7 @@ class LineWriter:
                 try:
                     self.out.write(item)
                     self.out.flush()
-                except (OSError, ValueError) as error:
+                except Exception as error:  # pylint: disable=broad-exception-caught
                     self.error = error
 
 

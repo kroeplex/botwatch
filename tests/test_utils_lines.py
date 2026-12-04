@@ -26,6 +26,13 @@ class _Gone(io.StringIO):
         return super().write(text)
 
 
+class _Broken(io.StringIO):
+    """Output that fails in a way no stream should."""
+
+    def write(self, text: str) -> int:
+        raise ZeroDivisionError(text)
+
+
 class Test_LineWriter:
     async def test__writes_lines_in_order(self) -> None:
         out = io.StringIO()
@@ -65,6 +72,14 @@ class Test_LineWriter:
 
         assert out.getvalue() == 'first\n'
         assert isinstance(writer.error, BrokenPipeError)
+
+    async def test__raises_whatever_a_write_raised(self) -> None:
+        writer = _utils.lines.LineWriter(_Broken())
+
+        writer.write('first\n')
+        with pytest.raises(ZeroDivisionError):
+            await asyncio.wait_for(writer.drain(), 1)
+        writer.close()
 
     async def test__drains_at_once_with_nothing_written(self) -> None:
         writer = _utils.lines.LineWriter(io.StringIO())

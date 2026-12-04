@@ -1,6 +1,9 @@
+import os
 import pytest
+import stat
 from botwatch import _utils
 from pathlib import Path
+from pytest_mock import MockerFixture
 
 
 def test_write_atomically__cleans_up_after_a_failure(tmp_path: Path) -> None:
@@ -36,3 +39,21 @@ def test_write_atomically__writes_through_a_symlink(tmp_path: Path) -> None:
 
     assert link.is_symlink()
     assert target.read_text() == 'next'
+
+
+def test_write_atomically__syncs_the_file_and_its_directory(
+    tmp_path: Path,
+    mocker: MockerFixture,
+) -> None:
+    synced: list[bool] = []
+    fsync = os.fsync
+
+    def record(descriptor: int) -> None:
+        synced.append(stat.S_ISDIR(os.fstat(descriptor).st_mode))
+        fsync(descriptor)
+
+    mocker.patch.object(os, 'fsync', side_effect=record)
+
+    _utils.files.write_atomically(tmp_path / 'state.yaml', 'next')
+
+    assert synced == [False, True]  # the file, then the rename's directory

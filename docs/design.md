@@ -99,16 +99,20 @@ when sources are added or removed.
 that hasn't woken the caller before, and false for a replay riding along and
 for a failure, so a caller can tell a run that printed nothing new.
 
-**Saving.** Each save writes the whole state file atomically, through a
-temporary file and a rename: the source states, the buffer, `next_seq`, and a
-fresh random `generation`. Before each save, the run checks that the file
+**Saving.** The select loop is the run's only saver, and saves one thing at
+a time: a source's update, or a failure's `seq`. The doorbell reports going
+down through a queue that the loop drains beside the select, and only a
+source's own update moves its saved state. Each save writes the whole state
+file atomically, through a temporary file and a rename, syncing the file and
+then its directory: the source states, the buffer, `next_seq`, and a fresh
+random `generation`. Before each save, the run checks that the file
 still holds the generation it last read or wrote. If it doesn't, another run
 has saved it, and the run exits 2 before any further save or ring
 acknowledgement. The check and the rename aren't atomic, so two saves moments
 apart can both pass, and the loser is caught at its next save. A save drops
-the state of sources no longer configured, but only once every configured
-source has saved its starting checkpoint, since a removed thread's state seeds
-its conversation's discovering top level. A save that fails exits 2.
+the state of sources no longer configured, except that a removed thread's
+state is kept until its conversation's discovering top level, which it seeds,
+has saved its starting checkpoint. A save that fails exits 2.
 
 **The writer** drains records to stdout from a thread of its own, flushing
 each line, so a reader that stops draining a pipe holds up only the run's
@@ -179,8 +183,9 @@ change it (`Config.with_source`, `Config.without`, or a type's `defaults`), and
 write it back atomically, keeping just the settings it gives, under a lock on
 its directory. They never touch the state file: since keys derive from what a
 source watches, an added source has no entry until a run saves one, and a
-removed source's entry is dropped by the next run's saves, once every source
-has saved its starting checkpoint. Its buffered events are kept until
+removed source's entry is dropped by the next run's first save, or for a
+removed thread, once its conversation's discovering top level has saved its
+starting checkpoint. Its buffered events are kept until
 acknowledged. That run still loads the entry, which is how a removed thread's
 position reaches a top level that discovers threads. `botwatch show` reads
 both files and changes neither, and reports how many events the buffer holds,

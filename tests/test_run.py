@@ -390,6 +390,7 @@ class _Caller:
 
         async def save(state: _state.StateFile) -> None:
             saved.append(state)
+            await asyncio.sleep(0)  # so that a kill can land inside a save
 
         out = io.StringIO()
         running = _run.run_once(
@@ -405,7 +406,6 @@ class _Caller:
                 await asyncio.wait_for(running, self.crash_after.total_seconds())
             except TimeoutError:
                 is_killed = True
-                await asyncio.sleep(0.01)  # lines already queued still land
         else:
             await running
         lines = [json.loads(line) for line in out.getvalue().splitlines()]
@@ -424,9 +424,10 @@ async def _watch_in_runs(
     ack: _Ack,
 ) -> _Watched:
     """Runs botwatch again and again, as a :class:`_Caller`, from ``start``'s
-    sources and state while messages, edits, comments and reviews arrive.
-    Then, with a run between each, it posts :data:`_REPORTED`, its first
-    reply, and, having removed the thread source, a reply to that thread."""
+    sources and state while messages, edits, comments and reviews arrive, and
+    until a run finds nothing new. Then, with a run between each, it posts
+    :data:`_REPORTED`, its first reply, and, having removed the thread source,
+    a reply to that thread."""
     fake = _fake_slack.FakeSlack()
     fake.post(_PARENT)
     fake_github = _fake_github.FakeGitHub()
@@ -456,7 +457,11 @@ async def _watch_in_runs(
         while not posters.done():
             state = await caller.run(config, state)
         caller.crashes = False
+        # Until a run finds nothing new, so that every source has read the
+        # last activity before more pushes it off the page.
         state = await caller.run(config, state)
+        while any(not line['replay'] for line in caller.runs[-1].lines):
+            state = await caller.run(config, state)
         fake.post(_REPORTED)
         state = await caller.run(config, state)
         fake.post(_create_ts(14), thread_ts=_REPORTED)
@@ -490,15 +495,17 @@ def _check_delivery(runs: list[_Run], ack: _Ack) -> None:
     written: dict[int, dict[str, Any]] = {}
     calmed: set[int] = set()
     for run in runs:
+        # A killed run's output is read as it stood when it was killed.
         replays = run.lines[: len(run.replays)]
         assert [(line['seq'], line['replay']) for line in replays] == [
-            (entry.seq, True) for entry in run.replays
+            (entry.seq, True) for entry in run.replays[: len(replays)]
         ]
         for line in replays:
             assert line['wake'] == (line['seq'] not in calmed)
-            assert {**written[line['seq']], 'replay': True, 'wake': line['wake']} == (
-                line
-            )
+            # One saved but never read, as by a run killed before it wrote
+            # it, first appears as a replay.
+            first = written.setdefault(line['seq'], line)
+            assert {**first, 'replay': True, 'wake': line['wake']} == line
         new = run.lines[len(run.replays) :]
         assert all(not line['replay'] and line['wake'] for line in new)
         assert all(line['seq'] > max(written, default=0) for line in new[:1])
@@ -512,7 +519,7 @@ def _check_delivery(runs: list[_Run], ack: _Ack) -> None:
     replayed = sum(len(run.replays) for run in runs)
     if ack in ('none', 'prefix'):
         assert replayed > len(runs)  # the unacknowledged were written again
-    if ack == 'all' or (ack == 'exit' and not any(run.is_killed for run in runs)):
+    if ack in ('all', 'exit') and not any(run.is_killed for run in runs):
         assert not replayed
 
 

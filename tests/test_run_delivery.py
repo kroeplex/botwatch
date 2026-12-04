@@ -391,3 +391,80 @@ async def test_run_once__acknowledges_a_ring_once_its_update_is_saved() -> None:
     )
     assert not acked_at_save[saving]  # the ring was still held as it saved
     assert fake_pubsub.acked == ['ack-1']  # and acknowledged once it had
+
+
+async def test_run_once__seeds_a_removed_thread_once_beside_a_failing_source() -> None:
+    """A removed thread's state is kept only until the discovering top level
+    it seeds has saved its checkpoint, whatever another source does, so its
+    reply is announced once."""
+    fake = _fake_slack.FakeSlack()
+    fake.post(_ts(1))
+    fake.post(_ts(2), thread_ts=_ts(1))
+    thread_key = _config.SourceKey(f'slack:{_fake_slack.CONVERSATION}/{_ts(1)}')
+    config = _config_with(
+        quiet_timeout=timedelta(seconds=0.3),
+        sources=(
+            _TOP.model_copy(update={'discover_threads': True}),
+            _config.SlackSourceConfig(type='slack', conversation='C0NO'),
+        ),
+    )
+    state = _state.StateFile(sources={thread_key: slack.SlackState(after=_ts(1))})
+    announced: list[tuple[str, bool]] = []
+    kept: list[bool] = []
+
+    for _ in range(3):
+        saves = Saves()
+        state = await _run_on(fake, config, state, saves)
+        records = _read(saves.out)
+        announced.extend(
+            (record['event']['id'], record['wake'])
+            for record in records
+            if record['event']['type'] == 'slack.thread_active'
+        )
+        kept.append(thread_key in state.sources)
+        assert 'botwatch.source_failed' in {
+            record['event']['type'] for record in records
+        }
+        state = state.acknowledge(records[-1]['seq'])  # everything handled
+
+    assert announced == [(f'{_ts(1)}/{_ts(2)}', True)]
+    assert kept == [False, False, False]
+
+
+async def test_run_once__a_failed_save_for_a_doorbell_failure_ends_the_run_at_once() -> (
+    None
+):
+    fake_slack = _fake_slack.FakeSlack()
+    fake_slack.post(_ts(1))
+    fake_pubsub = _fake_pubsub.FakePubSub(
+        subscriptions={_fake_pubsub.SUBSCRIPTION: 'projects/app/topics/other'},
+    )
+    config = create_rung_config(
+        _TOP,
+        quiet_timeout=timedelta(seconds=4),
+        linger=timedelta(seconds=4),
+    )
+    saved: list[_state.StateFile] = []
+
+    async def save(state: _state.StateFile) -> None:
+        if state.next_seq == _SEQ + 1:  # the failure's seq
+            raise _state.SaveError('disk full')
+        saved.append(state)
+
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    async with (
+        fake_slack.create_client() as slack_client,
+        fake_pubsub.create_client() as pubsub_client,
+    ):
+        with pytest.raises(_state.SaveError, match='disk full'):
+            await run(
+                config,
+                _state.StateFile(next_seq=_SEQ),
+                slack_client,
+                pubsub_client=pubsub_client,
+                save=save,
+            )
+
+    assert loop.time() - started < 2  # not at the end of the run
+    assert all(state.next_seq == _SEQ for state in saved)
