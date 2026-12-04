@@ -49,6 +49,7 @@ DOORBELL_KEY = _config.SourceKey('botwatch:doorbell')
 type SourceEvent = (
     slack.MessagePosted
     | slack.MessageEdited
+    | slack.ThreadActive
     | github.CommentPosted
     | github.ReviewSubmitted
     | github.HeadChanged
@@ -128,6 +129,49 @@ async def run_once(
     return _state.StateFile(sources=latest)
 
 
+def _find_seeds(
+    config: _config.Config,
+    state: _state.StateFile,
+    conversation: str,
+) -> dict[slack.SlackTs, slack.SlackTs]:
+    """The ``after`` of each thread source on ``conversation`` that ``state``
+    still holds but ``config`` no longer watches, by ``thread_ts``: only the
+    first run without it loads it, since that run's save drops it."""
+    return {
+        parsed[1]: stored.after
+        for key, stored in state.sources.items()
+        if (parsed := _config.parse_thread_key(key)) is not None
+        and parsed[0] == conversation
+        and config.find(key) is None
+        and isinstance(stored, slack.SlackState)
+    }
+
+
+def _watch(
+    config: _config.Config,
+    source: _config.SourceConfig,
+    state: _state.StateFile,
+    *,
+    clients: _config.Clients,
+) -> _source.Source[_config.SourceState, SourceEvent]:
+    """``source``'s source, as it runs, from its state in ``state``. A Slack top
+    level that discovers threads is told which of its conversation's threads
+    have sources of their own, and is seeded with the positions of those that
+    have just been removed."""
+    resolved = config.resolve(source)
+    stored = state.sources.get(source.key)
+    return (
+        resolved.watch(
+            clients,
+            state=stored,
+            watched_threads=config.list_threads(resolved.conversation),
+            seeds=_find_seeds(config, state, resolved.conversation),
+        )
+        if isinstance(resolved, _config.SlackSourceConfig) and resolved.discover_threads
+        else resolved.watch(clients, state=stored)
+    )
+
+
 async def _select_sources(
     config: _config.Config,
     state: _state.StateFile,
@@ -141,10 +185,7 @@ async def _select_sources(
         _config.SourceKey,
         _source.Source[_config.SourceState, SourceEvent],
     ] = {
-        source.key: config.resolve(source).watch(
-            clients,
-            state=state.sources.get(source.key),
-        )
+        source.key: _watch(config, source, state, clients=clients)
         for source in config.sources
     }
     latest = {key: state.sources[key] for key in sources if key in state.sources}

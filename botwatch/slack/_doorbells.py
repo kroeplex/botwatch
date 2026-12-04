@@ -3,6 +3,7 @@ and what a source hears."""
 
 import re
 from . import _ts
+from collections.abc import Collection
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -113,6 +114,17 @@ class Doorbell(Protocol):
         """Acknowledges the rings that ``after`` and ``reported`` answer, as
         :meth:`Ring.is_answered` has it, and those heard before
         ``heard_before``, by the event loop's clock."""
+
+    def rung_threads(self, *, heard_before: float | None = None) -> list[Ring]:
+        """Each ring heard for a new reply in a thread of the conversation that
+        no source watches, not yet acknowledged, oldest ``ts`` first; given
+        ``heard_before``, only those rung before then. Only a top-level source
+        that discovers threads hears any, and they never count among its own
+        rings."""
+
+    def acknowledge_threads(self, rings: Collection[Ring]) -> None:
+        """Acknowledges the rings heard for unwatched threads that are among
+        ``rings``."""
 
     async def wait(self, timeout: float) -> None:
         """Waits up to ``timeout`` seconds for a ring, or for the doorbell to go

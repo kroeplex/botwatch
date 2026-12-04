@@ -173,6 +173,47 @@ async def test_SlackClient__fetch_replies__inclusive() -> None:
     assert requests[0].url.params['inclusive'] == 'true'
 
 
+async def test_SlackClient__fetch_thread_start() -> None:
+    requests: list[httpx.Request] = []
+    responses: list[httpx.Response | httpx.TransportError] = [
+        _create_page('1785600000.000100', '1785600001.000000', next_cursor='next'),
+    ]
+
+    async with _create_client(responses, requests) as client:
+        thread = await client.fetch_thread_start(
+            _CONVERSATION,
+            '1785600000.000100',
+            oldest=_OLDEST,
+        )
+
+    assert thread is not None
+    assert thread.first.text == 'at 1785600000.000100'
+    assert [reply.ts for reply in thread.replies] == ['1785600001.000000']
+    assert len(requests) == 1  # one page is enough to confirm a reply
+    assert dict(requests[0].url.params) == {
+        'channel': _CONVERSATION,
+        'ts': '1785600000.000100',
+        'oldest': _OLDEST,
+        'limit': '200',
+    }
+
+
+async def test_SlackClient__fetch_thread_start__of_a_thread_thats_gone() -> None:
+    requests: list[httpx.Request] = []
+    responses: list[httpx.Response | httpx.TransportError] = [
+        httpx.Response(200, json={'ok': False, 'error': 'thread_not_found'}),
+    ]
+
+    async with _create_client(responses, requests) as client:
+        thread = await client.fetch_thread_start(
+            _CONVERSATION,
+            '1785600000.000100',
+            oldest=_OLDEST,
+        )
+
+    assert thread is None
+
+
 def test_Message__reads_its_edit() -> None:
     message = _api.Message.model_validate(
         {

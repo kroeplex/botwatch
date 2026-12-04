@@ -87,6 +87,21 @@ class Test_Config__load:
         {'sources': [{'type': 'github', 'repo': 'o/r', 'pull': 1, 'thread_ts': '1'}]},
         {'linger': '0.4ms'},
         {'linger': '1.0004s'},
+        {
+            'sources': [
+                {
+                    'type': 'slack',
+                    'conversation': 'C1',
+                    'thread_ts': '1785600000.000200',
+                    'discover_threads': True,
+                },
+            ],
+        },
+        {
+            'sources': [
+                {'type': 'github', 'repo': 'o/r', 'pull': 1, 'discover_threads': True}
+            ]
+        },
     ],
 )
 def test_Config__rejects_invalid(document: dict[str, object]) -> None:
@@ -256,6 +271,47 @@ def test_Config__resolve__applies_each_type_its_own_defaults() -> None:
     assert resolved_slack.poll_interval == timedelta(seconds=15)
     assert resolved_github.exclude == (github.ExcludeRule(user='octo-bot'),)
     assert resolved_github.poll_interval == timedelta(minutes=5)
+
+
+def test_Config__resolve__discovers_threads_only_at_a_top_level() -> None:
+    thread = _slack('C1', thread_ts='1785600000.000200')
+    config = _config.Config(
+        defaults=_config.Defaults(slack=_config.SlackDefaults(discover_threads=True)),
+        sources=(_slack('C1'), thread, _slack('C2', discover_threads=False)),
+    )
+
+    resolved = [config.resolve(source) for source in config.sources]
+
+    assert [
+        source.discover_threads
+        for source in resolved
+        if isinstance(source, _config.SlackSourceConfig)
+    ] == [True, False, False]
+
+
+def test_Config__list_threads() -> None:
+    config = _config.Config(
+        sources=(
+            _slack('C1'),
+            _slack('C1', thread_ts='1785600000.000200'),
+            _slack('C1', thread_ts='1785600000.000300'),
+            _slack('C2', thread_ts='1785600000.000400'),
+        ),
+    )
+
+    assert config.list_threads('C1') == {'1785600000.000200', '1785600000.000300'}
+
+
+@pytest.mark.parametrize(
+    ('key', 'parsed'),
+    [
+        ('slack:C1/1785600000.000200', ('C1', '1785600000.000200')),
+        ('slack:C1', None),
+        ('github:o/r#1', None),
+    ],
+)
+def test_parse_thread_key(key: str, parsed: tuple[str, str] | None) -> None:
+    assert _config.parse_thread_key(_config.SourceKey(key)) == parsed
 
 
 def test_Config__resolve__without_defaults() -> None:

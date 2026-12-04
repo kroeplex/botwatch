@@ -178,6 +178,84 @@ async def test_Listener__keeps_edit_rings_apart() -> None:
         assert ahead not in fake.acked
 
 
+def _top_level_ring(ts: str) -> dict[str, str]:
+    return slack.doorbells({'type': 'message', 'channel': _CONVERSATION, 'ts': ts})[0]
+
+
+def _reply_ring(
+    thread_ts: str, ts: str, *, edited: str | None = None
+) -> dict[str, str]:
+    """A doorbell for a reply in ``thread_ts``, new or with ``edited``."""
+    message = {
+        'ts': ts,
+        'thread_ts': thread_ts,
+        **({'edited': {'ts': edited}} if edited is not None else {}),
+    }
+    return slack.doorbells(
+        {
+            'type': 'message',
+            'channel': _CONVERSATION,
+            **(
+                {'subtype': 'message_changed', 'message': message}
+                if edited is not None
+                else message
+            ),
+        },
+    )[0]
+
+
+async def test_PubSubDoorbell__routes_unwatched_threads_to_a_discovering_top_level() -> (
+    None
+):
+    fake = _fake_pubsub.FakePubSub()
+    unwatched = '1785600002.000000'
+
+    async with _started(fake, []) as doorbell:
+        top = doorbell.listen(_CONVERSATION, None, discovers_threads=True)
+        thread = doorbell.listen(_CONVERSATION, _THREAD)
+        own = fake.publish(_top_level_ring('1785600003.000000'))
+        watched = fake.publish(_ring('1785600004.000000'))
+        reply = fake.publish(_reply_ring(unwatched, '1785600009.000000'))
+        edit = fake.publish(
+            _reply_ring(unwatched, '1785600008.000000', edited='1785600009.000000'),
+        )
+        await _until(lambda: top.rung_threads() and thread.announced(_THREAD))
+        await _until(lambda: edit in fake.acked)
+
+        # The unwatched thread's ring is kept apart from the top level's own.
+        assert [ring.ts for ring in top.rung_threads()] == ['1785600009.000000']
+        assert top.announced(_THREAD) == ['1785600003.000000']
+        assert not top.rung_edits(_THREAD, {})
+        assert top.newest_heard == '1785600003.000000'
+        assert thread.announced(_THREAD) == ['1785600004.000000']
+
+        # Answering the top level's own rings never answers a thread's.
+        top.acknowledge('1785600009.000000', {})
+        await _until(lambda: own in fake.acked)
+
+        assert reply not in fake.acked
+        assert top.rung_threads(heard_before=0.0) == []
+
+        top.acknowledge_threads(top.rung_threads())
+        await _until(lambda: reply in fake.acked)
+
+        assert not top.rung_threads()
+        assert watched not in fake.acked
+
+
+async def test_PubSubDoorbell__acknowledges_unwatched_threads_without_discovery() -> (
+    None
+):
+    fake = _fake_pubsub.FakePubSub()
+
+    async with _started(fake, []) as doorbell:
+        top = doorbell.listen(_CONVERSATION, None)
+        reply = fake.publish(_reply_ring('1785600002.000000', '1785600009.000000'))
+        await _until(lambda: reply in fake.acked)
+
+        assert not top.rung_threads()
+
+
 @pytest.fixture(autouse=True)
 def _quick_retries(mocker: MockerFixture) -> None:
     mocker.patch.object(_doorbell, '_RETRY_PAUSE', timedelta(seconds=0.01))

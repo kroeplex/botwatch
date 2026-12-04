@@ -274,7 +274,7 @@ class Test_apply_poll:
             fetched_at=fetched_at,
         )
 
-        assert [event.ts for event in update.events] == ['1785600001.000000']
+        assert [event.id for event in update.events] == ['1785600001.000000']
         assert bool(update.state.reported) is kept
 
 
@@ -508,7 +508,7 @@ class Test_watch:
                 update = await anext(source)
 
         assert checkpoint.state == state
-        assert [event.ts for event in update.events] == [
+        assert [event.id for event in update.events] == [
             '1785600002.000000',
             '1785600003.000000',
         ]
@@ -673,7 +673,7 @@ class Test_watch:
                 await anext(source)
                 update = await anext(source)
 
-        assert [event.ts for event in update.events] == [
+        assert [event.id for event in update.events] == [
             '1785600002.000000',
             '1785600003.000000',
         ]
@@ -695,7 +695,7 @@ class Test_watch:
                 await anext(source)
                 update = await anext(source)
 
-        assert [event.ts for event in update.events] == [
+        assert [event.id for event in update.events] == [
             '1785600002.000000',
             '1785600003.000000',
             '1785600004.000000',

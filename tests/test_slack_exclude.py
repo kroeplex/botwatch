@@ -48,7 +48,7 @@ _EDITED = slack.MessageEdited(
 )
 def test_ExcludeRule__matches(
     rule: dict[str, str],
-    message: slack.SlackEvent,
+    message: slack.SlackMessageEvent,
     matches: bool,
 ) -> None:
     assert slack.ExcludeRule.model_validate(rule).matches(message) is matches

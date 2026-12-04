@@ -9,6 +9,49 @@
 
 ## [Unreleased]
 
+### Upgrade notes
+
+A Slack top-level source can now announce a reply in any of its
+conversation's threads that no source watches:
+- **A new event type.** A run may write `slack.thread_active`, carrying
+  `conversation`, `thread_ts`, `since`, `latest_reply` and the thread's first
+  message's `user`, `bot_id`, `username` and `text`, with an `id` of
+  `<thread_ts>/<latest_reply>`, so a reader that validates records strictly
+  needs to accept it. Only a source with `discover_threads` writes it, and
+  `exclude` rules never apply to it. Pass its `since` as a new thread
+  source's `start_after`.
+- **`discover_threads`**, on a top-level Slack source and in Slack's
+  `defaults`, where it applies to top-level sources only, and
+  `--discover-threads` (or `--no-discover-threads`) on `add` and
+  `defaults`. It's off by default, and invalid on a thread source. `botwatch show` prints a
+  discovering source as `…, discovers threads`, with its count of recorded
+  threads, and its `--json` output carries the setting.
+- **The state file.** A discovering source's state gains `threads`, a record
+  per thread, and `unchecked`, the seeded threads still to check, each left
+  out while empty. A state file without them loads as before. An older
+  botwatch rejects a state file with either, so to downgrade afterwards,
+  delete `threads` and `unchecked` from the state file first.
+- **Doorbells.** The publisher's contract is unchanged. A new reply's ring
+  for a thread with no source of its own now goes to its conversation's
+  top-level source when that discovers threads, rather than being
+  acknowledged at once.
+- **Costs.** On the shared page, discovery costs no call. A thread that has
+  scrolled out of the page is discovered only through its rings, at one
+  `conversations.replies` call per burst, plus retries while the Web API
+  trails it, and one call, once, for each thread source removed. A ring in an
+  unwatched thread on the page prompts a top-level poll at the active pace,
+  so a conversation busy only in its unwatched threads costs
+  `conversations.history` calls as an active one does. Each announcement
+  ends a run after `linger`, and a caller that adds a source for it starts
+  another.
+- **The library.** `slack.watch` takes `discovery`, a
+  `slack.ThreadDiscovery`, and yields `slack.ThreadActive` too;
+  `slack.SlackEvent` is the union. `slack.ExcludeRule.matches` takes a
+  `slack.SlackMessageEvent`, a post or an edit, so a caller narrows a
+  `slack.SlackEvent` first. A custom `slack.Doorbell` adds
+  `rung_threads(*, heard_before=None)` and `acknowledge_threads(rings)`, and
+  `PubSubDoorbell.listen` takes `discovers_threads`.
+
 ## <span id="0-7-0" /> [0.7.0](https://github.com/kroeplex/botwatch/compare/0.6.0...0.7.0) - 2026-12-04
 
 ### Changes

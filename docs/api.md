@@ -18,15 +18,17 @@ fit together; the docstrings have the details.
 | Name | What it is |
 | --- | --- |
 | `SlackClient(token)` | An async Web API client for one token, used as an async context manager. It retries transient failures. |
-| `watch(client, conversation, *, state, thread_ts=None, poll_interval=DEFAULT_POLL_INTERVAL, active_poll_interval=DEFAULT_ACTIVE_POLL_INTERVAL, active_window=DEFAULT_ACTIVE_WINDOW, edit_window=DEFAULT_EDIT_WINDOW, doorbell=None)` | A source for a conversation's top level, or with `thread_ts` one thread. It polls every `active_poll_interval` while the conversation has had a message within `active_window`, and every `poll_interval` otherwise; with a `doorbell` that's up, when it rings, and otherwise every `doorbell.poll_interval`. It reports new messages, and edits made within `edit_window` of their posting to messages it has reported. |
-| `SlackState` | A Slack source's state: `after`, since the source reports only messages after this `ts`, and `reported`, each message it has reported that's still young enough to be edited, by `ts`, with the `edited.ts` it was last read at. |
+| `watch(client, conversation, *, state, thread_ts=None, poll_interval=DEFAULT_POLL_INTERVAL, active_poll_interval=DEFAULT_ACTIVE_POLL_INTERVAL, active_window=DEFAULT_ACTIVE_WINDOW, edit_window=DEFAULT_EDIT_WINDOW, doorbell=None, discovery=None)` | A source for a conversation's top level, or with `thread_ts` one thread. It polls every `active_poll_interval` while the conversation has had a message within `active_window`, and every `poll_interval` otherwise; with a `doorbell` that's up, when it rings, and otherwise every `doorbell.poll_interval`. It reports new messages, and edits made within `edit_window` of their posting to messages it has reported. With a `discovery`, a top level also announces replies in the conversation's threads that no source watches. |
+| `ThreadDiscovery(watched=frozenset(), seeds={})` | What a top level needs to discover threads: the `thread_ts` of the threads that sources of their own watch, and records to start from, such as a removed thread source's `after`, by `thread_ts`. |
+| `SlackState` | A Slack source's state: `after`, since the source reports only messages after this `ts`; `reported`, each message it has reported that's still young enough to be edited, by `ts`, with the `edited.ts` it was last read at; and for a top level that discovers threads, `threads`, the newest `ts` in each unwatched thread that the caller has been told about, by `thread_ts`, and `unchecked`, the seeded threads whose check is pending. |
 | `MessagePosted`, `MessageEdited` | The `slack.message_posted` and `slack.message_edited` events; an edit carries the message's current text and `edited_ts`. |
-| `SlackEvent` | The union of the Slack events. |
-| `ExcludeRule` | A rule over `user`, `bot_id`, `username` and a `text` regex, applied to posts and edits alike. |
+| `ThreadActive` | The `slack.thread_active` event: a thread no source watches has a reply, after `since`, up to `latest_reply`, with the thread's first message. |
+| `SlackEvent`, `SlackMessageEvent` | The union of the Slack events, and of those about one message, posted or edited. |
+| `ExcludeRule` | A rule over `user`, `bot_id`, `username` and a `text` regex, applied to posts and edits alike, a `SlackMessageEvent`, and never to announcements. |
 | `SlackError` | Raised when Slack answers `"ok": false`. |
 | `doorbells(event)` | The doorbells a publisher sends for an Events API event, as Pub/Sub attribute sets: one for each view of its conversation that a new message lands in, or that an edited message is in. See [RFC 0018](issues/0018.md) and [RFC 0019](issues/0019.md). |
 | `parse_doorbell(attributes)`, `Ring` | The ring a doorbell's attributes describe: its view, its message's `ts`, and for an edit, `edited`. |
-| `Doorbell` | What `watch` needs of a doorbell, given as its `doorbell`: the rings heard for its view. |
+| `Doorbell` | What `watch` needs of a doorbell, given as its `doorbell`: the rings heard for its view, and for a top level that discovers threads, those for unwatched threads, kept apart (`rung_threads`, `acknowledge_threads`). |
 | `SlackTs`, `ConversationId` | Validated string types. |
 
 ## `botwatch.github`

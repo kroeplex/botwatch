@@ -1,0 +1,271 @@
+import json
+import pytest
+from ._cli_helpers import add
+from ._cli_helpers import fail
+from ._cli_helpers import invoke
+from ._cli_helpers import save_state
+from botwatch import _config
+from botwatch import _state
+from botwatch import slack
+from pathlib import Path
+
+_CONFIG = 'sources:\n  - type: slack\n    conversation: C0123456789\n'
+
+
+class Test_main__show:
+    def test__lists_the_sources(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        path = tmp_path / 'watch.yaml'
+        add(capsys, path, 'slack', 'C1')
+        add(
+            capsys,
+            path,
+            'slack',
+            'C1',
+            '--thread',
+            '1785600000.000200',
+        )
+        add(capsys, path, 'slack', 'C2', '--edit-window', '0s')
+
+        out, _ = invoke(capsys, 'show', '--config', path)
+
+        assert out == (
+            'quiet_timeout 20m, linger 5s\n'
+            '  slack:C1                    every 30s, 10s while active, edits within 15m\n'
+            '  slack:C1/1785600000.000200  every 30s, 10s while active, edits within 15m\n'
+            '  slack:C2                    every 30s, 10s while active\n'
+        )
+
+    def test__shows_each_position(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        config_path = tmp_path / 'watch.yaml'
+        add(capsys, config_path, 'slack', 'C1')
+        add(capsys, config_path, 'slack', 'C2')
+        add(capsys, config_path, 'slack', 'C3')
+        add(
+            capsys,
+            config_path,
+            'slack',
+            'C4',
+            '--start-after',
+            '1785600000.000300',
+        )
+        state_path = tmp_path / 'state.yaml'
+        save_state(
+            state_path,
+            **{
+                'slack:C1': '1785600000.000200',
+                'slack:C2': '0000000000.000000',
+                'slack:C0OLD': '1785600000.000100',
+            },
+        )
+
+        out, _ = invoke(
+            capsys,
+            'show',
+            '--config',
+            config_path,
+            '--state',
+            state_path,
+        )
+
+        assert out == (
+            'quiet_timeout 20m, linger 5s\n'
+            '  slack:C1  every 30s, 10s while active, edits within 15m'
+            '  after 2026-08-01 16:00:00 UTC\n'
+            '  slack:C2  every 30s, 10s while active, edits within 15m'
+            '  from the beginning\n'
+            '  slack:C3  every 30s, 10s while active, edits within 15m'
+            '  starts from now on its next run\n'
+            '  slack:C4  every 30s, 10s while active, edits within 15m'
+            '  starts after 2026-08-01 16:00:00 UTC on its next run\n'
+            f'In {state_path} but no longer configured, dropped on the next run:\n'
+            '  slack:C0OLD\n'
+        )
+
+    def test__shows_thread_discovery(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        config_path = tmp_path / 'watch.yaml'
+        add(capsys, config_path, 'slack', 'C1', '--discover-threads')
+        add(capsys, config_path, 'slack', 'C2', '--discover-threads')
+        add(capsys, config_path, 'slack', 'C3', '--discover-threads')
+        state_path = tmp_path / 'state.yaml'
+        _state.StateFile(
+            sources={
+                _config.SourceKey('slack:C1'): slack.SlackState(
+                    after='1785600000.000200',
+                    threads={
+                        '1785600000.000100': '1785600000.000300',
+                        '1785600000.000200': '1785600000.000200',
+                    },
+                ),
+                _config.SourceKey('slack:C2'): slack.SlackState(
+                    after='1785600000.000200',
+                ),
+            },
+        ).save(state_path)
+
+        out, _ = invoke(
+            capsys,
+            'show',
+            '--config',
+            config_path,
+            '--state',
+            state_path,
+        )
+
+        settings = 'every 30s, 10s while active, edits within 15m, discovers threads'
+        assert out == (
+            'quiet_timeout 20m, linger 5s\n'
+            f'  slack:C1  {settings}  after 2026-08-01 16:00:00 UTC,'
+            ' 2 threads recorded\n'
+            f'  slack:C2  {settings}  after 2026-08-01 16:00:00 UTC,'
+            ' 0 threads recorded\n'
+            f'  slack:C3  {settings}  starts from now on its next run\n'
+        )
+
+    def test__an_empty_config(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        path = tmp_path / 'watch.yaml'
+        path.write_text('{}')
+
+        out, _ = invoke(capsys, 'show', '--config', path)
+
+        assert out == 'quiet_timeout 20m, linger 5s\n  no sources\n'
+
+    def test__json(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        config_path = tmp_path / 'watch.yaml'
+        add(capsys, config_path, 'slack', 'C1')
+        add(
+            capsys,
+            config_path,
+            'slack',
+            'C2',
+            '--exclude',
+            '{user: U0BOT}',
+        )
+        state_path = tmp_path / 'state.yaml'
+        save_state(
+            state_path,
+            **{'slack:C1': '1785600000.000200', 'slack:C0OLD': '0000000000.000000'},
+        )
+
+        out, _ = invoke(
+            capsys,
+            'show',
+            '--config',
+            config_path,
+            '--state',
+            state_path,
+            '--json',
+        )
+
+        assert json.loads(out) == {
+            'quiet_timeout': '20m',
+            'linger': '5s',
+            'defaults': {
+                'slack': {
+                    'poll_interval': None,
+                    'exclude': [],
+                    'active_poll_interval': None,
+                    'active_window': None,
+                    'edit_window': None,
+                    'discover_threads': None,
+                },
+                'github': {'poll_interval': None, 'exclude': []},
+            },
+            'doorbell': None,
+            'sources': [
+                {
+                    'key': 'slack:C1',
+                    'config': {
+                        'type': 'slack',
+                        'conversation': 'C1',
+                        'thread_ts': None,
+                        'poll_interval': '30s',
+                        'active_poll_interval': '10s',
+                        'active_window': '10m',
+                        'edit_window': '15m',
+                        'exclude': [],
+                        'start_after': None,
+                        'discover_threads': False,
+                    },
+                    'state': {'type': 'slack', 'after': '1785600000.000200'},
+                },
+                {
+                    'key': 'slack:C2',
+                    'config': {
+                        'type': 'slack',
+                        'conversation': 'C2',
+                        'thread_ts': None,
+                        'poll_interval': '30s',
+                        'active_poll_interval': '10s',
+                        'active_window': '10m',
+                        'edit_window': '15m',
+                        'exclude': [
+                            {
+                                'user': 'U0BOT',
+                                'bot_id': None,
+                                'username': None,
+                                'text': None,
+                            },
+                        ],
+                        'start_after': None,
+                        'discover_threads': False,
+                    },
+                    'state': None,
+                },
+            ],
+            'unconfigured_state': ['slack:C0OLD'],
+        }
+
+    def test__notes_a_missing_state_file(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        config_path = tmp_path / 'watch.yaml'
+        config_path.write_text(_CONFIG)
+        state_path = tmp_path / 'state.yaml'
+
+        out, err = invoke(
+            capsys,
+            'show',
+            '--config',
+            config_path,
+            '--state',
+            state_path,
+        )
+
+        assert err == f'botwatch: no state file at {state_path} yet\n'
+        assert 'starts from now on its next run' in out
+
+    def test__fails_on_a_bad_state_file(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        config_path = tmp_path / 'watch.yaml'
+        config_path.write_text(_CONFIG)
+        state_path = tmp_path / 'state.yaml'
+        state_path.write_text('sources: [')
+
+        err = fail(capsys, 'show', '--config', config_path, '--state', state_path)
+
+        assert 'bad state file' in err

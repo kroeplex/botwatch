@@ -94,6 +94,15 @@ def _add_setting_arguments(parser: argparse.ArgumentParser) -> None:
         ),
     )
     parser.add_argument(
+        '--discover-threads',
+        action=argparse.BooleanOptionalAction,
+        help=(
+            "slack only: on a conversation's top level, also announce a reply in"
+            ' any of its threads that no source watches, as slack.thread_active'
+            ' (built in: off)'
+        ),
+    )
+    parser.add_argument(
         '--exclude',
         action='append',
         default=[],
@@ -187,9 +196,10 @@ def _build_parser() -> argparse.ArgumentParser:
         'defaults',
         help='set the settings every source of a type falls back on',
         description=(
-            'Set the defaults for every source of a type: its poll intervals'
-            ' and active and edit windows, unless a source sets its own, and'
-            " exclude rules applied ahead of each source's own. The options given"
+            'Set the defaults for every source of a type: its poll intervals,'
+            ' active and edit windows, and for Slack top levels thread'
+            ' discovery, unless a source sets its own, and exclude rules'
+            " applied ahead of each source's own. The options given"
             ' replace those settings, and the rest are kept; `--exclude`'
             ' replaces the whole list.'
         ),
@@ -401,7 +411,8 @@ def _written(model: pydantic.BaseModel) -> dict[str, object]:
 
 def _parse_settings(args: argparse.Namespace) -> dict[str, object]:
     """The settings ``--poll-interval``, ``--active-poll-interval``,
-    ``--active-window``, ``--edit-window`` and ``--exclude`` give. Raises
+    ``--active-window``, ``--edit-window``, ``--[no-]discover-threads`` and
+    ``--exclude`` give. Raises
     :class:`yaml.YAMLError` for a rule that isn't YAML."""
     settings: dict[str, object] = {
         name: value
@@ -410,6 +421,7 @@ def _parse_settings(args: argparse.Namespace) -> dict[str, object]:
             'active_poll_interval',
             'active_window',
             'edit_window',
+            'discover_threads',
         ]
         if (value := getattr(args, name)) is not None
     }
@@ -496,13 +508,24 @@ def _remove_command(args: argparse.Namespace) -> None:
 
 
 def _describe_position(
+    source: _config.SourceConfig,
     state: _config.SourceState | None,
-    start: _config.SourceState | None,
 ) -> str:
-    """Where a source is up to, or else where its next run starts it."""
+    """Where a source is up to, with how many threads it has recorded if it
+    discovers them, or else where its next run starts it."""
+    start = source.start_state
     start_text = start.describe() if start is not None else 'from now'
+    threads = (
+        len(state.threads)
+        if isinstance(source, _config.SlackSourceConfig)
+        and source.discover_threads
+        and isinstance(state, slack.SlackState)
+        else None
+    )
+    noun = 'thread' if threads == 1 else 'threads'
+    recorded = f', {threads} {noun} recorded' if threads is not None else ''
     return (
-        state.describe()
+        state.describe() + recorded
         if state is not None
         else f'starts {start_text} on its next run'
     )
@@ -535,9 +558,10 @@ class _Shown(pydantic.BaseModel):
     """Keys in the state file that are no longer configured."""
 
 
-def _describe_interval(source: _config.SourceConfig) -> str:
-    """How often ``source`` polls, such as ``30s, 10s while active``, and for
-    how long it reports edits, such as ``, edits within 15m``."""
+def _describe_settings(source: _config.SourceConfig) -> str:
+    """How often ``source`` polls, such as ``30s, 10s while active``, for how
+    long it reports edits, such as ``, edits within 15m``, and whether it
+    discovers threads."""
     interval = _config.format_duration(source.poll_interval)
     active = (
         source.active_poll_interval
@@ -560,7 +584,12 @@ def _describe_interval(source: _config.SourceConfig) -> str:
         if edit_window > timedelta(0)
         else ''
     )
-    return pace + edits
+    discovers = (
+        ', discovers threads'
+        if isinstance(source, _config.SlackSourceConfig) and source.discover_threads
+        else ''
+    )
+    return pace + edits + discovers
 
 
 def _print_table(shown: _Shown, state_path: Path | None) -> None:
@@ -582,13 +611,13 @@ def _print_table(shown: _Shown, state_path: Path | None) -> None:
         )
     width = max((len(source.key) for source in shown.sources), default=0)
     for source in shown.sources:
-        interval = _describe_interval(source.config)
+        settings = _describe_settings(source.config)
         position = (
-            f'  {_describe_position(source.state, source.config.start_state)}'
+            f'  {_describe_position(source.config, source.state)}'
             if state_path is not None
             else ''
         )
-        print(f'  {source.key:<{width}}  every {interval}{position}')
+        print(f'  {source.key:<{width}}  every {settings}{position}')
     if not shown.sources:
         print('  no sources')
     if shown.unconfigured_state:

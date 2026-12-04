@@ -2,8 +2,8 @@
 
 ```console
 $ botwatch [run] --config CONFIG [--state STATE]
-$ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after TS] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--exclude RULE]…
-$ botwatch defaults --config CONFIG TYPE [--reset] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--exclude RULE]…
+$ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after TS] [--[no-]discover-threads] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--exclude RULE]…
+$ botwatch defaults --config CONFIG TYPE [--reset] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--[no-]discover-threads] [--exclude RULE]…
 $ botwatch remove --config CONFIG KEY…
 $ botwatch show --config CONFIG [--state STATE] [--json]
 ```
@@ -53,7 +53,7 @@ rather than skips.
 ## `add`
 
 ```console
-$ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after TS] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--exclude RULE]…
+$ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after TS] [--[no-]discover-threads] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--exclude RULE]…
 added slack:C0123456789/1785600000.000200
 $ botwatch add --config CONFIG github PULL_REQUEST [--start-after TIME] [--poll-interval DURATION] [--exclude RULE]…
 added github:octo-org/octo-repo#26
@@ -69,6 +69,7 @@ or a GitHub pull request's comments, reviews, pushes and state changes. Prints
 | `PULL_REQUEST` | `OWNER/REPO#NUMBER`, such as `octo-org/octo-repo#26`, or the pull request's URL. |
 | `--thread TS` | Slack only: the `ts` of the thread's first message, such as `1785600000.000200`. |
 | `--start-after POSITION` | Where the source starts until a run has saved its state: the newest `ts` (Slack) or time such as `2026-08-01T16:00:00Z` (GitHub) the caller has read there, not that of its own reply, which can land after messages it hasn't seen. GitHub events in that second are reported again, and pushes are reported from the source's first run on. Without it, the source starts from the run that first watches it. |
+| `--discover-threads`, `--no-discover-threads` | Slack only, for a conversation's top level: also announce a reply in any of its threads that no source watches, as `slack.thread_active`, or stop. Its `since` is the `--start-after` for a thread source that reads the reply. Unset, it falls back to the type's default (see `defaults`), or else off. |
 | `--poll-interval DURATION` | How often to poll, such as `15s`; for Slack, while the conversation is quiet. Unset, it falls back to the type's default (see `defaults`), or else `30s` for Slack, `1m` for GitHub. |
 | `--active-poll-interval DURATION` | Slack only: how often to poll while the conversation is active, if more often. Unset, it falls back likewise, or else `10s`. |
 | `--active-window DURATION` | Slack only: how long a message keeps its conversation active, such as `5m`; `0s` keeps it quiet. Unset, it falls back likewise, or else `10m`. |
@@ -90,7 +91,9 @@ updated defaults for slack
 Sets the defaults for every source of a type, `slack` or `github`, and prints
 `updated` or `unchanged`. A default poll interval, active poll interval,
 active window or edit window applies to each source that doesn't set its own,
-and default exclude rules apply ahead of each source's own. As with `add`, the
+`--discover-threads` (or `--no-discover-threads`) applies to each Slack top
+level that doesn't set its own, and default exclude rules apply ahead of each
+source's own. As with `add`, the
 options given replace those settings and the rest are kept, and the config is
 created if it doesn't exist. `--reset` drops the type's defaults first, so `--reset`
 alone clears them.
@@ -105,6 +108,8 @@ removed slack:C0123456789/1785600000.000200
 Stops watching the sources with these keys, as `add` and `show` print them.
 Prints `removed` and each key removed; a key that isn't watched is reported on
 stderr and isn't an error. The next run drops their entries from the state file.
+A removed thread's position first seeds its conversation's top level, if that
+discovers threads, so a reply posted in the meantime is still announced.
 
 `add`, `defaults` and `remove` rewrite the config atomically, keeping just the
 settings it gives, so comments and formatting in it are lost. A `.json` config stays JSON.
@@ -115,16 +120,17 @@ They hold a lock on its directory, so edits made at the same time all land.
 ```console
 $ botwatch show --config CONFIG [--state STATE] [--json]
 quiet_timeout 55m, linger 5s
-  slack:C0123456789                    every 30s, 10s while active, edits within 15m  after 2026-08-01 16:02:03 UTC
+  slack:C0123456789                    every 30s, 10s while active, edits within 15m, discovers threads  after 2026-08-01 16:02:03 UTC, 12 threads recorded
   slack:C0123456789/1785600000.000200  every 15s, 10s while active, edits within 15m  starts from now on its next run
 In state.yaml but no longer configured, dropped on the next run:
   slack:C0OLD
 ```
 
 Validates the config, and the state file if given, and lists the defaults set
-and the doorbell, if any, then each source with the poll interval it runs at
-and how long it reports edits, its type's defaults applied, and, given the
-state, how far it has got. It also
+and the doorbell, if any, then each source with the poll interval it runs at,
+how long it reports edits and whether it discovers threads, its type's
+defaults applied, and, given the state, how far it has got, with a
+discovering source's count of recorded threads. It also
 lists state entries for sources no longer configured. A state file that
 doesn't exist yet is noted on stderr.
 
@@ -135,15 +141,15 @@ With `--json` it prints one JSON object instead:
   "quiet_timeout": "55m",
   "linger": "5s",
   "defaults": {
-    "slack": {"poll_interval": null, "exclude": [{"user": "U0123BOT", "bot_id": null, "username": null, "text": null}], "active_poll_interval": null, "active_window": null, "edit_window": null},
+    "slack": {"poll_interval": null, "exclude": [{"user": "U0123BOT", "bot_id": null, "username": null, "text": null}], "active_poll_interval": null, "active_window": null, "edit_window": null, "discover_threads": null},
     "github": {"poll_interval": null, "exclude": []}
   },
   "doorbell": null,
   "sources": [
     {
       "key": "slack:C0123456789",
-      "config": {"type": "slack", "conversation": "C0123456789", "thread_ts": null, "poll_interval": "30s", "active_poll_interval": "10s", "active_window": "10m", "edit_window": "15m", "exclude": [{"user": "U0123BOT", "bot_id": null, "username": null, "text": null}], "start_after": null},
-      "state": {"type": "slack", "after": "1785600123.000100", "reported": {"1785600123.000100": null}}
+      "config": {"type": "slack", "conversation": "C0123456789", "thread_ts": null, "poll_interval": "30s", "active_poll_interval": "10s", "active_window": "10m", "edit_window": "15m", "exclude": [{"user": "U0123BOT", "bot_id": null, "username": null, "text": null}], "start_after": null, "discover_threads": true},
+      "state": {"type": "slack", "after": "1785600123.000100", "reported": {"1785600123.000100": null}, "threads": {"1785600123.000100": "1785600123.000100"}}
     }
   ],
   "unconfigured_state": ["slack:C0OLD"]
@@ -153,5 +159,7 @@ With `--json` it prints one JSON object instead:
 A source's `config` is as it runs, so its `exclude` leads with its type's
 default rules; don't repeat those in `add --exclude`. `state` is `null` for a
 source with no saved state, or when no `--state` is given. A Slack state's
-`reported` lists the messages it's still watching for edits, and is left out
-when there are none.
+`reported` lists the messages it's still watching for edits, `threads` a
+discovering source's records, the newest `ts` in each unwatched thread that
+the caller has been told about, and `unchecked` the seeded threads whose
+check is pending; each is left out when empty.
