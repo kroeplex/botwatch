@@ -7,7 +7,7 @@ Conventions and how to write a good issue: **[the shared issue tracker guide](ht
 
 | # | Title | Kind | Status |
 |---|---|---|---|
-| [0020](0020.md) | (reserved) Announce activity in a conversation's unwatched threads | RFC | Open |
+| [0020](0020.md) | Announce activity in a conversation's unwatched threads | RFC | Open |
 | [0019](0019.md) | Report edits to recently reported Slack messages | RFC | Resolved |
 | [0018](0018.md) | Wake a Slack source as soon as its conversation changes, through a doorbell | RFC | Resolved |
 | [0017](0017.md) | (reserved) Acknowledge delivery, and keep printed events until it is acknowledged | RFC | Open |
