@@ -86,6 +86,14 @@ def _add_setting_arguments(parser: argparse.ArgumentParser) -> None:
         ),
     )
     parser.add_argument(
+        '--edit-window',
+        metavar='DURATION',
+        help=(
+            "slack only: how long after a message's posting an edit to it is"
+            ' reported; 0s reports none (built in: 15m)'
+        ),
+    )
+    parser.add_argument(
         '--exclude',
         action='append',
         default=[],
@@ -180,8 +188,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help='set the settings every source of a type falls back on',
         description=(
             'Set the defaults for every source of a type: its poll intervals'
-            ' and active window, unless a source sets its own, and exclude'
-            " rules applied ahead of each source's own. The options given"
+            ' and active and edit windows, unless a source sets its own, and'
+            " exclude rules applied ahead of each source's own. The options given"
             ' replace those settings, and the rest are kept; `--exclude`'
             ' replaces the whole list.'
         ),
@@ -393,11 +401,16 @@ def _written(model: pydantic.BaseModel) -> dict[str, object]:
 
 def _parse_settings(args: argparse.Namespace) -> dict[str, object]:
     """The settings ``--poll-interval``, ``--active-poll-interval``,
-    ``--active-window`` and ``--exclude`` give. Raises :class:`yaml.YAMLError`
-    for a rule that isn't YAML."""
+    ``--active-window``, ``--edit-window`` and ``--exclude`` give. Raises
+    :class:`yaml.YAMLError` for a rule that isn't YAML."""
     settings: dict[str, object] = {
         name: value
-        for name in ['poll_interval', 'active_poll_interval', 'active_window']
+        for name in [
+            'poll_interval',
+            'active_poll_interval',
+            'active_window',
+            'edit_window',
+        ]
         if (value := getattr(args, name)) is not None
     }
     if args.exclude:
@@ -523,7 +536,8 @@ class _Shown(pydantic.BaseModel):
 
 
 def _describe_interval(source: _config.SourceConfig) -> str:
-    """How often ``source`` polls, such as ``30s, 10s while active``."""
+    """How often ``source`` polls, such as ``30s, 10s while active``, and for
+    how long it reports edits, such as ``, edits within 15m``."""
     interval = _config.format_duration(source.poll_interval)
     active = (
         source.active_poll_interval
@@ -531,11 +545,22 @@ def _describe_interval(source: _config.SourceConfig) -> str:
         and source.active_window > timedelta(0)
         else source.poll_interval
     )
-    return (
+    edit_window = (
+        source.edit_window
+        if isinstance(source, _config.SlackSourceConfig)
+        else timedelta(0)
+    )
+    pace = (
         f'{interval}, {_config.format_duration(active)} while active'
         if active < source.poll_interval
         else interval
     )
+    edits = (
+        f', edits within {_config.format_duration(edit_window)}'
+        if edit_window > timedelta(0)
+        else ''
+    )
+    return pace + edits
 
 
 def _print_table(shown: _Shown, state_path: Path | None) -> None:

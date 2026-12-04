@@ -38,6 +38,15 @@ class SlackError(Exception):
         self.error = error
 
 
+class Edited(pydantic.BaseModel):
+    """Slack's record of a message's last edit."""
+
+    model_config = pydantic.ConfigDict(frozen=True)
+
+    ts: _ts.SlackTs
+    """The edit's own ``ts``."""
+
+
 class Message(pydantic.BaseModel):
     """A message as ``conversations.history`` and ``conversations.replies``
     return it, reduced to the fields botwatch reads. See
@@ -56,6 +65,14 @@ class Message(pydantic.BaseModel):
     username: str | None = None
     subtype: str | None = None
     text: str = ''
+
+    edited: Edited | None = None
+    """Its last edit, if it has been edited."""
+
+    @property
+    def edited_ts(self) -> _ts.SlackTs | None:
+        """The ``ts`` of its last edit, if it has been edited."""
+        return self.edited.ts if self.edited is not None else None
 
     @property
     def latest_ts(self) -> _ts.SlackTs:
@@ -246,16 +263,30 @@ class SlackClient:
         thread_ts: _ts.SlackTs,
         *,
         oldest: _ts.SlackTs,
+        inclusive: bool = False,
     ) -> list[Message]:
-        """A thread's replies after ``oldest``, oldest first, without the parent
-        message Slack puts on every page."""
+        """A thread's replies after ``oldest``, or from it with ``inclusive``,
+        oldest first, without the parent message Slack puts on every page."""
         messages = await self._fetch_messages(
             'conversations.replies',
             channel=conversation,
             ts=thread_ts,
             oldest=oldest,
+            **({'inclusive': 'true'} if inclusive else {}),
         )
         return [message for message in messages if message.ts != thread_ts]
+
+    async def fetch_message(
+        self,
+        conversation: str,
+        ts: _ts.SlackTs,
+    ) -> Message | None:
+        """One top-level message, by its ``ts``, or ``None`` if it's gone."""
+        page = await self._get_messages_page(
+            'conversations.history',
+            {'channel': conversation, 'latest': ts, 'inclusive': 'true', 'limit': '1'},
+        )
+        return next((message for message in page.messages if message.ts == ts), None)
 
     async def fetch_recent_history(
         self,

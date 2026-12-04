@@ -1,4 +1,5 @@
-"""The Slack source with a doorbell: RFC 0018's ways to lose a wake."""
+"""The Slack source with a doorbell: RFC 0018's ways to lose a wake, and RFC
+0019's edit rings."""
 
 # pylint: disable=protected-access
 
@@ -26,7 +27,7 @@ _CONVERSATION = _fake_slack.CONVERSATION
 _FLOOR = timedelta(seconds=0.05)
 """The active poll interval, which spaces polls a doorbell prompts."""
 
-type _Source = botwatch.Source[slack.SlackState, slack.MessagePosted]
+type _Source = botwatch.Source[slack.SlackState, slack.SlackEvent]
 
 
 @pytest.fixture(autouse=True)
@@ -46,6 +47,7 @@ def _watch_with(
     thread_ts: str | None = None,
     poll_interval: timedelta = timedelta(minutes=1),
     floor: timedelta = _FLOOR,
+    reported: dict[str, str | None] | None = None,
 ) -> _Source:
     return slack.watch(
         client,
@@ -54,7 +56,7 @@ def _watch_with(
         active_poll_interval=floor,
         poll_interval=poll_interval,
         thread_ts=thread_ts,
-        state=slack.SlackState(after=after),
+        state=slack.SlackState(after=after, reported=reported or {}),
     )
 
 
@@ -150,7 +152,7 @@ class Test_watch:
                 texts = await pending
 
         assert texts == ['rung']
-        assert doorbell.settled == ['1785600002.000000']
+        assert [ring.ts for ring in doorbell.acknowledged] == ['1785600002.000000']
 
     async def test__hears_a_real_doorbell(self) -> None:
         fake = _fake_slack.FakeSlack(page_size=50)
@@ -404,7 +406,7 @@ class Test_watch:
                 await _cancel(pending)
 
         assert _calls(fake, 'conversations.history') == 1
-        assert doorbell.settled == ['1785600001.000000']
+        assert [ring.ts for ring in doorbell.acknowledged] == ['1785600001.000000']
 
     async def test__spaces_polls_a_doorbell_prompts(self) -> None:
         fake = _fake_slack.FakeSlack(page_size=50)
@@ -496,3 +498,173 @@ class Test_watch:
 
         assert texts == ['unannounced']
         assert ('no doorbell announced' in caplog.text) is warns
+
+
+class Test_watch__edit_rings:
+    @pytest.mark.parametrize('is_thread', [False, True], ids=['top-level', 'thread'])
+    async def test__reports_an_edit_on_its_doorbell(self, is_thread: bool) -> None:
+        fake = _fake_slack.FakeSlack(page_size=50)
+        parent = fake.post(_ts_ago(60)).ts
+        thread_ts = parent if is_thread else None
+        message = fake.post(_ts_ago(5), thread_ts=thread_ts).ts
+        doorbell = _fake_doorbell.FakeDoorbell()
+
+        async with fake.create_client() as client:
+            source = _watch_with(
+                client,
+                doorbell,
+                after=message,
+                thread_ts=thread_ts,
+                reported={message: None},
+            )
+            async with contextlib.aclosing(source):
+                pending = await _opened(source, fake)
+                edited_ts = _ts_ago(0)
+                fake.edit(message, edited_ts=edited_ts, thread_ts=thread_ts)
+                doorbell.ring(message, edited=edited_ts)
+                texts = await pending
+                later = asyncio.ensure_future(_next(source))
+                await asyncio.sleep(0.2)
+                assert not later.done()
+                await _cancel(later)
+
+        assert texts == [f'edited at {edited_ts}']
+        assert [(ring.ts, ring.edited) for ring in doorbell.acknowledged] == [
+            (message, edited_ts),
+        ]
+
+    @pytest.mark.parametrize('is_thread', [False, True], ids=['top-level', 'thread'])
+    async def test__retries_until_a_rung_edit_is_readable(
+        self,
+        is_thread: bool,
+    ) -> None:
+        fake = _fake_slack.FakeSlack(page_size=50)
+        parent = fake.post(_ts_ago(60)).ts
+        thread_ts = parent if is_thread else None
+        message = fake.post(_ts_ago(5), thread_ts=thread_ts).ts
+        doorbell = _fake_doorbell.FakeDoorbell()
+
+        async with fake.create_client() as client:
+            source = _watch_with(
+                client,
+                doorbell,
+                after=message,
+                thread_ts=thread_ts,
+                reported={message: None},
+            )
+            async with contextlib.aclosing(source):
+                pending = await _opened(source, fake)
+                edited_ts = _ts_ago(0)
+                doorbell.ring(message, edited=edited_ts)  # before Slack shows it
+                _later(
+                    0.08,
+                    lambda: fake.edit(
+                        message,
+                        edited_ts=edited_ts,
+                        thread_ts=thread_ts,
+                        text='fixed',
+                    ),
+                )
+                texts = await pending
+
+        assert texts == ['fixed']
+
+    async def test__reads_an_edit_rung_for_a_message_scrolled_out_of_the_page(
+        self,
+    ) -> None:
+        fake = _fake_slack.FakeSlack(page_size=2)
+        message = fake.post(_ts_ago(9)).ts
+        for seconds in [8, 7, 6]:
+            fake.post(_ts_ago(seconds))
+        doorbell = _fake_doorbell.FakeDoorbell()
+
+        async with fake.create_client() as client:
+            source = _watch_with(
+                client,
+                doorbell,
+                after=fake.history[-1].ts,
+                reported={message: None},
+            )
+            async with contextlib.aclosing(source):
+                pending = await _opened(source, fake)
+                edited_ts = _ts_ago(0)
+                fake.edit(message, edited_ts=edited_ts, text='fixed')
+                doorbell.ring(message, edited=edited_ts)
+                texts = await pending
+
+        assert texts == ['fixed']
+        targeted = [
+            request.url.params
+            for request in fake.requests
+            if 'latest' in request.url.params
+        ]
+        assert [(params['latest'], params['inclusive']) for params in targeted] == [
+            (message, 'true'),
+        ]
+
+    async def test__catches_a_lost_edit_ring_in_a_thread(self) -> None:
+        fake = _fake_slack.FakeSlack(page_size=50)
+        parent = fake.post(_ts_ago(60)).ts
+        reply = fake.post(_ts_ago(5), thread_ts=parent).ts
+        doorbell = _fake_doorbell.FakeDoorbell(poll_interval=timedelta(seconds=0.3))
+
+        async with fake.create_client() as client:
+            source = _watch_with(
+                client,
+                doorbell,
+                after=reply,
+                thread_ts=parent,
+                reported={reply: None},
+            )
+            async with contextlib.aclosing(source):
+                pending = await _opened(source, fake)
+                replies_calls = _calls(fake, 'conversations.replies')
+                fake.edit(reply, edited_ts=_ts_ago(0), thread_ts=parent, text='fixed')
+                texts = await pending  # nothing rang
+
+        assert replies_calls == 1  # the opening poll's
+        assert texts == ['fixed']
+
+    async def test__an_edit_ring_for_a_message_after_after_prompts_a_poll(
+        self,
+    ) -> None:
+        fake = _fake_slack.FakeSlack(page_size=50)
+        fake.post('1785600001.000000')
+        doorbell = _fake_doorbell.FakeDoorbell()
+
+        async with fake.create_client() as client:
+            source = _watch_with(client, doorbell, after='1785600001.000000')
+            async with contextlib.aclosing(source):
+                pending = await _opened(source, fake)
+                fake.post('1785600002.000000', text='tpyo')
+                fake.edit(
+                    '1785600002.000000',
+                    edited_ts='1785600003.000000',
+                    text='typo',
+                )
+                # The message's own ring was lost.
+                doorbell.ring('1785600002.000000', edited='1785600003.000000')
+                texts = await pending
+
+        assert texts == ['typo']
+        assert [ring.ts for ring in doorbell.acknowledged] == ['1785600002.000000']
+
+    async def test__an_edit_ring_for_a_message_it_doesnt_watch_costs_no_poll(
+        self,
+    ) -> None:
+        fake = _fake_slack.FakeSlack(page_size=50)
+        fake.post('1785600001.000000')
+        doorbell = _fake_doorbell.FakeDoorbell()
+
+        async with fake.create_client() as client:
+            source = _watch_with(client, doorbell, after='1785600001.000000')
+            async with contextlib.aclosing(source):
+                pending = await _opened(source, fake)
+                doorbell.ring('1785600001.000000', edited='1785600002.000000')
+                await asyncio.sleep(0.2)
+                await _cancel(pending)
+
+        assert _calls(fake, 'conversations.history') == 1
+        assert [ring.edited for ring in doorbell.acknowledged] == [
+            '1785600002.000000',
+        ]

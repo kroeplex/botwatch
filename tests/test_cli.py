@@ -311,6 +311,8 @@ class Test_main__add:
             '5s',
             '--active-window',
             '2m',
+            '--edit-window',
+            '0s',
             '--exclude',
             '{user: U0BOT}',
             '--exclude',
@@ -323,6 +325,7 @@ class Test_main__add:
         assert thread.poll_interval == timedelta(seconds=15)
         assert thread.active_poll_interval == timedelta(seconds=5)
         assert thread.active_window == timedelta(minutes=2)
+        assert thread.edit_window == timedelta(0)
         assert thread.exclude == (
             slack.ExcludeRule(user='U0BOT'),
             slack.ExcludeRule(text=re.compile(r'^\[op 1\]')),
@@ -610,7 +613,10 @@ class Test_main__defaults:
             '- type: slack\n'
             '  conversation: C0123456789\n'
         )
-        assert '  slack:C0123456789  every 15s, 10s while active\n' in shown
+        assert (
+            '  slack:C0123456789  every 15s, 10s while active, edits within 15m\n'
+            in shown
+        )
 
     def test__resets(
         self,
@@ -697,6 +703,7 @@ class Test_main__defaults:
             ],
             'active_poll_interval': None,
             'active_window': None,
+            'edit_window': None,
         }
         assert document['sources'][0]['config']['poll_interval'] == '30s'
         assert [
@@ -791,13 +798,15 @@ class Test_main__show:
             '--thread',
             '1785600000.000200',
         )
+        _invoke(capsys, 'add', '--config', path, 'slack', 'C2', '--edit-window', '0s')
 
         out, _ = _invoke(capsys, 'show', '--config', path)
 
         assert out == (
             'quiet_timeout 20m, linger 5s\n'
-            '  slack:C1                    every 30s, 10s while active\n'
-            '  slack:C1/1785600000.000200  every 30s, 10s while active\n'
+            '  slack:C1                    every 30s, 10s while active, edits within 15m\n'
+            '  slack:C1/1785600000.000200  every 30s, 10s while active, edits within 15m\n'
+            '  slack:C2                    every 30s, 10s while active\n'
         )
 
     def test__shows_each_position(
@@ -840,10 +849,13 @@ class Test_main__show:
 
         assert out == (
             'quiet_timeout 20m, linger 5s\n'
-            '  slack:C1  every 30s, 10s while active  after 2026-08-01 16:00:00 UTC\n'
-            '  slack:C2  every 30s, 10s while active  from the beginning\n'
-            '  slack:C3  every 30s, 10s while active  starts from now on its next run\n'
-            '  slack:C4  every 30s, 10s while active'
+            '  slack:C1  every 30s, 10s while active, edits within 15m'
+            '  after 2026-08-01 16:00:00 UTC\n'
+            '  slack:C2  every 30s, 10s while active, edits within 15m'
+            '  from the beginning\n'
+            '  slack:C3  every 30s, 10s while active, edits within 15m'
+            '  starts from now on its next run\n'
+            '  slack:C4  every 30s, 10s while active, edits within 15m'
             '  starts after 2026-08-01 16:00:00 UTC on its next run\n'
             f'In {state_path} but no longer configured, dropped on the next run:\n'
             '  slack:C0OLD\n'
@@ -903,6 +915,7 @@ class Test_main__show:
                     'exclude': [],
                     'active_poll_interval': None,
                     'active_window': None,
+                    'edit_window': None,
                 },
                 'github': {'poll_interval': None, 'exclude': []},
             },
@@ -917,6 +930,7 @@ class Test_main__show:
                         'poll_interval': '30s',
                         'active_poll_interval': '10s',
                         'active_window': '10m',
+                        'edit_window': '15m',
                         'exclude': [],
                         'start_after': None,
                     },
@@ -931,6 +945,7 @@ class Test_main__show:
                         'poll_interval': '30s',
                         'active_poll_interval': '10s',
                         'active_window': '10m',
+                        'edit_window': '15m',
                         'exclude': [
                             {
                                 'user': 'U0BOT',

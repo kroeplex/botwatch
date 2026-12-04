@@ -19,6 +19,14 @@ _MESSAGE = slack.MessagePosted(
 _USERLESS = _MESSAGE.model_copy(update={'user': None})
 """Like a webhook's or a legacy bot's post."""
 
+_EDITED = slack.MessageEdited(
+    **_MESSAGE.model_dump(exclude={'type', 'id', 'time', 'text'}),
+    id='1785600001.000000@1785600002.000000',
+    time=_ts.ts_to_datetime('1785600002.000000'),
+    text='[op 1] all done, really',
+    edited_ts='1785600002.000000',
+)
+
 
 @pytest.mark.parametrize(
     ('rule', 'message', 'matches'),
@@ -33,11 +41,14 @@ _USERLESS = _MESSAGE.model_copy(update={'user': None})
         ({'user': 'U0BOT', 'text': 'done$'}, _MESSAGE, True),
         ({'user': 'U0BOT'}, _USERLESS, False),
         ({'bot_id': 'B0BOT'}, _USERLESS, True),
+        ({'user': 'U0BOT'}, _EDITED, True),
+        ({'text': 'really$'}, _EDITED, True),
+        ({'text': 'done$'}, _EDITED, False),
     ],
 )
 def test_ExcludeRule__matches(
     rule: dict[str, str],
-    message: slack.MessagePosted,
+    message: slack.SlackEvent,
     matches: bool,
 ) -> None:
     assert slack.ExcludeRule.model_validate(rule).matches(message) is matches

@@ -21,6 +21,30 @@ _CONVERSATION = _fake_slack.CONVERSATION
 _NO_WAIT = timedelta(0)
 
 
+_POSTED_AT = datetime(2026, 8, 1, 16, 0, tzinfo=timezone.utc)
+"""When ``ts`` 1785600000 was posted."""
+
+
+def _apply(
+    state: slack.SlackState,
+    messages: list[_api.Message],
+    *,
+    edit_window: timedelta = slack.DEFAULT_EDIT_WINDOW,
+    fetched_at: datetime = _POSTED_AT + timedelta(minutes=1),
+) -> botwatch.Update[slack.SlackState, slack.SlackEvent]:
+    return _watch._apply_poll(
+        state,
+        messages,
+        conversation=_CONVERSATION,
+        edit_window=edit_window,
+        fetched_at=fetched_at,
+    )
+
+
+def _edited(ts: str, edited_ts: str, text: str = 'fixed') -> _api.Message:
+    return _api.Message(ts=ts, text=text, edited=_api.Edited(ts=edited_ts))
+
+
 class Test_apply_poll:
     def test__reports_new_messages_oldest_first(self) -> None:
         state = slack.SlackState(after='1785600001.000000')
@@ -30,7 +54,7 @@ class Test_apply_poll:
             _api.Message(ts='1785600002.000000', bot_id='B1', username='Bot'),
         ]
 
-        update = _watch._apply_poll(state, messages, conversation=_CONVERSATION)
+        update = _apply(state, messages)
 
         assert update.events == (
             slack.MessagePosted(
@@ -58,23 +82,208 @@ class Test_apply_poll:
                 text='third',
             ),
         )
-        assert update.state == slack.SlackState(after='1785600003.000000')
+        assert update.state == slack.SlackState(
+            after='1785600003.000000',
+            reported={'1785600002.000000': None, '1785600003.000000': None},
+        )
 
     def test__without_new_messages_keeps_the_state(self) -> None:
         state = slack.SlackState(after='1785600001.000000')
 
-        update = _watch._apply_poll(state, [], conversation=_CONVERSATION)
+        update = _apply(state, [])
 
         assert not update.events
         assert update.state == state
 
+    def test__reports_edits_after_posts_oldest_edit_first(self) -> None:
+        state = slack.SlackState(
+            after='1785600002.000000',
+            reported={'1785600001.000000': None, '1785600002.000000': None},
+        )
+        messages = [
+            _edited('1785600001.000000', '1785600009.000000', text='first, fixed'),
+            _edited('1785600002.000000', '1785600005.000000', text='second, fixed'),
+            _api.Message(ts='1785600003.000000', text='new'),
+        ]
+
+        update = _apply(state, messages)
+
+        assert update.events == (
+            slack.MessagePosted(
+                id='1785600003.000000',
+                time=_ts.ts_to_datetime('1785600003.000000'),
+                conversation=_CONVERSATION,
+                ts='1785600003.000000',
+                thread_ts=None,
+                user=None,
+                bot_id=None,
+                username=None,
+                subtype=None,
+                text='new',
+            ),
+            slack.MessageEdited(
+                id='1785600002.000000@1785600005.000000',
+                time=_ts.ts_to_datetime('1785600005.000000'),
+                conversation=_CONVERSATION,
+                ts='1785600002.000000',
+                thread_ts=None,
+                user=None,
+                bot_id=None,
+                username=None,
+                subtype=None,
+                text='second, fixed',
+                edited_ts='1785600005.000000',
+            ),
+            slack.MessageEdited(
+                id='1785600001.000000@1785600009.000000',
+                time=_ts.ts_to_datetime('1785600009.000000'),
+                conversation=_CONVERSATION,
+                ts='1785600001.000000',
+                thread_ts=None,
+                user=None,
+                bot_id=None,
+                username=None,
+                subtype=None,
+                text='first, fixed',
+                edited_ts='1785600009.000000',
+            ),
+        )
+        assert update.state.reported == {
+            '1785600001.000000': '1785600009.000000',
+            '1785600002.000000': '1785600005.000000',
+            '1785600003.000000': None,
+        }
+
+    def test__reports_an_edit_once(self) -> None:
+        state = slack.SlackState(
+            after='1785600001.000000',
+            reported={'1785600001.000000': None},
+        )
+        message = _edited('1785600001.000000', '1785600002.000000')
+
+        first = _apply(state, [message])
+        second = _apply(first.state, [message])
+
+        assert [event.id for event in first.events] == [
+            '1785600001.000000@1785600002.000000',
+        ]
+        assert not second.events
+        assert second.state == first.state
+
+    def test__an_edit_before_its_post_is_in_the_post(self) -> None:
+        state = slack.SlackState(after='1785600001.000000')
+        message = _edited('1785600002.000000', '1785600003.000000')
+
+        update = _apply(state, [message])
+
+        assert [(event.type, event.text) for event in update.events] == [
+            ('slack.message_posted', 'fixed'),
+        ]
+        assert update.state.reported == {'1785600002.000000': '1785600003.000000'}
+
+    def test__folds_a_message_read_twice_into_its_newest_edit(self) -> None:
+        state = slack.SlackState(
+            after='1785600001.000000',
+            reported={'1785600001.000000': None},
+        )
+        messages = [
+            _edited('1785600001.000000', '1785600003.000000', text='newer'),
+            _edited('1785600001.000000', '1785600002.000000', text='older'),
+        ]
+
+        update = _apply(state, messages)
+
+        assert [event.text for event in update.events] == ['newer']
+
+    @pytest.mark.parametrize(
+        'message',
+        [
+            pytest.param(
+                _api.Message(ts='1785600001.000000', text='with an unfurl'),
+                id='unfurl',
+            ),
+            pytest.param(
+                _edited('1785600001.000000', '1785600001.000500'),
+                id='stale-read',
+            ),
+        ],
+    )
+    def test__reports_no_edit_where_edited_hasnt_moved_on(
+        self,
+        message: _api.Message,
+    ) -> None:
+        state = slack.SlackState(
+            after='1785600001.000000',
+            reported={'1785600001.000000': '1785600001.000500'},
+        )
+
+        update = _apply(state, [message])
+
+        assert not update.events
+        assert update.state == state
+
+    def test__records_but_doesnt_report_an_edit_outside_its_window(self) -> None:
+        state = slack.SlackState(
+            after='1785600001.000000',
+            reported={'1785600001.000000': None},
+        )
+        late = _ts.ts_to_datetime('1785600001.000000') + timedelta(
+            minutes=15, seconds=1
+        )
+        message = _edited('1785600001.000000', f'{late.timestamp():.6f}')
+
+        update = _apply(state, [message], fetched_at=late)
+
+        assert not update.events
+        assert update.state.reported == {'1785600001.000000': message.edited_ts}
+
+    def test__ignores_messages_it_hasnt_reported(self) -> None:
+        state = slack.SlackState(after='1785600002.000000')
+
+        update = _apply(state, [_edited('1785600001.000000', '1785600003.000000')])
+
+        assert not update.events
+        assert update.state == state
+
+    @pytest.mark.parametrize(
+        ('edit_window', 'since_window', 'kept'),
+        [
+            pytest.param(timedelta(minutes=15), timedelta(minutes=1), True, id='kept'),
+            pytest.param(
+                timedelta(minutes=15),
+                timedelta(minutes=1, seconds=1),
+                False,
+                id='dropped',
+            ),
+            pytest.param(timedelta(0), -timedelta(minutes=1), False, id='off'),
+        ],
+    )
+    def test__keeps_a_message_a_minute_past_its_window(
+        self,
+        edit_window: timedelta,
+        since_window: timedelta,
+        kept: bool,
+    ) -> None:
+        state = slack.SlackState(after='1785600000.000000')
+        fetched_at = _POSTED_AT + timedelta(seconds=1) + edit_window + since_window
+
+        update = _apply(
+            state,
+            [_api.Message(ts='1785600001.000000')],
+            edit_window=edit_window,
+            fetched_at=fetched_at,
+        )
+
+        assert [event.ts for event in update.events] == ['1785600001.000000']
+        assert bool(update.state.reported) is kept
+
 
 async def _poll_for(
-    sources: dict[str, botwatch.Source[slack.SlackState, slack.MessagePosted]],
+    sources: dict[str, botwatch.Source[slack.SlackState, slack.SlackEvent]],
     seconds: float,
-) -> list[slack.MessagePosted]:
+) -> list[slack.SlackEvent]:
     """Runs ``sources`` together for ``seconds`` and returns their events."""
-    events: list[slack.MessagePosted] = []
+    events: list[slack.SlackEvent] = []
     updates = botwatch.select(
         sources,
         quiet_timeout=timedelta(seconds=seconds),
@@ -110,7 +319,7 @@ def _watch_adaptively(
     *,
     after: str,
     thread_ts: str | None = None,
-) -> botwatch.Source[slack.SlackState, slack.MessagePosted]:
+) -> botwatch.Source[slack.SlackState, slack.SlackEvent]:
     """A source that polls every :data:`_FAST` while active, and too rarely
     to poll twice in a test while quiet."""
     return slack.watch(
@@ -615,3 +824,116 @@ class Test_watch:
         gaps = [later - earlier for earlier, later in itertools.pairwise(answered)]
         assert len(gaps) >= 2
         assert min(gaps) >= 0.3  # the call's 0.15s, then the interval's 0.2s
+
+
+class Test_watch__edits:
+    @pytest.mark.parametrize('is_thread', [False, True], ids=['top-level', 'thread'])
+    async def test__reports_an_edit_once(self, is_thread: bool) -> None:
+        fake = _fake_slack.FakeSlack(page_size=50)
+        parent = fake.post(_ts_ago(60)).ts
+        thread_ts = parent if is_thread else None
+        message = fake.post(_ts_ago(5), thread_ts=thread_ts, text='tpyo').ts
+
+        async with fake.create_client() as client:
+            source = slack.watch(
+                client,
+                _CONVERSATION,
+                state=slack.SlackState(after=parent),
+                thread_ts=thread_ts,
+                poll_interval=timedelta(seconds=0.02),
+            )
+            async with contextlib.aclosing(source), asyncio.timeout(2):
+                await anext(source)
+                posted = await anext(source)
+                edited_ts = _ts_ago(0)
+                fake.edit(message, edited_ts=edited_ts, thread_ts=thread_ts)
+                edited = await anext(source)
+                later = await _poll_for({'source': source}, 0.2)
+
+        assert [(event.type, event.text) for event in posted.events] == [
+            ('slack.message_posted', 'tpyo'),
+        ]
+        assert edited.events == (
+            slack.MessageEdited(
+                id=f'{message}@{edited_ts}',
+                time=_ts.ts_to_datetime(edited_ts),
+                conversation=_CONVERSATION,
+                ts=message,
+                thread_ts=thread_ts,
+                user='U0456ABC',
+                bot_id=None,
+                username=None,
+                subtype=None,
+                text=f'edited at {edited_ts}',
+                edited_ts=edited_ts,
+            ),
+        )
+        assert edited.state.reported == {message: edited_ts}
+        assert not later
+
+    @pytest.mark.parametrize(
+        ('edited', 'edit_window'),
+        [
+            pytest.param(False, slack.DEFAULT_EDIT_WINDOW, id='unfurl'),
+            pytest.param(True, timedelta(seconds=2), id='outside-the-window'),
+        ],
+    )
+    async def test__reports_nothing_for(
+        self,
+        edited: bool,
+        edit_window: timedelta,
+    ) -> None:
+        fake = _fake_slack.FakeSlack(page_size=50)
+        parent = fake.post(_ts_ago(60)).ts
+        fake.post(_ts_ago(5))
+
+        async with fake.create_client() as client:
+            source = slack.watch(
+                client,
+                _CONVERSATION,
+                state=slack.SlackState(after=parent),
+                poll_interval=timedelta(seconds=0.02),
+                edit_window=edit_window,
+            )
+            async with contextlib.aclosing(source), asyncio.timeout(2):
+                await anext(source)
+                await anext(source)
+                fake.history[-1] = fake.history[-1].model_copy(
+                    update={
+                        'text': 'with an unfurl',
+                        'edited': _api.Edited(ts=_ts_ago(0)) if edited else None,
+                    },
+                )
+                later = await _poll_for({'source': source}, 0.2)
+
+        assert not later
+
+    async def test__a_thread_checks_its_reported_replies_once_per_poll_interval(
+        self,
+    ) -> None:
+        fake = _fake_slack.FakeSlack(page_size=50)
+        parent = fake.post(_ts_ago(60)).ts
+        reply = fake.post(_ts_ago(5), thread_ts=parent).ts
+
+        async with fake.create_client() as client:
+            source = slack.watch(
+                client,
+                _CONVERSATION,
+                state=slack.SlackState(after=reply, reported={reply: None}),
+                thread_ts=parent,
+                poll_interval=timedelta(seconds=0.2),
+                active_poll_interval=_FAST,
+            )
+            await _poll_for({'source': source}, 0.5)
+
+        replies = [
+            request
+            for request in fake.requests
+            if request.url.path.endswith('conversations.replies')
+        ]
+        # It polls every 0.05s while active, but reads its replies only every
+        # 0.2s, from its oldest reported reply on.
+        assert _count_calls(fake, 'conversations.history') >= 5
+        assert len(replies) in range(2, 5)
+        assert replies[0].url.params['oldest'] == reply
+        assert replies[0].url.params['inclusive'] == 'true'

@@ -157,6 +157,59 @@ async def test_SlackClient__fetch_replies__omits_the_parent() -> None:
     assert requests[0].url.params['ts'] == '1785600000.000100'
 
 
+async def test_SlackClient__fetch_replies__inclusive() -> None:
+    requests: list[httpx.Request] = []
+    responses: list[httpx.Response | httpx.TransportError] = [_create_page()]
+
+    async with _create_client(responses, requests) as client:
+        await client.fetch_replies(
+            _CONVERSATION,
+            '1785600000.000100',
+            oldest=_OLDEST,
+            inclusive=True,
+        )
+
+    assert requests[0].url.params['oldest'] == _OLDEST
+    assert requests[0].url.params['inclusive'] == 'true'
+
+
+def test_Message__reads_its_edit() -> None:
+    message = _api.Message.model_validate(
+        {
+            'ts': '1785600001.000000',
+            'text': 'fixed',
+            'edited': {'user': 'U0456ABC', 'ts': '1785600002.000000'},
+        },
+    )
+
+    assert message.edited_ts == '1785600002.000000'
+    assert _api.Message(ts='1785600001.000000').edited_ts is None
+
+
+@pytest.mark.parametrize(
+    ('found', 'text'),
+    [
+        pytest.param('1785600001.000000', 'at 1785600001.000000', id='found'),
+        pytest.param('1785600000.500000', None, id='gone'),
+    ],
+)
+async def test_SlackClient__fetch_message(found: str, text: str | None) -> None:
+    requests: list[httpx.Request] = []
+    responses: list[httpx.Response | httpx.TransportError] = [_create_page(found)]
+
+    async with _create_client(responses, requests) as client:
+        message = await client.fetch_message(_CONVERSATION, '1785600001.000000')
+
+    assert (message.text if message is not None else None) == text
+    assert requests[0].url.path == '/api/conversations.history'
+    assert dict(requests[0].url.params) == {
+        'channel': _CONVERSATION,
+        'latest': '1785600001.000000',
+        'inclusive': 'true',
+        'limit': '1',
+    }
+
+
 @pytest.mark.parametrize(
     ('outcome', 'delay'),
     [
