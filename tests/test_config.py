@@ -89,6 +89,11 @@ class Test_Config__load:
         {'linger': '1.0004s'},
         {'linger': '1w'},
         {'sources': [{'type': 'slack', 'conversation': 'C1', 'quiet_after': '0s'}]},
+        {
+            'sources': [
+                {'type': 'slack', 'conversation': 'C1', 'quiet_after': '3000000d'}
+            ]
+        },
         {'defaults': {'github': {'quiet_after': '0d'}}},
         {
             'sources': [

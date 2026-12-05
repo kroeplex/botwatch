@@ -800,11 +800,11 @@ class Test_main__defaults:
             'exclude': [
                 {'user': 'U0BOT', 'bot_id': None, 'username': None, 'text': None},
             ],
-            'quiet_after': None,
-            'discover_threads': None,
-            'edit_window': None,
-            'active_window': None,
             'active_poll_interval': None,
+            'active_window': None,
+            'edit_window': None,
+            'discover_threads': None,
+            'quiet_after': None,
         }
         assert document['sources'][0]['config']['poll_interval'] == '30s'
         assert [

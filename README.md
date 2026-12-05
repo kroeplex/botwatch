@@ -339,11 +339,12 @@ and a checks conclusion's `head`, `conclusion` (`success`, `failure` or
 `cancelled`), and `failed` and `pending` check names; for
 `botwatch.source_failed`, `error`, what the source raised; for
 `botwatch.doorbell_failed`, `error`, why it went down; and for
-`botwatch.source_quiet`, `quiet_since`, when the source last had events, and
-`due`, when the report fell due, which is also its `id` and `time`. Diagnostics go to
-stderr. The exit status is 0 after a normal run, 2 for a bad config, state
-file or environment, a state file another run saved, or an output nobody
-reads any more, and 130 or 143 after SIGINT or SIGTERM. See the
+`botwatch.source_quiet`, `quiet_since`, when the source last had events, or
+when a run first saw it, if it has had none since, and `due`, when the report
+fell due, which is also its `id` and `time`. Diagnostics go to stderr. The
+exit status is 0 after a normal run, 2 for a bad config, state file or
+environment, a state file another run saved, or an output nobody reads any
+more, and 130 or 143 after SIGINT or SIGTERM. See the
 [CLI reference](docs/cli.md).
 
 ## Using it from Python

@@ -244,11 +244,11 @@ class Test_main__show:
                 'slack': {
                     'poll_interval': None,
                     'exclude': [],
+                    'quiet_after': None,
                     'active_poll_interval': None,
                     'active_window': None,
                     'edit_window': None,
                     'discover_threads': None,
-                    'quiet_after': None,
                 },
                 'github': {'poll_interval': None, 'exclude': [], 'quiet_after': None},
             },

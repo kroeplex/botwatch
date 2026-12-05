@@ -14,11 +14,11 @@
 botwatch can now report sources that have gone quiet, so the caller can prune
 its watch set ([RFC 0016](docs/issues/0016.md)):
 - **A new event type.** A run may write `botwatch.source_quiet`, carrying
-  `quiet_since`, when the source last had events, and `due`, when the report
-  fell due, which is also its `id` and `time`. It's printed with `wake:
-  false`, new or replayed, and only in a run that has written a record with
-  `wake: true`; it's buffered and acknowledged like any event, and a buffered
-  one never starts the linger. A reader that validates records strictly needs
+  `quiet_since`, when the source last had events, or when a run first saw it,
+  if it has had none since, and `due`, when the report fell due, which is also
+  its `id` and `time`. It's printed with `wake: false`, new or replayed, and
+  only in a run that has written a record with `wake: true`; it's buffered and
+  acknowledged like any event, and a buffered one never starts the linger. A reader that validates records strictly needs
   to accept it. botwatch never removes a source itself.
 - **`quiet_after`**, a duration, on a source and in each type's `defaults`,
   where Slack's applies to thread sources only, and `--quiet-after` on `add`

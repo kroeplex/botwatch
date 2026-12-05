@@ -230,15 +230,15 @@ class _Ledger:
     def _keep_active(
         self,
         active: dict[_config.SourceKey, _quiet.Activity],
-        started: frozenset[_config.SourceKey],
+        sources: Collection[_config.SourceKey],
     ) -> dict[_config.SourceKey, _quiet.Activity]:
-        """The activity to save: by the rule :meth:`_keep_sources` keeps
-        states, so a source removed and added again starts afresh."""
-        seeding = _find_seeding(self.config, self.loaded, started)
+        """The activity to save: each configured source's ``active``, and each
+        removed source's for as long as its state is among the kept
+        ``sources``, so a source removed and added again starts afresh."""
         return {
             **{
                 key: self.loaded.active[key]
-                for key in seeding
+                for key in sources
                 if key in self.loaded.active
             },
             **active,
@@ -266,9 +266,10 @@ class _Ledger:
             )
             for index, (key, event) in enumerate(events)
         ]
+        sources = self._keep_sources(latest, started)
         state = _state.StateFile(
-            sources=self._keep_sources(latest, started),
-            active=self._keep_active(active, started),
+            sources=sources,
+            active=self._keep_active(active, sources),
             buffer=(
                 *self.state.buffer,
                 *(
@@ -383,9 +384,10 @@ class _Ledger:
                 for entry in self.state.buffer
             )
         )
+        sources = self._keep_sources(self.latest, self.started)
         state = _state.StateFile(
-            sources=self._keep_sources(self.latest, self.started),
-            active=self._keep_active(self.active, self.started),
+            sources=sources,
+            active=self._keep_active(self.active, sources),
             buffer=buffer,
             next_seq=self._get_next_seq(),
         )
@@ -419,11 +421,12 @@ async def run_once(
     Ending normally, once everything is written, it saves and returns the
     final state: each configured source's state from its last update, its
     activity, the buffer, and ``next_seq``. Under ``ack: exit`` the buffer is
-    then empty; otherwise the events it replayed are marked replayed. A source that failed
-    keeps the state of its last update before the failure. A source no longer
-    configured keeps its state only while it seeds a top level that hasn't yet
-    delivered its starting checkpoint. Raises :class:`OutputError` if writing
-    to ``out`` failed, without that final save.
+    then empty; otherwise the events it replayed are marked replayed. A source
+    that failed keeps the state of its last update before the failure. A
+    source no longer configured keeps its state, and its activity, only while
+    it seeds a top level that hasn't yet delivered its starting checkpoint.
+    Raises :class:`OutputError` if writing to ``out`` failed, without that
+    final save.
 
     A doorbell in ``clients`` is started before any source, and each time it
     goes down a :class:`DoorbellFailed` is written.

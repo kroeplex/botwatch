@@ -87,6 +87,10 @@ type Duration = Annotated[
 ``3d``."""
 
 
+_MAX_QUIET_AFTER = timedelta(days=36_500)
+"""The longest ``quiet_after``, so that adding it to a time can't overflow."""
+
+
 type SourceState = Annotated[
     slack.SlackState | github.GitHubState,
     pydantic.Field(discriminator='type'),
@@ -213,7 +217,11 @@ class SlackSourceConfig(pydantic.BaseModel):
     """For a top level: also announce a reply in any of the conversation's
     threads that no source watches, as ``slack.thread_active``."""
 
-    quiet_after: Duration | None = pydantic.Field(default=None, gt=timedelta(0))
+    quiet_after: Duration | None = pydantic.Field(
+        default=None,
+        gt=timedelta(0),
+        le=_MAX_QUIET_AFTER,
+    )
     """How long it can go without events before it's reported as
     ``botwatch.source_quiet``, and again after each further ``quiet_after``
     since its last report; ``None`` never reports it."""
@@ -307,7 +315,11 @@ class GitHubSourceConfig(pydantic.BaseModel):
     """Comments and reviews to skip: those matching any of these rules, such as
     the caller's own. Skipped ones still advance the source."""
 
-    quiet_after: Duration | None = pydantic.Field(default=None, gt=timedelta(0))
+    quiet_after: Duration | None = pydantic.Field(
+        default=None,
+        gt=timedelta(0),
+        le=_MAX_QUIET_AFTER,
+    )
     """How long it can go without events before it's reported as
     ``botwatch.source_quiet``, and again after each further ``quiet_after``
     since its last report; ``None`` never reports it."""
@@ -393,7 +405,11 @@ class SlackDefaults(TypeDefaults[slack.ExcludeRule]):
     """Whether each top-level source that doesn't set its own discovers
     threads. Thread sources never do."""
 
-    quiet_after: Duration | None = pydantic.Field(default=None, gt=timedelta(0))
+    quiet_after: Duration | None = pydantic.Field(
+        default=None,
+        gt=timedelta(0),
+        le=_MAX_QUIET_AFTER,
+    )
     """The ``quiet_after`` of each thread source that doesn't set its own. Top
     levels never inherit it."""
 
@@ -401,7 +417,11 @@ class SlackDefaults(TypeDefaults[slack.ExcludeRule]):
 class GitHubDefaults(TypeDefaults[github.ExcludeRule]):
     """Settings for every GitHub source."""
 
-    quiet_after: Duration | None = pydantic.Field(default=None, gt=timedelta(0))
+    quiet_after: Duration | None = pydantic.Field(
+        default=None,
+        gt=timedelta(0),
+        le=_MAX_QUIET_AFTER,
+    )
     """The ``quiet_after`` of each source that doesn't set its own."""
 
 
