@@ -26,13 +26,16 @@ ACK_DEADLINE = timedelta(seconds=60)
 """Enough for a ring's poll and its retries; a ring delivered again after a
 slower one is skipped."""
 
-EXPIRE_AFTER = timedelta(days=1)
-"""The shortest Pub/Sub allows: a caller that stops for good leaves nothing
-behind for long."""
+EXPIRE_AFTER = timedelta(days=4)
+"""At least :data:`RETENTION`, as Pub/Sub requires, and a day more, so that a
+caller away a whole weekend keeps its subscription, and one that stops for good
+leaves nothing behind for long."""
 
-RETENTION = timedelta(minutes=10)
-"""The shortest Pub/Sub allows, since a run's opening poll covers anything
-older."""
+RETENTION = timedelta(days=3)
+"""How long a ring waits for a run to hear it. A run's opening poll covers most
+of what happened while none was listening, but not a reply in a thread found
+only through its ring, so it spans a weekend with the caller's machine
+asleep."""
 
 _RETRY_PAUSE = timedelta(seconds=1)
 """How long to wait before trying a failed call again, while the doorbell is

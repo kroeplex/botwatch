@@ -85,8 +85,8 @@ async def test_PubSubDoorbell__creates_a_missing_subscription() -> None:
     assert json.loads(created.content) == {
         'topic': _fake_pubsub.TOPIC,
         'ackDeadlineSeconds': 60,
-        'messageRetentionDuration': '600s',
-        'expirationPolicy': {'ttl': '86400s'},
+        'messageRetentionDuration': '259200s',
+        'expirationPolicy': {'ttl': '345600s'},
     }
 
 

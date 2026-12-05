@@ -9,6 +9,22 @@
 
 ## [Unreleased]
 
+### Upgrade notes
+
+A doorbell's subscription now keeps rings for 3 days, up from 10 minutes, and
+expires after 4 days without use, up from 1. A reply in a thread found only
+through its ring is then no longer lost while no run is listening, such as
+overnight with the caller's machine asleep. botwatch applies these settings
+only when it creates a subscription, so update an existing one once:
+
+```bash
+gcloud pubsub subscriptions update SUBSCRIPTION --project PROJECT \
+  --message-retention-duration 3d --expiration-period 4d
+```
+
+Pub/Sub charges for keeping unacknowledged messages past 24 hours. Doorbells
+carry only attributes, so that cost is small.
+
 ## <span id="0-10-0" /> [0.10.0](https://github.com/kroeplex/botwatch/compare/0.9.0...0.10.0) - 2026-12-04
 
 ### Changes
