@@ -9,6 +9,15 @@
 
 ## [Unreleased]
 
+## <span id="0-10-0" /> [0.10.0](https://github.com/kroeplex/botwatch/compare/0.9.0...0.10.0) - 2026-12-04
+
+### Changes
+
+* Propose reporting sources that have gone quiet, so the caller can retire them ([#28](https://github.com/kroeplex/botwatch/pull/28))
+* Report a quiet source again after every further quiet_after ([#53](https://github.com/kroeplex/botwatch/pull/53))
+* Time a quiet source's next report from when the last one was made ([#54](https://github.com/kroeplex/botwatch/pull/54))
+* Report sources that have gone quiet, so the caller can retire them ([#55](https://github.com/kroeplex/botwatch/pull/55))
+
 ### Upgrade notes
 
 botwatch can now report sources that have gone quiet, so the caller can prune
