@@ -3,6 +3,12 @@
 botwatch's parts work as a library. The [design](design.md) explains how they
 fit together; the docstrings have the details.
 
+The command's own machinery isn't part of it: the state file, its buffer and
+acknowledgement, and the records the run writes itself, `botwatch.source_failed`,
+`botwatch.doorbell_failed` and `botwatch.source_quiet`. A library caller that
+wants to report sources that have gone quiet keeps its own record of when each
+last yielded an update with events, after any `exclude_events` stage.
+
 ## `botwatch`
 
 | Name | What it is |

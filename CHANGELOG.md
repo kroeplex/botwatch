@@ -9,6 +9,34 @@
 
 ## [Unreleased]
 
+### Upgrade notes
+
+botwatch can now report sources that have gone quiet, so the caller can prune
+its watch set ([RFC 0016](docs/issues/0016.md)):
+- **A new event type.** A run may write `botwatch.source_quiet`, carrying
+  `quiet_since`, when the source last had events, or when a run first saw it,
+  if it has had none since, and `due`, when the report fell due, which is also
+  its `id` and `time`. It's printed with `wake: false`, new or replayed, and
+  only in a run that has written a record with `wake: true`; it's buffered and
+  acknowledged like any event, and a buffered one never starts the linger. A reader that validates records strictly needs
+  to accept it. botwatch never removes a source itself.
+- **`quiet_after`**, a duration, on a source and in each type's `defaults`,
+  where Slack's applies to thread sources only, and `--quiet-after` on `add`
+  and `defaults`. It's unset by default, which never reports a source. A
+  source is first reported `quiet_after` after its last events, after its
+  `exclude` rules, and again `quiet_after` after each report while it stays
+  quiet.
+- **Days.** Durations accept a `d` unit, such as `3d`. Configs are still
+  written in hours, so a whole-day duration rewritten by a command reads `72h`.
+- **The state file** gains `active`: for each source, when it was last active
+  and when it was last reported quiet. A state file without it loads, and
+  every source's quiet time starts with that run. `botwatch show` prints each
+  source's quiet time and last report, and `active` in its `--json` output. A
+  tool that reads the state file needs to accept the new key.
+- **Downgrading.** An older botwatch rejects a state file with `active`, or
+  with a `botwatch.source_quiet` in its buffer. To downgrade, delete `active`
+  from it, and acknowledge or delete any buffered quiet reports, first.
+
 ## <span id="0-9-0" /> [0.9.0](https://github.com/kroeplex/botwatch/compare/0.8.0...0.9.0) - 2026-12-04
 
 ### Changes

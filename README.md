@@ -139,6 +139,14 @@ output, acts on it, and starts its next wait with `--ack` set to the last
   you can remove a thread once it looks finished, since a reply brings it
   back. A thread announced more than once in a run takes the earliest
   `since`.
+- **Prune what has gone quiet.** With `quiet_after`, set once for every
+  thread with `botwatch defaults slack --quiet-after 3d`, a source with no
+  events for that long arrives as `botwatch.source_quiet`, riding along with
+  the next run that wakes you, with `"wake": false`, and again after every
+  further `quiet_after` it stays quiet. Remove it, or keep it: botwatch never
+  edits the config itself. A thread in a conversation that discovers threads
+  is safe to remove, since a reply brings it back, while its first message is
+  among the conversation's newest 200, or with a doorbell up.
 - **Let it manage its own watch set.** Have the agent run `botwatch add`,
   `remove` and `show --json` rather than edit the YAML: they validate as they
   go. When it adds a source, pass `--start-after` with the newest `ts` (or, for
@@ -157,6 +165,7 @@ ack: explicit        # what acknowledges output: explicit (--ack, the default) o
 defaults:            # optional: settings for every source of a type
   slack:
     exclude: [{user: U0123BOT}]    # applied ahead of each source's own rules
+    quiet_after: 3d                # for thread sources only
   github:
     poll_interval: 2m              # used unless a source sets its own
 sources:
@@ -169,6 +178,7 @@ sources:
     active_window: 10m             # optional: how long a message keeps it active, or 10m
     edit_window: 15m               # optional: how long edits are reported after posting, or 15m
     discover_threads: true         # optional, top level only: announce replies in unwatched threads
+    quiet_after: 7d                # optional: report it as quiet after this long without events
     exclude:                       # optional: messages to skip
       - user: U0123BOT             # every field in a rule must match
         text: '^\[op 1\]'          # a regex over Slack's raw message text
@@ -181,6 +191,9 @@ sources:
       - type: github.head_changed  # an event type: here, pushes of commits
         user: octo-agent           #   the caller committed under its own account
 ```
+
+Durations are written as `500ms`, `5s`, `55m`, `1h` or `3d`; botwatch writes
+whole days back in hours.
 
 Both IDs are in the link to a thread's first message:
 `…/archives/C0123456789/p1785600000000200` is conversation `C0123456789`,
@@ -282,6 +295,14 @@ quiet_timeout 55m, linger 5s
 `add` and `remove` never touch the state file. See the
 [CLI reference](docs/cli.md).
 
+To find what to prune, give sources a `quiet_after`, on a source or in a
+type's `defaults`, where Slack's applies to thread sources only. The state
+file records when each source last had events, after its `exclude` rules, and
+a run that wakes reports one that has had none for `quiet_after` as
+`botwatch.source_quiet`, and again after each further `quiet_after` since its
+last report. A report due between runs comes with the next run that wakes,
+however late, as one report. `show` prints each source's quiet time.
+
 ## Output
 
 Each record is one JSON line:
@@ -294,14 +315,15 @@ Each record is one JSON line:
 | --- | --- |
 | `seq` | An integer that increases through the output and is never reused within a state file. Pass the last one you handled as the next run's `--ack`. |
 | `replay` | Whether it repeats an event an earlier run printed that you haven't acknowledged. A replay keeps its `seq` and its event's `id`. |
-| `wake` | Whether it can end the wait: true for a new event, and for a replay that hasn't woken you before; false for a replay riding along, and for a failure. |
+| `wake` | Whether it can end the wait: true for a new event, and for a replay that hasn't woken you before; false for a replay riding along, for a failure, and for a quiet report. |
 | `source` | Which source it came from, or `botwatch:doorbell` for the doorbell. |
-| `event.type` | What happened: `slack.message_posted`, `slack.message_edited` or `slack.thread_active`; `github.comment_posted`, `github.review_submitted`, `github.head_changed`, `github.state_changed` or `github.checks_concluded`; or `botwatch.source_failed` or `botwatch.doorbell_failed`. |
+| `event.type` | What happened: `slack.message_posted`, `slack.message_edited` or `slack.thread_active`; `github.comment_posted`, `github.review_submitted`, `github.head_changed`, `github.state_changed` or `github.checks_concluded`; or `botwatch.source_failed`, `botwatch.doorbell_failed` or `botwatch.source_quiet`. |
 | `event.id` | Unique within its source and stable across runs. Dedupe on `(source, id)`. |
 | `event.time` | When it happened at the source. |
 
-Replays come first, in their original order, then new events. A failure is
-never printed again.
+Replays come first, in their original order, then new events, then quiet
+reports. A failure is never printed again; a quiet report is, until
+acknowledged, but never wakes you.
 
 Each event type then carries its own fields: for Slack, `conversation`, `ts`,
 `thread_ts`, `user`, `bot_id`, `username`, `subtype` and `text`, plus an
@@ -315,11 +337,14 @@ commit's `message` (its `user` is the committer), a state change's `state`
 (`merged`, `closed`, `reopened`, `ready_for_review` or `converted_to_draft`),
 and a checks conclusion's `head`, `conclusion` (`success`, `failure` or
 `cancelled`), and `failed` and `pending` check names; for
-`botwatch.source_failed`, `error`, what the source raised, and for
-`botwatch.doorbell_failed`, `error`, why it went down. Diagnostics go to
-stderr. The exit status is 0 after a normal run, 2 for a bad config, state
-file or environment, a state file another run saved, or an output nobody
-reads any more, and 130 or 143 after SIGINT or SIGTERM. See the
+`botwatch.source_failed`, `error`, what the source raised; for
+`botwatch.doorbell_failed`, `error`, why it went down; and for
+`botwatch.source_quiet`, `quiet_since`, when the source last had events, or
+when a run first saw it, if it has had none since, and `due`, when the report
+fell due, which is also its `id` and `time`. Diagnostics go to stderr. The
+exit status is 0 after a normal run, 2 for a bad config, state file or
+environment, a state file another run saved, or an output nobody reads any
+more, and 130 or 143 after SIGINT or SIGTERM. See the
 [CLI reference](docs/cli.md).
 
 ## Using it from Python
@@ -341,8 +366,8 @@ The same pieces work as a library: sources are async generators, and
 Early, but working: new messages in Slack conversations and threads, edits
 made soon after their posting, and replies in unwatched threads; and new
 comments, reviews, pushes, state changes and checks on GitHub pull requests.
-Deletions and reactions aren't reported yet. Expiring sources that have gone
-quiet is next.
+Sources that have gone quiet are reported, for the caller to prune. Deletions
+and reactions aren't reported yet.
 
 ## License
 

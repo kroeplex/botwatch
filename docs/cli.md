@@ -2,8 +2,8 @@
 
 ```console
 $ botwatch [run] --config CONFIG [--state STATE] [--ack SEQ]
-$ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after TS] [--[no-]discover-threads] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--exclude RULE]…
-$ botwatch defaults --config CONFIG TYPE [--reset] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--[no-]discover-threads] [--exclude RULE]…
+$ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after TS] [--[no-]discover-threads] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--quiet-after DURATION] [--exclude RULE]…
+$ botwatch defaults --config CONFIG TYPE [--reset] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--[no-]discover-threads] [--quiet-after DURATION] [--exclude RULE]…
 $ botwatch remove --config CONFIG KEY…
 $ botwatch show --config CONFIG [--state STATE] [--json]
 ```
@@ -72,9 +72,9 @@ stderr.
 ## `add`
 
 ```console
-$ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after TS] [--[no-]discover-threads] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--exclude RULE]…
+$ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after TS] [--[no-]discover-threads] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--quiet-after DURATION] [--exclude RULE]…
 added slack:C0123456789/1785600000.000200
-$ botwatch add --config CONFIG github PULL_REQUEST [--start-after TIME] [--poll-interval DURATION] [--exclude RULE]…
+$ botwatch add --config CONFIG github PULL_REQUEST [--start-after TIME] [--poll-interval DURATION] [--quiet-after DURATION] [--exclude RULE]…
 added github:octo-org/octo-repo#26
 ```
 
@@ -93,6 +93,7 @@ or a GitHub pull request's comments, reviews, pushes and state changes. Prints
 | `--active-poll-interval DURATION` | Slack only: how often to poll while the conversation is active, if more often. Unset, it falls back likewise, or else `10s`. |
 | `--active-window DURATION` | Slack only: how long a message keeps its conversation active, such as `5m`; `0s` keeps it quiet. Unset, it falls back likewise, or else `10m`. |
 | `--edit-window DURATION` | Slack only: how long after a message's posting an edit to it is reported, as `slack.message_edited`, such as `5m`; `0s` reports none. Unset, it falls back likewise, or else `15m`. |
+| `--quiet-after DURATION` | How long the source can go without events, such as `3d`, before a run that wakes reports it as `botwatch.source_quiet`, and again after each further `DURATION` since its last report, while it stays quiet. Unset, it falls back to the type's default, for a Slack thread or a GitHub pull request, or else it's never reported. |
 | `--exclude RULE` | Events to skip, as a YAML mapping, such as `'{user: U0123BOT}'` or `"{text: '^\[op 1\]'}"`. Repeat it for more rules. See [Configuration](../README.md#configuration). |
 
 For a source that's already watched, the options given replace its settings
@@ -111,8 +112,10 @@ Sets the defaults for every source of a type, `slack` or `github`, and prints
 `updated` or `unchanged`. A default poll interval, active poll interval,
 active window or edit window applies to each source that doesn't set its own,
 `--discover-threads` (or `--no-discover-threads`) applies to each Slack top
-level that doesn't set its own, and default exclude rules apply ahead of each
-source's own. As with `add`, the
+level that doesn't set its own, `--quiet-after` applies to each GitHub source,
+and each Slack thread, that doesn't set its own, so a top level that
+discovers threads is never reported quiet unless it sets its own, and default
+exclude rules apply ahead of each source's own. As with `add`, the
 options given replace those settings and the rest are kept, and the config is
 created if it doesn't exist. `--reset` drops the type's defaults first, so `--reset`
 alone clears them.
@@ -140,8 +143,9 @@ They hold a lock on its directory, so edits made at the same time all land.
 ```console
 $ botwatch show --config CONFIG [--state STATE] [--json]
 quiet_timeout 55m, linger 5s, ack explicit
-  slack:C0123456789                    every 30s, 10s while active, edits within 15m, discovers threads  after 2026-08-01 16:02:03 UTC, 12 threads recorded
-  slack:C0123456789/1785600000.000200  every 15s, 10s while active, edits within 15m  starts from now on its next run
+defaults for slack: {"exclude": [{"user": "U0123BOT"}], "quiet_after": "72h"}
+  slack:C0123456789                    every 30s, 10s while active, edits within 15m, discovers threads  after 2026-08-01 16:02:03 UTC, 12 threads recorded, quiet since 2026-08-01 16:02:05 UTC
+  slack:C0123456789/1785600000.000200  every 15s, 10s while active, edits within 15m, reported quiet after 72h  after 2026-07-20 09:14:00 UTC, quiet since 2026-07-20 09:14:02 UTC, last reported 2026-07-26 10:00:00 UTC
 2 events awaiting acknowledgement, the oldest seq 1785600200041: slack.message_posted from slack:C0123456789 at 2026-08-01 16:02:03 UTC
 In state.yaml but no longer configured, dropped on the next run:
   slack:C0OLD
@@ -149,10 +153,11 @@ In state.yaml but no longer configured, dropped on the next run:
 
 Validates the config, and the state file if given, and lists the defaults set
 and the doorbell, if any, then each source with the poll interval it runs at,
-how long it reports edits and whether it discovers threads, its type's
-defaults applied, and, given the state, how far it has got, with a
-discovering source's count of recorded threads, and how many events
-await acknowledgement, with the oldest. It also
+how long it reports edits, whether it discovers threads and after how long
+it's reported quiet, its type's defaults applied, and, given the state, how
+far it has got, with a discovering source's count of recorded threads, since
+when it has been quiet and when it was last reported quiet, and how many
+events await acknowledgement, with the oldest. It also
 lists state entries for sources no longer configured. A state file that
 doesn't exist yet is noted on stderr.
 
@@ -164,15 +169,16 @@ With `--json` it prints one JSON object instead:
   "linger": "5s",
   "ack": "explicit",
   "defaults": {
-    "slack": {"poll_interval": null, "exclude": [{"user": "U0123BOT", "bot_id": null, "username": null, "text": null}], "active_poll_interval": null, "active_window": null, "edit_window": null, "discover_threads": null},
-    "github": {"poll_interval": null, "exclude": []}
+    "slack": {"poll_interval": null, "exclude": [{"user": "U0123BOT", "bot_id": null, "username": null, "text": null}], "active_poll_interval": null, "active_window": null, "edit_window": null, "discover_threads": null, "quiet_after": "72h"},
+    "github": {"poll_interval": null, "exclude": [], "quiet_after": null}
   },
   "doorbell": null,
   "sources": [
     {
       "key": "slack:C0123456789",
-      "config": {"type": "slack", "conversation": "C0123456789", "thread_ts": null, "poll_interval": "30s", "active_poll_interval": "10s", "active_window": "10m", "edit_window": "15m", "exclude": [{"user": "U0123BOT", "bot_id": null, "username": null, "text": null}], "start_after": null, "discover_threads": true},
-      "state": {"type": "slack", "after": "1785600123.000100", "reported": {"1785600123.000100": null}, "threads": {"1785600123.000100": "1785600123.000100"}}
+      "config": {"type": "slack", "conversation": "C0123456789", "thread_ts": null, "poll_interval": "30s", "active_poll_interval": "10s", "active_window": "10m", "edit_window": "15m", "exclude": [{"user": "U0123BOT", "bot_id": null, "username": null, "text": null}], "start_after": null, "discover_threads": true, "quiet_after": null},
+      "state": {"type": "slack", "after": "1785600123.000100", "reported": {"1785600123.000100": null}, "threads": {"1785600123.000100": "1785600123.000100"}},
+      "active": {"at": "2026-08-01T16:02:05.120Z"}
     }
   ],
   "unconfigured_state": ["slack:C0OLD"],
@@ -187,6 +193,9 @@ source with no saved state, or when no `--state` is given. A Slack state's
 `reported` lists the messages it's still watching for edits, `threads` a
 discovering source's records, the newest `ts` in each unwatched thread that
 the caller has been told about, and `unchecked` the seeded threads whose
-check is pending; each is left out when empty. `buffered` counts the events
-awaiting acknowledgement, and `oldest_buffered` is the oldest, or `null`,
-with `"replayed": true` once a run that replayed it has ended normally.
+check is pending; each is left out when empty. `active` is when the source
+was last active, `at`, and when it was last reported quiet, `reported`, left
+out until it is, or `null` until a run has saved the source's activity.
+`buffered` counts the events awaiting acknowledgement, and `oldest_buffered`
+is the oldest, or `null`, with `"replayed": true` once a run that replayed it
+has ended normally.

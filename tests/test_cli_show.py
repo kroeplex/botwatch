@@ -6,8 +6,11 @@ from ._cli_helpers import invoke
 from ._cli_helpers import save_state
 from ._run_helpers import create_posted
 from botwatch import _config
+from botwatch import _quiet
 from botwatch import _state
 from botwatch import slack
+from datetime import datetime
+from datetime import timezone
 from pathlib import Path
 
 _CONFIG = 'sources:\n  - type: slack\n    conversation: C0123456789\n'
@@ -136,6 +139,60 @@ class Test_main__show:
             'no events awaiting acknowledgement\n'
         )
 
+    def test__shows_each_quiet_time(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        config_path = tmp_path / 'watch.yaml'
+        add(capsys, config_path, 'github', 'o/r#1', '--quiet-after', '3d')
+        add(capsys, config_path, 'github', 'o/r#2')
+        add(capsys, config_path, 'github', 'o/r#3')
+        state_path = tmp_path / 'state.yaml'
+        at = datetime(2026, 8, 1, 16, tzinfo=timezone.utc)
+        _state.StateFile(
+            active={
+                _config.SourceKey('github:o/r#1'): _quiet.Activity(
+                    at=at,
+                    reported=at.replace(day=4),
+                ),
+                _config.SourceKey('github:o/r#2'): _quiet.Activity(at=at),
+            },
+        ).save(state_path)
+
+        out, _ = invoke(
+            capsys,
+            'show',
+            '--config',
+            config_path,
+            '--state',
+            state_path,
+        )
+        shown, _ = invoke(
+            capsys,
+            'show',
+            '--config',
+            config_path,
+            '--state',
+            state_path,
+            '--json',
+        )
+
+        start = 'starts from now on its next run'
+        assert out.splitlines()[1:4] == [
+            f'  github:o/r#1  every 1m, reported quiet after 72h  {start},'
+            ' quiet since 2026-08-01 16:00:00 UTC,'
+            ' last reported 2026-08-04 16:00:00 UTC',
+            f'  github:o/r#2  every 1m  {start},'
+            ' quiet since 2026-08-01 16:00:00 UTC',
+            f'  github:o/r#3  every 1m  {start}',
+        ]
+        assert [source['active'] for source in json.loads(shown)['sources']] == [
+            {'at': '2026-08-01T16:00:00.000Z', 'reported': '2026-08-04T16:00:00.000Z'},
+            {'at': '2026-08-01T16:00:00.000Z'},
+            None,
+        ]
+
     def test__an_empty_config(
         self,
         tmp_path: Path,
@@ -187,12 +244,13 @@ class Test_main__show:
                 'slack': {
                     'poll_interval': None,
                     'exclude': [],
+                    'quiet_after': None,
                     'active_poll_interval': None,
                     'active_window': None,
                     'edit_window': None,
                     'discover_threads': None,
                 },
-                'github': {'poll_interval': None, 'exclude': []},
+                'github': {'poll_interval': None, 'exclude': [], 'quiet_after': None},
             },
             'doorbell': None,
             'sources': [
@@ -209,8 +267,10 @@ class Test_main__show:
                         'exclude': [],
                         'start_after': None,
                         'discover_threads': False,
+                        'quiet_after': None,
                     },
                     'state': {'type': 'slack', 'after': '1785600000.000200'},
+                    'active': None,
                 },
                 {
                     'key': 'slack:C2',
@@ -232,8 +292,10 @@ class Test_main__show:
                         ],
                         'start_after': None,
                         'discover_threads': False,
+                        'quiet_after': None,
                     },
                     'state': None,
+                    'active': None,
                 },
             ],
             'unconfigured_state': ['slack:C0OLD'],

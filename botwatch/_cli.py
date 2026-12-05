@@ -17,6 +17,7 @@ from . import __version__
 from . import _config
 from . import _doorbell
 from . import _pubsub
+from . import _quiet
 from . import _run
 from . import _state
 from . import github
@@ -113,6 +114,16 @@ def _add_setting_arguments(parser: argparse.ArgumentParser) -> None:
             "slack only: on a conversation's top level, also announce a reply in"
             ' any of its threads that no source watches, as slack.thread_active'
             ' (built in: off)'
+        ),
+    )
+    parser.add_argument(
+        '--quiet-after',
+        metavar='DURATION',
+        help=(
+            'report a source that has had no events for this long, such as 3d,'
+            ' as botwatch.source_quiet, and again after each further'
+            ' DURATION since its last report; in slack defaults, for thread'
+            ' sources only (built in: never)'
         ),
     )
     parser.add_argument(
@@ -221,11 +232,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help='set the settings every source of a type falls back on',
         description=(
             'Set the defaults for every source of a type: its poll intervals,'
-            ' active and edit windows, and for Slack top levels thread'
-            ' discovery, unless a source sets its own, and exclude rules'
-            " applied ahead of each source's own. The options given"
-            ' replace those settings, and the rest are kept; `--exclude`'
-            ' replaces the whole list.'
+            ' active and edit windows, thread discovery for Slack top levels,'
+            ' and quiet time, for Slack threads only, unless a source sets its'
+            " own, and exclude rules applied ahead of each source's own. The"
+            ' options given replace those settings, and the rest are kept;'
+            ' `--exclude` replaces the whole list.'
         ),
     )
     _add_config_argument(defaults)
@@ -509,8 +520,8 @@ def _written(model: pydantic.BaseModel) -> dict[str, object]:
 
 def _parse_settings(args: argparse.Namespace) -> dict[str, object]:
     """The settings ``--poll-interval``, ``--active-poll-interval``,
-    ``--active-window``, ``--edit-window``, ``--[no-]discover-threads`` and
-    ``--exclude`` give. Raises
+    ``--active-window``, ``--edit-window``, ``--[no-]discover-threads``,
+    ``--quiet-after`` and ``--exclude`` give. Raises
     :class:`yaml.YAMLError` for a rule that isn't YAML."""
     settings: dict[str, object] = {
         name: value
@@ -520,6 +531,7 @@ def _parse_settings(args: argparse.Namespace) -> dict[str, object]:
             'active_window',
             'edit_window',
             'discover_threads',
+            'quiet_after',
         ]
         if (value := getattr(args, name)) is not None
     }
@@ -638,6 +650,10 @@ class _ShownSource(pydantic.BaseModel):
     state: _config.SourceState | None
     """``None`` when it has no saved state."""
 
+    active: _quiet.Activity | None
+    """When it was last active, and last reported quiet; ``None`` until a run
+    has saved it."""
+
 
 class _Shown(pydantic.BaseModel):
     """What ``show --json`` prints."""
@@ -667,8 +683,8 @@ class _Shown(pydantic.BaseModel):
 
 def _describe_settings(source: _config.SourceConfig) -> str:
     """How often ``source`` polls, such as ``30s, 10s while active``, for how
-    long it reports edits, such as ``, edits within 15m``, and whether it
-    discovers threads."""
+    long it reports edits, such as ``, edits within 15m``, whether it
+    discovers threads, and after how long it's reported quiet."""
     interval = _config.format_duration(source.poll_interval)
     active = (
         source.active_poll_interval
@@ -696,7 +712,26 @@ def _describe_settings(source: _config.SourceConfig) -> str:
         if isinstance(source, _config.SlackSourceConfig) and source.discover_threads
         else ''
     )
-    return pace + edits + discovers
+    quiet = (
+        f', reported quiet after {_config.format_duration(source.quiet_after)}'
+        if source.quiet_after is not None
+        else ''
+    )
+    return pace + edits + discovers + quiet
+
+
+def _describe_activity(active: _quiet.Activity | None) -> str:
+    """Since when a source has been quiet, and when it was last reported, such
+    as ``, quiet since 2026-08-01 16:00:00 UTC``."""
+    quiet = (
+        f', quiet since {active.at:%Y-%m-%d %H:%M:%S} UTC' if active is not None else ''
+    )
+    reported = (
+        f', last reported {active.reported:%Y-%m-%d %H:%M:%S} UTC'
+        if active is not None and active.reported is not None
+        else ''
+    )
+    return quiet + reported
 
 
 def _print_table(shown: _Shown, state_path: Path | None) -> None:
@@ -721,6 +756,7 @@ def _print_table(shown: _Shown, state_path: Path | None) -> None:
         settings = _describe_settings(source.config)
         position = (
             f'  {_describe_position(source.config, source.state)}'
+            + _describe_activity(source.active)
             if state_path is not None
             else ''
         )
@@ -765,6 +801,7 @@ def _show_command(args: argparse.Namespace) -> None:
                 key=source.key,
                 config=config.resolve(source),
                 state=stored.get(source.key),
+                active=state.active.get(source.key),
             )
             for source in config.sources
         ),

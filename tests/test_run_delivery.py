@@ -14,6 +14,7 @@ from ._run_helpers import create_rung_config
 from ._run_helpers import post_and_ring
 from ._run_helpers import run
 from botwatch import _config
+from botwatch import _quiet
 from botwatch import _run
 from botwatch import _state
 from botwatch import slack
@@ -296,7 +297,8 @@ async def test_run_once__keeps_a_removed_threads_state_until_its_seed_is_saved()
     None
 ):
     """A removed thread's state seeds its conversation's discovering top
-    level, so a save before that source's starting checkpoint keeps it."""
+    level, so a save before that source's starting checkpoint keeps it, and
+    its activity with it."""
     fake = _fake_slack.FakeSlack()
     fake.post(_ts(1))
     fake.post(_ts(9))
@@ -323,6 +325,7 @@ async def test_run_once__keeps_a_removed_threads_state_until_its_seed_is_saved()
             other.key: slack.SlackState(after=_ts(9)),
             thread_key: slack.SlackState(after=_ts(1)),
         },
+        active={thread_key: _quiet.Activity(at=_quiet.get_now())},
     )
     saves = Saves()
 
@@ -347,10 +350,12 @@ async def test_run_once__keeps_a_removed_threads_state_until_its_seed_is_saved()
     # The thread source checkpointed first, while the top level waited on
     # Slack: that save kept the removed thread, and the top level's dropped it.
     assert set(saves.states[0].sources) == {other.key, thread_key}
+    assert set(saves.states[0].active) == {other.key, thread_key, _TOP.key}
     top = saves.states[1].sources[_TOP.key]
     assert isinstance(top, slack.SlackState)
     assert top.threads == {_ts(1): _ts(1)}  # seeded
     assert set(saves.states[1].sources) == {other.key, _TOP.key}
+    assert set(saves.states[1].active) == {other.key, _TOP.key}
 
 
 async def test_run_once__acknowledges_a_ring_once_its_update_is_saved() -> None:

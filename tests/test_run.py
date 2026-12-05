@@ -19,6 +19,7 @@ from botwatch import _run
 from botwatch import _state
 from botwatch import github
 from botwatch import slack
+from datetime import datetime
 from datetime import timedelta
 from typing import Any
 from typing import Literal
@@ -288,6 +289,12 @@ def _start_from_start_after() -> tuple[_config.Config, _state.StateFile]:
 _REPORTED = _create_ts(13)
 """A top-level message whose first reply comes a run after it's reported."""
 
+_QUIET_AFTER = timedelta(seconds=0.05)
+"""How long the thread and the pull request can go without events before
+they're reported quiet."""
+
+_QUIET = 'botwatch.source_quiet'
+
 
 def _read_announcements(out: io.StringIO) -> set[tuple[str, str, str]]:
     """Each announcement's thread, ``since`` and ``latest_reply``."""
@@ -437,6 +444,10 @@ async def _watch_in_runs(
             'quiet_timeout': timedelta(seconds=0.1),
             'linger': linger,
             'ack': 'exit' if ack == 'exit' else 'explicit',
+            'defaults': _config.Defaults(
+                slack=_config.SlackDefaults(quiet_after=_QUIET_AFTER),
+                github=_config.GitHubDefaults(quiet_after=_QUIET_AFTER),
+            ),
         },
     )
 
@@ -491,7 +502,9 @@ def _check_delivery(runs: list[_Run], ack: _Ack) -> None:
     """Each run writes the buffer it started with first, in order, as
     replays, and then only events never written before, under ``seq``s never
     issued before. Only an unacknowledged event is written again, and once a
-    run that replayed it has ended normally, it no longer wakes the caller."""
+    run that replayed it has ended normally, it no longer wakes the caller.
+    Reports of quiet sources never wake it, and come last, in a run that has
+    written a record that does."""
     written: dict[int, dict[str, Any]] = {}
     calmed: set[int] = set()
     for run in runs:
@@ -501,13 +514,21 @@ def _check_delivery(runs: list[_Run], ack: _Ack) -> None:
             (entry.seq, True) for entry in run.replays[: len(replays)]
         ]
         for line in replays:
-            assert line['wake'] == (line['seq'] not in calmed)
+            assert line['wake'] == (
+                line['seq'] not in calmed and line['event']['type'] != _QUIET
+            )
             # One saved but never read, as by a run killed before it wrote
             # it, first appears as a replay.
             first = written.setdefault(line['seq'], line)
             assert {**first, 'replay': True, 'wake': line['wake']} == line
         new = run.lines[len(run.replays) :]
-        assert all(not line['replay'] and line['wake'] for line in new)
+        assert all(
+            not line['replay'] and line['wake'] == (line['event']['type'] != _QUIET)
+            for line in new
+        )
+        reports = [line['event']['type'] == _QUIET for line in new]
+        assert reports == sorted(reports)  # after everything else new
+        assert not any(reports) or any(line['wake'] for line in run.lines)
         assert all(line['seq'] > max(written, default=0) for line in new[:1])
         assert [line['seq'] for line in new] == sorted({line['seq'] for line in new})
         assert not {(line['source'], line['event']['id']) for line in new} & {
@@ -607,8 +628,35 @@ async def test_run_once__where_a_run_ends_never_changes_what_is_emitted(
     # GitHub can reveal events out of time order, and its whole-second times
     # don't order the events within one second, so only the set is fixed.
     assert sorted(
-        id_ for source, _, id_ in first_seen if source == _PULL_REQUEST.key
+        id_
+        for source, type_, id_ in first_seen
+        if source == _PULL_REQUEST.key and type_.startswith('github.')
     ) == sorted(watched.github_ids)
+    _check_quiet_reports(watched.runs)
+
+
+def _check_quiet_reports(runs: list[_Run]) -> None:
+    """Only the sources with a ``quiet_after`` are reported quiet, each report
+    due ``quiet_after`` after its source went quiet or after its last report,
+    and none twice."""
+    reports: dict[tuple[str, str], dict[str, Any]] = {
+        (line['source'], line['event']['id']): line['event']
+        for run in runs
+        for line in run.lines
+        if line['event']['type'] == _QUIET
+    }
+    assert {source for source, _ in reports} == {_THREAD.key, _PULL_REQUEST.key}
+    for source in [_THREAD.key, _PULL_REQUEST.key]:
+        events = sorted(
+            (event for (key, _), event in reports.items() if key == source),
+            key=lambda event: event['due'],
+        )
+        for previous, event in zip([None, *events], events):
+            due = datetime.fromisoformat(event['due'])
+            assert event['id'] == event['time'] == event['due']
+            assert due - datetime.fromisoformat(event['quiet_since']) >= _QUIET_AFTER
+            if previous is not None and previous['quiet_since'] == event['quiet_since']:
+                assert due - datetime.fromisoformat(previous['due']) >= _QUIET_AFTER
 
 
 _EXCLUDING_ME = (slack.ExcludeRule(user='U0ME'),)
