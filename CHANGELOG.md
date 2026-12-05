@@ -9,6 +9,12 @@
 
 ## [Unreleased]
 
+## <span id="0-10-1" /> [0.10.1](https://github.com/kroeplex/botwatch/compare/0.10.0...0.10.1) - 2026-12-05
+
+### Changes
+
+* Keep doorbell rings for 3 days, so no run listening for a while loses a reply ([#56](https://github.com/kroeplex/botwatch/pull/56))
+
 ### Upgrade notes
 
 A doorbell's subscription now keeps rings for 3 days, up from 10 minutes, and
