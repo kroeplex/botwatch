@@ -251,8 +251,9 @@ It needs three things:
   Credentials, such as from `gcloud auth application-default login`.
 - **Permissions:** `pubsub.subscriptions.get`, `pubsub.subscriptions.create`
   and `pubsub.subscriptions.consume` in the subscription's project, and
-  Pub/Sub Subscriber on the topic. The first run creates the subscription, which
-  expires after a day without use.
+  Pub/Sub Subscriber on the topic. The first run creates the subscription. It
+  keeps rings for 3 days while no run is listening, and expires after 4 days
+  without use.
 
 Each caller needs a subscription of its own: callers sharing one split its
 doorbells. Polling stays the source of truth, so a doorbell that's down, or

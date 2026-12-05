@@ -444,8 +444,11 @@ channel rings both views, edited or new. botwatch itself never publishes.
 - **The subscription.** A config's `doorbell.pubsub` names a topic and the
   caller's own subscription to it. Before any source starts, the run reads the
   subscription, creating it if it's missing, with no filter, an
-  acknowledgement deadline of 60s, 10 minutes' retention, and expiry after a
-  day without use. `PubSubDoorbell` (`_doorbell.py`) then pulls in the
+  acknowledgement deadline of 60s, 3 days' retention, and expiry after 4 days
+  without use. The retention spans a weekend with the caller's machine asleep,
+  since a run's opening poll covers most of what happened meanwhile, but not a
+  reply in a thread found only through its ring. botwatch never changes an
+  existing subscription. `PubSubDoorbell` (`_doorbell.py`) then pulls in the
   background, through `_pubsub.py`, a REST client on `httpx`. Credentials come
   from Application Default Credentials through `_adc.py`, which needs the
   `pubsub` extra.
