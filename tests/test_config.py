@@ -87,6 +87,9 @@ class Test_Config__load:
         {'sources': [{'type': 'github', 'repo': 'o/r', 'pull': 1, 'thread_ts': '1'}]},
         {'linger': '0.4ms'},
         {'linger': '1.0004s'},
+        {'linger': '1w'},
+        {'sources': [{'type': 'slack', 'conversation': 'C1', 'quiet_after': '0s'}]},
+        {'defaults': {'github': {'quiet_after': '0d'}}},
         {
             'sources': [
                 {
@@ -117,6 +120,24 @@ def test_format_duration__reads_back_unchanged(text: str) -> None:
     linger = _config.Config.model_validate({'linger': text}).linger
 
     assert _config.format_duration(linger) == text
+
+
+@pytest.mark.parametrize(
+    ('text', 'written'),
+    [('1d', '24h'), ('1.5d', '36h'), ('7d', '168h'), ('24h', '24h')],
+)
+def test_format_duration__writes_days_in_hours(text: str, written: str) -> None:
+    source = _slack('C1', quiet_after=text)
+
+    assert source.quiet_after == timedelta(hours=int(written[:-1]))
+    assert _config.format_duration(source.quiet_after) == written
+    assert (
+        _config.Config(sources=(source,))
+        .to_text()
+        .endswith(
+            f'  quiet_after: {written}\n',
+        )
+    )
 
 
 def _slack(conversation: str, **settings: object) -> _config.SlackSourceConfig:
@@ -287,6 +308,36 @@ def test_Config__resolve__discovers_threads_only_at_a_top_level() -> None:
         for source in resolved
         if isinstance(source, _config.SlackSourceConfig)
     ] == [True, False, False]
+
+
+def test_Config__resolve__applies_quiet_after_to_slack_threads_only() -> None:
+    thread = _slack('C1', thread_ts='1785600000.000200')
+    pull_request = _config.GitHubSourceConfig(type='github', repo='o/r', pull=1)
+    config = _config.Config(
+        defaults=_config.Defaults(
+            slack=_config.SlackDefaults(quiet_after=timedelta(days=3)),
+            github=_config.GitHubDefaults(quiet_after=timedelta(days=7)),
+        ),
+        sources=(
+            _slack('C1', discover_threads=True),
+            _slack('C2'),
+            thread,
+            _slack('C1', thread_ts='1785600000.000300', quiet_after='1h'),
+            _slack('C3', quiet_after='2h'),
+            pull_request,
+        ),
+    )
+
+    resolved = [config.resolve(source) for source in config.sources]
+
+    assert [source.quiet_after for source in resolved] == [
+        None,
+        None,
+        timedelta(days=3),
+        timedelta(hours=1),
+        timedelta(hours=2),  # a top level's own
+        timedelta(days=7),
+    ]
 
 
 def test_Config__list_threads() -> None:

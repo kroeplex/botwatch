@@ -548,6 +548,29 @@ class Test_main__add:
         assert kept == 'unchanged slack:C1\n'
         assert 'discover_threads: false' in path.read_text()
 
+    def test__sets_a_quiet_time_in_hours(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        path = tmp_path / 'watch.yaml'
+
+        invoke(
+            capsys, 'add', '--config', path, 'github', 'o/r#1', '--quiet-after', '3d'
+        )
+        err = fail(
+            capsys, 'add', '--config', path, 'github', 'o/r#1', '--quiet-after', '0s'
+        )
+
+        assert path.read_text() == (
+            'sources:\n'
+            '- type: github\n'
+            '  repo: o/r\n'
+            '  pull: 1\n'
+            '  quiet_after: 72h\n'
+        )
+        assert 'bad source' in err
+
     def test__fails_on_a_slack_setting_for_github(
         self,
         tmp_path: Path,
@@ -667,6 +690,35 @@ class Test_main__defaults:
             in shown
         )
 
+    def test__sets_a_quiet_time_for_slack_threads_only(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        path = tmp_path / 'watch.yaml'
+        path.write_text(
+            'sources:\n'
+            '- {type: slack, conversation: C1}\n'
+            "- {type: slack, conversation: C1, thread_ts: '1785600000.000200'}\n"
+            '- {type: github, repo: o/r, pull: 1}\n',
+        )
+
+        updated, _ = invoke(
+            capsys, 'defaults', '--config', path, 'slack', '--quiet-after', '2d'
+        )
+        shown, _ = invoke(capsys, 'show', '--config', path)
+
+        assert updated == 'updated defaults for slack\n'
+        assert 'defaults:\n  slack:\n    quiet_after: 48h\n' in path.read_text()
+        assert shown.splitlines()[1:] == [
+            'defaults for slack: {"quiet_after": "48h"}',
+            '  slack:C1                    every 30s, 10s while active, edits'
+            ' within 15m',
+            '  slack:C1/1785600000.000200  every 30s, 10s while active, edits'
+            ' within 15m, reported quiet after 48h',
+            '  github:o/r#1                every 1m',
+        ]
+
     def test__resets(
         self,
         tmp_path: Path,
@@ -748,10 +800,11 @@ class Test_main__defaults:
             'exclude': [
                 {'user': 'U0BOT', 'bot_id': None, 'username': None, 'text': None},
             ],
-            'active_poll_interval': None,
-            'active_window': None,
-            'edit_window': None,
+            'quiet_after': None,
             'discover_threads': None,
+            'edit_window': None,
+            'active_window': None,
+            'active_poll_interval': None,
         }
         assert document['sources'][0]['config']['poll_interval'] == '30s'
         assert [

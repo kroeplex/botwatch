@@ -51,9 +51,9 @@ class Update[StateT, EventT: Event]:
 
 An **event** is a model with a `type` literal namespaced by its source type
 (`slack.message_posted`), or by `botwatch` for events the run emits itself
-(`botwatch.source_failed`). Every event has an `id`, unique within its source
-and stable across replays, and a `time`. The set of event types is closed: the
-output is validated against their union.
+(`botwatch.source_failed`, `botwatch.source_quiet`). Every event has an `id`,
+unique within its source and stable across replays, and a `time`. The set of
+event types is closed: the output is validated against their union.
 
 A source's **key** is derived from what it watches: `slack:C0123456789`, or
 `slack:C0123456789/1785600000.000200` for a thread. A source can therefore
@@ -85,34 +85,40 @@ when sources are added or removed.
    then exactly `linger` more, counted from that update, and then closes every
    source.
    - If the buffer holds an event that still wakes the caller, the linger
-     starts with the select instead. Replays riding along never start it.
+     starts with the select instead. Replays riding along, and quiet reports,
+     never start it.
    - Checkpoints and failures never start the linger.
    - If every source ends or fails first, the run still lasts the quiet
      timeout, so a loop around botwatch is paced rather than spinning.
-6. **Save.** Once the writer has written everything, it saves the state file
+6. **Report.** If it has written a record that wakes the caller, new or
+   replayed, it reports each source that has gone quiet
+   ([quiet sources](#quiet-sources)).
+7. **Save.** Once the writer has written everything, it saves the state file
    once more: under `ack: exit`, with the buffer emptied; otherwise, with each
    event it replayed marked `replayed`. The saved state holds each configured
-   source's state from its last update.
+   source's state from its last update, and its activity.
 
 **Records.** Each line of output is a `Record` (`_run.py`): `seq`, `replay`,
 `wake`, `source` and `event`. `wake` is true for a new event and for a replay
-that hasn't woken the caller before, and false for a replay riding along and
-for a failure, so a caller can tell a run that printed nothing new.
+that hasn't woken the caller before, and false for a replay riding along, for
+a failure and for a quiet report, so a caller can tell a run that printed
+nothing new.
 
-**Saving.** The select loop is the run's only saver, and saves one thing at
-a time: a source's update, or a failure's `seq`. The doorbell reports going
-down through a queue that the loop drains beside the select, and only a
-source's own update moves its saved state. Each save writes the whole state
-file atomically, through a temporary file and a rename, syncing the file and
-then its directory: the source states, the buffer, `next_seq`, and a fresh
-random `generation`. Before each save, the run checks that the file
+**Saving.** The run's `_Ledger` is its only saver, and saves one thing at a
+time: during the select, a source's update or a failure's `seq`, and after
+it, the run's quiet reports. The doorbell reports going down through a queue
+that the select loop drains beside the select, and only a source's own update
+moves its saved state. Each save writes the whole state file atomically,
+through a temporary file and a rename, syncing the file and then its
+directory: the source states, each source's activity, the buffer, `next_seq`,
+and a fresh random `generation`. Before each save, the run checks that the file
 still holds the generation it last read or wrote. If it doesn't, another run
 has saved it, and the run exits 2 before any further save or ring
 acknowledgement. The check and the rename aren't atomic, so two saves moments
 apart can both pass, and the loser is caught at its next save. A save drops
-the state of sources no longer configured, except that a removed thread's
-state is kept until its conversation's discovering top level, which it seeds,
-has saved its starting checkpoint. A save that fails exits 2.
+the state and activity of sources no longer configured, except that a removed
+thread's are kept until its conversation's discovering top level, which it
+seeds, has saved its starting checkpoint. A save that fails exits 2.
 
 **The writer** drains records to stdout from a thread of its own, flushing
 each line, so a reader that stops draining a pipe holds up only the run's
@@ -136,7 +142,8 @@ next run retries.
 ### The buffer
 
 The state file holds a **buffer**: every event written and not yet
-acknowledged, in the order written, each with its source key and its `seq`.
+acknowledged, quiet reports included, in the order written, each with its
+source key and its `seq`.
 `next_seq` is the `seq` the next record takes. `seq`s increase in print order
 and are never issued twice: each is saved before it's written, and a new state
 file starts `next_seq` from the clock, in milliseconds, so a `seq` from a
@@ -170,11 +177,52 @@ acknowledges the last `seq` it read acknowledges exactly what it read. A stale
 until a run that replayed it has ended normally, which marks it `replayed` in
 the buffer; after that it only rides along with later wakes, with `wake:
 false`, until acknowledged. So a caller that never acknowledges isn't woken
-again and again by the same events.
+again and again by the same events. A quiet report never wakes, new or
+replayed, so a buffered one never starts the linger.
 
 **Delivery** is at-least-once, with acknowledgement. Every run writes the
 unacknowledged events again, first, until they are acknowledged. A replayed
 event keeps its `seq` and `id`, and callers dedupe on `(source, id)`.
+
+### Quiet sources
+
+A caller that adds a source for every thread it joins rarely removes any, and
+the sources that have gone quiet for good keep costing calls. botwatch keeps
+the record the caller would need to prune them, and reports a source that has
+been quiet for its `quiet_after`, and again after every further `quiet_after`
+it stays quiet. Removing it stays the caller's call: a run never edits the
+config. [RFC 0016](issues/0016.md) has the reasoning. The logic is in
+`_quiet.py` and the run's `_Ledger`.
+
+- **Activity.** The state file's `active` holds, for each source, an
+  `Activity`: `at`, when it was last active, by the local clock to the
+  millisecond, and `reported`, when its last report was made, if ever. Activity
+  is an update a source delivers in the run with events in it, after its
+  exclude rules, and is saved with that update. A replay isn't activity, nor
+  is an update whose events were all excluded, which reaches the run as a
+  checkpoint.
+- **Starting.** A configured source with no entry, such as a new one, or every
+  source in a state file without `active`, starts its quiet time at the run's
+  start. Nothing is backfilled from its own state.
+- **Dropping.** An entry is kept and dropped by the same rule as its source's
+  state, so a source removed and added again starts afresh.
+- **When a report is due.** The first `quiet_after` after `at`, and each later
+  one `quiet_after` after `reported`, when that's no earlier than `at`. A
+  report made before the latest activity belongs to an earlier stretch, so
+  activity needs no reset. A report that falls due between runs is made by
+  the next run that wakes, however late, so a long gap yields one report.
+- **The report.** `botwatch.source_quiet` carries `quiet_since`, the source's
+  `at`, and `due`, when it fell due. Its `id` and `time` are `due`, under the
+  source's own key. `due` follows from saved state alone, so a report written
+  again after a crash is identical.
+- **Only with a wake.** A run reports once its select has departed, and only
+  if it has written a record that wakes the caller, new or replayed, so a
+  report always rides along with output the caller reads. Under `ack: exit`,
+  a run that timed out would otherwise acknowledge a report nobody looked at.
+- **Saving.** The reports go through the same save-then-write as every record,
+  in one save that also records each source's `reported` as the time they
+  were made, before the run's final save. They're buffered and acknowledged
+  like events.
 
 ## Editing the watch set
 
@@ -185,18 +233,24 @@ its directory. They never touch the state file: since keys derive from what a
 source watches, an added source has no entry until a run saves one, and a
 removed source's entry is dropped by the next run's first save, or for a
 removed thread, once its conversation's discovering top level has saved its
-starting checkpoint. Its buffered events are kept until
-acknowledged. That run still loads the entry, which is how a removed thread's
-position reaches a top level that discovers threads. `botwatch show` reads
-both files and changes neither, and reports how many events the buffer holds,
-and its oldest.
+starting checkpoint, along with its activity. Its buffered events are kept
+until acknowledged. That run still loads the entry, which is how a removed
+thread's position reaches a top level that discovers threads. `botwatch show`
+reads both files and changes neither, and reports each source's quiet time
+and last report, how many events the buffer holds, and its oldest.
 
 **Defaults.** A config's `defaults` hold settings for every source of a type.
 `Config.resolve` applies them to a source as it runs: the default exclude rules
 ahead of the source's own, and each other default, such as the poll interval,
-unless the source sets its own. They never change a source's key, and the
-config keeps them apart from the sources, so editing one never rewrites the
-other.
+unless the source sets its own. Slack's `discover_threads` applies to top
+levels only, and its `quiet_after` to threads only, so a discovering top
+level, which brings a removed thread back, is never reported quiet unless it
+sets its own. They never change a source's key, and the config keeps them
+apart from the sources, so editing one never rewrites the other.
+
+**Durations** are written as `500ms`, `5s`, `55m`, `1h` or `3d`.
+`format_duration` writes the largest unit up to hours, so a config rewritten
+by a command never gains a `d` that an older botwatch would reject.
 
 ## The Slack source
 
@@ -551,7 +605,8 @@ rule matches.
 | `_select.py` | `select`, and the private `_linger` timing combinator |
 | `_exclude.py` | `exclude_events` |
 | `_config.py` | The config models: durations, source keys, each type's source config, the state and event unions, per-type `Defaults`, `Clients`, and the edits the commands make |
-| `_state.py` | `StateFile` and its buffer, and `StateStore`, which saves it with the generation check |
+| `_state.py` | `StateFile`, with each source's activity and the buffer, and `StateStore`, which saves it with the generation check |
+| `_quiet.py` | `Activity`, when a source was last active and reported, and `SourceQuiet`, the report |
 | `_run.py` | `run_once`, the output `Record`, `SourceFailed` and `DoorbellFailed` |
 | `_doorbell.py` | `PubSubDoorbell`, and each source's `Listener` |
 | `_pubsub.py` | The Pub/Sub REST client |
@@ -620,4 +675,6 @@ slower poll.
 Checked by `test_run_once__where_a_run_ends_never_changes_what_is_emitted` in
 `tests/test_run.py`, which kills every other run in some of its cases, keeping
 the state from each killed run's last save, and acknowledges none, all, or a
-prefix of each run's output, or acknowledges by `ack: exit`.
+prefix of each run's output, or acknowledges by `ack: exit`. Its thread and
+pull request have a `quiet_after`, so quiet reports ride along, and it checks
+they are delivered like events without ever waking the caller.

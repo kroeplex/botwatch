@@ -1,5 +1,6 @@
 """One run: select over the configured sources, save each update with its
-events in the buffer, and write them.
+events in the buffer, and write them, then report the sources that have gone
+quiet.
 
 Held to the design spec "where a run ends never changes what is emitted"; see
 the Design specs section of ``docs/design.md``.
@@ -12,6 +13,7 @@ import pydantic
 import turbopipes
 import uuid
 from . import _config
+from . import _quiet
 from . import _select
 from . import _source
 from . import _state
@@ -57,7 +59,7 @@ DOORBELL_KEY = _config.SourceKey('botwatch:doorbell')
 
 
 type OutputEvent = Annotated[
-    _config.SourceEvent | SourceFailed | DoorbellFailed,
+    _config.SourceEvent | _quiet.SourceQuiet | SourceFailed | DoorbellFailed,
     pydantic.Field(discriminator='type'),
 ]
 """Every event a run can write."""
@@ -78,8 +80,8 @@ class Record(pydantic.BaseModel):
 
     wake: bool
     """Whether it can end the wait: true for a new event, and for a replay
-    that hasn't woken the caller before; false for a replay riding along, and
-    for a failure."""
+    that hasn't woken the caller before; false for a replay riding along, for
+    a failure, and for a report that a source has gone quiet."""
 
     source: _config.SourceKey
 
@@ -92,6 +94,12 @@ type Save = Callable[[_state.StateFile], Awaitable[None]]
 
 class OutputError(Exception):
     """Writing to the output failed, such as because its reader has gone."""
+
+
+def _wakes(event: OutputEvent) -> bool:
+    """Whether ``event``, new or replayed for the first time, wakes the
+    caller: all but failures and reports that a source has gone quiet."""
+    return not isinstance(event, SourceFailed | DoorbellFailed | _quiet.SourceQuiet)
 
 
 def _create_failure(error: BaseException) -> SourceFailed:
@@ -133,6 +141,8 @@ class _Ledger:
 
     It saves each update, with its events in the buffer, before writing them,
     so whatever has been written is in the saved buffer until acknowledged.
+    Each source's activity is saved with the update that shows it, and each
+    report that a source has gone quiet with the time it was made.
     """
 
     config: _config.Config
@@ -150,11 +160,18 @@ class _Ledger:
     latest: dict[_config.SourceKey, _config.SourceState] = field(init=False)
     """Each configured source's latest state."""
 
+    active: dict[_config.SourceKey, _quiet.Activity] = field(init=False)
+    """Each configured source's activity: as loaded, or else from the run's
+    start."""
+
     replayed: frozenset[int] = frozenset()
     """The ``seq`` of each buffered event this run replays."""
 
     started: frozenset[_config.SourceKey] = frozenset()
     """The configured sources that have delivered their starting checkpoint."""
+
+    is_woken: bool = False
+    """Whether it has written a record that wakes the caller."""
 
     def __post_init__(self) -> None:
         self.state = self.loaded
@@ -163,9 +180,19 @@ class _Ledger:
             for source in self.config.sources
             if source.key in self.loaded.sources
         }
+        now = _quiet.get_now()
+        self.active = {
+            source.key: (
+                self.loaded.active[source.key]
+                if source.key in self.loaded.active
+                else _quiet.Activity(at=now)
+            )
+            for source in self.config.sources
+        }
 
     def write(self, record: Record) -> None:
         self.writer.write(record.model_dump_json() + '\n')
+        self.is_woken = self.is_woken or record.wake
 
     def replay(self) -> None:
         """Writes the buffer, in order, noting what it replayed."""
@@ -175,7 +202,7 @@ class _Ledger:
                 Record(
                     seq=entry.seq,
                     replay=True,
-                    wake=not entry.replayed,
+                    wake=not entry.replayed and _wakes(entry.event),
                     source=entry.source,
                     event=entry.event,
                 ),
@@ -200,34 +227,56 @@ class _Ledger:
         delivered its starting checkpoint."""
         return {**_find_seeding(self.config, self.loaded, started), **latest}
 
+    def _keep_active(
+        self,
+        active: dict[_config.SourceKey, _quiet.Activity],
+        started: frozenset[_config.SourceKey],
+    ) -> dict[_config.SourceKey, _quiet.Activity]:
+        """The activity to save: by the rule :meth:`_keep_sources` keeps
+        states, so a source removed and added again starts afresh."""
+        seeding = _find_seeding(self.config, self.loaded, started)
+        return {
+            **{
+                key: self.loaded.active[key]
+                for key in seeding
+                if key in self.loaded.active
+            },
+            **active,
+        }
+
     async def _commit(
         self,
-        events: Sequence[_config.SourceEvent | SourceFailed | DoorbellFailed],
+        events: Sequence[tuple[_config.SourceKey, OutputEvent]],
         *,
-        key: _config.SourceKey,
         latest: dict[_config.SourceKey, _config.SourceState],
+        active: dict[_config.SourceKey, _quiet.Activity],
         started: frozenset[_config.SourceKey],
     ) -> None:
-        """Issues a ``seq`` to each of ``events``, saves them, the source
-        events in the buffer, with ``latest``, and then queues their
-        records."""
+        """Issues a ``seq`` to each of ``events``, by source key, saves them,
+        all but failures in the buffer, with ``latest`` and ``active``, and
+        then queues their records."""
         first = self._get_next_seq()
         records = [
             Record(
                 seq=first + index,
                 replay=False,
-                wake=not isinstance(event, SourceFailed | DoorbellFailed),
+                wake=_wakes(event),
                 source=key,
                 event=event,
             )
-            for index, event in enumerate(events)
+            for index, (key, event) in enumerate(events)
         ]
         state = _state.StateFile(
             sources=self._keep_sources(latest, started),
+            active=self._keep_active(active, started),
             buffer=(
                 *self.state.buffer,
                 *(
-                    _state.Buffered(seq=record.seq, source=key, event=record.event)
+                    _state.Buffered(
+                        seq=record.seq,
+                        source=record.source,
+                        event=record.event,
+                    )
                     for record in records
                     if not isinstance(record.event, SourceFailed | DoorbellFailed)
                 ),
@@ -238,6 +287,7 @@ class _Ledger:
             await self.save(state)
         self.state = state
         self.latest = latest
+        self.active = active
         self.started = started
         for record in records:
             self.write(record)
@@ -248,11 +298,21 @@ class _Ledger:
         update: _source.Update[_config.SourceState, _config.SourceEvent],
     ) -> None:
         """Saves ``update``, ``key``'s, with its events in the buffer, and then
-        writes them. Nothing else moves a source's state."""
+        writes them. Nothing else moves a source's state. An update with
+        events is activity, which restarts the source's quiet time."""
         await self._commit(
-            update.events,
-            key=key,
+            [(key, event) for event in update.events],
             latest={**self.latest, key: update.state},
+            active=(
+                {
+                    **self.active,
+                    key: self.active[key].model_copy(
+                        update={'at': _quiet.get_now()},
+                    ),
+                }
+                if update.events
+                else self.active
+            ),
             started=self.started | {key},
         )
 
@@ -264,11 +324,42 @@ class _Ledger:
         """Saves the ``seq`` ``failure`` takes, and then writes it. A failure
         is never buffered."""
         await self._commit(
-            (failure,),
-            key=key,
+            [(key, failure)],
             latest=self.latest,
+            active=self.active,
             started=self.started,
         )
+
+    async def report_quiet(self) -> None:
+        """Once the run has written a record that wakes the caller, saves a
+        report for each source with one due, with when it was made, and then
+        writes them. A run that doesn't wake reports nothing, so that no
+        report is acknowledged unread."""
+        now = _quiet.get_now()
+        reports = (
+            [
+                (source.key, report)
+                for source in self.config.sources
+                if (quiet_after := self.config.resolve(source).quiet_after) is not None
+                and (report := self.active[source.key].report(quiet_after, now))
+                is not None
+            ]
+            if self.is_woken
+            else []
+        )
+        if reports:
+            await self._commit(
+                reports,
+                latest=self.latest,
+                active={
+                    **self.active,
+                    **{
+                        key: self.active[key].model_copy(update={'reported': now})
+                        for key, _report in reports
+                    },
+                },
+                started=self.started,
+            )
 
     async def finish(self) -> None:
         """Ends the run normally, once every record is written: under ``ack:
@@ -294,6 +385,7 @@ class _Ledger:
         )
         state = _state.StateFile(
             sources=self._keep_sources(self.latest, self.started),
+            active=self._keep_active(self.active, self.started),
             buffer=buffer,
             next_seq=self._get_next_seq(),
         )
@@ -319,12 +411,15 @@ async def run_once(
     buffer, before they're written, and so is each failure's ``seq``, one
     save at a time. If the buffer holds an event that still wakes the caller,
     the run departs ``linger`` after its select starts, and otherwise as
-    :func:`botwatch.select` does.
+    :func:`botwatch.select` does. Once the select has departed, a run that has
+    written a record that wakes the caller reports, likewise, each source with
+    a ``quiet_after`` that has a report due, as a
+    :class:`botwatch._quiet.SourceQuiet` that never wakes it.
 
     Ending normally, once everything is written, it saves and returns the
-    final state: each configured source's state from its last update, the
-    buffer, and ``next_seq``. Under ``ack: exit`` the buffer is then empty;
-    otherwise the events it replayed are marked replayed. A source that failed
+    final state: each configured source's state from its last update, its
+    activity, the buffer, and ``next_seq``. Under ``ack: exit`` the buffer is
+    then empty; otherwise the events it replayed are marked replayed. A source that failed
     keeps the state of its last update before the failure. A source no longer
     configured keeps its state only while it seeds a top level that hasn't yet
     delivered its starting checkpoint. Raises :class:`OutputError` if writing
@@ -359,6 +454,7 @@ async def run_once(
                 doorbell_failures,
                 clients=clients,
             )
+        await ledger.report_quiet()
         await ledger.finish()
     finally:
         writer.close()
@@ -455,7 +551,7 @@ async def _select_sources(
         sources,
         quiet_timeout=config.quiet_timeout,
         linger=config.linger,
-        is_woken=any(not entry.replayed for entry in state.buffer),
+        is_woken=ledger.is_woken,
     )
     # amerge resumes each of its sources only once this loop comes back for
     # more, so the select still resumes a source only after its update is

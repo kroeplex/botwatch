@@ -2,8 +2,11 @@ import pydantic
 import pytest
 from ._run_helpers import create_posted
 from botwatch import _config
+from botwatch import _quiet
 from botwatch import _state
 from botwatch import slack
+from datetime import datetime
+from datetime import timezone
 from pathlib import Path
 from pytest_mock import MockerFixture
 
@@ -111,6 +114,55 @@ def test_StateFile__keeps_recorded_threads() -> None:
         "      '1785600002.000000': '1785600002.000000'\n"
     )
     assert _state.StateFile.from_yaml(text) == state
+
+
+def test_StateFile__keeps_each_sources_activity() -> None:
+    at = datetime(2026, 8, 1, 16, tzinfo=timezone.utc)
+    state = _STATE.model_copy(
+        update={
+            'active': {
+                _config.SourceKey('slack:C1'): _quiet.Activity(at=at),
+                _config.SourceKey('slack:C1/1785600000.000100'): _quiet.Activity(
+                    at=at,
+                    reported=at.replace(day=4),
+                ),
+            },
+        },
+    )
+
+    text = state.to_yaml()
+
+    assert text.endswith(
+        'active:\n'
+        '  slack:C1:\n'
+        "    at: '2026-08-01T16:00:00.000Z'\n"
+        '  slack:C1/1785600000.000100:\n'
+        "    at: '2026-08-01T16:00:00.000Z'\n"
+        "    reported: '2026-08-04T16:00:00.000Z'\n"
+    )
+    assert _state.StateFile.from_yaml(text) == state
+    assert 'active' not in _STATE.to_yaml()  # left out while empty
+
+
+def test_StateFile__keeps_a_buffered_quiet_report() -> None:
+    due = datetime(2026, 8, 4, 16, tzinfo=timezone.utc)
+    state = _state.StateFile(
+        buffer=(
+            _state.Buffered(
+                seq=41,
+                source=_config.SourceKey('slack:C1'),
+                event=_quiet.SourceQuiet(
+                    id='2026-08-04T16:00:00.000Z',
+                    time=due,
+                    quiet_since=due.replace(day=1),
+                    due=due,
+                ),
+            ),
+        ),
+        next_seq=42,
+    )
+
+    assert _state.StateFile.from_yaml(state.to_yaml()) == state
 
 
 def test_StateFile__load__treats_a_missing_file_as_empty(tmp_path: Path) -> None:

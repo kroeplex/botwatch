@@ -1,5 +1,5 @@
-"""The state file: how far each source has got, and the events printed but not
-yet acknowledged, kept between runs."""
+"""The state file: how far each source has got, when each was last active, and
+the events printed but not yet acknowledged, kept between runs."""
 
 import asyncio
 import pydantic
@@ -7,11 +7,19 @@ import secrets
 import time
 import yaml
 from . import _config
+from . import _quiet
 from . import _utils
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 from typing import Self
+
+type BufferedEvent = Annotated[
+    _config.SourceEvent | _quiet.SourceQuiet,
+    pydantic.Field(discriminator='type'),
+]
+"""Every event the buffer holds: a source's, or a report that one has gone
+quiet."""
 
 
 class Buffered(pydantic.BaseModel):
@@ -31,7 +39,7 @@ class Buffered(pydantic.BaseModel):
     """Whether a run that replayed it has ended normally, after which its
     replays no longer wake the caller. Left out while false."""
 
-    event: Annotated[_config.SourceEvent, pydantic.Field(discriminator='type')]
+    event: BufferedEvent
 
 
 def get_clock_seq() -> int:
@@ -41,14 +49,21 @@ def get_clock_seq() -> int:
 
 
 class StateFile(pydantic.BaseModel):
-    """What a run hands the next: each configured source's latest state, and
-    every event printed and not yet acknowledged."""
+    """What a run hands the next: each configured source's latest state, when
+    each was last active, and every event printed and not yet acknowledged."""
 
     model_config = pydantic.ConfigDict(extra='forbid', frozen=True)
 
     sources: dict[_config.SourceKey, _config.SourceState] = pydantic.Field(
         default_factory=dict,
     )
+
+    active: dict[_config.SourceKey, _quiet.Activity] = pydantic.Field(
+        default_factory=dict,
+        exclude_if=lambda active: not active,
+    )
+    """When each source was last active, and last reported quiet, kept and
+    dropped with its state. Left out while empty."""
 
     buffer: tuple[Buffered, ...] = pydantic.Field(
         default=(),

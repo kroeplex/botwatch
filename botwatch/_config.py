@@ -38,19 +38,20 @@ def parse_thread_key(key: SourceKey) -> tuple[str, slack.SlackTs] | None:
     return (match['conversation'], match['ts']) if match is not None else None
 
 
-_DURATION_PATTERN = re.compile(r'(\d+(?:\.\d+)?)(ms|s|m|h)')
+_DURATION_PATTERN = re.compile(r'(\d+(?:\.\d+)?)(ms|s|m|h|d)')
 
 _DURATION_UNITS = {
     'ms': timedelta(milliseconds=1),
     's': timedelta(seconds=1),
     'm': timedelta(minutes=1),
     'h': timedelta(hours=1),
+    'd': timedelta(days=1),
 }
 
 
 def _parse_duration(value: object) -> timedelta:
-    """Parses text such as ``'500ms'``, ``'5s'``, ``'55m'`` or ``'1h'``. A
-    timedelta passes through."""
+    """Parses text such as ``'500ms'``, ``'5s'``, ``'55m'``, ``'1h'`` or
+    ``'3d'``. A timedelta passes through."""
     if isinstance(value, timedelta):
         duration = value
     elif isinstance(value, str) and (match := _DURATION_PATTERN.fullmatch(value)):
@@ -66,8 +67,8 @@ def _parse_duration(value: object) -> timedelta:
 
 
 def format_duration(duration: timedelta) -> str:
-    """Writes a duration in the largest unit that keeps it whole, so it reads
-    back unchanged."""
+    """Writes a duration in the largest unit up to hours that keeps it whole,
+    so it reads back unchanged, even by a botwatch that doesn't read days."""
     milliseconds = duration // timedelta(milliseconds=1)
     unit, size = next(
         (unit, size)
@@ -82,7 +83,8 @@ type Duration = Annotated[
     pydantic.BeforeValidator(_parse_duration),
     pydantic.PlainSerializer(format_duration, when_used='json'),
 ]
-"""A timedelta, written in a config as ``500ms``, ``5s``, ``55m`` or ``1h``."""
+"""A timedelta, written in a config as ``500ms``, ``5s``, ``55m``, ``1h`` or
+``3d``."""
 
 
 type SourceState = Annotated[
@@ -211,6 +213,11 @@ class SlackSourceConfig(pydantic.BaseModel):
     """For a top level: also announce a reply in any of the conversation's
     threads that no source watches, as ``slack.thread_active``."""
 
+    quiet_after: Duration | None = pydantic.Field(default=None, gt=timedelta(0))
+    """How long it can go without events before it's reported as
+    ``botwatch.source_quiet``, and again after each further ``quiet_after``
+    since its last report; ``None`` never reports it."""
+
     @pydantic.model_validator(mode='after')
     def _check_discovery_is_top_level(self) -> Self:
         if self.discover_threads and self.thread_ts is not None:
@@ -300,6 +307,11 @@ class GitHubSourceConfig(pydantic.BaseModel):
     """Comments and reviews to skip: those matching any of these rules, such as
     the caller's own. Skipped ones still advance the source."""
 
+    quiet_after: Duration | None = pydantic.Field(default=None, gt=timedelta(0))
+    """How long it can go without events before it's reported as
+    ``botwatch.source_quiet``, and again after each further ``quiet_after``
+    since its last report; ``None`` never reports it."""
+
     start_after: github.Time | None = None
     """Where the source starts while it has no saved state: from this time on,
     such as that of the newest event the caller has read there, not of its own
@@ -381,9 +393,16 @@ class SlackDefaults(TypeDefaults[slack.ExcludeRule]):
     """Whether each top-level source that doesn't set its own discovers
     threads. Thread sources never do."""
 
+    quiet_after: Duration | None = pydantic.Field(default=None, gt=timedelta(0))
+    """The ``quiet_after`` of each thread source that doesn't set its own. Top
+    levels never inherit it."""
+
 
 class GitHubDefaults(TypeDefaults[github.ExcludeRule]):
     """Settings for every GitHub source."""
+
+    quiet_after: Duration | None = pydantic.Field(default=None, gt=timedelta(0))
+    """The ``quiet_after`` of each source that doesn't set its own."""
 
 
 class Defaults(pydantic.BaseModel):
@@ -440,7 +459,8 @@ class Config(pydantic.BaseModel):
     def resolve(self, source: SourceConfig) -> SourceConfig:
         """``source``, as configured, as it runs: with its type's defaults
         applied, their exclude rules ahead of its own and each of their other
-        settings unless it sets its own."""
+        settings unless it sets its own. Slack's ``discover_threads`` applies
+        to top levels only, and its ``quiet_after`` to threads only."""
         defaults: SlackDefaults | GitHubDefaults
         match source:
             case SlackSourceConfig() if source.thread_ts is not None:
@@ -448,7 +468,9 @@ class Config(pydantic.BaseModel):
                     update={'discover_threads': None},
                 )
             case SlackSourceConfig():
-                defaults = self.defaults.slack
+                defaults = self.defaults.slack.model_copy(
+                    update={'quiet_after': None},
+                )
             case GitHubSourceConfig():
                 defaults = self.defaults.github
             case _:
