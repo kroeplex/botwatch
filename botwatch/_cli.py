@@ -20,6 +20,7 @@ from . import _pubsub
 from . import _quiet
 from . import _run
 from . import _state
+from . import git
 from . import github
 from . import slack
 from collections.abc import Iterator
@@ -31,12 +32,15 @@ from typing import NoReturn
 from typing import TextIO
 
 _TOKEN_VARIABLES = {'slack': 'SLACK_TOKEN', 'github': 'GITHUB_TOKEN'}
-"""The environment variable holding each source type's token."""
+"""The environment variable holding the token of each source type that needs
+one."""
 
 _TOKEN_EPILOG = (
     'Slack sources read their token from $SLACK_TOKEN, and GitHub sources from'
-    ' $GITHUB_TOKEN.'
+    ' $GITHUB_TOKEN. File and git sources need none.'
 )
+
+_SOURCE_TYPES = ['slack', 'github', 'file', 'git']
 
 _PULL_REQUEST_PATTERN = re.compile(
     r'(?:https://github\.com/)?(?P<repo>[\w.-]+/[\w.-]+)(?:#|/pull/)(?P<pull>\d+)'
@@ -83,7 +87,16 @@ def _add_setting_arguments(parser: argparse.ArgumentParser) -> None:
         metavar='DURATION',
         help=(
             'how often to poll, e.g. 15s; for slack, while quiet'
-            ' (built in: 30s for slack, 1m for github)'
+            ' (built in: 30s for slack, 1m for github, 1s for file, 5s for git)'
+        ),
+    )
+    parser.add_argument(
+        '--delay',
+        metavar='DURATION',
+        help=(
+            'file and git only: hold what a source finds, and report it this'
+            ' long after the first, with whatever it finds meanwhile, e.g. 60s;'
+            ' 0s reports at once (built in: 0s)'
         ),
     )
     parser.add_argument(
@@ -132,10 +145,10 @@ def _add_setting_arguments(parser: argparse.ArgumentParser) -> None:
         default=[],
         metavar='RULE',
         help=(
-            'skip matching events: a YAML mapping of user and text (a regex),'
-            ' plus bot_id and username for slack, and type (such as'
-            ' github.head_changed) for github, e.g. "{user: U0123BOT}";'
-            ' repeatable'
+            'slack and github only: skip matching events: a YAML mapping of'
+            ' user and text (a regex), plus bot_id and username for slack, and'
+            ' type (such as github.head_changed) for github, e.g.'
+            ' "{user: U0123BOT}"; repeatable'
         ),
     )
 
@@ -194,20 +207,24 @@ def _build_parser() -> argparse.ArgumentParser:
         'add',
         help='watch a source, creating the config if needed',
         description=(
-            'Watch a Slack conversation or one of its threads, or a GitHub pull'
-            " request's comments and reviews. For a source already watched, the"
+            'Watch a Slack conversation or one of its threads, a GitHub pull'
+            " request's comments and reviews, the records appended to a"
+            ' JSON-lines file, or the commits that land on a ref of a local git'
+            ' repository. For a source already watched, the'
             ' options given replace its settings, and the rest are kept;'
-            ' `--exclude` replaces the whole list. Settings a source leaves'
+            ' `--exclude`, `--include` and `--field` each replace the whole'
+            ' list. Settings a source leaves'
             " unset fall back to its type's defaults (see `botwatch defaults`)."
         ),
     )
     _add_config_argument(add)
-    add.add_argument('type', choices=['slack', 'github'], help='the kind of source')
+    add.add_argument('type', choices=_SOURCE_TYPES, help='the kind of source')
     add.add_argument(
         'target',
         help=(
             'for slack, the conversation ID, e.g. C0123456789; for github, the'
-            ' pull request as OWNER/REPO#NUMBER or its URL'
+            ' pull request as OWNER/REPO#NUMBER or its URL; for file, its path;'
+            " for git, the repository's path"
         ),
     )
     add.add_argument(
@@ -216,14 +233,50 @@ def _build_parser() -> argparse.ArgumentParser:
         help="slack only: a thread's first message `ts`, to watch just that thread",
     )
     add.add_argument(
+        '--ref',
+        metavar='REF',
+        help=(
+            'git only, and required: the ref to watch, such as main or'
+            ' refs/heads/main; a short name is resolved to its full name'
+        ),
+    )
+    add.add_argument(
         '--start-after',
         metavar='POSITION',
         help=(
             'where it starts until it has saved state: the newest `ts` (slack)'
             ' or time such as 2026-08-01T16:00:00Z (github) already read there,'
-            ' not that of your own reply (default: the run that first watches'
-            ' it)'
+            ' not that of your own reply; a byte offset (file); or the full'
+            ' SHA of a commit (git) (default: the run that first watches it)'
         ),
+    )
+    add.add_argument(
+        '--include',
+        action='append',
+        default=[],
+        metavar='FIELD=PATTERN',
+        help=(
+            'file only: report only records whose FIELD, a dotted path, matches'
+            ' PATTERN, a regex, in full, e.g. type=assistant; repeatable, each'
+            ' narrowing one rule (more rules need the config)'
+        ),
+    )
+    add.add_argument(
+        '--field',
+        action='append',
+        default=[],
+        metavar='PATH',
+        dest='fields',
+        help=(
+            'file only: keep just this field of each record reported, a dotted'
+            ' path, e.g. message.role; repeatable (default: the whole record)'
+        ),
+    )
+    add.add_argument(
+        '--max-line',
+        type=int,
+        metavar='BYTES',
+        help='file only: the longest line read (built in: 1048576)',
     )
     _add_setting_arguments(add)
 
@@ -233,16 +286,15 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             'Set the defaults for every source of a type: its poll intervals,'
             ' active and edit windows, thread discovery for Slack top levels,'
-            ' and quiet time, for Slack threads only, unless a source sets its'
-            " own, and exclude rules applied ahead of each source's own. The"
+            ' delay, and quiet time, for Slack threads only, unless a source'
+            ' sets its own, and exclude rules applied ahead of each Slack or'
+            " GitHub source's own. The"
             ' options given replace those settings, and the rest are kept;'
             ' `--exclude` replaces the whole list.'
         ),
     )
     _add_config_argument(defaults)
-    defaults.add_argument(
-        'type', choices=['slack', 'github'], help='the kind of source'
-    )
+    defaults.add_argument('type', choices=_SOURCE_TYPES, help='the kind of source')
     defaults.add_argument(
         '--reset',
         action='store_true',
@@ -404,7 +456,7 @@ def _read_tokens(config: _config.Config) -> dict[str, str]:
         {
             _TOKEN_VARIABLES[source.type]
             for source in config.sources
-            if not tokens[source.type]
+            if source.type in tokens and not tokens[source.type]
         },
     )
     if missing:
@@ -496,20 +548,49 @@ def _run_command(args: argparse.Namespace) -> None:
         raise SystemExit(128 + signal.SIGTERM) from None
 
 
+def _resolve_ref(repo: str, name: str) -> str:
+    """The full name of the ref ``name`` stands for in ``repo``."""
+    try:
+        full_name = asyncio.run(git.resolve_full_name(repo, name))
+    except (OSError, git.GitError) as error:
+        _fail(f'bad source: {error}')
+    return full_name
+
+
 def _describe_target(args: argparse.Namespace) -> dict[str, object]:
-    """The thing ``add``'s arguments name, as the start of a source config."""
+    """The thing ``add``'s arguments name, as the start of a source config. A
+    local path is made absolute, and a short ref name full."""
     target: dict[str, object]
+    if args.thread is not None and args.type != 'slack':
+        _fail('--thread is only for slack sources')
+    if (args.ref is not None) != (args.type == 'git'):
+        _fail('--ref is for git sources, and they need it')
     if args.type == 'slack':
         target = {'type': 'slack', 'conversation': args.target}
         if args.thread is not None:
             target['thread_ts'] = args.thread
-    elif args.thread is not None:
-        _fail('--thread is only for slack sources')
+    elif args.type == 'file':
+        target = {'type': 'file', 'path': os.path.abspath(args.target)}
+    elif args.type == 'git':
+        repo = os.path.abspath(args.target)
+        target = {'type': 'git', 'repo': repo, 'ref': _resolve_ref(repo, args.ref)}
     elif (match := _PULL_REQUEST_PATTERN.fullmatch(args.target)) is None:
         _fail(f'not a pull request such as octo-org/octo-repo#26: {args.target}')
     else:
         target = {'type': 'github', 'repo': match['repo'], 'pull': match['pull']}
     return target
+
+
+def _parse_include(rule: Sequence[str]) -> dict[str, str]:
+    """The include rule ``--include FIELD=PATTERN`` options give, each split
+    on its first ``=``."""
+    parsed: dict[str, str] = {}
+    for option in rule:
+        path, is_split, pattern = option.partition('=')
+        if not is_split:
+            raise ValueError(f'not FIELD=PATTERN: {option}')
+        parsed[path] = pattern
+    return parsed
 
 
 def _written(model: pydantic.BaseModel) -> dict[str, object]:
@@ -519,14 +600,15 @@ def _written(model: pydantic.BaseModel) -> dict[str, object]:
 
 
 def _parse_settings(args: argparse.Namespace) -> dict[str, object]:
-    """The settings ``--poll-interval``, ``--active-poll-interval``,
-    ``--active-window``, ``--edit-window``, ``--[no-]discover-threads``,
-    ``--quiet-after`` and ``--exclude`` give. Raises
-    :class:`yaml.YAMLError` for a rule that isn't YAML."""
+    """The settings ``--poll-interval``, ``--delay``,
+    ``--active-poll-interval``, ``--active-window``, ``--edit-window``,
+    ``--[no-]discover-threads``, ``--quiet-after`` and ``--exclude`` give.
+    Raises :class:`yaml.YAMLError` for a rule that isn't YAML."""
     settings: dict[str, object] = {
         name: value
         for name in [
             'poll_interval',
+            'delay',
             'active_poll_interval',
             'active_window',
             'edit_window',
@@ -550,6 +632,12 @@ def _parse_source(
         given = {**_describe_target(args), **_parse_settings(args)}
         if args.start_after is not None:
             given['start_after'] = args.start_after
+        if args.include:
+            given['include'] = [_parse_include(args.include)]
+        if args.fields:
+            given['fields'] = args.fields
+        if args.max_line is not None:
+            given['max_line'] = args.max_line
         existing = config.find(_SOURCE_CONFIG.validate_python(given).key)
         kept = (
             existing.model_dump(mode='json', exclude_unset=True)
@@ -578,9 +666,7 @@ def _add_command(args: argparse.Namespace) -> None:
 def _defaults_command(args: argparse.Namespace) -> None:
     with _lock_config(args.config):
         config = _load_config(args.config) if args.config.exists() else _config.Config()
-        existing = (
-            config.defaults.slack if args.type == 'slack' else config.defaults.github
-        )
+        existing: _config.PollDefaults = getattr(config.defaults, args.type)
         try:
             updated = type(existing).model_validate(
                 {
@@ -684,7 +770,8 @@ class _Shown(pydantic.BaseModel):
 def _describe_settings(source: _config.SourceConfig) -> str:
     """How often ``source`` polls, such as ``30s, 10s while active``, for how
     long it reports edits, such as ``, edits within 15m``, whether it
-    discovers threads, and after how long it's reported quiet."""
+    discovers threads, how long it holds what it finds, such as
+    ``, delay 60s``, and after how long it's reported quiet."""
     interval = _config.format_duration(source.poll_interval)
     active = (
         source.active_poll_interval
@@ -712,12 +799,18 @@ def _describe_settings(source: _config.SourceConfig) -> str:
         if isinstance(source, _config.SlackSourceConfig) and source.discover_threads
         else ''
     )
+    delay = (
+        f', delay {_config.format_duration(source.delay)}'
+        if isinstance(source, _config.FileSourceConfig | _config.GitSourceConfig)
+        and source.delay > timedelta(0)
+        else ''
+    )
     quiet = (
         f', reported quiet after {_config.format_duration(source.quiet_after)}'
         if source.quiet_after is not None
         else ''
     )
-    return pace + edits + discovers + quiet
+    return pace + edits + discovers + delay + quiet
 
 
 def _describe_activity(active: _quiet.Activity | None) -> str:
@@ -738,11 +831,8 @@ def _print_table(shown: _Shown, state_path: Path | None) -> None:
     quiet_timeout = _config.format_duration(shown.quiet_timeout)
     linger = _config.format_duration(shown.linger)
     print(f'quiet_timeout {quiet_timeout}, linger {linger}, ack {shown.ack}')
-    type_defaults: list[tuple[str, _config.SlackDefaults | _config.GitHubDefaults]] = [
-        ('slack', shown.defaults.slack),
-        ('github', shown.defaults.github),
-    ]
-    for kind, defaults in type_defaults:
+    for kind in _SOURCE_TYPES:
+        defaults: _config.PollDefaults = getattr(shown.defaults, kind)
         if _written(defaults):
             print(f'defaults for {kind}: {json.dumps(_written(defaults))}')
     if shown.doorbell is not None:

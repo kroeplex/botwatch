@@ -51,6 +51,29 @@ last yielded an update with events, after any `exclude_events` stage.
 | `GitHubError` | Raised for an error response that retrying won't fix. |
 | `Repo` | A validated `OWNER/REPO` string. |
 
+## `botwatch.file`
+
+| Name | What it is |
+| --- | --- |
+| `watch(path, *, state, include=(), fields=None, max_line=DEFAULT_MAX_LINE, poll_interval=DEFAULT_POLL_INTERVAL, delay=timedelta(0))` | A source for the records appended to a JSON-lines file: each line that's a JSON object and matches any of `include`, or every one without any, cut to `fields`. It needs no client. A file replaced or truncated is read from its beginning, and the rewind is reported just before the next record. With a `delay`, it reports what it finds that long after the first, with whatever it finds meanwhile. |
+| `FileState` | A file source's state: `offset`, the file's `device` and `inode`, hashes of its start and of the bytes before `offset`, `rewinds`, `pending_rewind`, a `PendingRewind`, and `held_since`. |
+| `RecordAppended`, `Rewound` | The `file.record_appended` event, with `offset` and `record`, and the `file.rewound` event, with a `RewindReason`, `replaced` or `truncated`. |
+| `FileEvent` | The union of the file events. |
+| `NotRegularFileError` | Raised, failing the source, when its path names something other than a regular file, such as a directory or a FIFO. |
+| `IncludeRule`, `FieldPath`, `Pattern` | Validated types: a rule maps dotted field paths to patterns, each a regular expression matched in full, and written as any YAML scalar, a non-string one as its JSON text. |
+
+## `botwatch.git`
+
+| Name | What it is |
+| --- | --- |
+| `watch(repo, ref, *, state, poll_interval=DEFAULT_POLL_INTERVAL, delay=timedelta(0))` | A source for the commits that land on `ref`, a full name such as `refs/heads/main`, in the local repository `repo`, oldest first and after their parents, at most `MAX_COMMITS` at a time. It runs git and needs no client. With a `delay`, it reports what it finds that long after the first, from where it last reported to where the ref is then. |
+| `GitState` | A git source's state: `cursor`, the commit last reported, `moves`, the forced moves and skips reported, and `held_since`. |
+| `CommitLanded`, `RefForced`, `CommitsSkipped` | The `git.commit_landed` event, with `sha`, `subject`, `author` and `email`; the `git.ref_forced` event, with `before` and `after`; and the `git.commits_skipped` event, with `count`, `before` and `after`. |
+| `GitEvent` | The union of the git events. |
+| `GitError` | Raised when git fails, such as on a path that isn't a repository. |
+| `resolve_full_name(repo, name)` | The full name of the ref a short name stands for, as `botwatch add` resolves it. |
+| `Ref`, `Sha` | Validated string types. |
+
 ## Example
 
 ```python

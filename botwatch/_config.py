@@ -1,6 +1,7 @@
 """The config: the sources to watch, and the run's two clocks."""
 
 import json
+import os
 import pydantic
 import re
 import yaml
@@ -8,6 +9,8 @@ from . import _doorbell
 from . import _exclude
 from . import _source
 from . import _utils
+from . import file
+from . import git
 from . import github
 from . import slack
 from collections.abc import Collection
@@ -91,8 +94,20 @@ _MAX_QUIET_AFTER = timedelta(days=36_500)
 """The longest ``quiet_after``, so that adding it to a time can't overflow."""
 
 
+def _normalize_path(path: str) -> str:
+    """An absolute path, normalized without resolving symlinks."""
+    if not os.path.isabs(path):
+        raise ValueError(f'not an absolute path: {path}')
+    return os.path.normpath(path)
+
+
+type LocalPath = Annotated[str, pydantic.AfterValidator(_normalize_path)]
+"""A local path, absolute and normalized, without resolving symlinks, such as
+``/home/me/log.jsonl``."""
+
+
 type SourceState = Annotated[
-    slack.SlackState | github.GitHubState,
+    slack.SlackState | github.GitHubState | file.FileState | git.GitState,
     pydantic.Field(discriminator='type'),
 ]
 """Any source's state."""
@@ -107,6 +122,11 @@ type SourceEvent = (
     | github.HeadChanged
     | github.StateChanged
     | github.ChecksConcluded
+    | file.RecordAppended
+    | file.Rewound
+    | git.CommitLanded
+    | git.RefForced
+    | git.CommitsSkipped
 )
 """Every event a source can emit."""
 
@@ -367,19 +387,168 @@ class GitHubSourceConfig(pydantic.BaseModel):
         )
 
 
+class FileSourceConfig(pydantic.BaseModel):
+    """Watches the records appended to a JSON-lines file."""
+
+    model_config = pydantic.ConfigDict(extra='forbid', frozen=True)
+
+    type: Literal['file']
+
+    path: LocalPath
+
+    include: tuple[file.IncludeRule, ...] = ()
+    """The records to report: those matching any of these rules, or every
+    record without any. A rule maps field paths to regular expressions, each
+    matched in full against the value as JSON text, a string as it is."""
+
+    fields: tuple[file.FieldPath, ...] | None = None
+    """The field paths to keep in each record reported, each nested as it was;
+    ``None`` keeps the whole record."""
+
+    max_line: int = pydantic.Field(default=file.DEFAULT_MAX_LINE, gt=0)
+    """The longest line read, in bytes; longer ones are skipped with a
+    warning."""
+
+    poll_interval: Duration = pydantic.Field(
+        default=file.DEFAULT_POLL_INTERVAL,
+        gt=timedelta(0),
+    )
+
+    delay: Duration = pydantic.Field(default=timedelta(0), ge=timedelta(0))
+    """How long after it finds a record it reports, with those found
+    meanwhile; ``0s`` reports each poll's at once."""
+
+    quiet_after: Duration | None = pydantic.Field(
+        default=None,
+        gt=timedelta(0),
+        le=_MAX_QUIET_AFTER,
+    )
+    """How long it can go without events before it's reported as
+    ``botwatch.source_quiet``, and again after each further ``quiet_after``
+    since its last report; ``None`` never reports it."""
+
+    start_after: int | None = pydantic.Field(default=None, ge=0)
+    """Where the source starts while it has no saved state: at this byte
+    offset, or at the next line if it's inside one. Without it, the source
+    starts at the end of the file as the run that first watches it finds it."""
+
+    @property
+    def key(self) -> SourceKey:
+        return SourceKey(f'file:{self.path}')
+
+    @property
+    def start_state(self) -> file.FileState | None:
+        """The state it starts from while it has no saved state, if not the end
+        of the file."""
+        return (
+            file.FileState(offset=self.start_after)
+            if self.start_after is not None
+            else None
+        )
+
+    def watch(
+        self,
+        clients: Clients,  # pylint: disable=unused-argument
+        *,
+        state: SourceState | None,
+    ) -> _source.Source[file.FileState, file.FileEvent]:
+        """Its source, from ``state``, or else its start state; a state of
+        another type, which its key rules out, counts as none."""
+        return file.watch(
+            self.path,
+            state=state if isinstance(state, file.FileState) else self.start_state,
+            include=self.include,
+            fields=self.fields,
+            max_line=self.max_line,
+            poll_interval=self.poll_interval,
+            delay=self.delay,
+        )
+
+
+class GitSourceConfig(pydantic.BaseModel):
+    """Watches the commits that land on a ref of a local repository."""
+
+    model_config = pydantic.ConfigDict(extra='forbid', frozen=True)
+
+    type: Literal['git']
+
+    repo: LocalPath
+    """The repository's working tree or git directory."""
+
+    ref: git.Ref
+    """The ref's full name, such as ``refs/heads/main``."""
+
+    poll_interval: Duration = pydantic.Field(
+        default=git.DEFAULT_POLL_INTERVAL,
+        gt=timedelta(0),
+    )
+
+    delay: Duration = pydantic.Field(default=timedelta(0), ge=timedelta(0))
+    """How long after it finds a commit it reports, with those landed
+    meanwhile; ``0s`` reports each poll's at once."""
+
+    quiet_after: Duration | None = pydantic.Field(
+        default=None,
+        gt=timedelta(0),
+        le=_MAX_QUIET_AFTER,
+    )
+    """How long it can go without events before it's reported as
+    ``botwatch.source_quiet``, and again after each further ``quiet_after``
+    since its last report; ``None`` never reports it."""
+
+    start_after: git.Sha | None = None
+    """Where the source starts while it has no saved state: after this commit,
+    by its full SHA. Without it, the source starts at the ref's commit as the
+    run that first watches it finds it."""
+
+    @property
+    def key(self) -> SourceKey:
+        return SourceKey(f'git:{self.repo}#{self.ref}')
+
+    @property
+    def start_state(self) -> git.GitState | None:
+        """The state it starts from while it has no saved state, if not the
+        ref's current commit."""
+        return (
+            git.GitState(cursor=self.start_after)
+            if self.start_after is not None
+            else None
+        )
+
+    def watch(
+        self,
+        clients: Clients,  # pylint: disable=unused-argument
+        *,
+        state: SourceState | None,
+    ) -> _source.Source[git.GitState, git.GitEvent]:
+        """Its source, from ``state``, or else its start state; a state of
+        another type, which its key rules out, counts as none."""
+        return git.watch(
+            self.repo,
+            self.ref,
+            state=state if isinstance(state, git.GitState) else self.start_state,
+            poll_interval=self.poll_interval,
+            delay=self.delay,
+        )
+
+
 type SourceConfig = Annotated[
-    SlackSourceConfig | GitHubSourceConfig,
+    SlackSourceConfig | GitHubSourceConfig | FileSourceConfig | GitSourceConfig,
     pydantic.Field(discriminator='type'),
 ]
 
 
-class TypeDefaults[RuleT: pydantic.BaseModel](pydantic.BaseModel):
+class PollDefaults(pydantic.BaseModel):
     """Settings for every source of one type."""
 
     model_config = pydantic.ConfigDict(extra='forbid', frozen=True)
 
     poll_interval: Duration | None = pydantic.Field(default=None, gt=timedelta(0))
     """The poll interval of each source that doesn't set its own."""
+
+
+class TypeDefaults[RuleT: pydantic.BaseModel](PollDefaults):
+    """Settings for every source of a type with exclude rules."""
 
     exclude: tuple[RuleT, ...] = ()
     """Rules every source applies ahead of its own, such as one skipping the
@@ -425,6 +594,22 @@ class GitHubDefaults(TypeDefaults[github.ExcludeRule]):
     """The ``quiet_after`` of each source that doesn't set its own."""
 
 
+class LocalDefaults(PollDefaults):
+    """Settings for every source of a local type, file or git. They have no
+    defaults for which records to report: rules are OR'd, so a default would
+    widen each source rather than narrow it."""
+
+    delay: Duration | None = pydantic.Field(default=None, ge=timedelta(0))
+    """The delay of each source that doesn't set its own."""
+
+    quiet_after: Duration | None = pydantic.Field(
+        default=None,
+        gt=timedelta(0),
+        le=_MAX_QUIET_AFTER,
+    )
+    """The ``quiet_after`` of each source that doesn't set its own."""
+
+
 class Defaults(pydantic.BaseModel):
     """Settings for every source of each type."""
 
@@ -433,6 +618,10 @@ class Defaults(pydantic.BaseModel):
     slack: SlackDefaults = SlackDefaults()
 
     github: GitHubDefaults = GitHubDefaults()
+
+    file: LocalDefaults = LocalDefaults()
+
+    git: LocalDefaults = LocalDefaults()
 
 
 class Config(pydantic.BaseModel):
@@ -478,10 +667,11 @@ class Config(pydantic.BaseModel):
 
     def resolve(self, source: SourceConfig) -> SourceConfig:
         """``source``, as configured, as it runs: with its type's defaults
-        applied, their exclude rules ahead of its own and each of their other
-        settings unless it sets its own. Slack's ``discover_threads`` applies
-        to top levels only, and its ``quiet_after`` to threads only."""
-        defaults: SlackDefaults | GitHubDefaults
+        applied, their exclude rules, for a type that has them, ahead of its
+        own and each of their other settings unless it sets its own. Slack's
+        ``discover_threads`` applies to top levels only, and its
+        ``quiet_after`` to threads only."""
+        defaults: SlackDefaults | GitHubDefaults | LocalDefaults
         match source:
             case SlackSourceConfig() if source.thread_ts is not None:
                 defaults = self.defaults.slack.model_copy(
@@ -493,6 +683,10 @@ class Config(pydantic.BaseModel):
                 )
             case GitHubSourceConfig():
                 defaults = self.defaults.github
+            case FileSourceConfig():
+                defaults = self.defaults.file
+            case GitSourceConfig():
+                defaults = self.defaults.git
             case _:
                 assert_never(source)
         inherited = {
@@ -502,12 +696,13 @@ class Config(pydantic.BaseModel):
             and value is not None
             and name not in source.model_fields_set
         }
-        return source.model_copy(
-            update={
-                **inherited,
-                'exclude': (*defaults.exclude, *source.exclude),
-            },
+        excluded = (
+            {'exclude': (*defaults.exclude, *source.exclude)}
+            if isinstance(defaults, TypeDefaults)
+            and isinstance(source, SlackSourceConfig | GitHubSourceConfig)
+            else {}
         )
+        return source.model_copy(update={**inherited, **excluded})
 
     def list_threads(self, conversation: str) -> frozenset[slack.SlackTs]:
         """The ``thread_ts`` of each thread source on ``conversation``."""

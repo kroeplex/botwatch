@@ -7,7 +7,7 @@ Conventions and how to write a good issue: **[the shared issue tracker guide](ht
 
 | # | Title | Kind | Status |
 |---|---|---|---|
-| [0021](0021.md) | Watch a JSON-lines file and a git ref as sources | RFC | Open |
+| [0021](0021.md) | Watch a JSON-lines file and a git ref as sources | RFC | Resolved |
 | [0020](0020.md) | Announce activity in a conversation's unwatched threads | RFC | Resolved |
 | [0019](0019.md) | Report edits to recently reported Slack messages | RFC | Resolved |
 | [0018](0018.md) | Wake a Slack source as soon as its conversation changes, through a doorbell | RFC | Resolved |

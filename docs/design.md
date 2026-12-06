@@ -25,8 +25,9 @@ Three properties shape everything below:
 ## Sources, updates and events
 
 A **source** watches one thing, such as one Slack conversation's top level,
-one Slack thread, or one GitHub pull request. In code, a source is an async
-generator of **updates** (`botwatch.Source`):
+one Slack thread, one GitHub pull request, one JSON-lines file, or one ref of
+a local git repository. In code, a source is an async generator of **updates**
+(`botwatch.Source`):
 
 ```python
 @dataclass(frozen=True)
@@ -56,7 +57,8 @@ unique within its source and stable across replays, and a `time`. The set of
 event types is closed: the output is validated against their union.
 
 A source's **key** is derived from what it watches: `slack:C0123456789`, or
-`slack:C0123456789/1785600000.000200` for a thread. A source can therefore
+`slack:C0123456789/1785600000.000200` for a thread, `github:octo-org/octo-repo#26`,
+`file:/home/me/session.jsonl`, or `git:/home/me/repo#refs/heads/main`. A source can therefore
 never inherit another source's state, and the state file needs no migration
 when sources are added or removed.
 
@@ -240,9 +242,12 @@ reads both files and changes neither, and reports each source's quiet time
 and last report, how many events the buffer holds, and its oldest.
 
 **Defaults.** A config's `defaults` hold settings for every source of a type.
-`Config.resolve` applies them to a source as it runs: the default exclude rules
-ahead of the source's own, and each other default, such as the poll interval,
-unless the source sets its own. Slack's `discover_threads` applies to top
+`Config.resolve` applies them to a source as it runs: for Slack and GitHub, the
+default exclude rules ahead of the source's own, and each other default, such
+as the poll interval, unless the source sets its own. File and git defaults
+take only `poll_interval`, `delay` and `quiet_after`, with no rules: a file's
+`include` rules are OR'd, so a default rule would widen each source rather
+than narrow it. Slack's `discover_threads` applies to top
 levels only, and its `quiet_after` to threads only, so a discovering top
 level, which brings a removed thread back, is never reported quiet unless it
 sets its own. They never change a source's key, and the config keeps them
@@ -585,6 +590,167 @@ channel rings both views, edited or new. botwatch itself never publishes.
   new one's head. A source added as its pull request opens would otherwise
   fail as it starts.
 
+## The capped delay
+
+A busy local source, such as an agent's transcript, changes many times a
+minute, and reporting each change would wake the caller as often. File and git
+sources take `delay`, a duration, `0s` by default, which turns it off. A
+source with a delay holds the events it finds, and reports them `delay` after
+it found the first, including whatever it finds meanwhile. [RFC
+0021](issues/0021.md) has the reasoning; the timing is in `_delay.py`.
+
+- **Capped, not a debounce.** New events never move the deadline, so a source
+  that keeps changing still reports `delay` after its first change, however
+  busy it is, and the next event after a report starts a new deadline.
+- **Inside the source.** The source keeps the position it has read apart from
+  the one it has reported, and its updates carry only the reported one. A
+  stage couldn't hold events, since it would pull its inner source while
+  holding, and that source would take its update as saved.
+- **`held_since`.** The source's state holds the time it first found the
+  events it holds. It's saved by a checkpoint as holding starts, the only
+  checkpoint while it holds, so that the deadline outlives the run: a run
+  that departs first, beside a busier source or after its linger, doesn't
+  reset it.
+- **The deadline.** While holding, the source polls at its pace, and once more
+  at `held_since + delay`, so what was appended since its last poll is
+  included. Then it reports, clearing `held_since` in the same update. If
+  what it held is gone by then, such as after a truncation or a reset, it
+  clears `held_since` with a checkpoint.
+- **Resuming.** A source that starts with `held_since` set reads again from
+  its reported position, and reports at `held_since + delay`, or after its
+  first poll if that has passed. It reads again, rather than trusting a run
+  to have kept what it held, since only the reported position is saved.
+
+## The file source
+
+`file.watch(path, state=…, include=…, fields=…, max_line=…, poll_interval=…,
+delay=…)` (`file/_watch.py`) reports the records appended to a JSON-lines
+file. Its config's `path` is absolute and normalized, without resolving
+symlinks, and polling follows a symlinked one.
+
+- **Records.** Each line is one JSON value, read only once it ends in a
+  newline, so a line still being written is never read half-way. A line that
+  isn't a JSON object, or that's longer than `max_line` (1 MiB by default,
+  without its newline), is skipped with a warning on stderr. So is a record
+  that can't be reported: one nested too deeply to validate, or one that
+  can't be written as UTF-8 JSON, such as with a lone surrogate escape, which
+  every replay would otherwise fail on.
+- **Opening.** The source opens the file without blocking, so a FIFO can't
+  hang it, and fails with `NotRegularFileError` on anything but a regular
+  file, such as a directory or a FIFO.
+- **Include rules** (`file/_include.py`). A rule maps field paths to patterns.
+  A record matches a rule when every path exists in it and its value matches
+  the pattern in full, as a regular expression; it's reported when it matches
+  any rule, or always without any.
+  - A path is dotted object keys, such as `message.stop_reason`. It doesn't go
+    into arrays, and a key that contains `.` can't be addressed.
+  - A string value is matched as it is, and a number, boolean or null as its
+    JSON text, such as `false` or `3`. An object or array never matches.
+  - A pattern may be written as any YAML scalar, and a non-string one is taken
+    as its JSON text, so `isSidechain: false` works, and the config writes it
+    back as the string `'false'`.
+- **Fields.** Each path in `fields` keeps its value, nested as it was, so
+  `message.role` gives `{"message": {"role": …}}`. A path that's missing, or
+  that runs through an array or a scalar, is left out. Without `fields`, the
+  whole record is kept.
+- **State.** `offset`, the byte after the last line reported or skipped; the
+  file's `device` and `inode`; `start_hash` and `end_hash`, hashes of up to 64
+  bytes at the file's start and before `offset`, both up to `offset`;
+  `rewinds`, the rewinds found; `pending_rewind`, the `reason` and `time` of
+  one not yet reported; and `held_since`. Empty values are left out of the
+  state file.
+- **Starting.** A fresh source starts at the end of the file, or, on a missing
+  file, at its beginning once it appears. `start_after` names a byte offset.
+  An offset inside a line, as either can be, moves to the next line: the
+  source checks the byte before it, and skips the rest of that line without a
+  warning.
+- **Polling.** Every `poll_interval` (1s by default), the source opens the
+  file, off the event loop, and checks it, then reads on from its offset, at
+  most 8 MiB per poll, so a large backlog takes several. It keeps a line with
+  no newline yet in memory, up to `max_line`, and how far it has read it, so
+  the next poll reads on from there rather than scanning it again.
+- **Rewinds.** A file is `replaced` when its device or inode differs, or when
+  it has gone, having been seen, and `truncated` when it's shorter than the
+  offset or its hashed bytes differ, which catches a file truncated and
+  regrown past the offset between two looks. A file not yet seen, such as
+  from a `start_after`, is only checked for being shorter than the offset.
+  The source reads a rewound file from its beginning, and counts the rewind
+  as it finds it: the next checkpoint or update that moves past it saves
+  `rewinds` and `pending_rewind`, so a record after the rewind never reuses an `id` from
+  before it. Records held from before a rewind are lost with it.
+- **Checkpoints.** Progress past records that don't match stays in memory,
+  with a checkpoint at most once a minute, so a busy file with a narrow
+  `include` doesn't save the state file on every poll. A held record is never
+  checkpointed past ([the capped delay](#the-capped-delay)).
+- **Events.**
+  - `file.record_appended`, with `offset`, where its line starts, and
+    `record`, the object cut to `fields`. Its `id` is `<rewinds>:<offset>`,
+    and its `time` is when the source read it. The `id` is unique only while
+    the source's state lasts: a source removed and added again, or run
+    without a state file, counts `rewinds` from 0 again.
+  - `file.rewound`, with `reason`, from `pending_rewind`. It goes out just
+    before the next record reported, in the same update, which clears
+    `pending_rewind`, so a rotation with nothing that matches never wakes the
+    caller or counts as activity. Its `id` is `rewound:<rewinds>`, and its
+    `time` is when the source found the rewind. Two rewinds before a record
+    is reported are reported as one, the later.
+
+## The git source
+
+`git.watch(repo, ref, state=…, poll_interval=…, delay=…)` (`git/_watch.py`)
+reports each commit that lands on a ref of a local repository. botwatch never
+fetches; it watches the repository as it is.
+
+- **The ref** is a full name, such as `refs/heads/main` or `refs/tags/v1`, so
+  it can't be read as a branch, a tag or a path. `botwatch add` turns a short
+  name into the full one with `git rev-parse --symbolic-full-name`, and keeps
+  a full name as given, so a ref that doesn't exist yet can be watched. Its
+  config's `repo` is absolute and normalized.
+- **Running git** (`git/_git.py`). The source runs git through
+  `asyncio.create_subprocess_exec`, as `git -C <repo> --no-pager`, with
+  `GIT_OPTIONAL_LOCKS=0`, so it never takes a lock a commit needs,
+  `GIT_TERMINAL_PROMPT=0` and `LC_ALL=C`. It drops `GIT_DIR`, `GIT_WORK_TREE`,
+  `GIT_COMMON_DIR` and `GIT_NAMESPACE` from the environment it inherits, and
+  sets `GIT_CEILING_DIRECTORIES` to the directory above `repo`, so a
+  directory inside another repository isn't taken for one. `log` runs with
+  `--no-show-signature`, since a user's `log.showSignature` would break its
+  format. Output is decoded as UTF-8 with
+  replacement, since commit messages aren't always UTF-8. A cancelled call
+  kills and reaps its process. A git command that fails, such as on a `repo`
+  that's missing or isn't a repository, or that git refuses as another
+  user's, raises `GitError` with git's message, which fails the source.
+- **Polling.** Every `poll_interval` (5s by default), the source resolves the
+  ref with `rev-parse --verify --quiet <ref>^{commit}`, which also peels an
+  annotated tag. When it differs from the cursor, the source reports each
+  commit in the new commit's history and not in the cursor's, oldest first,
+  in the order `git log --reverse --topo-order cursor..new` lists them, so
+  every commit comes after its parents.
+  - **A forced move,** where the cursor isn't an ancestor of the new commit,
+    is reported first as `git.ref_forced`, then the new commits as usual. A
+    cursor that no longer exists counts as a forced move, and the new commit's
+    whole history as new.
+  - **More than 100 new commits** are reported as the newest 100, preceded by
+    `git.commits_skipped` with how many were left out. The log is limited to
+    101 commits, and only a range over the cap is counted, with `rev-list
+    --count`.
+  - The cap and the forced check apply to each report, from the cursor to the
+    ref as it is when the source reports, not to each move it saw.
+  - **A missing ref** is waited for. A fresh source on one starts at the first
+    commit it sees there, with a checkpoint and no events. A ref that's
+    deleted reports nothing until it's back.
+- **State.** `cursor`, the commit last reported, or `None` until the ref is
+  first seen; `moves`, the forced moves and skips reported; and `held_since`.
+  A fresh source starts at the ref's current commit, and `start_after` names
+  a commit by its full SHA.
+- **Events.**
+  - `git.commit_landed`, with `sha`, `subject`, `author`, the author's name,
+    and `email`. Its `id` is `sha`, so a commit is the same event however runs
+    end, and its `time` is the commit's committer time.
+  - `git.ref_forced`, with `before`, the cursor, and `after`, the new commit;
+    and `git.commits_skipped`, with `count` and the range's `before` and
+    `after`. Their `id` is `ref_forced:<moves>` or `commits_skipped:<moves>`,
+    counting each in turn, and their `time` is when the source found them.
+
 ## Stages
 
 A stage wraps a source and is itself a source. It pulls its inner source only
@@ -592,7 +758,9 @@ when its own consumer asks, since a stage that read ahead would break a
 source's signal that its update was saved. `botwatch.exclude_events` drops
 the events a predicate matches but keeps each update's state, so skipped events
 still move the source along. An update whose events are all dropped becomes a
-plain checkpoint. Each source type's `exclude` config is built from it: Slack's
+plain checkpoint. Slack's and GitHub's `exclude` config is built from it; file
+and git sources have none, and a file source selects its records with
+`include` instead ([the file source](#the-file-source)). Slack's
 rules are over `user`, `bot_id`, `username` and a `text` regex, and apply to an
 edit as to a post, so an excluded edit is still recorded in `reported`, and an
 edit to a message whose post was excluded is reported unless it's excluded
@@ -610,6 +778,7 @@ rule matches.
 | `_config.py` | The config models: durations, source keys, each type's source config, the state and event unions, per-type `Defaults`, `Clients`, and the edits the commands make |
 | `_state.py` | `StateFile`, with each source's activity and the buffer, and `StateStore`, which saves it with the generation check |
 | `_quiet.py` | `Activity`, when a source was last active and reported, and `SourceQuiet`, the report |
+| `_delay.py` | The capped delay's timing, shared by the file and git sources |
 | `_run.py` | `run_once`, the output `Record`, `SourceFailed` and `DoorbellFailed` |
 | `_doorbell.py` | `PubSubDoorbell`, and each source's `Listener` |
 | `_pubsub.py` | The Pub/Sub REST client |
@@ -618,6 +787,8 @@ rule matches.
 | `_utils/` | Datetime formatting, the atomic file write, the output's writer thread, and retrying HTTP calls |
 | `slack/` | The Slack client, timestamps, the events, the source and its thread discovery, `ExcludeRule`, and the doorbell contract (`doorbells`, `Ring`, `Doorbell`) |
 | `github/` | The GitHub client, the source and `ExcludeRule` |
+| `file/` | The file source, and its include rules and fields |
+| `git/` | Running git, and the git source |
 
 Adding a source type means adding:
 - a generator that yields updates;
@@ -625,8 +796,9 @@ Adding a source type means adding:
 - its event models, to `SourceEvent` (`_config.py`);
 - a config model with a `key`, a `start_after` and its `start_state`, and a
   `watch(clients, state=…)` method, to `SourceConfig`;
-- its field in `Defaults`;
-- its client, to `Clients`, created in `_cli.py` with its token;
+- its field in `Defaults`, and its branch in `Config.resolve`;
+- if it needs one, its client, to `Clients`, created in `_cli.py` with its
+  token, read through `_TOKEN_VARIABLES`;
 - its arguments to `botwatch add`, and a `describe()` on its state for
   `botwatch show`.
 
@@ -669,6 +841,19 @@ fresh source starts from its first page: if that page is short, a thread it
 doesn't show is recorded silently when a later page first shows it, past any
 reply posted in between.
 
+A file source is held to it as one sequence of `file.record_appended` events,
+while the file is only appended to. A truncation or a replacement can lose
+records that were held or not yet read, depending on when botwatch sees it. A
+git source is held to the same set of `git.commit_landed` events, each after
+its parents, rather than to one sequence, since a merge can be listed in
+different topological orders depending on what a run sees. That holds for
+every commit except one that a forced move drops from the ref before it's
+reported, or one the cap skips. `file.rewound`, `git.ref_forced` and
+`git.commits_skipped` depend on when botwatch looks, so they're left out, as
+`botwatch.*` events are. A delay changes when events are reported. It changes
+which only by widening the window in which a rewind or a forced move can drop
+them.
+
 Without either, a new source's state is first saved as soon as the source
 delivers its first update. Until then, each run starts it from that run's own
 now. The gap between runs observes nothing, so
@@ -676,8 +861,10 @@ several changes made inside it can surface as one, just as they would with a
 slower poll.
 
 Checked by `test_run_once__where_a_run_ends_never_changes_what_is_emitted` in
-`tests/test_run.py`, which kills every other run in some of its cases, keeping
-the state from each killed run's last save, and acknowledges none, all, or a
-prefix of each run's output, or acknowledges by `ack: exit`. Its thread and
-pull request have a `quiet_after`, so quiet reports ride along, and it checks
-they are delivered like events without ever waking the caller.
+`tests/test_run_spec.py`, which kills every other run in some of its cases,
+keeping the state from each killed run's last save, and acknowledges none,
+all, or a prefix of each run's output, or acknowledges by `ack: exit`. Its
+thread and pull request have a `quiet_after`, so quiet reports ride along, and
+it checks they are delivered like events without ever waking the caller. Its
+file and git sources have a delay, so holds are saved, and resumed, across
+runs that end and runs that are killed, and its git history has a merge.

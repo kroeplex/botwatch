@@ -251,6 +251,8 @@ class Test_main__show:
                     'discover_threads': None,
                 },
                 'github': {'poll_interval': None, 'exclude': [], 'quiet_after': None},
+                'file': {'poll_interval': None, 'delay': None, 'quiet_after': None},
+                'git': {'poll_interval': None, 'delay': None, 'quiet_after': None},
             },
             'doorbell': None,
             'sources': [
