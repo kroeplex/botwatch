@@ -7,6 +7,7 @@ import logging
 import os
 import pydantic
 import re
+import stat
 import time
 from .. import _delay
 from .. import _source
@@ -38,6 +39,11 @@ _CHECKPOINT_INTERVAL = timedelta(minutes=1)
 match."""
 
 type RewindReason = Literal['replaced', 'truncated']
+
+
+class NotRegularFileError(OSError):
+    """The path names something other than a regular file, such as a
+    directory or a FIFO, which fails the source."""
 
 
 class PendingRewind(pydantic.BaseModel):
@@ -170,7 +176,7 @@ class _Scan:
 
     data: bytes | None = b''
     """What has been read of it, or ``None`` once it's longer than the
-    longest line read, or it's being skipped."""
+    longest line read, or while it's being skipped."""
 
     is_skipped: bool = False
     """Whether it's skipped without a warning, since it started before the
@@ -239,26 +245,32 @@ def _start_scan(file: BinaryIO, offset: int) -> _Scan:
     return _Scan(offset=offset, is_skipped=before != b'\n')
 
 
-def _parse(
+def _build_event(
     settings: _Settings,
+    state: FileState,
     offset: int,
     line: bytes,
-) -> dict[str, pydantic.JsonValue] | None:
-    """The object a line holds, or ``None``, with a warning, if it holds
-    something else."""
-    try:
-        value = json.loads(line)
-    except ValueError as error:
-        value = error
+    now: datetime,
+) -> RecordAppended | None:
+    """The event for a line, if it holds a record that's included. Raises
+    :class:`ValueError` for a line that isn't a JSON object, or whose record
+    can't be written as UTF-8 JSON, such as one with a lone surrogate."""
+    value = json.loads(line)
     if not isinstance(value, dict):
-        problem = value if isinstance(value, ValueError) else 'not a JSON object'
-        _logger.warning(
-            '%s: skipped the line at byte %d: %s',
-            settings.path,
-            offset,
-            problem,
+        raise ValueError('not a JSON object')
+    event: RecordAppended | None = None
+    if _include.is_included(value, settings.include):
+        record = _include.keep_fields(value, settings.fields)
+        # Every record is written out again, on each replay, so one that can't
+        # be written would fail every later run.
+        json.dumps(record, ensure_ascii=False).encode()
+        event = RecordAppended(
+            id=f'{state.rewinds}:{offset}',
+            time=now,
+            offset=offset,
+            record=record,
         )
-    return value if isinstance(value, dict) else None
+    return event
 
 
 def _to_event(
@@ -268,18 +280,20 @@ def _to_event(
     line: bytes,
     now: datetime,
 ) -> RecordAppended | None:
-    """The event for a complete line, if it holds a record that's included."""
-    record = _parse(settings, offset, line)
-    return (
-        RecordAppended(
-            id=f'{state.rewinds}:{offset}',
-            time=now,
-            offset=offset,
-            record=_include.keep_fields(record, settings.fields),
+    """The event for a complete line, if it holds a record that's included,
+    or ``None``, with a warning, for a line it can't read: one that isn't a
+    JSON object, is nested too deeply, or can't be written again."""
+    try:
+        event = _build_event(settings, state, offset, line, now)
+    except (ValueError, RecursionError) as error:
+        _logger.warning(
+            '%s: skipped the line at byte %d: %s',
+            settings.path,
+            offset,
+            error,
         )
-        if record is not None and _include.is_included(record, settings.include)
-        else None
-    )
+        event = None
+    return event
 
 
 def _read(
@@ -323,7 +337,11 @@ def _read(
         scan = _Scan(offset=position + end + 1)
         start = end + 1
     rest = len(data) - start
-    is_kept = scan.data is not None and scan.length + rest <= settings.max_line
+    is_kept = (
+        not scan.is_skipped
+        and scan.data is not None
+        and scan.length + rest <= settings.max_line
+    )
     return (
         _Scan(
             offset=scan.offset,
@@ -379,6 +397,18 @@ def _poll_open(
     )
 
 
+def _open(path: str) -> BinaryIO:
+    """The file at ``path``, following a symlink, opened without blocking, so
+    that a FIFO can't hang the source. Raises :class:`FileNotFoundError` for a
+    missing one, and :class:`NotRegularFileError` for anything but a regular
+    file."""
+    file = os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), 'rb')
+    if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+        file.close()
+        raise NotRegularFileError(f'not a regular file: {path}')
+    return file
+
+
 def _poll(
     settings: _Settings,
     state: FileState,
@@ -388,7 +418,7 @@ def _poll(
     """One poll: checks the file, finds any rewind, and reads on. A file that
     has gone, having been seen, counts as replaced."""
     try:
-        file = open(settings.path, 'rb')
+        file = _open(settings.path)
     except FileNotFoundError:
         is_gone = state.device is not None
         polled = _Polled(
@@ -413,7 +443,7 @@ def _start(path: str) -> FileState:
     """A fresh source's state: at the end of the file, or at its beginning
     once it appears."""
     try:
-        file = open(path, 'rb')
+        file = _open(path)
     except FileNotFoundError:
         state = FileState()
     else:

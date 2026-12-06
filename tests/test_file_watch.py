@@ -1,7 +1,11 @@
 """The file source, against real files: RFC 0021."""
 
+# pylint: disable=protected-access
+
+import asyncio
 import contextlib
 import logging
+import os
 import pytest
 import yaml
 from ._file_helpers import append
@@ -13,6 +17,8 @@ from ._file_helpers import watch
 from botwatch import _config
 from botwatch import file
 from botwatch.file import _watch
+from datetime import datetime
+from datetime import timezone
 from pathlib import Path
 from pytest_mock import MockerFixture
 
@@ -246,3 +252,110 @@ async def test_watch__keeps_progress_past_unmatched_records_in_memory(
         update = await pulling
 
     assert summarize(update.events) == [f'0:{offsets[0]}']
+
+
+_DEEP = '{"a": ' * 300 + '1' + '}' * 300 + '\n'
+"""A record nested more deeply than a record can be validated."""
+
+
+@pytest.mark.parametrize(
+    ('line', 'problem'),
+    [
+        ('{"a": "\\ud83d"}\n', 'surrogate'),
+        (_DEEP, 'recursion'),
+    ],
+    ids=['lone_surrogate', 'deeply_nested'],
+)
+async def test_watch__skips_a_record_it_cant_report_with_a_warning(
+    line: str,
+    problem: str,
+    path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    path.touch()
+    source = watch(path, None)
+
+    async with contextlib.aclosing(source):
+        await anext(source)
+        offsets = append(path, line, {'n': 1})
+        update = await anext(source)
+
+    assert summarize(update.events) == [f'0:{offsets[1]}']
+    assert update.state.offset == path.stat().st_size
+    [warning] = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+    ]
+    assert f'skipped the line at byte {offsets[0]}' in warning
+    assert problem in warning.lower()
+
+
+async def test_watch__skips_a_long_line_across_polls_keeping_none_of_it(
+    path: Path,
+    mocker: MockerFixture,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    mocker.patch.object(_watch, '_MAX_READ', 16)
+    long_line = '{"long": "' + 'x' * 60 + '"}\n'
+    offsets = append(path, long_line, {'n': 1})
+    settings = _watch._Settings(
+        path=str(path),
+        include=(),
+        fields=None,
+        max_line=20,
+    )
+    now = datetime.now(timezone.utc)
+    polled = _watch._Polled(state=file.FileState(), scan=None)
+    scans: list[_watch._Scan] = []
+    records: list[file.RecordAppended] = []
+    while not records:
+        polled = _watch._poll(settings, polled.state, polled.scan, now)
+        assert polled.scan is not None
+        scans.append(polled.scan)
+        records += polled.records
+
+    over_long = [
+        scan for scan in scans if scan.offset == offsets[0] and scan.length > 20
+    ]
+    assert len(over_long) >= 3
+    assert all(scan.data is None for scan in over_long)
+    assert summarize(records) == [f'0:{offsets[1]}']
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+
+
+def test_poll__keeps_none_of_a_line_it_skips_from_inside(path: Path) -> None:
+    append(path, {'n': 1}, '{"n": 2')
+    settings = _watch._Settings(path=str(path), include=(), fields=None, max_line=100)
+
+    polled = _watch._poll(
+        settings,
+        file.FileState(offset=12),
+        None,
+        datetime.now(timezone.utc),
+    )
+
+    assert polled.scan is not None
+    assert polled.scan.is_skipped
+    assert polled.scan.data is None
+    assert polled.state.offset == 12
+
+
+@pytest.mark.parametrize(
+    'state',
+    [None, file.FileState()],
+    ids=['starting', 'polling'],
+)
+async def test_watch__fails_on_a_fifo_at_once(
+    state: file.FileState | None,
+    path: Path,
+) -> None:
+    os.mkfifo(path)
+    source = watch(path, state)
+
+    async with contextlib.aclosing(source):
+        with pytest.raises(file.NotRegularFileError, match='not a regular file'):
+            async with asyncio.timeout(2):
+                while True:
+                    await anext(source)

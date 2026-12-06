@@ -10,6 +10,7 @@ from ._watch import DEFAULT_MAX_LINE
 from ._watch import DEFAULT_POLL_INTERVAL
 from ._watch import FileEvent
 from ._watch import FileState
+from ._watch import NotRegularFileError
 from ._watch import PendingRewind
 from ._watch import RecordAppended
 from ._watch import RewindReason
@@ -23,6 +24,7 @@ __all__ = [
     'FileEvent',
     'FileState',
     'IncludeRule',
+    'NotRegularFileError',
     'Pattern',
     'PendingRewind',
     'RecordAppended',

@@ -242,3 +242,31 @@ async def test_run_once__reports_within_its_delay_and_a_run_beside_a_busier_sour
     assert all(
         line['source'] == _TOP.key for run in runs[:reporting] for line in run.lines
     )
+
+
+async def test_run_once__replays_records_after_one_it_cant_write(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / 'log.jsonl'
+    offsets = append(path, '{"a": "\\ud83d"}\n', {'n': 1})
+    source = _config.FileSourceConfig(type='file', path=str(path), poll_interval=_POLL)
+    config = _config.Config(
+        quiet_timeout=timedelta(seconds=2),
+        linger=timedelta(seconds=0.05),
+        sources=(source,),
+    )
+    state = _state.StateFile(sources={source.key: file.FileState()})
+    outputs: list[list[dict[str, Any]]] = []
+
+    async with _fake_slack.FakeSlack().create_client() as client:
+        for _ in range(2):  # the second replays the first's output
+            saves = Saves()
+            state, _ = await run(config, state, client, out=saves.out, save=saves)
+            outputs.append(
+                [json.loads(line) for line in saves.out.getvalue().splitlines()],
+            )
+
+    assert [
+        [(line['replay'], line['event']['id']) for line in lines] for lines in outputs
+    ] == [[(False, f'0:{offsets[1]}')], [(True, f'0:{offsets[1]}')]]
+    assert _state.StateFile.from_yaml(state.to_yaml()) == state

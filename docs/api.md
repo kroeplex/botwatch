@@ -59,6 +59,7 @@ last yielded an update with events, after any `exclude_events` stage.
 | `FileState` | A file source's state: `offset`, the file's `device` and `inode`, hashes of its start and of the bytes before `offset`, `rewinds`, `pending_rewind`, a `PendingRewind`, and `held_since`. |
 | `RecordAppended`, `Rewound` | The `file.record_appended` event, with `offset` and `record`, and the `file.rewound` event, with a `RewindReason`, `replaced` or `truncated`. |
 | `FileEvent` | The union of the file events. |
+| `NotRegularFileError` | Raised, failing the source, when its path names something other than a regular file, such as a directory or a FIFO. |
 | `IncludeRule`, `FieldPath`, `Pattern` | Validated types: a rule maps dotted field paths to patterns, each a regular expression matched in full, and written as any YAML scalar, a non-string one as its JSON text. |
 
 ## `botwatch.git`

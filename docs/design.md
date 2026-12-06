@@ -631,7 +631,13 @@ symlinks, and polling follows a symlinked one.
 - **Records.** Each line is one JSON value, read only once it ends in a
   newline, so a line still being written is never read half-way. A line that
   isn't a JSON object, or that's longer than `max_line` (1 MiB by default,
-  without its newline), is skipped with a warning on stderr.
+  without its newline), is skipped with a warning on stderr. So is a record
+  that can't be reported: one nested too deeply to validate, or one that
+  can't be written as UTF-8 JSON, such as with a lone surrogate escape, which
+  every replay would otherwise fail on.
+- **Opening.** The source opens the file without blocking, so a FIFO can't
+  hang it, and fails with `NotRegularFileError` on anything but a regular
+  file, such as a directory or a FIFO.
 - **Include rules** (`file/_include.py`). A rule maps field paths to patterns.
   A record matches a rule when every path exists in it and its value matches
   the pattern in full, as a regular expression; it's reported when it matches
@@ -669,8 +675,8 @@ symlinks, and polling follows a symlinked one.
   regrown past the offset between two looks. A file not yet seen, such as
   from a `start_after`, is only checked for being shorter than the offset.
   The source reads a rewound file from its beginning, and counts the rewind
-  as it finds it: the next checkpoint or update saves `rewinds` and
-  `pending_rewind`, so a record after the rewind never reuses an `id` from
+  as it finds it: the next checkpoint or update that moves past it saves
+  `rewinds` and `pending_rewind`, so a record after the rewind never reuses an `id` from
   before it. Records held from before a rewind are lost with it.
 - **Checkpoints.** Progress past records that don't match stays in memory,
   with a checkpoint at most once a minute, so a busy file with a narrow
@@ -679,7 +685,9 @@ symlinks, and polling follows a symlinked one.
 - **Events.**
   - `file.record_appended`, with `offset`, where its line starts, and
     `record`, the object cut to `fields`. Its `id` is `<rewinds>:<offset>`,
-    and its `time` is when the source read it.
+    and its `time` is when the source read it. The `id` is unique only while
+    the source's state lasts: a source removed and added again, or run
+    without a state file, counts `rewinds` from 0 again.
   - `file.rewound`, with `reason`, from `pending_rewind`. It goes out just
     before the next record reported, in the same update, which clears
     `pending_rewind`, so a rotation with nothing that matches never wakes the
@@ -701,7 +709,12 @@ fetches; it watches the repository as it is.
 - **Running git** (`git/_git.py`). The source runs git through
   `asyncio.create_subprocess_exec`, as `git -C <repo> --no-pager`, with
   `GIT_OPTIONAL_LOCKS=0`, so it never takes a lock a commit needs,
-  `GIT_TERMINAL_PROMPT=0` and `LC_ALL=C`. Output is decoded as UTF-8 with
+  `GIT_TERMINAL_PROMPT=0` and `LC_ALL=C`. It drops `GIT_DIR`, `GIT_WORK_TREE`,
+  `GIT_COMMON_DIR` and `GIT_NAMESPACE` from the environment it inherits, and
+  sets `GIT_CEILING_DIRECTORIES` to the directory above `repo`, so a
+  directory inside another repository isn't taken for one. `log` runs with
+  `--no-show-signature`, since a user's `log.showSignature` would break its
+  format. Output is decoded as UTF-8 with
   replacement, since commit messages aren't always UTF-8. A cancelled call
   kills and reaps its process. A git command that fails, such as on a `repo`
   that's missing or isn't a repository, or that git refuses as another
@@ -837,8 +850,9 @@ different topological orders depending on what a run sees. That holds for
 every commit except one that a forced move drops from the ref before it's
 reported, or one the cap skips. `file.rewound`, `git.ref_forced` and
 `git.commits_skipped` depend on when botwatch looks, so they're left out, as
-`botwatch.*` events are. A delay changes only when events are reported, never
-which.
+`botwatch.*` events are. A delay changes when events are reported. It changes
+which only by widening the window in which a rewind or a forced move can drop
+them.
 
 Without either, a new source's state is first saved as soon as the source
 delivers its first update. Until then, each run starts it from that run's own

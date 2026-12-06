@@ -14,6 +14,23 @@ _ENVIRONMENT = {
 }
 
 
+_DROPPED = frozenset(
+    {'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_NAMESPACE'},
+)
+"""Variables that would point git somewhere other than ``repo``."""
+
+
+def _build_environment(repo: str) -> dict[str, str]:
+    """The environment git runs in: the caller's, without anything that
+    points git elsewhere, and kept from searching above ``repo``, so that a
+    directory inside another repository isn't taken for one."""
+    return {
+        **{name: value for name, value in os.environ.items() if name not in _DROPPED},
+        **_ENVIRONMENT,
+        'GIT_CEILING_DIRECTORIES': os.path.dirname(repo),
+    }
+
+
 class GitError(Exception):
     """git failed, such as on a path that isn't a repository, or one it
     refuses as another user's."""
@@ -46,7 +63,7 @@ async def run_git(
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        env={**os.environ, **_ENVIRONMENT},
+        env=_build_environment(repo),
     )
     try:
         out, err = await process.communicate()

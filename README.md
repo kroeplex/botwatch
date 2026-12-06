@@ -314,8 +314,9 @@ added git:/home/me/src/project#refs/heads/main
   match `assistant`. A number, boolean or null is matched as its JSON text,
   so `isSidechain: false` works; escape a regex's metacharacters, as in
   `v1\.2`. Without rules, every record is reported. A line that isn't a JSON
-  object, or that's longer than `max_line` (1 MiB), is skipped with a
-  warning.
+  object, that's longer than `max_line` (1 MiB), or whose record can't be
+  written back out, such as one with a lone surrogate escape, is skipped
+  with a warning. A path that isn't a regular file fails the source.
 - **A delay** batches a busy source into one wake: the source holds what it
   finds, and reports it `delay` after the first, with whatever it found
   meanwhile. New events never push that back, so a file that never goes
@@ -324,6 +325,10 @@ added git:/home/me/src/project#refs/heads/main
 - **Starting.** A new file source starts at the end of the file, or at the
   beginning of one that doesn't exist yet, and a new git source at the ref's
   commit. `--start-after` takes a byte offset, or a commit's full SHA.
+- **Backlogs arrive whole.** Whatever was appended since a file source last
+  reported, such as while no run was watching, is reported in full, as one
+  report with a delay. On a large or busy file, keep `include` or `fields`
+  narrow, or one wake can carry far more than an agent wants to read.
 - **Rewinds and forced moves.** A file that's truncated or replaced is read
   from its beginning, after a `file.rewound`. A ref that moves to a commit not
   descended from the last one reported, such as after a rebase, arrives as
@@ -378,7 +383,7 @@ Each record is one JSON line:
 | `wake` | Whether it can end the wait: true for a new event, and for a replay that hasn't woken you before; false for a replay riding along, for a failure, and for a quiet report. |
 | `source` | Which source it came from, or `botwatch:doorbell` for the doorbell. |
 | `event.type` | What happened: `slack.message_posted`, `slack.message_edited` or `slack.thread_active`; `github.comment_posted`, `github.review_submitted`, `github.head_changed`, `github.state_changed` or `github.checks_concluded`; `file.record_appended` or `file.rewound`; `git.commit_landed`, `git.ref_forced` or `git.commits_skipped`; or `botwatch.source_failed`, `botwatch.doorbell_failed` or `botwatch.source_quiet`. |
-| `event.id` | Unique within its source and stable across runs. Dedupe on `(source, id)`. |
+| `event.id` | Unique within its source and stable across runs. Dedupe on `(source, id)`. A file record's `id` is unique only while the source's state lasts: a file source removed and added again, or run without `--state`, numbers its rewinds from 0 again. |
 | `event.time` | When it happened at the source. |
 
 Replays come first, in their original order, then new events, then quiet

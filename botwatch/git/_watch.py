@@ -203,6 +203,8 @@ async def _list_range(repo: str, cursor: str, new: str) -> _Range:
         'log',
         '--reverse',
         '--topo-order',
+        # A user's log.showSignature would add lines that break the format.
+        '--no-show-signature',
         '-z',
         f'--max-count={MAX_COMMITS + 1}',
         f'--format={_FORMAT}',

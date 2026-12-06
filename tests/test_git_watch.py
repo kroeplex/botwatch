@@ -6,6 +6,7 @@ import contextlib
 import os
 import pytest
 import signal
+import subprocess
 from ._git_repo import AUTHOR
 from ._git_repo import EMAIL
 from ._git_repo import MAIN
@@ -217,13 +218,22 @@ async def test_watch__peels_an_annotated_tag(repo: GitRepo) -> None:
     assert checkpoint.state == git.GitState(cursor=base)
 
 
+def _nest_in_a_repository(path: Path) -> Path:
+    """A directory inside a repository, which isn't one itself."""
+    GitRepo.create(path / 'outer').commit('base')
+    nested = path / 'outer' / 'nested'
+    nested.mkdir()
+    return nested
+
+
 @pytest.mark.parametrize(
     ('make', 'message'),
     [
         (lambda path: path, 'not a git repository'),
         (lambda path: path / 'missing', 'cannot change to'),
+        (_nest_in_a_repository, 'not a git repository'),
     ],
-    ids=['not_a_repository', 'missing'],
+    ids=['not_a_repository', 'missing', 'inside_a_repository'],
 )
 async def test_watch__fails_outside_a_repository(
     make: Callable[[Path], Path],
@@ -318,3 +328,55 @@ async def test_run_git__kills_and_reaps_git_when_cancelled(
         await running
 
     assert process.returncode == -signal.SIGKILL
+
+
+async def test_watch__reads_signed_commits_whatever_log_shows(
+    repo: GitRepo,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
+) -> None:
+    key = tmp_path / 'key'
+    base = repo.commit('base')
+    try:
+        subprocess.run(
+            ['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)],
+            check=True,
+            capture_output=True,
+        )
+        signed = repo.git(
+            '-c',
+            'gpg.format=ssh',
+            '-c',
+            f'user.signingkey={key}',
+            'commit-tree',
+            repo.git('hash-object', '-t', 'tree', os.devnull),
+            '-p',
+            base,
+            '-S',
+            '-m',
+            'signed',
+        )
+    except (OSError, subprocess.CalledProcessError) as error:
+        pytest.skip(f'cannot sign a commit with an SSH key here: {error}')
+    repo.move(MAIN, signed)
+    for name, value in {
+        'GIT_CONFIG_COUNT': '1',
+        'GIT_CONFIG_KEY_0': 'log.showSignature',
+        'GIT_CONFIG_VALUE_0': 'true',
+    }.items():
+        monkeypatch.setenv(name, value)
+    run_git = mocker.spy(_git, 'run_git')
+    source = _watch(repo, git.GitState(cursor=base))
+
+    async with contextlib.aclosing(source):
+        await anext(source)
+        update = await anext(source)
+
+    assert _summarize(update.events) == [signed]
+    assert isinstance(update.events[0], git.CommitLanded)
+    assert update.events[0].subject == 'signed'
+    assert any(
+        'log' in call.args and '--no-show-signature' in call.args
+        for call in run_git.call_args_list
+    )
