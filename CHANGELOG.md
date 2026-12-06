@@ -9,6 +9,14 @@
 
 ## [Unreleased]
 
+## <span id="0-11-0" /> [0.11.0](https://github.com/kroeplex/botwatch/compare/0.10.1...0.11.0) - 2026-12-06
+
+### Changes
+
+* Reserve RFC 0021 - Watch a JSON-lines file and a git ref as sources
+* RFC 0021: Watch a JSON-lines file and a git ref as sources ([#57](https://github.com/kroeplex/botwatch/pull/57))
+* Watch a JSON-lines file and a git ref as sources ([#58](https://github.com/kroeplex/botwatch/pull/58))
+
 ### Upgrade notes
 
 botwatch can now watch two local things ([RFC 0021](docs/issues/0021.md)):
