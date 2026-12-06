@@ -2,8 +2,9 @@
 
 **Let your AI agent sleep until something actually happens.**
 
-An agent that reacts to the outside world, such as Slack channels and threads
-or GitHub pull requests, usually polls: it wakes every few minutes, checks
+An agent that reacts to the outside world, such as Slack channels and threads,
+GitHub pull requests, another agent's transcript or commits landing on a
+branch, usually polls: it wakes every few minutes, checks
 every source, finds nothing, and goes back to sleep. For an LLM agent each wake
 is a full turn over its whole context. Most of the tokens you pay for go on
 re-reading that context only to confirm nothing happened, and every real event
@@ -42,7 +43,9 @@ it left off.
 
 **Yes, if:**
 - you run an agent loop, such as a Claude Code session or your own harness,
-  that should react to Slack conversations or GitHub pull requests;
+  that should react to Slack conversations or GitHub pull requests, or to
+  local activity: records appended to a JSON-lines file, such as another
+  agent's transcript or a log, or commits landing on a git ref;
 - you want it idle and cheap between events, rather than polling on a timer;
 - you'd rather not stand up infrastructure to make that happen.
 
@@ -89,6 +92,8 @@ has been added to.
 For GitHub, set `GITHUB_TOKEN` to a token that can read the repositories'
 pull requests and their checks: a fine-grained token or GitHub App needs read
 access to pull requests, checks and commit statuses.
+
+File and git sources need no token. A git source needs `git` on the `PATH`.
 
 ## Using it from an agent
 
@@ -275,6 +280,60 @@ it, or after its `start_after` (a `ts`, or a time for GitHub) when you give
 one. A source you remove has its state dropped on the next run, though the
 events it printed are kept until you acknowledge them.
 
+### Local sources: a JSON-lines file and a git ref
+
+A file source reports the records appended to a JSON-lines file, such as
+another agent's transcript, and a git source the commits that land on a ref
+of a local repository:
+
+```yaml
+sources:
+  - type: file
+    path: /home/me/agent/session.jsonl   # absolute; followed if it's a symlink
+    include:                             # optional: report a record matching any rule
+      - {type: assistant, message.stop_reason: end_turn}   # every field must match, in full
+    fields: [uuid, timestamp]            # optional: keep just these, nested as they were
+    delay: 60s                           # optional: hold what it finds for up to a minute
+  - type: git
+    repo: /home/me/src/project           # a local repository; botwatch never fetches
+    ref: refs/heads/main                 # a full ref name
+    delay: 10s
+```
+
+```console
+$ botwatch add --config watch.yaml file ~/agent/session.jsonl \
+    --include type=assistant --include message.stop_reason=end_turn \
+    --field uuid --field timestamp --delay 60s
+added file:/home/me/agent/session.jsonl
+$ botwatch add --config watch.yaml git ~/src/project --ref main
+added git:/home/me/src/project#refs/heads/main
+```
+
+- **Include rules** match a record's fields, by dotted paths that don't go
+  into arrays, against regular expressions in full: `type: assist` doesn't
+  match `assistant`. A number, boolean or null is matched as its JSON text,
+  so `isSidechain: false` works; escape a regex's metacharacters, as in
+  `v1\.2`. Without rules, every record is reported. A line that isn't a JSON
+  object, or that's longer than `max_line` (1 MiB), is skipped with a
+  warning.
+- **A delay** batches a busy source into one wake: the source holds what it
+  finds, and reports it `delay` after the first, with whatever it found
+  meanwhile. New events never push that back, so a file that never goes
+  quiet is still reported once a `delay`. The deadline is saved, so it holds
+  across runs that end early beside a busier source.
+- **Starting.** A new file source starts at the end of the file, or at the
+  beginning of one that doesn't exist yet, and a new git source at the ref's
+  commit. `--start-after` takes a byte offset, or a commit's full SHA.
+- **Rewinds and forced moves.** A file that's truncated or replaced is read
+  from its beginning, after a `file.rewound`. A ref that moves to a commit not
+  descended from the last one reported, such as after a rebase, arrives as
+  `git.ref_forced`, then its new commits. More than 100 new commits arrive as
+  the newest 100, after a `git.commits_skipped`.
+
+They poll locally, every second for a file and every 5 seconds for a ref by
+default, which costs nothing remote. `add` turns a short ref name into its
+full one with git.
+
 ### Growing and pruning the watch set
 
 Long-running agents keep joining new threads, and eventually stop caring about
@@ -318,7 +377,7 @@ Each record is one JSON line:
 | `replay` | Whether it repeats an event an earlier run printed that you haven't acknowledged. A replay keeps its `seq` and its event's `id`. |
 | `wake` | Whether it can end the wait: true for a new event, and for a replay that hasn't woken you before; false for a replay riding along, for a failure, and for a quiet report. |
 | `source` | Which source it came from, or `botwatch:doorbell` for the doorbell. |
-| `event.type` | What happened: `slack.message_posted`, `slack.message_edited` or `slack.thread_active`; `github.comment_posted`, `github.review_submitted`, `github.head_changed`, `github.state_changed` or `github.checks_concluded`; or `botwatch.source_failed`, `botwatch.doorbell_failed` or `botwatch.source_quiet`. |
+| `event.type` | What happened: `slack.message_posted`, `slack.message_edited` or `slack.thread_active`; `github.comment_posted`, `github.review_submitted`, `github.head_changed`, `github.state_changed` or `github.checks_concluded`; `file.record_appended` or `file.rewound`; `git.commit_landed`, `git.ref_forced` or `git.commits_skipped`; or `botwatch.source_failed`, `botwatch.doorbell_failed` or `botwatch.source_quiet`. |
 | `event.id` | Unique within its source and stable across runs. Dedupe on `(source, id)`. |
 | `event.time` | When it happened at the source. |
 
@@ -337,7 +396,12 @@ comment's or review's `body`, a review's `state` and `comments` (each with its
 commit's `message` (its `user` is the committer), a state change's `state`
 (`merged`, `closed`, `reopened`, `ready_for_review` or `converted_to_draft`),
 and a checks conclusion's `head`, `conclusion` (`success`, `failure` or
-`cancelled`), and `failed` and `pending` check names; for
+`cancelled`), and `failed` and `pending` check names; for a file, a record's
+`offset`, where its line starts, and `record`, the object kept to `fields`,
+with an `id` of `<rewinds>:<offset>`, and a rewind's `reason`, `replaced` or
+`truncated`; for git, a commit's `sha`, which is also its `id`, `subject`,
+`author`, `email` and committer `time`, a forced move's `before` and `after`,
+and a skip's `count`, `before` and `after`; for
 `botwatch.source_failed`, `error`, what the source raised; for
 `botwatch.doorbell_failed`, `error`, why it went down; and for
 `botwatch.source_quiet`, `quiet_since`, when the source last had events, or
@@ -365,8 +429,9 @@ The same pieces work as a library: sources are async generators, and
 ## Status
 
 Early, but working: new messages in Slack conversations and threads, edits
-made soon after their posting, and replies in unwatched threads; and new
-comments, reviews, pushes, state changes and checks on GitHub pull requests.
+made soon after their posting, and replies in unwatched threads; new
+comments, reviews, pushes, state changes and checks on GitHub pull requests;
+records appended to JSON-lines files; and commits landing on local git refs.
 Sources that have gone quiet are reported, for the caller to prune. Deletions
 and reactions aren't reported yet.
 

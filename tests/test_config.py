@@ -2,6 +2,8 @@ import pydantic
 import pytest
 import re
 from botwatch import _config
+from botwatch import file
+from botwatch import git
 from botwatch import github
 from botwatch import slack
 from datetime import timedelta
@@ -34,6 +36,7 @@ class Test_Config__load:
             'slack:C0123456789',
             'slack:C0123456789/1785600000.000200',
         ]
+        assert isinstance(config.sources[1], _config.SlackSourceConfig)
         assert config.sources[1].poll_interval == timedelta(seconds=15)
         assert config.sources[1].exclude == (
             slack.ExcludeRule(user='U0BOT'),
@@ -293,6 +296,8 @@ def test_Config__resolve__applies_each_type_its_own_defaults() -> None:
     resolved_slack = config.resolve(config.sources[0])
     resolved_github = config.resolve(pull_request)
 
+    assert isinstance(resolved_slack, _config.SlackSourceConfig)
+    assert isinstance(resolved_github, _config.GitHubSourceConfig)
     assert resolved_slack.exclude == (slack.ExcludeRule(user='U0BOT'),)
     assert resolved_slack.poll_interval == timedelta(seconds=15)
     assert resolved_github.exclude == (github.ExcludeRule(user='octo-bot'),)
@@ -453,3 +458,115 @@ def test_Config__rejects_an_unknown_ack(tmp_path: Path) -> None:
 
     with pytest.raises(pydantic.ValidationError):
         _config.Config.load(path)
+
+
+def test_Config__reads_file_and_git_sources(tmp_path: Path) -> None:
+    path = tmp_path / 'watch.yaml'
+    path.write_text(
+        'sources:\n'
+        '  - type: file\n'
+        '    path: /home/me/./logs/../session.jsonl\n'
+        '    include: [{type: assistant, isSidechain: false}]\n'
+        '    fields: [uuid]\n'
+        '    delay: 60s\n'
+        '  - type: git\n'
+        '    repo: /home/me/repo/\n'
+        '    ref: refs/heads/main\n',
+    )
+
+    config = _config.Config.load(path)
+
+    file_source, git_source = config.sources
+    assert isinstance(file_source, _config.FileSourceConfig)
+    assert isinstance(git_source, _config.GitSourceConfig)
+    assert file_source.key == 'file:/home/me/session.jsonl'
+    assert [
+        {path: pattern.pattern for path, pattern in rule.items()}
+        for rule in file_source.include
+    ] == [{'type': 'assistant', 'isSidechain': 'false'}]
+    assert file_source.fields == ('uuid',)
+    assert file_source.delay == timedelta(seconds=60)
+    assert (file_source.max_line, file_source.poll_interval) == (
+        file.DEFAULT_MAX_LINE,
+        timedelta(seconds=1),
+    )
+    assert git_source.key == 'git:/home/me/repo#refs/heads/main'
+    assert (git_source.poll_interval, git_source.delay) == (
+        timedelta(seconds=5),
+        timedelta(0),
+    )
+
+
+@pytest.mark.parametrize(
+    'source',
+    [
+        {'type': 'file', 'path': 'relative.jsonl'},
+        {'type': 'file', 'path': '/log.jsonl', 'max_line': 0},
+        {'type': 'file', 'path': '/log.jsonl', 'delay': '-1s'},
+        {'type': 'file', 'path': '/log.jsonl', 'exclude': []},
+        {'type': 'file', 'path': '/log.jsonl', 'start_after': -1},
+        {'type': 'git', 'repo': 'repo', 'ref': 'refs/heads/main'},
+        {'type': 'git', 'repo': '/repo', 'ref': 'main'},
+        {'type': 'git', 'repo': '/repo', 'ref': 'HEAD'},
+        {'type': 'git', 'repo': '/repo', 'ref': 'refs/heads/a..b'},
+        {'type': 'git', 'repo': '/repo', 'ref': 'refs/heads/a^'},
+        {
+            'type': 'git',
+            'repo': '/repo',
+            'ref': 'refs/heads/main',
+            'start_after': 'abc',
+        },
+        {'type': 'git', 'repo': '/repo', 'ref': 'refs/heads/main', 'include': []},
+    ],
+)
+def test_Config__rejects_an_invalid_local_source(source: dict[str, object]) -> None:
+    with pytest.raises(pydantic.ValidationError):
+        _config.Config.model_validate({'sources': [source]})
+
+
+@pytest.mark.parametrize('kind', ['file', 'git'])
+def test_Config__rejects_rules_in_a_local_types_defaults(kind: str) -> None:
+    settings: list[dict[str, object]] = [
+        {'exclude': []},
+        {'include': []},
+        {'fields': []},
+    ]
+    for setting in settings:
+        with pytest.raises(pydantic.ValidationError):
+            _config.Config.model_validate({'defaults': {kind: setting}})
+
+
+def test_Config__resolve__applies_local_defaults_without_exclude_rules() -> None:
+    file_source = _config.FileSourceConfig(type='file', path='/log.jsonl')
+    git_source = _config.GitSourceConfig(
+        type='git',
+        repo='/repo',
+        ref='refs/heads/main',
+        delay=timedelta(0),
+    )
+    config = _config.Config(
+        defaults=_config.Defaults(
+            file=_config.LocalDefaults(
+                poll_interval=timedelta(seconds=2),
+                delay=timedelta(seconds=30),
+                quiet_after=timedelta(days=1),
+            ),
+            git=_config.LocalDefaults(delay=timedelta(seconds=10)),
+        ),
+        sources=(file_source, git_source),
+    )
+
+    resolved_file = config.resolve(file_source)
+    resolved_git = config.resolve(git_source)
+
+    assert isinstance(resolved_file, _config.FileSourceConfig)
+    assert (
+        resolved_file.poll_interval,
+        resolved_file.delay,
+        resolved_file.quiet_after,
+    ) == (timedelta(seconds=2), timedelta(seconds=30), timedelta(days=1))
+    assert not hasattr(resolved_file, 'exclude')
+    # A source's own setting wins, even one equal to the built-in default.
+    assert isinstance(resolved_git, _config.GitSourceConfig)
+    assert resolved_git.delay == timedelta(0)
+    assert resolved_git.poll_interval == git.DEFAULT_POLL_INTERVAL

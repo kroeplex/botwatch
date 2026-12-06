@@ -9,6 +9,31 @@
 
 ## [Unreleased]
 
+### Upgrade notes
+
+botwatch can now watch two local things ([RFC 0021](docs/issues/0021.md)):
+- **New source types.** `file` reports the records appended to a JSON-lines
+  file, filtered by `include` rules over their fields and cut to `fields`,
+  with `max_line`. `git` reports each commit that lands on a ref of a local
+  repository, by its full name, such as `refs/heads/main`. Both take `delay`,
+  which holds what a source finds and reports it that long after the first,
+  so a busy source wakes the caller at most once per `delay`, and
+  `quiet_after`. Neither needs a token. `botwatch add file` and `botwatch add
+  git` add them, `--delay` sets the delay on `add` and `defaults`, and
+  `defaults.file` and `defaults.git` take `poll_interval`, `delay` and
+  `quiet_after`.
+- **New event types.** A run may write `file.record_appended`, `file.rewound`,
+  `git.commit_landed`, `git.ref_forced` and `git.commits_skipped`. A reader
+  that validates records strictly needs to accept them, though they only
+  come from sources of the new types.
+- **The state file** may hold the two new types' states, which `botwatch
+  show` describes, and prints in its `--json` output. A tool that reads the
+  state file needs to accept them.
+- **Downgrading.** An older botwatch rejects a config with a `file` or `git`
+  source or default, and a state file holding either's state or event. To
+  downgrade, remove those sources and defaults, run once so their states are
+  dropped, and acknowledge their buffered events, first.
+
 ## <span id="0-10-1" /> [0.10.1](https://github.com/kroeplex/botwatch/compare/0.10.0...0.10.1) - 2026-12-05
 
 ### Changes

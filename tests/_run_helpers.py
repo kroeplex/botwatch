@@ -3,6 +3,7 @@
 import asyncio
 import dataclasses
 import io
+import json
 from . import _fake_github
 from . import _fake_pubsub
 from . import _fake_slack
@@ -16,6 +17,44 @@ from botwatch import slack
 from botwatch.slack import _ts
 from collections.abc import Callable
 from datetime import timedelta
+
+PARENT = '1785600000.000000'
+"""The first message of :data:`THREAD`."""
+
+POLL = timedelta(seconds=0.005)
+
+TOP = _config.SlackSourceConfig(
+    type='slack',
+    conversation=_fake_slack.CONVERSATION,
+    poll_interval=POLL,
+)
+
+THREAD = _config.SlackSourceConfig(
+    type='slack',
+    conversation=_fake_slack.CONVERSATION,
+    thread_ts=PARENT,
+    poll_interval=POLL,
+)
+
+PULL_REQUEST = _config.GitHubSourceConfig(
+    type='github',
+    repo=_fake_github.REPO,
+    pull=_fake_github.PULL,
+    poll_interval=POLL,
+)
+
+
+def create_ts(number: int) -> str:
+    return f'{1785600000 + number}.000000'
+
+
+def read_records(out: io.StringIO) -> list[tuple[str, str, str]]:
+    """Each record's source, event type and event id."""
+    records = [json.loads(line) for line in out.getvalue().splitlines()]
+    return [
+        (record['source'], record['event']['type'], record['event']['id'])
+        for record in records
+    ]
 
 
 def create_clients(

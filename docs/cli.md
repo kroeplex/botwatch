@@ -3,7 +3,10 @@
 ```console
 $ botwatch [run] --config CONFIG [--state STATE] [--ack SEQ]
 $ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after TS] [--[no-]discover-threads] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--quiet-after DURATION] [--exclude RULE]…
-$ botwatch defaults --config CONFIG TYPE [--reset] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--[no-]discover-threads] [--quiet-after DURATION] [--exclude RULE]…
+$ botwatch add --config CONFIG github PULL_REQUEST [--start-after TIME] [--poll-interval DURATION] [--quiet-after DURATION] [--exclude RULE]…
+$ botwatch add --config CONFIG file PATH [--include FIELD=PATTERN]… [--field PATH]… [--max-line BYTES] [--start-after OFFSET] [--poll-interval DURATION] [--delay DURATION] [--quiet-after DURATION]
+$ botwatch add --config CONFIG git REPO --ref REF [--start-after SHA] [--poll-interval DURATION] [--delay DURATION] [--quiet-after DURATION]
+$ botwatch defaults --config CONFIG TYPE [--reset] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--[no-]discover-threads] [--delay DURATION] [--quiet-after DURATION] [--exclude RULE]…
 $ botwatch remove --config CONFIG KEY…
 $ botwatch show --config CONFIG [--state STATE] [--json]
 ```
@@ -42,6 +45,8 @@ It saves the state as it goes.
 | `SLACK_TOKEN` | The Slack token Slack sources read with. Required when any are configured. |
 | `GITHUB_TOKEN` | The GitHub token GitHub sources read with. Required when any are configured. |
 
+File and git sources need no token.
+
 The config is read once, as the run starts, so a source added during a run is
 first watched by the next one. Without a `start_after`, it starts from that
 run's start.
@@ -76,28 +81,42 @@ $ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after T
 added slack:C0123456789/1785600000.000200
 $ botwatch add --config CONFIG github PULL_REQUEST [--start-after TIME] [--poll-interval DURATION] [--quiet-after DURATION] [--exclude RULE]…
 added github:octo-org/octo-repo#26
+$ botwatch add --config CONFIG file PATH [--include FIELD=PATTERN]… [--field PATH]… [--max-line BYTES] [--start-after OFFSET] [--poll-interval DURATION] [--delay DURATION] [--quiet-after DURATION]
+added file:/home/me/session.jsonl
+$ botwatch add --config CONFIG git REPO --ref REF [--start-after SHA] [--poll-interval DURATION] [--delay DURATION] [--quiet-after DURATION]
+added git:/home/me/repo#refs/heads/main
 ```
 
 Watches a Slack conversation's top level, or with `--thread` one thread in it,
-or a GitHub pull request's comments, reviews, pushes and state changes. Prints
-`added`, `updated` or `unchanged`, and the source's key.
+a GitHub pull request's comments, reviews, pushes and state changes, the
+records appended to a JSON-lines file, or the commits that land on a ref of a
+local git repository. Prints `added`, `updated` or `unchanged`, and the
+source's key.
 
 | Option | Meaning |
 | --- | --- |
 | `CONVERSATION` | The conversation ID, such as `C0123456789`. |
 | `PULL_REQUEST` | `OWNER/REPO#NUMBER`, such as `octo-org/octo-repo#26`, or the pull request's URL. |
+| `PATH` | The JSON-lines file, made absolute and normalized without resolving symlinks. It needn't exist yet. |
+| `REPO` | The local repository, made absolute and normalized. |
 | `--thread TS` | Slack only: the `ts` of the thread's first message, such as `1785600000.000200`. |
-| `--start-after POSITION` | Where the source starts until a run has saved its state: the newest `ts` (Slack) or time such as `2026-08-01T16:00:00Z` (GitHub) the caller has read there, not that of its own reply, which can land after messages it hasn't seen. GitHub events in that second are reported again, and pushes are reported from the source's first run on. Without it, the source starts from the run that first watches it. |
+| `--ref REF` | Git only, and required: the ref to watch, such as `main`, which is resolved to its full name, `refs/heads/main`, with `git rev-parse --symbolic-full-name`. A name starting `refs/` is kept as it is, so it can name a ref that doesn't exist yet. |
+| `--start-after POSITION` | Where the source starts until a run has saved its state: the newest `ts` (Slack) or time such as `2026-08-01T16:00:00Z` (GitHub) the caller has read there, not that of its own reply, which can land after messages it hasn't seen; a byte offset in the file, where one inside a line moves to the next line (file); or the full SHA of the commit last read (git). GitHub events in that second are reported again, and pushes are reported from the source's first run on. Without it, the source starts from the run that first watches it: at the end of the file, or at the beginning of one that appears, or at the ref's commit. |
+| `--include FIELD=PATTERN` | File only: report only the records whose `FIELD`, a dotted path such as `message.stop_reason`, matches `PATTERN`, a regular expression, in full. Repeat it to narrow one rule: every `FIELD` must match. It's split on the first `=`. More than one rule, of which a record must match any, needs the config. |
+| `--field PATH` | File only: keep just this field of each record reported, a dotted path, nested as it was. Repeat it for more. Without it, the whole record is kept. |
+| `--max-line BYTES` | File only: the longest line read; longer ones are skipped with a warning. Unset, it's `1048576`. |
 | `--discover-threads`, `--no-discover-threads` | Slack only, for a conversation's top level: also announce a reply in any of its threads that no source watches, as `slack.thread_active`, or stop. Its `since` is the `--start-after` for a thread source that reads the reply. Unset, it falls back to the type's default (see `defaults`), or else off. |
-| `--poll-interval DURATION` | How often to poll, such as `15s`; for Slack, while the conversation is quiet. Unset, it falls back to the type's default (see `defaults`), or else `30s` for Slack, `1m` for GitHub. |
+| `--poll-interval DURATION` | How often to poll, such as `15s`; for Slack, while the conversation is quiet. Unset, it falls back to the type's default (see `defaults`), or else `30s` for Slack, `1m` for GitHub, `1s` for a file, `5s` for git. |
+| `--delay DURATION` | File and git only: hold what the source finds, and report it this long after the first, with whatever it finds meanwhile, such as `60s`, so a busy source wakes the caller at most once per `DURATION`. New events never move the deadline, which outlives the run. Unset, it falls back to the type's default, or else `0s`, which reports at once. |
 | `--active-poll-interval DURATION` | Slack only: how often to poll while the conversation is active, if more often. Unset, it falls back likewise, or else `10s`. |
 | `--active-window DURATION` | Slack only: how long a message keeps its conversation active, such as `5m`; `0s` keeps it quiet. Unset, it falls back likewise, or else `10m`. |
 | `--edit-window DURATION` | Slack only: how long after a message's posting an edit to it is reported, as `slack.message_edited`, such as `5m`; `0s` reports none. Unset, it falls back likewise, or else `15m`. |
 | `--quiet-after DURATION` | How long the source can go without events, such as `3d`, before a run that wakes reports it as `botwatch.source_quiet`, and again after each further `DURATION` since its last report, while it stays quiet. Unset, it falls back to the type's default, for a Slack thread or a GitHub pull request, or else it's never reported. |
-| `--exclude RULE` | Events to skip, as a YAML mapping, such as `'{user: U0123BOT}'` or `"{text: '^\[op 1\]'}"`. Repeat it for more rules. See [Configuration](../README.md#configuration). |
+| `--exclude RULE` | Slack and GitHub only: events to skip, as a YAML mapping, such as `'{user: U0123BOT}'` or `"{text: '^\[op 1\]'}"`. Repeat it for more rules. See [Configuration](../README.md#configuration). |
 
 For a source that's already watched, the options given replace its settings
-and the rest are kept; `--exclude` replaces the whole list. To reset a source,
+and the rest are kept; `--exclude`, `--include` and `--field` each replace
+the whole list. To reset a source,
 `remove` it and `add` it again. Its key is unchanged either way, so it keeps its
 place in the state file. The config is created if it doesn't exist.
 
@@ -108,14 +127,18 @@ $ botwatch defaults --config CONFIG slack --exclude '{user: U0123BOT}'
 updated defaults for slack
 ```
 
-Sets the defaults for every source of a type, `slack` or `github`, and prints
-`updated` or `unchanged`. A default poll interval, active poll interval,
-active window or edit window applies to each source that doesn't set its own,
+Sets the defaults for every source of a type, `slack`, `github`, `file` or
+`git`, and prints `updated` or `unchanged`. A default poll interval, active
+poll interval, active window, edit window or delay applies to each source that
+doesn't set its own,
 `--discover-threads` (or `--no-discover-threads`) applies to each Slack top
-level that doesn't set its own, `--quiet-after` applies to each GitHub source,
-and each Slack thread, that doesn't set its own, so a top level that
-discovers threads is never reported quiet unless it sets its own, and default
-exclude rules apply ahead of each source's own. As with `add`, the
+level that doesn't set its own, `--quiet-after` applies to each GitHub, file
+and git source, and each Slack thread, that doesn't set its own, so a top
+level that discovers threads is never reported quiet unless it sets its own,
+and default exclude rules apply ahead of each Slack or GitHub source's own.
+File and git defaults take only `--poll-interval`, `--delay` and
+`--quiet-after`: a default include rule would widen each file source, since
+its rules are OR'd. As with `add`, the
 options given replace those settings and the rest are kept, and the config is
 created if it doesn't exist. `--reset` drops the type's defaults first, so `--reset`
 alone clears them.
@@ -153,9 +176,11 @@ In state.yaml but no longer configured, dropped on the next run:
 
 Validates the config, and the state file if given, and lists the defaults set
 and the doorbell, if any, then each source with the poll interval it runs at,
-how long it reports edits, whether it discovers threads and after how long
-it's reported quiet, its type's defaults applied, and, given the state, how
-far it has got, with a discovering source's count of recorded threads, since
+how long it reports edits, whether it discovers threads, its delay, and after
+how long it's reported quiet, its type's defaults applied, and, given the
+state, how far it has got, such as `at byte 1234, 1 rewind` for a file or `at
+1a2b3c4d5e6f` for a git ref, with when it started holding events, if it is,
+and a discovering source's count of recorded threads, since
 when it has been quiet and when it was last reported quiet, and how many
 events await acknowledgement, with the oldest. It also
 lists state entries for sources no longer configured. A state file that
@@ -170,7 +195,9 @@ With `--json` it prints one JSON object instead:
   "ack": "explicit",
   "defaults": {
     "slack": {"poll_interval": null, "exclude": [{"user": "U0123BOT", "bot_id": null, "username": null, "text": null}], "active_poll_interval": null, "active_window": null, "edit_window": null, "discover_threads": null, "quiet_after": "72h"},
-    "github": {"poll_interval": null, "exclude": [], "quiet_after": null}
+    "github": {"poll_interval": null, "exclude": [], "quiet_after": null},
+    "file": {"poll_interval": null, "delay": null, "quiet_after": null},
+    "git": {"poll_interval": null, "delay": null, "quiet_after": null}
   },
   "doorbell": null,
   "sources": [
@@ -193,7 +220,12 @@ source with no saved state, or when no `--state` is given. A Slack state's
 `reported` lists the messages it's still watching for edits, `threads` a
 discovering source's records, the newest `ts` in each unwatched thread that
 the caller has been told about, and `unchecked` the seeded threads whose
-check is pending; each is left out when empty. `active` is when the source
+check is pending; each is left out when empty. A file state's `offset`,
+`device`, `inode`, hashes, `rewinds`, `pending_rewind` and `held_since`, and a
+git state's `cursor`, `moves` and `held_since`, are as the design describes
+for [files](design.md#the-file-source) and [git](design.md#the-git-source);
+`held_since`, and a file's `device`, `inode`, hashes and `pending_rewind`, are
+left out while unset. `active` is when the source
 was last active, `at`, and when it was last reported quiet, `reported`, left
 out until it is, or `null` until a run has saved the source's activity.
 `buffered` counts the events awaiting acknowledgement, and `oldest_buffered`

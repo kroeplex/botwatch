@@ -4,6 +4,8 @@ from ._run_helpers import create_posted
 from botwatch import _config
 from botwatch import _quiet
 from botwatch import _state
+from botwatch import file
+from botwatch import git
 from botwatch import slack
 from datetime import datetime
 from datetime import timezone
@@ -38,7 +40,7 @@ def test_StateFile__round_trips_through_yaml() -> None:
 @pytest.mark.parametrize(
     'text',
     [
-        "sources: {'slack:C1': {type: git, after: '1785600001.000000'}}",
+        "sources: {'slack:C1': {type: svn, after: '1785600001.000000'}}",
         "sources: {'slack:C1': {type: slack, after: 'soon'}}",
         'cursors: {}',
     ],
@@ -286,3 +288,60 @@ class Test_StateStore:
             await store.save(_STATE)
 
         assert store.generation is None  # the next save expects the old file
+
+
+def test_StateFile__keeps_file_and_git_states() -> None:
+    held_since = datetime(2026, 8, 1, 16, tzinfo=timezone.utc)
+    state = _state.StateFile(
+        sources={
+            _config.SourceKey('file:/log.jsonl'): file.FileState(
+                offset=120,
+                device=16777232,
+                inode=4242,
+                start_hash='0123456789abcdef',
+                end_hash='fedcba9876543210',
+                rewinds=1,
+                pending_rewind=file.PendingRewind(reason='truncated', time=held_since),
+                held_since=held_since,
+            ),
+            _config.SourceKey('file:/new.jsonl'): file.FileState(),
+            _config.SourceKey('git:/repo#refs/heads/main'): git.GitState(
+                cursor='a' * 40,
+                moves=2,
+                held_since=held_since,
+            ),
+            _config.SourceKey('git:/repo#refs/heads/next'): git.GitState(),
+        },
+    )
+
+    text = state.to_yaml()
+
+    assert text == (
+        'sources:\n'
+        '  file:/log.jsonl:\n'
+        '    type: file\n'
+        '    offset: 120\n'
+        '    device: 16777232\n'
+        '    inode: 4242\n'
+        '    start_hash: 0123456789abcdef\n'
+        '    end_hash: fedcba9876543210\n'
+        '    rewinds: 1\n'
+        '    pending_rewind:\n'
+        '      reason: truncated\n'
+        "      time: '2026-08-01T16:00:00.000Z'\n"
+        "    held_since: '2026-08-01T16:00:00.000Z'\n"
+        '  file:/new.jsonl:\n'
+        '    type: file\n'
+        '    offset: 0\n'
+        '    rewinds: 0\n'
+        '  git:/repo#refs/heads/main:\n'
+        '    type: git\n'
+        f'    cursor: {'a' * 40}\n'
+        '    moves: 2\n'
+        "    held_since: '2026-08-01T16:00:00.000Z'\n"
+        '  git:/repo#refs/heads/next:\n'
+        '    type: git\n'
+        '    cursor: null\n'
+        '    moves: 0\n'
+    )
+    assert _state.StateFile.from_yaml(text) == state
