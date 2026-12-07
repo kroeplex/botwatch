@@ -9,6 +9,12 @@
 
 ## [Unreleased]
 
+## <span id="0-13-0" /> [0.13.0](https://github.com/kroeplex/botwatch/compare/0.12.0...0.13.0) - 2026-12-06
+
+### Changes
+
+* Run the Slack doorbell on the shared Pub/Sub engine, as a ring source ([#61](https://github.com/kroeplex/botwatch/pull/61))
+
 ### Upgrade notes
 
 The doorbell now runs on the shared Pub/Sub engine as a ring source
