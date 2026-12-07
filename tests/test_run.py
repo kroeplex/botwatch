@@ -12,14 +12,17 @@ from . import _run_helpers
 from ._run_helpers import PARENT
 from ._run_helpers import POLL
 from ._run_helpers import PULL_REQUEST
+from ._run_helpers import RING_FORMS
 from ._run_helpers import TOP
+from ._run_helpers import RingForm
 from ._run_helpers import create_clients
-from ._run_helpers import create_doorbell_config
 from ._run_helpers import create_rung_config
 from ._run_helpers import create_ts
 from ._run_helpers import post_and_ring
 from ._run_helpers import read_records
+from ._run_helpers import with_doorbell
 from botwatch import _config
+from botwatch import _defaults
 from botwatch import _run
 from botwatch import _state
 from botwatch import github
@@ -135,8 +138,8 @@ _EXCLUDING_ME = (slack.ExcludeRule(user='U0ME'),)
         _config.Config(
             quiet_timeout=timedelta(seconds=0.2),
             linger=timedelta(0),
-            defaults=_config.Defaults(
-                slack=_config.SlackDefaults(exclude=_EXCLUDING_ME),
+            defaults=_defaults.Defaults(
+                slack=_defaults.SlackDefaults(exclude=_EXCLUDING_ME),
             ),
             sources=(TOP,),
         ),
@@ -317,7 +320,8 @@ async def test_run_once__resumes_from_saved_state_over_start_after() -> None:
     assert [id_ for _, _, id_ in read_records(out)] == [create_ts(3)]
 
 
-async def test_run_once__wakes_a_source_on_its_doorbell() -> None:
+@pytest.mark.parametrize('form', RING_FORMS)
+async def test_run_once__wakes_a_source_on_its_doorbell(form: RingForm) -> None:
     fake_slack = _fake_slack.FakeSlack()
     fake_slack.post(create_ts(1))
     fake_pubsub = _fake_pubsub.FakePubSub()
@@ -325,6 +329,7 @@ async def test_run_once__wakes_a_source_on_its_doorbell() -> None:
         TOP,
         quiet_timeout=timedelta(seconds=5),
         linger=timedelta(seconds=0.1),
+        form=form,
     )
     opened_first: list[bool] = []
 
@@ -355,18 +360,23 @@ async def test_run_once__wakes_a_source_on_its_doorbell() -> None:
     assert [record[:2] for record in read_records(out)] == [
         (TOP.key, 'slack.message_posted'),
     ]
+    assert fake_pubsub.acked == ['ack-1']  # once the source had polled
 
 
-async def test_run_once__reports_a_doorbell_that_goes_down() -> None:
+@pytest.mark.parametrize('form', RING_FORMS)
+async def test_run_once__reports_a_doorbell_that_goes_down(form: RingForm) -> None:
     fake_slack = _fake_slack.FakeSlack()
     fake_pubsub = _fake_pubsub.FakePubSub(
         subscriptions={_fake_pubsub.SUBSCRIPTION: 'projects/app/topics/other'},
     )
-    config = _config.Config(
-        quiet_timeout=timedelta(seconds=0.3),
-        linger=timedelta(seconds=0.1),
-        doorbell=create_doorbell_config(timedelta(minutes=1)),
-        sources=(TOP,),
+    config = with_doorbell(
+        _config.Config(
+            quiet_timeout=timedelta(seconds=0.3),
+            linger=timedelta(seconds=0.1),
+            sources=(TOP,),
+        ),
+        timedelta(minutes=1),
+        form,
     )
 
     async with (

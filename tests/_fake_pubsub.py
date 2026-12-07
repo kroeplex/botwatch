@@ -1,4 +1,4 @@
-"""An in-memory Pub/Sub subscription, served through :class:`httpx.MockTransport`.
+"""In-memory Pub/Sub subscriptions, served through :class:`httpx.MockTransport`.
 
 It delivers at least once, as Pub/Sub does: a pulled message is leased until
 its deadline, set by the subscription or by ``modifyAckDeadline``, and is
@@ -29,6 +29,8 @@ SUBSCRIPTION = 'projects/me/subscriptions/botwatch-me'
 class _Stored:
     """A message published and not yet acknowledged."""
 
+    subscription: str
+
     number: int
 
     message_id: str
@@ -53,7 +55,7 @@ class _Stored:
 @dataclass
 class FakePubSub:
     """Subscriptions by name, each attached to a topic, and the messages on
-    :data:`SUBSCRIPTION`."""
+    each."""
 
     subscriptions: dict[str, str] = field(default_factory=dict)
     """Each subscription's topic, by name."""
@@ -63,7 +65,8 @@ class FakePubSub:
     otherwise."""
 
     messages: dict[str, _Stored] = field(default_factory=dict)
-    """The messages not yet acknowledged, by ID, in publish order."""
+    """The messages not yet acknowledged, on every subscription, by ID, in
+    publish order."""
 
     acked: list[str] = field(default_factory=list)
     """Each ack ID acknowledged, in order."""
@@ -128,11 +131,14 @@ class FakePubSub:
         attributes: Mapping[str, str] | None = None,
         *,
         publish_time: datetime | None = None,
+        subscription: str = SUBSCRIPTION,
     ) -> str:
-        """Adds a message for the next pull, and returns its ID."""
+        """Adds a message for the next pull on ``subscription``, and returns
+        its ID."""
         self._next_number += 1
         message_id = str(1000 + self._next_number)
         self.messages[message_id] = _Stored(
+            subscription=subscription,
             number=self._next_number,
             message_id=message_id,
             publish_time=publish_time if publish_time is not None else self.now(),
@@ -142,10 +148,18 @@ class FakePubSub:
         self._changed.set()
         return message_id
 
-    def publish(self, attributes: dict[str, str]) -> str:
+    def publish(
+        self,
+        attributes: dict[str, str],
+        *,
+        subscription: str = SUBSCRIPTION,
+    ) -> str:
         """Adds a message with only attributes, and returns the ack ID of its
         first delivery."""
-        message_id = self.publish_message(attributes=attributes)
+        message_id = self.publish_message(
+            attributes=attributes,
+            subscription=subscription,
+        )
         return f'ack-{self.messages[message_id].number}'
 
     def expire_leases(self) -> None:
@@ -158,11 +172,21 @@ class FakePubSub:
         stored = self.messages.get(message_id)
         return stored is not None and not stored.is_waiting(time.monotonic())
 
-    def _deliver(self, max_messages: int) -> list[dict[str, object]]:
+    def count_unacknowledged(self, subscription: str = SUBSCRIPTION) -> int:
+        """How many messages on ``subscription`` are not yet acknowledged."""
+        return sum(
+            stored.subscription == subscription for stored in self.messages.values()
+        )
+
+    def _deliver(self, name: str, max_messages: int) -> list[dict[str, object]]:
         now = time.monotonic()
         delivered: list[dict[str, object]] = []
         for stored in self.messages.values():
-            if len(delivered) < max_messages and stored.is_waiting(now):
+            if (
+                stored.subscription == name
+                and len(delivered) < max_messages
+                and stored.is_waiting(now)
+            ):
                 count = len(stored.ack_ids)
                 stored.ack_ids.append(
                     f'ack-{stored.number}' + (f'.{count}' if count else ''),
@@ -181,13 +205,13 @@ class FakePubSub:
                 )
         return delivered
 
-    async def _pull(self, request: httpx.Request) -> httpx.Response:
+    async def _pull(self, name: str, request: httpx.Request) -> httpx.Response:
         if self.hanging:
             await asyncio.sleep(self.hold)
             raise httpx.ReadTimeout('timed out', request=request)
         max_messages = json.loads(request.content)['maxMessages']
         deadline = time.monotonic() + self.hold
-        delivered = self._deliver(max_messages)
+        delivered = self._deliver(name, max_messages)
         while not delivered and time.monotonic() < deadline:
             self._changed.clear()
             try:
@@ -195,7 +219,7 @@ class FakePubSub:
                     await self._changed.wait()
             except TimeoutError:
                 pass
-            delivered = self._deliver(max_messages)
+            delivered = self._deliver(name, max_messages)
         return httpx.Response(
             200,
             json={'receivedMessages': delivered} if delivered else {},
@@ -258,7 +282,7 @@ class FakePubSub:
                 json={'name': name, 'topic': self.subscriptions[name]},
             )
         elif verb == 'pull':
-            response = await self._pull(request)
+            response = await self._pull(name, request)
         elif verb == 'acknowledge':
             self._acknowledge(json.loads(request.content)['ackIds'])
             response = httpx.Response(200, json={})

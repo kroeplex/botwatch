@@ -39,7 +39,7 @@ It saves the state as it goes.
 | Option | Meaning |
 | --- | --- |
 | `--config CONFIG` | A YAML (or JSON) file naming the sources to watch. See [Configuration](../README.md#configuration). |
-| `--state STATE` | Where to keep how far each source got between runs, and the events written and not yet acknowledged. It's created if missing, with a lock sidecar beside it, `STATE.lock`. Without it, every run starts each source from its `start_after`, or else from now, and nothing is written again. A Pub/Sub source needs it. |
+| `--state STATE` | Where to keep how far each source got between runs, and the events written and not yet acknowledged. It's created if missing, with a lock sidecar beside it, `STATE.lock`. Without it, every run starts each source from its `start_after`, or else from now, and nothing is written again. A Pub/Sub source needs it; the doorbell doesn't. |
 | `--ack SEQ` | Acknowledges the output up to and including the record with this `seq`, the last one the caller handled, before anything is written. `0` acknowledges nothing. A `SEQ` that's no longer buffered drops nothing more, and one never issued acknowledges nothing, with a warning on stderr. Needs `--state`. |
 
 | Environment | Meaning |
@@ -177,6 +177,8 @@ threads, so a reply posted in the meantime is still announced.
 `add`, `defaults` and `remove` rewrite the config atomically, keeping just the
 settings it gives, so comments and formatting in it are lost. A `.json` config stays JSON.
 They hold a lock on its directory, so edits made at the same time all land.
+An edit that would leave a config that doesn't load, such as a Pub/Sub source
+on the doorbell's subscription, exits 2 and saves nothing.
 
 ## `show`
 
@@ -192,11 +194,13 @@ In state.yaml but no longer configured, dropped on the next run:
 ```
 
 Validates the config, and the state file if given, and lists the defaults set
-and the doorbell, if any, then each source with the poll interval it runs at,
-or for a Pub/Sub source `pulled` and the topic it's created on, if any, how
-long it reports edits, whether it discovers threads, its delay, and after
-how long it's reported quiet, its type's defaults applied, and, given the
-state, how far it has got, such as `at byte 1234, 1 rewind` for a file, `at
+and the doorbell, if any, set through the `doorbell` key or as a ring source,
+with its subscription, its topic, if any, and its safety net, then each
+source with the poll interval it runs at, or for a Pub/Sub source `pulled`
+and the topic it's created on, if any, how long it reports edits, whether
+it discovers threads, its delay, and after how long it's reported quiet, its
+type's defaults applied, and, given the state, how far it has got, such as
+`at byte 1234, 1 rewind` for a file, `at
 1a2b3c4d5e6f` for a git ref, or `from 2026-08-01 16:00:00 UTC, 3 seen lately`
 for a subscription, with when it started holding events, if it is,
 and a discovering source's count of recorded threads, since
@@ -220,6 +224,7 @@ With `--json` it prints one JSON object instead:
     "pubsub": {"delay": null, "max_message": null, "quiet_after": null}
   },
   "doorbell": null,
+  "ring": null,
   "sources": [
     {
       "key": "slack:C0123456789",
@@ -234,9 +239,12 @@ With `--json` it prints one JSON object instead:
 }
 ```
 
-A source's `config` is as it runs, so its `exclude` leads with its type's
-default rules; don't repeat those in `add --exclude`. `state` is `null` for a
-source with no saved state, or when no `--state` is given. A Slack state's
+`doorbell` is the `doorbell` key as written, and `ring` the doorbell as it
+runs, a ring source with `type`, `subscription`, `topic`, `rings` and
+`safety_net`, from either form, or `null` without one. A source's `config` is
+as it runs, so its `exclude` leads with its type's default rules; don't
+repeat those in `add --exclude`. `state` is `null` for a source with no saved
+state, or when no `--state` is given. A Slack state's
 `reported` lists the messages it's still watching for edits, `threads` a
 discovering source's records, the newest `ts` in each unwatched thread that
 the caller has been told about, and `unchecked` the seeded threads whose

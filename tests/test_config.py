@@ -3,6 +3,8 @@ import pytest
 import re
 import yaml
 from botwatch import _config
+from botwatch import _defaults
+from botwatch import _duration
 from botwatch import file
 from botwatch import git
 from botwatch import github
@@ -37,7 +39,7 @@ class Test_Config__load:
 
         assert config.quiet_timeout == timedelta(minutes=55)
         assert config.linger == timedelta(milliseconds=500)
-        assert [source.key for source in config.sources] == [
+        assert [source.key for source in config.watched] == [
             'slack:C0123456789',
             'slack:C0123456789/1785600000.000200',
         ]
@@ -55,7 +57,7 @@ class Test_Config__load:
         config = _config.Config.load(path)
 
         assert config.quiet_timeout == timedelta(minutes=20)
-        assert [source.key for source in config.sources] == ['slack:C1']
+        assert [source.key for source in config.watched] == ['slack:C1']
 
     def test__reads_github_sources(self, tmp_path: Path) -> None:
         path = tmp_path / 'watch.yaml'
@@ -69,7 +71,7 @@ class Test_Config__load:
 
         config = _config.Config.load(path)
 
-        assert [source.key for source in config.sources] == [
+        assert [source.key for source in config.watched] == [
             'github:octo-org/octo-repo#26',
         ]
         assert isinstance(config.sources[0], _config.GitHubSourceConfig)
@@ -133,7 +135,7 @@ def test_Config__rejects_invalid(document: dict[str, object]) -> None:
 def test_format_duration__reads_back_unchanged(text: str) -> None:
     linger = _config.Config.model_validate({'linger': text}).linger
 
-    assert _config.format_duration(linger) == text
+    assert _duration.format_duration(linger) == text
 
 
 @pytest.mark.parametrize(
@@ -144,7 +146,7 @@ def test_format_duration__writes_days_in_hours(text: str, written: str) -> None:
     source = _slack('C1', quiet_after=text)
 
     assert source.quiet_after == timedelta(hours=int(written[:-1]))
-    assert _config.format_duration(source.quiet_after) == written
+    assert _duration.format_duration(source.quiet_after) == written
     assert (
         _config.Config(sources=(source,))
         .to_text()
@@ -216,8 +218,8 @@ def test_Config__save__reads_back_unchanged(name: str, tmp_path: Path) -> None:
     path = tmp_path / name
     config = _config.Config(
         quiet_timeout=timedelta(minutes=55),
-        defaults=_config.Defaults(
-            github=_config.GitHubDefaults(
+        defaults=_defaults.Defaults(
+            github=_defaults.GitHubDefaults(
                 poll_interval=timedelta(milliseconds=1500),
                 exclude=(github.ExcludeRule(text=re.compile('^🤖')),),
             ),
@@ -242,8 +244,8 @@ def test_Config__save__reads_back_unchanged(name: str, tmp_path: Path) -> None:
     assert path.read_text().startswith('{' if name.endswith('.json') else 'quiet')
 
 
-_DEFAULTS = _config.Defaults(
-    slack=_config.SlackDefaults(
+_DEFAULTS = _defaults.Defaults(
+    slack=_defaults.SlackDefaults(
         poll_interval=timedelta(seconds=15),
         active_poll_interval=timedelta(seconds=5),
         edit_window=timedelta(minutes=5),
@@ -255,7 +257,7 @@ _DEFAULTS = _config.Defaults(
 def test_Config__resolve__applies_the_defaults() -> None:
     config = _config.Config(defaults=_DEFAULTS, sources=(_slack('C1'),))
 
-    resolved = config.resolve(config.sources[0])
+    resolved = config.resolve(config.watched[0])
 
     assert isinstance(resolved, _config.SlackSourceConfig)
     assert resolved.key == 'slack:C1'
@@ -289,7 +291,7 @@ def test_Config__resolve__keeps_the_sources_own_settings() -> None:
 
 
 def test_Config__resolve__applies_each_type_its_own_defaults() -> None:
-    github_defaults = _config.GitHubDefaults(
+    github_defaults = _defaults.GitHubDefaults(
         poll_interval=timedelta(minutes=5),
         exclude=(github.ExcludeRule(user='octo-bot'),),
     )
@@ -299,7 +301,7 @@ def test_Config__resolve__applies_each_type_its_own_defaults() -> None:
         sources=(_slack('C1'), pull_request),
     )
 
-    resolved_slack = config.resolve(config.sources[0])
+    resolved_slack = config.resolve(config.watched[0])
     resolved_github = config.resolve(pull_request)
 
     assert isinstance(resolved_slack, _config.SlackSourceConfig)
@@ -313,11 +315,13 @@ def test_Config__resolve__applies_each_type_its_own_defaults() -> None:
 def test_Config__resolve__discovers_threads_only_at_a_top_level() -> None:
     thread = _slack('C1', thread_ts='1785600000.000200')
     config = _config.Config(
-        defaults=_config.Defaults(slack=_config.SlackDefaults(discover_threads=True)),
+        defaults=_defaults.Defaults(
+            slack=_defaults.SlackDefaults(discover_threads=True)
+        ),
         sources=(_slack('C1'), thread, _slack('C2', discover_threads=False)),
     )
 
-    resolved = [config.resolve(source) for source in config.sources]
+    resolved = [config.resolve(source) for source in config.watched]
 
     assert [
         source.discover_threads
@@ -330,9 +334,9 @@ def test_Config__resolve__applies_quiet_after_to_slack_threads_only() -> None:
     thread = _slack('C1', thread_ts='1785600000.000200')
     pull_request = _config.GitHubSourceConfig(type='github', repo='o/r', pull=1)
     config = _config.Config(
-        defaults=_config.Defaults(
-            slack=_config.SlackDefaults(quiet_after=timedelta(days=3)),
-            github=_config.GitHubDefaults(quiet_after=timedelta(days=7)),
+        defaults=_defaults.Defaults(
+            slack=_defaults.SlackDefaults(quiet_after=timedelta(days=3)),
+            github=_defaults.GitHubDefaults(quiet_after=timedelta(days=7)),
         ),
         sources=(
             _slack('C1', discover_threads=True),
@@ -344,7 +348,7 @@ def test_Config__resolve__applies_quiet_after_to_slack_threads_only() -> None:
         ),
     )
 
-    resolved = [config.resolve(source) for source in config.sources]
+    resolved = [config.resolve(source) for source in config.watched]
 
     assert [source.quiet_after for source in resolved] == [
         None,
@@ -390,8 +394,8 @@ def test_Config__resolve__without_defaults() -> None:
 @pytest.mark.parametrize(
     ('defaults', 'source'),
     [
-        (_config.SlackDefaults, _config.SlackSourceConfig),
-        (_config.GitHubDefaults, _config.GitHubSourceConfig),
+        (_defaults.SlackDefaults, _config.SlackSourceConfig),
+        (_defaults.GitHubDefaults, _config.GitHubSourceConfig),
     ],
 )
 def test_TypeDefaults__name_only_settings_of_their_sources(
@@ -404,8 +408,8 @@ def test_TypeDefaults__name_only_settings_of_their_sources(
 
 def test_Config__to_text__writes_just_the_defaults_given() -> None:
     config = _config.Config(
-        defaults=_config.Defaults(
-            github=_config.GitHubDefaults(
+        defaults=_defaults.Defaults(
+            github=_defaults.GitHubDefaults(
                 exclude=(github.ExcludeRule(user='octo-bot'),),
             ),
         ),
@@ -551,13 +555,13 @@ def test_Config__resolve__applies_local_defaults_without_exclude_rules() -> None
         delay=timedelta(0),
     )
     config = _config.Config(
-        defaults=_config.Defaults(
-            file=_config.LocalDefaults(
+        defaults=_defaults.Defaults(
+            file=_defaults.LocalDefaults(
                 poll_interval=timedelta(seconds=2),
                 delay=timedelta(seconds=30),
                 quiet_after=timedelta(days=1),
             ),
-            git=_config.LocalDefaults(delay=timedelta(seconds=10)),
+            git=_defaults.LocalDefaults(delay=timedelta(seconds=10)),
         ),
         sources=(file_source, git_source),
     )
@@ -672,8 +676,8 @@ def test_Config__resolve__applies_pubsub_defaults() -> None:
         max_message=10,
     )
     config = _config.Config(
-        defaults=_config.Defaults(
-            pubsub=_config.PubSubDefaults(
+        defaults=_defaults.Defaults(
+            pubsub=_defaults.PubSubDefaults(
                 delay=timedelta(seconds=30),
                 max_message=20,
                 quiet_after=timedelta(days=1),
@@ -690,3 +694,166 @@ def test_Config__resolve__applies_pubsub_defaults() -> None:
         10,
         timedelta(days=1),
     )
+
+
+_RING = {
+    'type': 'pubsub',
+    'subscription': 'projects/me/subscriptions/botwatch-me',
+    'topic': 'projects/app/topics/slack-doorbells',
+    'rings': 'slack',
+}
+
+_TOP_LEVEL = {'type': 'slack', 'conversation': 'C0123456789'}
+
+
+def test_Config__ring__is_the_entry_that_rings(tmp_path: Path) -> None:
+    config = _config.Config.model_validate(
+        {'sources': [_TOP_LEVEL, {**_RING, 'safety_net': '2m'}]},
+    )
+    path = tmp_path / 'watch.yaml'
+
+    config.save(path)
+
+    assert _config.Config.load(path) == config
+    assert config.ring == _config.PubSubRingConfig(
+        type='pubsub',
+        subscription='projects/me/subscriptions/botwatch-me',
+        topic='projects/app/topics/slack-doorbells',
+        rings='slack',
+        safety_net=timedelta(minutes=2),
+    )
+    assert [source.key for source in config.watched] == ['slack:C0123456789']
+
+
+def test_Config__ring__is_what_the_doorbell_key_stands_for() -> None:
+    shorthand = _config.Config.model_validate(
+        {'doorbell': {**_DOORBELL, 'poll_interval': '2m'}, 'sources': [_TOP_LEVEL]},
+    )
+    explicit = _config.Config.model_validate(
+        {'sources': [_TOP_LEVEL, {**_RING, 'safety_net': '2m'}]},
+    )
+
+    assert shorthand.ring == explicit.ring
+    assert shorthand.watched == explicit.watched
+    assert _config.Config().ring is None
+
+
+def test_Config__ring__defaults_its_safety_net_as_the_doorbell_key_does() -> None:
+    config = _config.Config.model_validate({'sources': [_RING]})
+
+    assert config.ring is not None
+    assert config.ring.safety_net == timedelta(minutes=5)
+    assert (
+        config.ring.safety_net
+        == _config.DoorbellConfig.model_validate(
+            _DOORBELL,
+        ).poll_interval
+    )
+
+
+@pytest.mark.parametrize(
+    ('entry', 'message'),
+    [
+        ({**_RING, 'include': [{'attributes.type': 'x'}]}, 'include'),
+        ({**_RING, 'delay': '30s'}, 'delay'),
+        ({**_RING, 'quiet_after': '1d'}, 'quiet_after'),
+        ({**_RING, 'start_after': '2026-08-01T16:00:00Z'}, 'start_after'),
+        ({**_RING, 'max_message': 10}, 'max_message'),
+        ({**_RING, 'rings': 'github'}, 'rings'),
+        ({**_RING, 'safety_net': '0s'}, 'safety_net'),
+        (
+            {key: value for key, value in _RING.items() if key != 'rings'}
+            | {'safety_net': '5m'},
+            'rings',
+        ),
+    ],
+    ids=[
+        'include',
+        'delay',
+        'quiet_after',
+        'start_after',
+        'max_message',
+        'another_type',
+        'no_safety_net',
+        'safety_net_without_rings',
+    ],
+)
+def test_Config__rejects_an_invalid_ring_source(
+    entry: dict[str, object],
+    message: str,
+) -> None:
+    with pytest.raises(pydantic.ValidationError, match=message):
+        _config.Config.model_validate({'sources': [entry]})
+
+
+@pytest.mark.parametrize(
+    'config',
+    [
+        {
+            'sources': [
+                _RING,
+                {**_RING, 'subscription': 'projects/me/subscriptions/other'},
+            ],
+        },
+        {
+            'doorbell': {
+                'pubsub': {
+                    **_DOORBELL['pubsub'],
+                    'subscription': 'projects/me/subscriptions/other',
+                },
+            },
+            'sources': [_RING],
+        },
+    ],
+    ids=['two_entries', 'an_entry_and_the_doorbell_key'],
+)
+def test_Config__rejects_more_than_one_ring_source(config: dict[str, object]) -> None:
+    with pytest.raises(pydantic.ValidationError, match='at most one'):
+        _config.Config.model_validate(config)
+
+
+def test_Config__rejects_a_ring_source_sharing_a_sources_subscription() -> None:
+    with pytest.raises(pydantic.ValidationError, match='subscription of its own'):
+        _config.Config.model_validate(
+            {
+                'sources': [
+                    _RING,
+                    {'type': 'pubsub', 'subscription': _RING['subscription']},
+                ],
+            },
+        )
+
+
+def test_Config__ring__takes_no_pubsub_defaults() -> None:
+    config = _config.Config.model_validate(
+        {
+            'defaults': {
+                'pubsub': {'delay': '30s', 'max_message': 20, 'quiet_after': '1d'},
+            },
+            'sources': [_RING],
+        },
+    )
+
+    assert config.ring == _config.PubSubRingConfig.model_validate(_RING)
+    assert not config.watched
+
+
+def test_Config__edits_keep_the_ring_source() -> None:
+    config = _config.Config.model_validate({'sources': [_TOP_LEVEL, _RING]})
+    thread = _config.SlackSourceConfig(
+        type='slack',
+        conversation='C0123456789',
+        thread_ts='1785600000.000200',
+    )
+
+    added = config.with_source(thread)
+    removed = added.without([_config.SourceKey('slack:C0123456789')])
+
+    assert added.ring == config.ring
+    assert [source.key for source in added.watched] == [
+        'slack:C0123456789',
+        'slack:C0123456789/1785600000.000200',
+    ]
+    assert removed.ring == config.ring
+    assert [source.key for source in removed.watched] == [thread.key]
+    assert removed.find(_config.get_pubsub_key(_RING['subscription'])) is None

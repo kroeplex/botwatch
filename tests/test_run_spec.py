@@ -23,9 +23,11 @@ from ._run_helpers import PULL_REQUEST
 from ._run_helpers import THREAD
 from ._run_helpers import TOP
 from ._run_helpers import create_clients
+from ._run_helpers import create_ring_config
 from ._run_helpers import create_ts
 from ._run_helpers import read_records
 from botwatch import _config
+from botwatch import _defaults
 from botwatch import _run
 from botwatch import _state
 from botwatch import file
@@ -68,15 +70,48 @@ def _list_edit_steps(number: int, count: int) -> list[int]:
     return [step for step in [number + 1, number + 2] if step <= count]
 
 
+_RINGS = 'projects/me/subscriptions/botwatch-rings'
+"""The doorbell's subscription."""
+
+_SAFETY_NET = timedelta(seconds=0.005)
+"""The doorbell's safety net, as short as the Slack sources' own poll
+interval, so that a ring changes only when they poll."""
+
+
 async def _post_over_time(
     fake: _fake_slack.FakeSlack,
     count: int,
-) -> None:
+    fake_pubsub: _fake_pubsub.FakePubSub,
+) -> list[str]:
     """Posts ``count`` messages 20ms apart, alternating between the thread and
-    the top level, and edits each at each of the next two steps."""
+    the top level, and edits each at each of the next two steps, ringing the
+    doorbell for each, as a publisher would. Returns the ring's message
+    IDs."""
+    rings: list[str] = []
+
+    def ring(number: int, edited_ts: str | None = None) -> None:
+        thread_ts = _thread_of(number)
+        message = {
+            'ts': create_ts(number),
+            **({'thread_ts': thread_ts} if thread_ts is not None else {}),
+            **({'edited': {'ts': edited_ts}} if edited_ts is not None else {}),
+        }
+        event = (
+            {'subtype': 'message_changed', 'message': message}
+            if edited_ts is not None
+            else message
+        )
+        rings.extend(
+            fake_pubsub.publish_message(attributes=attributes, subscription=_RINGS)
+            for attributes in slack.doorbells(
+                {'type': 'message', 'channel': _fake_slack.CONVERSATION, **event},
+            )
+        )
+
     for number in range(1, count + 1):
         await asyncio.sleep(0.02)
         fake.post(create_ts(number), thread_ts=_thread_of(number))
+        ring(number)
         for edited in [number - 2, number - 1]:
             if edited >= 1:
                 fake.edit(
@@ -84,6 +119,8 @@ async def _post_over_time(
                     edited_ts=_create_edited_ts(number),
                     thread_ts=_thread_of(edited),
                 )
+                ring(edited, _create_edited_ts(number))
+    return rings
 
 
 _PUSHED_HEAD = 'c' * 40
@@ -165,8 +202,8 @@ class _Local:
 
     def is_caught_up(self, state: _state.StateFile) -> bool:
         """Whether the file, git and Pub/Sub sources in ``state`` have
-        reported everything, holding nothing back, and the subscription has
-        had every message acknowledged."""
+        reported everything, holding nothing back, and the source's
+        subscription has had every message acknowledged."""
         file_state = state.sources.get(self.file_source.key)
         git_state = state.sources.get(self.git_source.key)
         pubsub_state = state.sources.get(self.pubsub_source.key)
@@ -179,7 +216,7 @@ class _Local:
             and git_state.cursor == self.steps[-1]
             and isinstance(pubsub_state, pubsub.PubSubState)
             and pubsub_state.held_since is None
-            and not self.fake_pubsub.messages
+            and not self.fake_pubsub.count_unacknowledged()
         )
 
     @classmethod
@@ -293,7 +330,13 @@ def _start_from_saved_state(local: _Local) -> tuple[_config.Config, _state.State
         local.git_source,
         local.pubsub_source,
     )
-    return _config.Config(sources=sources), _state.StateFile(
+    doorbell = _config.DoorbellConfig(
+        poll_interval=_SAFETY_NET,
+        pubsub=_config.PubSubDoorbellConfig(
+            topic=_fake_pubsub.TOPIC, subscription=_RINGS
+        ),
+    )
+    return _config.Config(doorbell=doorbell, sources=sources), _state.StateFile(
         sources={
             TOP.key: slack.SlackState(after=PARENT),
             THREAD.key: slack.SlackState(after=PARENT),
@@ -324,6 +367,7 @@ def _start_from_start_after(local: _Local) -> tuple[_config.Config, _state.State
                 local.pubsub_source.model_copy(
                     update={'start_after': local.started},
                 ),
+                create_ring_config(_SAFETY_NET, subscription=_RINGS),
             ),
         ),
         _state.StateFile(),
@@ -411,6 +455,12 @@ class _Watched:
     held: set[str]
     """The types of the sources a run saved holding events back."""
 
+    rung: list[str]
+    """The ID of each doorbell rung for a message posted or edited."""
+
+    acknowledged: list[str]
+    """The ID of each message acknowledged in Pub/Sub, rings included."""
+
     removed_after: str
     """The thread source's ``after`` when it was removed."""
 
@@ -475,13 +525,17 @@ class _Caller:
         out = io.StringIO()
         is_killed = False
         async with self.fake_pubsub.create_client() as pubsub_client:
+            # An engine serves one run, and so does the doorbell on it.
+            engine = pubsub.PubSubEngine(pubsub_client)
             running = _run.run_once(
                 config,
                 state,
-                # An engine serves one run.
                 clients=dataclasses.replace(
                     self.clients,
-                    pubsub=pubsub.PubSubEngine(pubsub_client),
+                    pubsub=engine,
+                    doorbell=(
+                        config.ring.create(engine) if config.ring is not None else None
+                    ),
                 ),
                 out=out,
                 save=save,
@@ -532,8 +586,10 @@ async def _watch_in_runs(
     ack: _Ack,
 ) -> _Watched:
     """Runs botwatch again and again, as a :class:`_Caller`, from ``start``'s
-    sources and state while messages, edits, comments, reviews, records and
-    commits arrive, and until a run finds nothing new and nothing is held.
+    sources and state, with the doorbell, set through the ``doorbell`` key or
+    as a ring source, while messages, edits, comments, reviews, records,
+    commits and Pub/Sub messages arrive, and until a run finds nothing new and
+    nothing is held.
     Then, with a run between each, it posts :data:`_REPORTED`, its first
     reply, and, having removed the thread source, a reply to that thread."""
     fake = _fake_slack.FakeSlack()
@@ -546,9 +602,9 @@ async def _watch_in_runs(
             'quiet_timeout': timedelta(seconds=0.1),
             'linger': linger,
             'ack': 'exit' if ack == 'exit' else 'explicit',
-            'defaults': _config.Defaults(
-                slack=_config.SlackDefaults(quiet_after=_QUIET_AFTER),
-                github=_config.GitHubDefaults(quiet_after=_QUIET_AFTER),
+            'defaults': _defaults.Defaults(
+                slack=_defaults.SlackDefaults(quiet_after=_QUIET_AFTER),
+                github=_defaults.GitHubDefaults(quiet_after=_QUIET_AFTER),
             ),
         },
     )
@@ -565,7 +621,7 @@ async def _watch_in_runs(
             crashes=crash_after is not None,
         )
         posters = asyncio.gather(
-            _post_over_time(fake, 12),
+            _post_over_time(fake, 12, local.fake_pubsub),
             _post_to_github_over_time(fake_github, 12),
             _append_over_time(local.path, 12),
             _commit_over_time(local),
@@ -598,6 +654,8 @@ async def _watch_in_runs(
         landed=posters.result()[3],
         published=posters.result()[4],
         held=caller.held,
+        rung=posters.result()[0],
+        acknowledged=local.fake_pubsub.acked_messages,
     )
 
 
@@ -745,6 +803,9 @@ async def test_run_once__where_a_run_ends_never_changes_what_is_emitted(
     _check_local(watched)
     _check_pubsub(watched)
     _check_quiet_reports(watched.runs)
+    # The doorbell, on the engine the Pub/Sub source uses, never went down,
+    # which `_check_delivery` would have caught, and every ring was answered.
+    assert set(watched.rung) <= set(watched.acknowledged)
 
 
 def _check_local(watched: _Watched) -> None:

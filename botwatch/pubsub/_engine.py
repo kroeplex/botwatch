@@ -1,7 +1,8 @@
-"""The Pub/Sub engine: one per run, serving every Pub/Sub source in it. It
-opens or creates each source's subscription, pulls on demand, keeps what it
-pulled leased until it's acknowledged, hands back what wasn't as the run
-departs, and notices when a subscription is down. See ``docs/design.md``."""
+"""The Pub/Sub engine: one per run, serving every Pub/Sub source in it, and
+the ring source, if there is one. It opens or creates each subscription,
+pulls, keeps what it pulled leased until it's acknowledged, hands back what
+wasn't as the run departs, and notices when a subscription is down. See
+``docs/design.md``."""
 
 import asyncio
 import logging
@@ -9,11 +10,13 @@ from .. import _pubsub
 from .. import _quiet
 from collections.abc import Awaitable
 from collections.abc import Callable
+from collections.abc import Coroutine
 from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field
 from datetime import datetime
 from datetime import timedelta
+from typing import Literal
 
 OPEN_TIMEOUT = timedelta(seconds=10)
 """How long a feed may take to open its subscription before it's down."""
@@ -29,7 +32,8 @@ RENEW_EVERY = LEASE / 2
 """How often a feed renews the leases it holds."""
 
 MAX_OUTSTANDING = 100
-"""The most messages a feed holds leased at once."""
+"""The most messages a source's feed holds leased at once, and the most the
+ring source's feed pulls at a time."""
 
 ACK_DEADLINE = timedelta(seconds=60)
 """The acknowledgement deadline of a subscription botwatch creates."""
@@ -40,6 +44,18 @@ quiet for a week loses nothing."""
 
 EXPIRE_AFTER = timedelta(days=31)
 """How long a subscription botwatch creates lasts without use."""
+
+RING_RETENTION = timedelta(days=3)
+"""How long a ring source's subscription that botwatch creates keeps a ring.
+A run's opening poll covers most of what happened while none was listening,
+but not a reply in a thread found only through its ring, so it spans a
+weekend with the caller's machine asleep."""
+
+RING_EXPIRE_AFTER = timedelta(days=4)
+"""How long a ring source's subscription that botwatch creates lasts without
+use: at least :data:`RING_RETENTION`, as Pub/Sub requires, and a day more, so
+that a caller away a whole weekend keeps it, and one that stops for good
+leaves nothing behind for long."""
 
 UNAUTHORIZED_LIMIT = 3
 """How many 401s, each refreshing the credentials, or failures to find
@@ -64,6 +80,12 @@ _logger = logging.getLogger(__name__)
 
 type ReportDown = Callable[[str, str], None]
 """Reports that a subscription, by name, has gone down, and why."""
+
+type Mode = Literal['report', 'ring']
+"""How a feed pulls. A source's, ``report``, pulls on demand, holds at most
+:data:`MAX_OUTSTANDING` leased, and renews each lease while it holds it. A
+ring source's, ``ring``, pulls continuously, and sets each batch's lease
+once, as long as a ring takes to answer."""
 
 
 class MissingSubscriptionError(_pubsub.PubSubError):
@@ -95,8 +117,9 @@ class _Backoff:
 
 @dataclass(eq=False)
 class Feed:
-    """One source's subscription: what it has pulled and not yet
-    acknowledged, which stays leased until it is."""
+    """One subscription, a source's or the ring source's: what it has pulled
+    and not yet acknowledged, which a source's feed keeps leased until it
+    is."""
 
     _engine: 'PubSubEngine'
 
@@ -105,6 +128,14 @@ class Feed:
     topic: str | None
     """The topic to create the subscription on, if it's missing, and that
     it must be attached to; ``None`` to take it as it is."""
+
+    report_down: Callable[[str], None]
+    """Reports that it has gone down, and why."""
+
+    mode: Mode = 'report'
+
+    on_up: Callable[[], None] = lambda: None
+    """Called when it comes back up after going down."""
 
     _leased: set[str] = field(default_factory=set)
     """The ack IDs pulled and not yet acknowledged or handed back."""
@@ -155,10 +186,7 @@ class Feed:
     def _go_down(self, error: _pubsub.PubSubError | str) -> None:
         _logger.warning('subscription %s is down: %s', self.subscription, error)
         self._is_down = True
-        self._engine.report_down(
-            self.subscription,
-            error if isinstance(error, str) else repr(error),
-        )
+        self.report_down(error if isinstance(error, str) else repr(error))
 
     async def _open_once(self) -> datetime:
         """Finds the subscription, or creates it on :attr:`topic`, returning
@@ -169,6 +197,7 @@ class Feed:
                 f'{self.subscription} does not exist, and no topic is given to'
                 ' create it on',
             )
+        is_ring = self.mode == 'ring'
         subscription = (
             found
             if found is not None
@@ -176,8 +205,8 @@ class Feed:
                 self.subscription,
                 topic=self.topic or '',
                 ack_deadline=ACK_DEADLINE,
-                message_retention=RETENTION,
-                expire_after=EXPIRE_AFTER,
+                message_retention=RING_RETENTION if is_ring else RETENTION,
+                expire_after=RING_EXPIRE_AFTER if is_ring else EXPIRE_AFTER,
             )
         )
         if self.topic is not None and subscription.topic != self.topic:
@@ -224,6 +253,7 @@ class Feed:
                 if self._is_lasting(error):
                     raise
         self._is_down = False
+        self.on_up()
         return opened
 
     async def _pull_some(self) -> list[_pubsub.ReceivedMessage]:
@@ -241,7 +271,11 @@ class Feed:
             try:
                 messages = await self._client.pull(
                     self.subscription,
-                    max_messages=max(1, MAX_OUTSTANDING - len(self._leased)),
+                    max_messages=(
+                        MAX_OUTSTANDING
+                        if self.mode == 'ring'
+                        else max(1, MAX_OUTSTANDING - len(self._leased))
+                    ),
                 )
             except _pubsub.PubSubError as error:
                 if self._is_lasting(error):
@@ -270,10 +304,11 @@ class Feed:
         return leasing
 
     def _lease(self, ack_ids: Sequence[str]) -> None:
-        """Sets the lease on messages just pulled, and keeps renewing it."""
+        """Sets the lease on messages just pulled, and for a source's feed,
+        keeps renewing it."""
         self._leased.update(ack_ids)
         self._set_lease(ack_ids, 'cannot lease messages')
-        if self._renewer is None:
+        if self._renewer is None and self.mode == 'report':
             self._renewer = asyncio.create_task(self._renew())
 
     async def _renew(self) -> None:
@@ -358,6 +393,9 @@ class PubSubEngine:
 
     _feeds: list[Feed] = field(default_factory=list, init=False)
 
+    _runners: list[asyncio.Task[None]] = field(default_factory=list, init=False)
+    """Tasks that run until it closes, such as a ring source's pulling."""
+
     _calls: set[asyncio.Task[None]] = field(default_factory=set, init=False)
     """Acknowledgements and lease changes in flight."""
 
@@ -367,12 +405,40 @@ class PubSubEngine:
     def start(self, report_down: ReportDown) -> None:
         self.report_down = report_down
 
-    def feed(self, subscription: str, *, topic: str | None) -> Feed:
-        """A new feed on ``subscription``, for one source. It opens it with
-        :meth:`Feed.open`."""
-        feed = Feed(self, subscription, topic)
+    def feed(
+        self,
+        subscription: str,
+        *,
+        topic: str | None,
+        mode: Mode = 'report',
+        report_down: Callable[[str], None] | None = None,
+        on_up: Callable[[], None] = lambda: None,
+    ) -> Feed:
+        """A new feed on ``subscription``, for one source, or with ``mode``
+        ``ring``, for the ring source. It opens it with :meth:`Feed.open`. It
+        reports going down to ``report_down``, or else as the engine was
+        started to, and coming back up to ``on_up``."""
+        feed = Feed(
+            self,
+            subscription,
+            topic,
+            report_down=(
+                report_down
+                if report_down is not None
+                else lambda error: self.report_down(subscription, error)
+            ),
+            mode=mode,
+            on_up=on_up,
+        )
         self._feeds.append(feed)
         return feed
+
+    def run(self, coroutine: Coroutine[object, object, None]) -> asyncio.Task[None]:
+        """Runs ``coroutine`` in the background until :meth:`aclose` cancels
+        it, ahead of closing the feeds."""
+        runner = asyncio.create_task(coroutine)
+        self._runners.append(runner)
+        return runner
 
     async def call_logged(self, call: Awaitable[None], failure: str) -> None:
         """Awaits ``call``, logging, as ``failure``, any error it raises."""
@@ -394,9 +460,12 @@ class PubSubEngine:
         self._closing.append(task)
 
     async def aclose(self) -> None:
-        """Closes every feed, and waits up to :data:`_DRAIN_TIMEOUT` for the
-        acknowledgements and hand-backs in flight, cancelling any that outlast
-        it."""
+        """Stops what it runs, closes every feed, and waits up to
+        :data:`_DRAIN_TIMEOUT` for the acknowledgements and hand-backs in
+        flight, cancelling any that outlast it."""
+        for runner in self._runners:
+            runner.cancel()
+        await asyncio.gather(*self._runners, return_exceptions=True)
         for feed in self._feeds:
             feed.close()
         await asyncio.gather(*self._closing, return_exceptions=True)

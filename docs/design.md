@@ -76,11 +76,11 @@ when sources are added or removed.
    to its `seq` ([acknowledgement](#acknowledgement)).
 2. **Replay.** It writes the buffer, in order, before anything new.
 3. **Start.** It starts the [Pub/Sub engine](#the-pubsub-engine), if the
-   config has a Pub/Sub source, and the doorbell, if it has one, and then
-   creates every configured source from its stored state. A Slack top level
-   that discovers threads is also told which of its conversation's threads
-   have sources of their own, and given the positions of those just removed
-   ([thread discovery](#thread-discovery)).
+   config has a Pub/Sub source or a doorbell, and the doorbell, if it has
+   one, and then creates every configured source from its stored state. A
+   Slack top level that discovers threads is also told which of its
+   conversation's threads have sources of their own, and given the positions
+   of those just removed ([thread discovery](#thread-discovery)).
 4. **Select.** It waits on all of them at once, using turbopipes' `aselect`,
    through `botwatch.select` (`_select.py`). For each update, it adds the
    events to the buffer and saves the state file, then hands them to the
@@ -89,8 +89,8 @@ when sources are added or removed.
    knows that update is saved.
 5. **Depart.** `select` waits up to `quiet_timeout` for an update with events,
    then exactly `linger` more, counted from that update, and then closes every
-   source, and then the doorbell and the Pub/Sub engine, which drains its
-   acknowledgements.
+   source, and then the Pub/Sub engine, with the doorbell on it, which drains
+   its acknowledgements.
    - If the buffer holds an event that still wakes the caller, the linger
      starts with the select instead. Replays riding along, and quiet reports,
      never start it.
@@ -266,17 +266,19 @@ config. [RFC 0016](issues/0016.md) has the reasoning. The logic is in
 ## Editing the watch set
 
 `botwatch add`, `botwatch defaults` and `botwatch remove` load the config,
-change it (`Config.with_source`, `Config.without`, or a type's `defaults`), and
-write it back atomically, keeping just the settings it gives, under a lock on
-its directory. They never touch the state file: since keys derive from what a
-source watches, an added source has no entry until a run saves one, and a
-removed source's entry is dropped by the next run's first save, or for a
-removed thread, once its conversation's discovering top level has saved its
-starting checkpoint, along with its activity. Its buffered events are kept
-until acknowledged. That run still loads the entry, which is how a removed
-thread's position reaches a top level that discovers threads. `botwatch show`
-reads both files and changes neither, and reports each source's quiet time
-and last report, how many events the buffer holds, and its oldest.
+change it (`Config.with_source`, `Config.without`, or a type's `defaults`),
+keeping the doorbell's entry where it is, validate it as it will be read back,
+exiting 2 on a config that wouldn't load, and write it back atomically,
+keeping just the settings it gives, under a lock on its directory. They never
+touch the state file: since keys derive from what a source watches, an added
+source has no entry until a run saves one, and a removed source's entry is
+dropped by the next run's first save, or for a removed thread, once its
+conversation's discovering top level has saved its starting checkpoint, along
+with its activity. Its buffered events are kept until acknowledged. That run
+still loads the entry, which is how a removed thread's position reaches a top
+level that discovers threads. `botwatch show` reads both files and changes
+neither, and reports each source's quiet time and last report, how many events
+the buffer holds, and its oldest.
 
 **Defaults.** A config's `defaults` hold settings for every source of a type.
 `Config.resolve` applies them to a source as it runs: for Slack and GitHub, the
@@ -289,7 +291,8 @@ rather than narrow it. Slack's `discover_threads` applies to top
 levels only, and its `quiet_after` to threads only, so a discovering top
 level, which brings a removed thread back, is never reported quiet unless it
 sets its own. They never change a source's key, and the config keeps them
-apart from the sources, so editing one never rewrites the other.
+apart from the sources, so editing one never rewrites the other. Pub/Sub
+defaults never apply to the doorbell's entry ([the doorbell](#the-doorbell)).
 
 **Durations** are written as `500ms`, `5s`, `55m`, `1h` or `3d`.
 `format_duration` writes the largest unit up to hours, so a config rewritten
@@ -484,24 +487,40 @@ attributes only: `botwatch`, `type`, `conversation`, `thread_ts` for a reply,
 previous message's, or it has no previous message. A reply also sent to the
 channel rings both views, edited or new. botwatch itself never publishes.
 
-- **The subscription.** A config's `doorbell.pubsub` names a topic and the
-  caller's own subscription to it. Before any source starts, the run reads the
-  subscription, creating it if it's missing, with no filter, an
-  acknowledgement deadline of 60s, 3 days' retention, and expiry after 4 days
-  without use. The retention spans a weekend with the caller's machine asleep,
-  since a run's opening poll covers most of what happened meanwhile, but not a
-  reply in a thread found only through its ring. botwatch never changes an
-  existing subscription. `PubSubDoorbell` (`_doorbell.py`) then pulls in the
-  background, through `_pubsub.py`, a REST client on `httpx`. Credentials come
-  from Application Default Credentials through `_adc.py`, which needs the
-  `pubsub` extra.
+- **A ring source.** The doorbell is a Pub/Sub subscription that rings rather
+  than reports: a `pubsub` entry in `sources` with `rings: slack`, which takes
+  only `subscription`, `topic`, `rings` and `safety_net`, its sources' poll
+  interval while it's up. It configures the [Pub/Sub
+  engine](#the-pubsub-engine) rather than being a source in the select: it
+  has no key, state, activity or quiet reports, `defaults.pubsub` doesn't
+  apply to it, a run needs no `--state` for it, and `botwatch show` gives it a
+  line of its own. A config has at most one, since a Slack source takes one
+  doorbell, and a ring source and a Pub/Sub source can't share a
+  subscription, since they'd split its messages. The top-level `doorbell` key
+  is shorthand for one: `doorbell.pubsub` gives its `topic` and
+  `subscription`, and `doorbell.poll_interval` its `safety_net`, so both
+  forms run alike. The ring contract is Slack's alone.
+- **The subscription.** Before any source starts, the run opens the
+  subscription, through the engine, within 10s, creating it on `topic` if
+  it's missing, with no filter, an acknowledgement deadline of 60s, 3 days'
+  retention, and expiry after 4 days without use. The retention spans a
+  weekend with the caller's machine asleep, since a run's opening poll covers
+  most of what happened meanwhile, but not a reply in a thread found only
+  through its ring. Without `topic`, a missing subscription leaves the
+  doorbell down. botwatch never changes an existing subscription.
+  `pubsub.RingSource` (`pubsub/_rings.py`) then pulls continuously, rather
+  than on demand as a source's feed does, setting each batch's lease to 60s
+  once, long enough for a ring's poll and its retries.
 - **Listening.** Each Slack source gets a `Listener` for its view: the top
   level hears doorbells without a `thread_ts`, and a thread those with its
   own. A listener keeps each ring until the source's `after` reaches its `ts`,
   or its poll's retries run out, then acknowledges it, once the source is
   resumed after yielding the update that accounts for it, and so once the run
-  has saved that update. A source closed at its `yield` leaves its rings to be
-  delivered again. A doorbell for a view no
+  has saved that update. A ring held past its lease is delivered again, and
+  answered then. As the run departs, the engine hands back every ring not yet
+  acknowledged, as it does a source's messages, so a source closed at its
+  `yield` leaves its rings to the next run, where they only prompt its poll.
+  A doorbell for a view no
   source watches, short of the unwatched threads below, or of a version or
   type botwatch doesn't know, is acknowledged at once.
 - **Unwatched threads.** A new reply's ring for a thread with no listener of
@@ -544,16 +563,18 @@ channel rings both views, edited or new. botwatch itself never publishes.
   run out, when the last is applied in full and the miss logged, unless it
   skips a ring heard since the first try. A ring that arrives during a poll,
   and isn't reached by it, prompts a poll of its own.
-- **Going down.** The doorbell is down when it can't open its subscription
-  within 10s, trying again meanwhile, or when pulls have failed for 30s in a
-  row. Pub/Sub documents no bound on how long it holds a pull, so a hung one
-  shows only at the client's 120s read timeout. While down, it reopens with a
-  backoff that doubles up to a minute, reset once a pull succeeds. A
-  subscription on another topic is down at once. Each time it goes down, the
-  run writes a `botwatch.doorbell_failed` under the reserved key
-  `botwatch:doorbell`, which, like a source's failure, never starts the
-  linger. Should its runner ever die, it goes down too, rather than staying up
-  and deaf.
+- **Going down.** The doorbell goes down, and comes back, as the engine's
+  feeds do: when it can't open its subscription within 10s, trying again
+  meanwhile, or when pulls have failed for 30s in a row, reopening with a
+  backoff that doubles up to a minute. Pub/Sub documents no bound on how long
+  it holds a pull, so a hung one shows only at the client's 120s read
+  timeout. An error the engine counts as lasting, such as a subscription on
+  another topic, keeps it down for the rest of the run. Each time it goes
+  down, and when it gives up for the run, even if it's already down, the run
+  writes a `botwatch.doorbell_failed` under the reserved key
+  `botwatch:doorbell`, rather than a `botwatch.source_down`, which, like a
+  source's failure, never starts the linger. Should its runner ever die, it
+  goes down too, rather than staying up and deaf.
 - **Missed rings.** A safety-net poll that finds a message posted after the
   doorbell came up, more than 30s ago, and newer than any ring, logs a warning:
   a broken publisher, an app missing from the conversation, or a subscription
@@ -806,9 +827,10 @@ reads can't be repeated: once botwatch acknowledges a message, it's gone.
 - **The subscription** is a full name, `projects/<p>/subscriptions/<s>`, and
   the caller's own, since callers sharing one split its messages. A config
   rejects a Pub/Sub source on the doorbell's subscription for the same
-  reason. With `topic`, a missing subscription is created on it, and an
-  existing one must be attached to it ([the engine](#the-pubsub-engine)).
-  Without `topic`, a missing subscription fails the source.
+  reason ([the doorbell](#the-doorbell)). With `topic`, a missing
+  subscription is created on it, and an existing one must be attached to it
+  ([the engine](#the-pubsub-engine)). Without `topic`, a missing subscription
+  fails the source.
 - **The view.** `include` and `fields`, with the file source's semantics
   ([the file source](#the-file-source)), see each message as
   `{"attributes": {...}, "data": <payload>}`. `data` is the payload decoded
@@ -869,26 +891,31 @@ reads can't be repeated: once botwatch acknowledges a message, it's gone.
 ## The Pub/Sub engine
 
 `pubsub.PubSubEngine` (`pubsub/_engine.py`) serves every Pub/Sub source in a
-run, through `_pubsub.py`, a REST client on `httpx`, with credentials from
-Application Default Credentials through `_adc.py`, which needs the `pubsub`
-extra. A config with a Pub/Sub source without the extra exits 2. Each source
-takes a `Feed` of its own. The doorbell keeps its own hub
-([the doorbell](#the-doorbell)), and shares only `_pubsub.Outage`, which
-tracks how long calls have kept failing.
+run, and the doorbell, through one `_pubsub.py` client, a REST client on
+`httpx`, with credentials from Application Default Credentials through
+`_adc.py`, which needs the `pubsub` extra. A config with a Pub/Sub source or
+a doorbell without the extra exits 2. Each source takes a `Feed` of its own,
+and so does the doorbell, a feed in ring mode
+([the doorbell](#the-doorbell)), which differs only where this section says.
 
 - **Opening.** A feed reads its subscription, and with a `topic` creates a
   missing one with no filter, an acknowledgement deadline of 60s, 7 days'
   retention, so a feed that's quiet for a week loses nothing, and expiry after
-  31 days without use. botwatch never changes an existing subscription.
+  31 days without use; in ring mode, with the doorbell's 3 days' retention and
+  4 days' expiry. botwatch never changes an existing subscription.
 - **Pulling on demand.** A feed pulls only when its source asks for more, and
   holds at most 100 messages leased, so a run never leases what it won't
   report. A source that stops waiting leaves the pull in flight, and its
-  messages come with the next request, rather than lapsing.
+  messages come with the next request, rather than lapsing. In ring mode, the
+  doorbell pulls continuously, up to 100 messages at a time, however many
+  rings it holds.
 - **Leases.** Each batch pulled has its acknowledgement deadline set to 60s
   with `modifyAckDeadline`, whatever the subscription's own, and every lease
   held is renewed every 30s, so a killed run's leases lapse within a minute.
-- **Closing.** As a run departs, the engine hands back every message leased
-  and not acknowledged, with a deadline of 0, once any call leasing or
+  In ring mode, a lease is set once and never renewed.
+- **Closing.** As a run departs, the engine stops the doorbell's pulling,
+  and hands back every message leased and not acknowledged, rings included,
+  with a deadline of 0, once any call leasing or
   renewing it has landed, so none lands after the hand-back, and waits up to
   5s for those and the acknowledgements in flight. The
   next run gets the handed-back messages at once. A pull still in flight is
@@ -897,10 +924,11 @@ tracks how long calls have kept failing.
   when pulls have failed for 30s in a row; a hung pull was failing from when
   it began. It reopens with a backoff that doubles from 1s up to a minute,
   reset once a pull succeeds, and recovers within the run. Each time it goes
-  down, the run writes `botwatch.source_down` under the source's key, as it
-  happens, never buffered, and never waking the caller, so a broken
-  subscription is never silent.
-- **Lasting errors** fail the source, as `botwatch.source_failed`: a missing
+  down, the run writes `botwatch.source_down` under the source's key, or for
+  the doorbell, `botwatch.doorbell_failed`, as it happens, never buffered, and
+  never waking the caller, so a broken subscription is never silent.
+- **Lasting errors** fail the source, as `botwatch.source_failed`, or keep
+  the doorbell down for the run: a missing
   subscription without `topic`; one attached to another topic, which only
   `topic` can show; HTTP 400, 403 or 404; and a third 401 or missing
   credentials in a row.
@@ -940,13 +968,14 @@ rule matches.
 | `_source.py` | `Event`, `Update`, `Source` |
 | `_select.py` | `select`, and the private `_linger` timing combinator |
 | `_exclude.py` | `exclude_events` |
-| `_config.py` | The config models: durations, source keys, each type's source config, the state and event unions, per-type `Defaults`, `Clients`, and the edits the commands make |
+| `_config.py` | The config models: source keys, each type's source config, the ring source's and the `doorbell` key's, the state and event unions, `Clients`, and the edits the commands make |
+| `_duration.py` | Durations as a config writes them |
+| `_defaults.py` | Per-type `Defaults` |
 | `_state.py` | `StateFile`, with each source's activity and the buffer, `StateStore`, which saves it with the generation check, and its lock |
 | `_quiet.py` | `Activity`, when a source was last active and reported, and `SourceQuiet`, the report |
 | `_delay.py` | The capped delay's timing, shared by the file, git and Pub/Sub sources |
 | `_include.py` | Include rules and fields, for the file and Pub/Sub sources |
 | `_run.py` | `run_once`, the output `Record`, `SourceFailed`, `DoorbellFailed` and `SourceDown` |
-| `_doorbell.py` | `PubSubDoorbell`, and each source's `Listener` |
 | `_pubsub.py` | The Pub/Sub REST client, its errors, and `Outage` |
 | `_adc.py` | Pub/Sub tokens from Application Default Credentials, in the `pubsub` extra |
 | `_cli.py` | The `botwatch` command: `run`, with the state file's lock, `add`, `defaults`, `remove` and `show` |
@@ -956,7 +985,7 @@ rule matches.
 | `github/` | The GitHub client, the source and `ExcludeRule` |
 | `file/` | The file source |
 | `git/` | Running git, and the git source |
-| `pubsub/` | The Pub/Sub source and engine |
+| `pubsub/` | The Pub/Sub source and engine, and the ring source, `RingSource`, with each Slack source's `Listener` |
 
 Adding a source type means adding:
 - a generator that yields updates;
@@ -964,7 +993,8 @@ Adding a source type means adding:
 - its event models, to `SourceEvent` (`_config.py`);
 - a config model with a `key`, a `start_after` and its `start_state`, and a
   `watch(clients, state=…)` method, to `SourceConfig`;
-- its field in `Defaults`, and its branch in `Config.resolve`;
+- its field in `Defaults`, in `_defaults.py`, and its branch in
+  `Config.resolve`;
 - if it needs one, its client, to `Clients`, created in `_cli.py` with its
   token, read through `_TOKEN_VARIABLES`, or with its credentials;
 - its arguments to `botwatch add`, and a `describe()` on its state for
@@ -1043,4 +1073,6 @@ file, git and Pub/Sub sources have a delay, so holds are saved, and resumed,
 across runs that end and runs that are killed, and its git history has a
 merge. Its subscription holds a message published before the source started,
 which is never reported, and delivers what's leased again twice along the
-way.
+way. Its Slack sources have a doorbell, rung for each post and edit, on the
+engine the Pub/Sub source uses, set through the `doorbell` key in some cases
+and as a ring source in the others.
