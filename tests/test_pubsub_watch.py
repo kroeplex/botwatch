@@ -3,6 +3,7 @@ import botwatch
 import contextlib
 import pytest
 import re
+import time
 from . import _fake_pubsub
 from ._pubsub_helpers import SUBSCRIPTION
 from ._pubsub_helpers import TOPIC
@@ -347,7 +348,11 @@ async def test_watch__keeps_each_delivery_of_a_held_message() -> None:
 def test_prune_seen__keeps_ten_minutes(reported: timedelta) -> None:
     now = datetime(2026, 8, 1, 16, 0, tzinfo=timezone.utc)
 
-    pruned = _watch.prune_seen({'old': now - reported, 'new': now}, now)
+    pruned = _watch.prune_seen(
+        {'old': now - reported, 'new': now},
+        now,
+        now - timedelta(hours=1),
+    )
 
     assert list(pruned) == (
         ['old', 'new'] if reported < timedelta(minutes=10) else ['new']
@@ -359,4 +364,38 @@ def test_prune_seen__keeps_the_newest(mocker: MockerFixture) -> None:
     now = datetime(2026, 8, 1, 16, 0, tzinfo=timezone.utc)
     seen = {f'{n}': now - timedelta(seconds=n) for n in [3, 1, 2, 0]}
 
-    assert _watch.prune_seen(seen, now) == {'1': seen['1'], '0': seen['0']}
+    assert _watch.prune_seen(seen, now, now) == {'1': seen['1'], '0': seen['0']}
+
+
+def test_prune_seen__keeps_ten_minutes_from_opening() -> None:
+    now = datetime(2026, 8, 1, 16, 0, tzinfo=timezone.utc)
+    seen = {'old': now - timedelta(hours=1)}
+
+    kept = _watch.prune_seen(seen, now, now - timedelta(minutes=9))
+    pruned = _watch.prune_seen(seen, now, now - timedelta(minutes=11))
+
+    assert (kept, pruned) == (seen, {})
+
+
+async def test_watch__drops_a_redelivery_reported_in_an_earlier_run() -> None:
+    fake = create_fake()
+    state = pubsub.PubSubState(started=_ago(7200), seen={'1001': _ago(3600)})
+
+    async with _watching(fake, state) as (source, _):
+        old = fake.publish_message(b'reported an hour ago')
+        fake.messages[old].leased_until = time.monotonic() + 60  # not yet back
+        new = fake.publish_message(b'new')
+        update = await _next(source)
+        resumed = asyncio.create_task(anext(source))
+        fake.expire_leases()  # and now the old one is delivered again
+        await until(lambda: old in fake.acked_messages)
+        await asyncio.sleep(0.1)
+        is_reported = resumed.done()
+        resumed.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await resumed
+
+    assert old == '1001'
+    assert [event.id for event in update.events] == [new]
+    assert old in update.state.seen  # its window started as the run opened
+    assert not is_reported

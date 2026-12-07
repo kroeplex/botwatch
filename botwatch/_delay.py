@@ -1,4 +1,4 @@
-"""The capped delay a local source can hold its events back for, so that a busy
+"""The capped delay a source can hold its events back for, so that a busy
 source wakes its caller at most once per ``delay``. See RFC 0021.
 
 A source holds the events it finds, and reports them ``delay`` after it found

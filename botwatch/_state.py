@@ -9,6 +9,7 @@ import os
 import pydantic
 import secrets
 import signal
+import socket
 import time
 import yaml
 from . import _config
@@ -213,28 +214,49 @@ def _try_lock(descriptor: int) -> bool:
     return is_locked
 
 
+def _describe_holder() -> str:
+    """What a run writes in the sidecar once it holds the lock: its host and
+    its PID, such as ``laptop 4242``."""
+    return f'{socket.gethostname()} {os.getpid()}'
+
+
 def _read_holder(descriptor: int) -> int | None:
-    """The PID the lock's holder wrote, unless it's empty, unparsable or this
-    process's own."""
-    text = os.pread(descriptor, 32, 0).decode('ascii', errors='replace').strip()
-    pid = int(text) if text.isdigit() else None
-    return pid if pid is not None and pid > 0 and pid != os.getpid() else None
+    """The PID the lock's holder wrote, unless it's empty, unparsable, from
+    another host, or this process's own."""
+    text = os.pread(descriptor, 512, 0).decode('utf-8', errors='replace')
+    host, _, pid_text = text.strip().rpartition(' ')
+    pid = int(pid_text) if pid_text.isdigit() else None
+    return (
+        pid
+        if pid is not None
+        and pid > 0
+        and pid != os.getpid()
+        and host == socket.gethostname()
+        else None
+    )
 
 
-def _stop_holder(descriptor: int) -> None:
-    """Asks the lock's holder, by the PID it wrote, to end."""
+def _stop_holder(descriptor: int) -> bool:
+    """Asks the lock's holder, by the PID it wrote, to end, returning whether
+    the sidecar named one."""
     pid = _read_holder(descriptor)
     if pid is not None:
         with contextlib.suppress(ProcessLookupError, PermissionError, OverflowError):
             os.kill(pid, signal.SIGTERM)
+    return pid is not None
 
 
 def _wait_for_lock(descriptor: int, wait: timedelta) -> bool:
-    """Whether it took the lock within ``wait``."""
+    """Whether it took the lock within ``wait``, having asked its holder to
+    end. The holder may not have written its PID yet, or may have released
+    the lock to another, so until one is signalled, each try reads it
+    again."""
     deadline = time.monotonic() + wait.total_seconds()
+    is_signalled = _stop_holder(descriptor)
     is_locked = _try_lock(descriptor)
     while not is_locked and time.monotonic() < deadline:
         time.sleep(_LOCK_POLL.total_seconds())
+        is_signalled = is_signalled or _stop_holder(descriptor)
         is_locked = _try_lock(descriptor)
     return is_locked
 
@@ -245,7 +267,7 @@ def lock(path: Path) -> Iterator[None]:
     sidecar, which is never removed. The newest run wins: if another holds
     it, this one sends the PID that run wrote in the sidecar SIGTERM, and
     waits up to :data:`LOCK_WAIT` for it. Once it holds the lock, it writes
-    its own PID there.
+    its host and PID there, and clears them as it releases it.
 
     Raises :class:`LockError` if the lock isn't free in time, and
     :class:`OSError` if the sidecar can't be opened."""
@@ -256,15 +278,16 @@ def lock(path: Path) -> Iterator[None]:
         0o644,
     )
     try:
-        if not _try_lock(descriptor):
-            _stop_holder(descriptor)
-            if not _wait_for_lock(descriptor, LOCK_WAIT):
-                raise LockError(
-                    f'another run still holds {get_lock_path(path)} after'
-                    f' {LOCK_WAIT.total_seconds():g}s',
-                )
+        if not _try_lock(descriptor) and not _wait_for_lock(descriptor, LOCK_WAIT):
+            raise LockError(
+                f'another run still holds {get_lock_path(path)} after'
+                f' {LOCK_WAIT.total_seconds():g}s',
+            )
         os.ftruncate(descriptor, 0)
-        os.pwrite(descriptor, f'{os.getpid()}\n'.encode('ascii'), 0)
-        yield
+        os.pwrite(descriptor, f'{_describe_holder()}\n'.encode(), 0)
+        try:
+            yield
+        finally:
+            os.ftruncate(descriptor, 0)
     finally:
         os.close(descriptor)

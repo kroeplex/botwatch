@@ -73,11 +73,11 @@ reports. A state file that can't be saved exits 2 when it happens, as does one
 that another run has saved since this one read or wrote it.
 
 **The lock.** A run holds a lock on its state file, an `flock` on `STATE.lock`,
-which is never removed, and writes its PID there. The newest run wins: one
-that finds the lock held sends SIGTERM to the PID in the sidecar, which ends
-that run with exit status 143, and waits up to 10s for the lock, exiting 2 if
-it isn't freed. So starting a run while another is waiting on the same state
-file replaces it, as before.
+which is never removed, and writes its host and PID there while it holds it.
+The newest run wins: one that finds the lock held sends SIGTERM to the PID in
+the sidecar, which ends that run with exit status 143, and waits up to 10s for
+the lock, exiting 2 if it isn't freed. So starting a run on a state file that
+another run is using replaces that run.
 
 **Output.** stdout carries only JSON lines, one record each. See
 [Output](../README.md#output). A reader that stops reading stdout never holds

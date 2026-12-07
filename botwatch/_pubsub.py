@@ -51,7 +51,7 @@ class PubSubTimeout(PubSubError):
 
 
 class MissingCredentialsError(PubSubError):
-    """No credentials were found, which trying again won't change."""
+    """No credentials were found."""
 
 
 @dataclass

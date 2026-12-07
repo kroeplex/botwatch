@@ -17,9 +17,9 @@ def get_headers_getter() -> _pubsub.GetHeaders:
     credentials ADC finds: the token, and the quota project they name, if any.
     They're looked up on first use and refreshed in a thread, since
     ``google-auth`` works synchronously. Credentials that can't be found
-    raise :class:`~botwatch._pubsub.MissingCredentialsError`, which trying
-    again won't fix; any other failure, such as a failed refresh, raises
-    :class:`~botwatch._pubsub.PubSubError`, which it might."""
+    raise :class:`~botwatch._pubsub.MissingCredentialsError`, and the next
+    call looks for them again; any other failure, such as a failed refresh,
+    raises :class:`~botwatch._pubsub.PubSubError`."""
     lock = asyncio.Lock()
     found: list[google.auth.credentials.Credentials] = []
 

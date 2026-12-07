@@ -170,14 +170,18 @@ def _to_event(
 def prune_seen(
     seen: Mapping[str, datetime],
     now: datetime,
+    opened: datetime,
 ) -> dict[str, datetime]:
     """``seen`` without the messages reported more than :data:`SEEN_WINDOW`
-    before ``now``, and only the newest :data:`MAX_SEEN` of the rest."""
+    before ``now``, and only the newest :data:`MAX_SEEN` of the rest. A
+    message's window starts no earlier than ``opened``, when this run opened
+    the subscription, since a redelivery comes back only while a run is
+    pulling, however long ago the message was reported."""
     kept = sorted(
         (
             (message_id, reported)
             for message_id, reported in seen.items()
-            if reported > now - SEEN_WINDOW
+            if max(reported, opened) > now - SEEN_WINDOW
         ),
         key=lambda item: item[1],
     )
@@ -217,6 +221,7 @@ def _choose_update(
     held: Mapping[str, _Held],
     *,
     now: datetime,
+    opened: datetime,
     delay: timedelta,
     is_full: bool,
 ) -> _source.Update[PubSubState, PubSubEvent] | None:
@@ -234,6 +239,7 @@ def _choose_update(
                     'seen': prune_seen(
                         {**saved.seen, **{message_id: now for message_id in held}},
                         now,
+                        opened,
                     ),
                 },
             ),
@@ -242,7 +248,10 @@ def _choose_update(
         update = _source.Update(
             events=(),
             state=saved.model_copy(
-                update={'held_since': now, 'seen': prune_seen(saved.seen, now)},
+                update={
+                    'held_since': now,
+                    'seen': prune_seen(saved.seen, now, opened),
+                },
             ),
         )
     else:
@@ -307,9 +316,11 @@ async def watch(
     feed = engine.feed(subscription, topic=topic)
     try:
         saved = state if state is not None else PubSubState(started=await feed.open())
+        opened = _delay.get_now()
         yield _source.Update(events=(), state=saved)
         if state is not None:
             await feed.open()
+            opened = _delay.get_now()
 
         held: dict[str, _Held] = {}
         while True:
@@ -321,6 +332,7 @@ async def watch(
                 saved,
                 held,
                 now=_delay.get_now(),
+                opened=opened,
                 delay=delay,
                 is_full=feed.is_full,
             )

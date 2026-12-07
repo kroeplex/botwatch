@@ -93,6 +93,24 @@ async def test_Feed__open__fails_on_lasting_errors(
     assert not downs
 
 
+async def test_Feed__open__retries_a_create_another_caller_won() -> None:
+    fake = _fake_pubsub.FakePubSub()
+    downs: list[tuple[str, str]] = []
+
+    def create_meanwhile(verb: str) -> None:
+        if verb == 'get':  # another caller creates it once this one has looked
+            fake.subscriptions.setdefault(SUBSCRIPTION, TOPIC)
+
+    fake.after_request = create_meanwhile
+
+    async with started_engine(fake, downs) as engine:
+        await engine.feed(SUBSCRIPTION, topic=TOPIC).open()
+
+    # The create conflicted, since it existed by then, and the retry found it.
+    assert [request.method for request in fake.requests] == ['GET', 'PUT', 'GET']
+    assert not downs
+
+
 async def test_Feed__open__goes_down_and_keeps_trying(mocker: MockerFixture) -> None:
     mocker.patch.object(_engine, 'OPEN_TIMEOUT', timedelta(seconds=0.1))
     fake = create_fake(failing=True)
@@ -145,6 +163,34 @@ async def test_Feed__pull__leases_what_it_pulls(mocker: MockerFixture) -> None:
         await asyncio.sleep(0.15)
 
         assert len(fake.deadlines) == renewals  # nothing left to renew
+
+
+async def test_Feed__close__hands_back_after_a_renewal_in_flight(
+    mocker: MockerFixture,
+) -> None:
+    mocker.patch.object(_engine, 'RENEW_EVERY', timedelta(seconds=0.02))
+    fake = create_fake()
+    fake.publish_message(b'x')
+
+    async with started_engine(fake) as engine:
+        feed = engine.feed(SUBSCRIPTION, topic=TOPIC)
+        await feed.open()
+        [message] = await feed.pull()
+        await until(lambda: fake.deadlines)  # the lease has landed
+        fake.lease_gate = asyncio.Event()
+        landed = len(fake.deadlines)
+        requested = len(fake.requests)
+        await until(lambda: len(fake.requests) > requested)  # a renewal is in flight
+        feed.close()
+        await asyncio.sleep(0.05)
+        fake.lease_gate.set()
+        # The renewal, and the hand-back, whichever lands first.
+        await until(lambda: len(fake.deadlines) >= landed + 2)
+
+    assert fake.deadlines[landed:] == [
+        ([message.ack_id], 60),
+        ([message.ack_id], 0),
+    ]
 
 
 async def test_Feed__close__hands_back_what_it_leased() -> None:
@@ -278,6 +324,29 @@ async def test_Feed__pull__fails_only_after_a_few_401s_in_a_row() -> None:
     # Each 401 refreshes the credentials for the next call.
     assert refreshes == _engine.UNAUTHORIZED_LIMIT - 1
     assert failed_after == _engine.UNAUTHORIZED_LIMIT - 1
+
+
+@pytest.mark.parametrize(
+    ('missing', 'is_open'),
+    [(_engine.UNAUTHORIZED_LIMIT - 1, True), (_engine.UNAUTHORIZED_LIMIT, False)],
+    ids=['found_again', 'missing'],
+)
+async def test_Feed__open__fails_only_after_missing_credentials_a_few_times(
+    missing: int,
+    is_open: bool,
+) -> None:
+    fake = create_fake(missing_credentials=missing)
+
+    async with started_engine(fake) as engine:
+        feed = engine.feed(SUBSCRIPTION, topic=TOPIC)
+        if is_open:
+            await feed.open()
+        else:
+            with pytest.raises(pubsub.MissingCredentialsError):
+                await feed.open()
+
+    assert fake.missing_credentials == 0
+    assert len(fake.requests) == int(is_open)
 
 
 async def test_Feed__acknowledge__logs_a_failure(

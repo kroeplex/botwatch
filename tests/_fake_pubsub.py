@@ -11,6 +11,7 @@ import httpx
 import json
 import time
 from botwatch import _pubsub
+from collections.abc import Callable
 from collections.abc import Collection
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -78,6 +79,9 @@ class FakePubSub:
     refreshes: int = 0
     """How many calls asked for fresh credentials."""
 
+    missing_credentials: int = 0
+    """How many of the next calls find no credentials."""
+
     failing: bool = False
     """Whether every call fails, as in an outage."""
 
@@ -97,6 +101,14 @@ class FakePubSub:
 
     hanging: bool = False
     """Whether a pull hangs for :attr:`hold` and then times out."""
+
+    lease_gate: asyncio.Event | None = None
+    """Holds back each ``modifyAckDeadline`` that sets a lease, rather than
+    handing messages back, until it's set, as a slow network would."""
+
+    after_request: Callable[[str], None] = lambda _verb: None
+    """Called with each call's verb once it's answered, such as to have
+    another caller act meanwhile."""
 
     skew: timedelta = timedelta(0)
     """How far Pub/Sub's clock, in its ``Date`` headers and publish times, is
@@ -203,6 +215,12 @@ class FakePubSub:
                 stored.leased_until = time.monotonic() + seconds if seconds else None
         self._changed.set()
 
+    async def _land_deadline(self, ack_ids: list[str], seconds: int) -> None:
+        """Sets a deadline, a lease once :attr:`lease_gate` lets it through."""
+        if seconds and self.lease_gate is not None:
+            await self.lease_gate.wait()
+        self._modify_ack_deadline(ack_ids, seconds)
+
     def _is_failing(self, verb: str) -> bool:
         is_failing = (self.failing or self.fail_next > 0) and (
             self.fail_verbs is None or verb in self.fail_verbs
@@ -228,6 +246,11 @@ class FakePubSub:
                 if topic is not None
                 else httpx.Response(404, json={'error': {'message': 'not found'}})
             )
+        elif verb == 'create' and name in self.subscriptions:
+            response = httpx.Response(
+                409,
+                json={'error': {'message': 'Resource already exists'}},
+            )
         elif verb == 'create':
             self.subscriptions[name] = json.loads(request.content)['topic']
             response = httpx.Response(
@@ -241,8 +264,13 @@ class FakePubSub:
             response = httpx.Response(200, json={})
         else:
             body = json.loads(request.content)
-            self._modify_ack_deadline(body['ackIds'], body['ackDeadlineSeconds'])
+            # Shielded: once a call has reached Pub/Sub, a client that gives
+            # up on it doesn't stop it landing.
+            await asyncio.shield(
+                self._land_deadline(body['ackIds'], body['ackDeadlineSeconds']),
+            )
             response = httpx.Response(200, json={})
+        self.after_request(verb)
         response.headers['Date'] = email.utils.format_datetime(
             self.now(),
             usegmt=True,
@@ -252,6 +280,9 @@ class FakePubSub:
     def create_client(self) -> _pubsub.PubSubClient:
         async def get_headers(*, refresh: bool = False) -> dict[str, str]:
             self.refreshes += refresh
+            if self.missing_credentials:
+                self.missing_credentials -= 1
+                raise _pubsub.MissingCredentialsError('credentials: none found')
             return {'Authorization': 'Bearer ya29.test'}
 
         return _pubsub.PubSubClient(

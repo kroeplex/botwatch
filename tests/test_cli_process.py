@@ -158,27 +158,32 @@ def _start_quiet(
     )
 
 
+def _names(sidecar: Path, pid: int) -> bool:
+    """Whether the lock sidecar names the process ``pid``."""
+    return sidecar.exists() and sidecar.read_text().split()[-1:] == [str(pid)]
+
+
 @pytest.mark.timeout(_TIMEOUT * 2)
 def test_run__the_newest_run_takes_over_the_state_file(tmp_path: Path) -> None:
     state_path = tmp_path / 'state.yaml'
     sidecar = tmp_path / 'state.yaml.lock'
     with _start_quiet(tmp_path, state_path, '1h') as first:
         deadline = time.monotonic() + _TIMEOUT
-        while (
-            not sidecar.exists() or sidecar.read_text().strip() != str(first.pid)
-        ) and time.monotonic() < deadline:
+        while not _names(sidecar, first.pid) and time.monotonic() < deadline:
             time.sleep(0.05)
         while not state_path.exists() and time.monotonic() < deadline:
             time.sleep(0.05)  # the first run is under way
         with _start_quiet(tmp_path, state_path, '300ms') as second:
+            while not _names(sidecar, second.pid) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            is_named = _names(sidecar, second.pid)
             _, second_errors = second.communicate(timeout=_TIMEOUT)
-            pid_written = sidecar.read_text().strip()
         _, first_errors = first.communicate(timeout=_TIMEOUT)
 
     assert first.returncode == 128 + signal.SIGTERM, first_errors
     assert second.returncode == 0, second_errors
-    assert pid_written == str(second.pid)
-    assert sidecar.exists()
+    assert is_named
+    assert sidecar.read_text() == ''  # cleared, and never removed
     assert (
         _config.SourceKey('slack:C0123456789')
         in _state.StateFile.load(

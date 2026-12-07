@@ -162,18 +162,21 @@ and saves it, which a source whose reads can't be repeated needs
   it.
 - **The newest run wins.** A run first tries the lock without waiting. If
   another holds it, it reads the PID that run wrote in the sidecar, ignoring
-  one that's empty, unparsable or its own, sends that PID SIGTERM, and waits
-  up to 10s for the lock, which covers a closing run's acknowledgements. A
-  run ended this way exits 143, as on any SIGTERM, and doesn't save again;
-  whatever it pulled from Pub/Sub and didn't acknowledge is delivered again.
-  If the lock still isn't free, the new run exits 2.
+  one that's empty, unparsable, from another host or its own, sends that PID
+  SIGTERM, and waits up to 10s for the lock, which covers a closing run's
+  acknowledgements. Until it has signalled a PID, it reads the sidecar again
+  on each try, since a holder that has just taken the lock may not have
+  written its own yet. A run ended this way exits 143, as on any SIGTERM, and
+  doesn't save again; whatever it pulled from Pub/Sub and didn't acknowledge
+  is delivered again. If the lock still isn't free, the new run exits 2.
 - **The PID.** A run that takes the lock truncates the sidecar and writes its
-  own PID. Until the run starts, SIGTERM ends it with 143 too.
+  host and PID, such as `laptop 4242`, and truncates it again as it releases
+  the lock, so a PID left there names a run that holds it. Until the run
+  starts, SIGTERM ends it with 143 too.
 - **Never unlinked.** Removing a held lock's file would let a third run lock a
   fresh one.
-- **Every config.** The lock applies whatever the sources, and since the
-  newest run still wins, callers see no change. A run without a state file
-  takes none.
+- **Every config.** The lock applies whatever the sources. A run without a
+  state file takes none.
 
 ### The buffer
 
@@ -822,11 +825,14 @@ reads can't be repeated: once botwatch acknowledges a message, it's gone.
   acknowledged and dropped at once, since a subscription can't hand it to
   anyone else.
 - **State.** `started`, when the source started, by Pub/Sub's clock;
-  `held_since`; and `seen`, each message ID it reported in the last 10
-  minutes with when it reported it, at most 10,000, the newest kept. The
-  subscription is the cursor. `seen` is pruned as part of the source's next
-  update, never by a checkpoint of its own, and `held_since` and `seen` are
-  left out of the state file while empty.
+  `held_since`; and `seen`, each message ID it has reported, with when it
+  reported it, at most 10,000, the newest kept. The subscription is the
+  cursor. An entry is kept while it was reported, or the run opened the
+  subscription, within the last 10 minutes, since a redelivery comes back
+  only while a run is pulling: one reported just before a long gap between
+  runs still catches the redelivery the next run gets. `seen` is pruned as
+  part of the source's next update, never by a checkpoint of its own, and
+  `held_since` and `seen` are left out of the state file while empty.
 - **Starting.** A fresh source opens its subscription first, and starts from
   the `Date` of the opening call, Pub/Sub's clock, so the local clock's skew
   doesn't matter. `start_after` takes a time instead, to start earlier, but
@@ -882,8 +888,9 @@ tracks how long calls have kept failing.
   with `modifyAckDeadline`, whatever the subscription's own, and every lease
   held is renewed every 30s, so a killed run's leases lapse within a minute.
 - **Closing.** As a run departs, the engine hands back every message leased
-  and not acknowledged, with a deadline of 0, once any call leasing it has
-  landed, and waits up to 5s for those and the acknowledgements in flight. The
+  and not acknowledged, with a deadline of 0, once any call leasing or
+  renewing it has landed, so none lands after the hand-back, and waits up to
+  5s for those and the acknowledgements in flight. The
   next run gets the handed-back messages at once. A pull still in flight is
   abandoned, and its messages lapse with the subscription's own deadline.
 - **Down isn't failed.** A feed is down when it can't open within 10s, or
@@ -895,12 +902,15 @@ tracks how long calls have kept failing.
   subscription is never silent.
 - **Lasting errors** fail the source, as `botwatch.source_failed`: a missing
   subscription without `topic`; one attached to another topic, which only
-  `topic` can show; HTTP 400, 403 or 404; and missing credentials.
+  `topic` can show; HTTP 400, 403 or 404; and a third 401 or missing
+  credentials in a row.
 - **Transient errors** are tried again: any other HTTP status, such as 408,
-  429 and 5xx, transport errors, and failed credential refreshes. After a
-  401, the client refreshes the credentials before its next call, and a 401
-  counts as lasting only on the third in a row. `PubSubError` carries the
-  HTTP status, and `MissingCredentialsError` the missing credentials.
+  429, 409 from a subscription another run has just created, and 5xx,
+  transport errors, and failed credential refreshes. After a 401, the client
+  refreshes the credentials before its next call, and after missing
+  credentials, ADC looks for them again, so either counts as lasting only on
+  the third in a row. `PubSubError` carries the HTTP status, and
+  `MissingCredentialsError` marks the missing credentials.
 - **These classes apply to opening and pulling.** A failed acknowledgement or
   `modifyAckDeadline` is logged, and left to redelivery and `seen`; an expired
   ack ID can even answer 400.
@@ -933,7 +943,7 @@ rule matches.
 | `_config.py` | The config models: durations, source keys, each type's source config, the state and event unions, per-type `Defaults`, `Clients`, and the edits the commands make |
 | `_state.py` | `StateFile`, with each source's activity and the buffer, `StateStore`, which saves it with the generation check, and its lock |
 | `_quiet.py` | `Activity`, when a source was last active and reported, and `SourceQuiet`, the report |
-| `_delay.py` | The capped delay's timing, shared by the file and git sources |
+| `_delay.py` | The capped delay's timing, shared by the file, git and Pub/Sub sources |
 | `_include.py` | Include rules and fields, for the file and Pub/Sub sources |
 | `_run.py` | `run_once`, the output `Record`, `SourceFailed`, `DoorbellFailed` and `SourceDown` |
 | `_doorbell.py` | `PubSubDoorbell`, and each source's `Listener` |

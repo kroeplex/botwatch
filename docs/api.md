@@ -88,7 +88,7 @@ takes any `GetHeaders`.
 | `PubSubState` | A Pub/Sub source's state: `started`, by Pub/Sub's clock, `held_since`, and `seen`, the message IDs it has reported lately, with when. |
 | `MessageReceived` | The `pubsub.message_received` event, with `attributes`, `data`, and an `error` when the payload can't be reported. |
 | `PubSubEvent` | The union of the Pub/Sub events. |
-| `PubSubError`, `MissingCredentialsError`, `MissingSubscriptionError`, `WrongTopicError` | Raised by the client and the source; `PubSubError.status` is the HTTP status of an error response. The last three, HTTP 400, 403 and 404, and a third 401 in a row, fail a source; the rest are tried again. |
+| `PubSubError`, `MissingCredentialsError`, `MissingSubscriptionError`, `WrongTopicError` | Raised by the client and the source; `PubSubError.status` is the HTTP status of an error response. `MissingSubscriptionError`, `WrongTopicError`, HTTP 400, 403 and 404, and a third 401 or `MissingCredentialsError` in a row, fail a source; the rest are tried again. |
 | `GetHeaders` | What `PubSubClient` needs to authorize its calls. |
 
 ## Example

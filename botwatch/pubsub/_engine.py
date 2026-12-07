@@ -42,7 +42,8 @@ EXPIRE_AFTER = timedelta(days=31)
 """How long a subscription botwatch creates lasts without use."""
 
 UNAUTHORIZED_LIMIT = 3
-"""How many 401s in a row, each refreshing the credentials, fail a feed."""
+"""How many 401s, each refreshing the credentials, or failures to find
+credentials, in a row, fail a feed."""
 
 _LASTING_STATUSES = frozenset({400, 403, 404})
 """HTTP statuses that trying again won't change."""
@@ -121,7 +122,8 @@ class Feed:
     _backoff: _Backoff = field(default_factory=_Backoff)
 
     _unauthorized: int = 0
-    """How many 401s in a row it has had."""
+    """How many 401s, or failures to find credentials, it has had in a
+    row."""
 
     _is_closed: bool = False
 
@@ -136,16 +138,16 @@ class Feed:
 
     def _is_lasting(self, error: _pubsub.PubSubError) -> bool:
         """Whether ``error`` fails the feed, rather than being tried again,
-        counting 401s in a row: the client refreshes the credentials after
-        each, so only a few in a row do."""
-        self._unauthorized = self._unauthorized + 1 if error.status == 401 else 0
+        counting 401s and missing credentials in a row: after a 401 the
+        client refreshes the credentials, and after missing ones it looks for
+        them again, so only a few in a row do."""
+        is_unauthorized = error.status == 401 or isinstance(
+            error,
+            _pubsub.MissingCredentialsError,
+        )
+        self._unauthorized = self._unauthorized + 1 if is_unauthorized else 0
         return (
-            isinstance(
-                error,
-                _pubsub.MissingCredentialsError
-                | MissingSubscriptionError
-                | WrongTopicError,
-            )
+            isinstance(error, MissingSubscriptionError | WrongTopicError)
             or error.status in _LASTING_STATUSES
             or self._unauthorized >= UNAUTHORIZED_LIMIT
         )
@@ -256,31 +258,33 @@ class Feed:
         self._lease([message.ack_id for message in messages])
         return list(messages)
 
-    def _lease(self, ack_ids: Sequence[str]) -> None:
-        """Sets the lease on messages just pulled, and keeps renewing it."""
-        self._leased.update(ack_ids)
+    def _set_lease(self, ack_ids: Sequence[str], failure: str) -> asyncio.Task[None]:
+        """Sets the lease on ``ack_ids`` in the background, as a call that a
+        hand-back waits for, so that none lands after it."""
         leasing = self._engine.spawn(
             self._client.modify_ack_deadline(self.subscription, ack_ids, LEASE),
-            f'{self.subscription}: cannot lease messages',
+            f'{self.subscription}: {failure}',
         )
         self._leasing.add(leasing)
         leasing.add_done_callback(self._leasing.discard)
+        return leasing
+
+    def _lease(self, ack_ids: Sequence[str]) -> None:
+        """Sets the lease on messages just pulled, and keeps renewing it."""
+        self._leased.update(ack_ids)
+        self._set_lease(ack_ids, 'cannot lease messages')
         if self._renewer is None:
             self._renewer = asyncio.create_task(self._renew())
 
     async def _renew(self) -> None:
         """Renews every lease held, at half its length, while the feed
-        lasts."""
+        lasts. Cancelling it leaves a renewal in flight to land, and a
+        hand-back to wait for it."""
         while True:
             await asyncio.sleep(RENEW_EVERY.total_seconds())
             if self._leased:
-                await self._engine.call_logged(
-                    self._client.modify_ack_deadline(
-                        self.subscription,
-                        sorted(self._leased),
-                        LEASE,
-                    ),
-                    f'{self.subscription}: cannot renew leases',
+                await asyncio.shield(
+                    self._set_lease(sorted(self._leased), 'cannot renew leases'),
                 )
 
     async def pull(self, timeout: float | None = None) -> list[_pubsub.ReceivedMessage]:

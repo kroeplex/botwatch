@@ -783,13 +783,21 @@ def _check_local(watched: _Watched) -> None:
 
 def _check_pubsub(watched: _Watched) -> None:
     """The Pub/Sub source's messages, as one set: each one published after it
-    started that it includes, and nothing else."""
+    started that it includes, and nothing else, each reported new only once,
+    however often Pub/Sub delivered it."""
     assert 'pubsub' in watched.held
     reported = [
-        id_ for source, type_, id_ in watched.first_seen if source.startswith('pubsub:')
+        (line['event']['id'], line['replay'])
+        for run in watched.runs
+        for line in run.lines
+        if line['source'].startswith('pubsub:')
     ]
+    # One saved by a run killed before it wrote it first appears as a replay.
+    new = [id_ for id_, is_replay in reported if not is_replay]
     assert len(watched.published) == 12
-    assert sorted(reported) == sorted(watched.published)
+    assert {id_ for id_, _is_replay in reported} == set(watched.published)
+    assert len(new) == len(set(new))
+    assert new
     assert {
         type_ for source, type_, _ in watched.records if source.startswith('pubsub:')
     } == {'pubsub.message_received'}
