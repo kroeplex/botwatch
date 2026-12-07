@@ -10,8 +10,8 @@ import re
 import stat
 import time
 from .. import _delay
+from .. import _include
 from .. import _source
-from . import _include
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import dataclass

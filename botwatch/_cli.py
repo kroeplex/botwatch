@@ -5,7 +5,6 @@ import asyncio
 import contextlib
 import fcntl
 import io
-import json
 import logging
 import os
 import pydantic
@@ -17,16 +16,16 @@ from . import __version__
 from . import _config
 from . import _doorbell
 from . import _pubsub
-from . import _quiet
 from . import _run
+from . import _show
 from . import _state
 from . import git
 from . import github
+from . import pubsub
 from . import slack
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
-from datetime import timedelta
 from pathlib import Path
 from typing import NoReturn
 from typing import TextIO
@@ -37,10 +36,12 @@ one."""
 
 _TOKEN_EPILOG = (
     'Slack sources read their token from $SLACK_TOKEN, and GitHub sources from'
-    ' $GITHUB_TOKEN. File and git sources need none.'
+    ' $GITHUB_TOKEN. Pub/Sub sources and the doorbell use Application Default'
+    " Credentials, through botwatch's pubsub extra. File and git sources need"
+    ' none.'
 )
 
-_SOURCE_TYPES = ['slack', 'github', 'file', 'git']
+_SOURCE_TYPES = ['slack', 'github', 'file', 'git', 'pubsub']
 
 _PULL_REQUEST_PATTERN = re.compile(
     r'(?:https://github\.com/)?(?P<repo>[\w.-]+/[\w.-]+)(?:#|/pull/)(?P<pull>\d+)'
@@ -86,7 +87,7 @@ def _add_setting_arguments(parser: argparse.ArgumentParser) -> None:
         '--poll-interval',
         metavar='DURATION',
         help=(
-            'how often to poll, e.g. 15s; for slack, while quiet'
+            'how often to poll, e.g. 15s; for slack, while quiet; not for pubsub'
             ' (built in: 30s for slack, 1m for github, 1s for file, 5s for git)'
         ),
     )
@@ -94,9 +95,18 @@ def _add_setting_arguments(parser: argparse.ArgumentParser) -> None:
         '--delay',
         metavar='DURATION',
         help=(
-            'file and git only: hold what a source finds, and report it this'
-            ' long after the first, with whatever it finds meanwhile, e.g. 60s;'
-            ' 0s reports at once (built in: 0s)'
+            'file, git and pubsub only: hold what a source finds, and report it'
+            ' this long after the first, with whatever it finds meanwhile, e.g.'
+            ' 60s; 0s reports at once (built in: 0s)'
+        ),
+    )
+    parser.add_argument(
+        '--max-message',
+        type=int,
+        metavar='BYTES',
+        help=(
+            'pubsub only: the largest payload decoded; a larger one is reported'
+            ' with an error instead (built in: 1048576)'
         ),
     )
     parser.add_argument(
@@ -180,7 +190,11 @@ def _build_parser() -> argparse.ArgumentParser:
             ' those not yet acknowledged. The state is saved as the run goes.'
             ' The config is read once, as the run starts.'
         ),
-        epilog=_TOKEN_EPILOG,
+        epilog=(
+            f'{_TOKEN_EPILOG} A Pub/Sub source needs --state. A run holds a lock'
+            ' on the state file, in a sidecar ending .lock, and stops any run'
+            ' already holding it, so the newest run wins.'
+        ),
     )
     _add_config_argument(run)
     run.add_argument(
@@ -209,8 +223,9 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             'Watch a Slack conversation or one of its threads, a GitHub pull'
             " request's comments and reviews, the records appended to a"
-            ' JSON-lines file, or the commits that land on a ref of a local git'
-            ' repository. For a source already watched, the'
+            ' JSON-lines file, the commits that land on a ref of a local git'
+            ' repository, or the messages on a Pub/Sub subscription. For a'
+            ' source already watched, the'
             ' options given replace its settings, and the rest are kept;'
             ' `--exclude`, `--include` and `--field` each replace the whole'
             ' list. Settings a source leaves'
@@ -224,7 +239,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             'for slack, the conversation ID, e.g. C0123456789; for github, the'
             ' pull request as OWNER/REPO#NUMBER or its URL; for file, its path;'
-            " for git, the repository's path"
+            " for git, the repository's path; for pubsub, the subscription's"
+            ' full name, projects/PROJECT/subscriptions/NAME'
         ),
     )
     add.add_argument(
@@ -241,13 +257,24 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     add.add_argument(
+        '--topic',
+        metavar='TOPIC',
+        help=(
+            "pubsub only: the topic's full name, projects/PROJECT/topics/NAME,"
+            ' to create a missing subscription on, which it must then be'
+            ' attached to (default: a missing subscription fails the source)'
+        ),
+    )
+    add.add_argument(
         '--start-after',
         metavar='POSITION',
         help=(
             'where it starts until it has saved state: the newest `ts` (slack)'
             ' or time such as 2026-08-01T16:00:00Z (github) already read there,'
-            ' not that of your own reply; a byte offset (file); or the full'
-            ' SHA of a commit (git) (default: the run that first watches it)'
+            ' not that of your own reply; a byte offset (file); the full'
+            ' SHA of a commit (git); or a time, to report the messages'
+            ' published since that the subscription still holds (pubsub)'
+            ' (default: the run that first watches it)'
         ),
     )
     add.add_argument(
@@ -256,9 +283,10 @@ def _build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar='FIELD=PATTERN',
         help=(
-            'file only: report only records whose FIELD, a dotted path, matches'
-            ' PATTERN, a regex, in full, e.g. type=assistant; repeatable, each'
-            ' narrowing one rule (more rules need the config)'
+            'file and pubsub only: report only records whose FIELD, a dotted'
+            ' path, matches PATTERN, a regex, in full, e.g. type=assistant, or'
+            ' for pubsub, attributes.type=alert or data.incident.state=open;'
+            ' repeatable, each narrowing one rule (more rules need the config)'
         ),
     )
     add.add_argument(
@@ -268,8 +296,9 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar='PATH',
         dest='fields',
         help=(
-            'file only: keep just this field of each record reported, a dotted'
-            ' path, e.g. message.role; repeatable (default: the whole record)'
+            'file and pubsub only: keep just this field of each record'
+            ' reported, a dotted path, e.g. message.role, or for pubsub,'
+            ' data.incident.summary; repeatable (default: the whole record)'
         ),
     )
     add.add_argument(
@@ -286,9 +315,9 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             'Set the defaults for every source of a type: its poll intervals,'
             ' active and edit windows, thread discovery for Slack top levels,'
-            ' delay, and quiet time, for Slack threads only, unless a source'
-            ' sets its own, and exclude rules applied ahead of each Slack or'
-            " GitHub source's own. The"
+            ' delay, largest Pub/Sub payload, and quiet time, for Slack threads'
+            ' only, unless a source sets its own, and exclude rules applied'
+            " ahead of each Slack or GitHub source's own. The"
             ' options given replace those settings, and the rest are kept;'
             ' `--exclude` replaces the whole list.'
         ),
@@ -403,16 +432,26 @@ async def _watch(
             github_client = await stack.enter_async_context(
                 github.GitHubClient(tokens['github']),
             )
+            pubsub_client = (
+                await stack.enter_async_context(
+                    _pubsub.PubSubClient(get_pubsub_headers),
+                )
+                if get_pubsub_headers is not None
+                else None
+            )
             doorbell = (
                 _doorbell.PubSubDoorbell(
-                    await stack.enter_async_context(
-                        _pubsub.PubSubClient(get_pubsub_headers),
-                    ),
+                    pubsub_client,
                     topic=config.doorbell.pubsub.topic,
                     subscription=config.doorbell.pubsub.subscription,
                     poll_interval=config.doorbell.poll_interval,
                 )
-                if config.doorbell is not None and get_pubsub_headers is not None
+                if config.doorbell is not None and pubsub_client is not None
+                else None
+            )
+            engine = (
+                pubsub.PubSubEngine(pubsub_client)
+                if _has_pubsub_sources(config) and pubsub_client is not None
                 else None
             )
             await _run.run_once(
@@ -422,6 +461,7 @@ async def _watch(
                     slack=slack_client,
                     github=github_client,
                     doorbell=doorbell,
+                    pubsub=engine,
                 ),
                 out=out,
                 save=save,
@@ -435,14 +475,23 @@ def _cancel(task: asyncio.Task[None] | None) -> None:
         task.cancel()
 
 
+def _has_pubsub_sources(config: _config.Config) -> bool:
+    return any(
+        isinstance(source, _config.PubSubSourceConfig) for source in config.sources
+    )
+
+
 def _get_pubsub_headers_getter() -> _pubsub.GetHeaders:
     """Pub/Sub tokens from Application Default Credentials, which need the
     ``pubsub`` extra."""
     try:
-        # Imported here: only a config with a doorbell needs the extra.
+        # Imported here: only a config that reads Pub/Sub needs the extra.
         from . import _adc  # pylint: disable=import-outside-toplevel
     except ImportError as error:
-        _fail(f"a doorbell needs botwatch's pubsub extra: {error}")
+        _fail(
+            "a Pub/Sub source or a doorbell needs botwatch's pubsub extra,"
+            f' botwatch[pubsub]: {error}',
+        )
     return _adc.get_headers_getter()
 
 
@@ -513,39 +562,69 @@ def _discard_output(out: TextIO) -> None:
         os.close(devnull)
 
 
+def _exit_on_sigterm(_signal: int, _frame: object) -> None:
+    raise SystemExit(128 + signal.SIGTERM)
+
+
+@contextlib.contextmanager
+def _lock_state(path: Path | None) -> Iterator[None]:
+    """Holds the state file's lock, if there's a state file, and until the
+    run starts, ends on SIGTERM, as it does while running: a newer run on the
+    same state file sends it once it has the lock's PID."""
+    previous = signal.signal(signal.SIGTERM, _exit_on_sigterm)
+    try:
+        with contextlib.ExitStack() as stack:
+            if path is not None:
+                try:
+                    stack.enter_context(_state.lock(path))
+                except (OSError, _state.LockError) as error:
+                    _fail(f'cannot lock the state file {path}: {error}')
+            yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
 def _run_command(args: argparse.Namespace) -> None:
     if args.ack is not None and args.state is None:
         _fail('--ack needs --state, which holds what it acknowledges')
     config = _load_config(args.config)
+    if args.state is None and _has_pubsub_sources(config):
+        _fail(
+            'a Pub/Sub source needs --state: it consumes the messages it'
+            ' reports, so it needs a durable record of them',
+        )
     if args.state is not None and not os.access(args.state.parent, os.W_OK):
         _fail(f'cannot write a state file in {args.state.parent}')
-    store, state = (
-        _open_state(args.state)
-        if args.state is not None
-        else (None, _state.StateFile())
-    )
-    if args.ack is not None:
-        state = _acknowledge(state, args.ack)
-
-    tokens = _read_tokens(config)
-    get_pubsub_headers = (
-        _get_pubsub_headers_getter() if config.doorbell is not None else None
-    )
-    save = store.save if store is not None else None
-    out = _open_output()
-    try:
-        asyncio.run(
-            _watch(config, state, tokens, get_pubsub_headers, save=save, out=out),
+    with _lock_state(args.state):
+        store, state = (
+            _open_state(args.state)
+            if args.state is not None
+            else (None, _state.StateFile())
         )
-    except _state.SaveError as error:
-        _fail(str(error))
-    except _run.OutputError as error:
-        _discard_output(out)
-        _fail(str(error))
-    except KeyboardInterrupt:
-        raise SystemExit(128 + signal.SIGINT) from None
-    except asyncio.CancelledError:
-        raise SystemExit(128 + signal.SIGTERM) from None
+        if args.ack is not None:
+            state = _acknowledge(state, args.ack)
+
+        tokens = _read_tokens(config)
+        get_pubsub_headers = (
+            _get_pubsub_headers_getter()
+            if config.doorbell is not None or _has_pubsub_sources(config)
+            else None
+        )
+        save = store.save if store is not None else None
+        out = _open_output()
+        try:
+            asyncio.run(
+                _watch(config, state, tokens, get_pubsub_headers, save=save, out=out),
+            )
+        except _state.SaveError as error:
+            _fail(str(error))
+        except _run.OutputError as error:
+            _discard_output(out)
+            _fail(str(error))
+        except KeyboardInterrupt:
+            raise SystemExit(128 + signal.SIGINT) from None
+        except asyncio.CancelledError:
+            raise SystemExit(128 + signal.SIGTERM) from None
 
 
 def _resolve_ref(repo: str, name: str) -> str:
@@ -565,7 +644,13 @@ def _describe_target(args: argparse.Namespace) -> dict[str, object]:
         _fail('--thread is only for slack sources')
     if (args.ref is not None) != (args.type == 'git'):
         _fail('--ref is for git sources, and they need it')
-    if args.type == 'slack':
+    if args.topic is not None and args.type != 'pubsub':
+        _fail('--topic is only for pubsub sources')
+    if args.type == 'pubsub':
+        target = {'type': 'pubsub', 'subscription': args.target}
+        if args.topic is not None:
+            target['topic'] = args.topic
+    elif args.type == 'slack':
         target = {'type': 'slack', 'conversation': args.target}
         if args.thread is not None:
             target['thread_ts'] = args.thread
@@ -600,7 +685,7 @@ def _written(model: pydantic.BaseModel) -> dict[str, object]:
 
 
 def _parse_settings(args: argparse.Namespace) -> dict[str, object]:
-    """The settings ``--poll-interval``, ``--delay``,
+    """The settings ``--poll-interval``, ``--delay``, ``--max-message``,
     ``--active-poll-interval``, ``--active-window``, ``--edit-window``,
     ``--[no-]discover-threads``, ``--quiet-after`` and ``--exclude`` give.
     Raises :class:`yaml.YAMLError` for a rule that isn't YAML."""
@@ -609,6 +694,7 @@ def _parse_settings(args: argparse.Namespace) -> dict[str, object]:
         for name in [
             'poll_interval',
             'delay',
+            'max_message',
             'active_poll_interval',
             'active_window',
             'edit_window',
@@ -666,7 +752,7 @@ def _add_command(args: argparse.Namespace) -> None:
 def _defaults_command(args: argparse.Namespace) -> None:
     with _lock_config(args.config):
         config = _load_config(args.config) if args.config.exists() else _config.Config()
-        existing: _config.PollDefaults = getattr(config.defaults, args.type)
+        existing: _config.AnyDefaults = getattr(config.defaults, args.type)
         try:
             updated = type(existing).model_validate(
                 {
@@ -703,176 +789,6 @@ def _remove_command(args: argparse.Namespace) -> None:
             print(f'botwatch: not watched: {key}', file=sys.stderr)
 
 
-def _describe_position(
-    source: _config.SourceConfig,
-    state: _config.SourceState | None,
-) -> str:
-    """Where a source is up to, with how many threads it has recorded if it
-    discovers them, or else where its next run starts it."""
-    start = source.start_state
-    start_text = start.describe() if start is not None else 'from now'
-    threads = (
-        len(state.threads)
-        if isinstance(source, _config.SlackSourceConfig)
-        and source.discover_threads
-        and isinstance(state, slack.SlackState)
-        else None
-    )
-    noun = 'thread' if threads == 1 else 'threads'
-    recorded = f', {threads} {noun} recorded' if threads is not None else ''
-    return (
-        state.describe() + recorded
-        if state is not None
-        else f'starts {start_text} on its next run'
-    )
-
-
-class _ShownSource(pydantic.BaseModel):
-    key: _config.SourceKey
-
-    config: _config.SourceConfig
-    """Its settings as it runs, with its type's defaults applied."""
-
-    state: _config.SourceState | None
-    """``None`` when it has no saved state."""
-
-    active: _quiet.Activity | None
-    """When it was last active, and last reported quiet; ``None`` until a run
-    has saved it."""
-
-
-class _Shown(pydantic.BaseModel):
-    """What ``show --json`` prints."""
-
-    quiet_timeout: _config.Duration
-
-    linger: _config.Duration
-
-    ack: _config.Ack
-
-    defaults: _config.Defaults
-
-    doorbell: _config.DoorbellConfig | None
-
-    sources: tuple[_ShownSource, ...]
-
-    unconfigured_state: tuple[_config.SourceKey, ...]
-    """Keys in the state file that are no longer configured."""
-
-    buffered: int
-    """How many events the state file holds printed and not yet
-    acknowledged."""
-
-    oldest_buffered: _state.Buffered | None
-    """The oldest of them, if any."""
-
-
-def _describe_settings(source: _config.SourceConfig) -> str:
-    """How often ``source`` polls, such as ``30s, 10s while active``, for how
-    long it reports edits, such as ``, edits within 15m``, whether it
-    discovers threads, how long it holds what it finds, such as
-    ``, delay 60s``, and after how long it's reported quiet."""
-    interval = _config.format_duration(source.poll_interval)
-    active = (
-        source.active_poll_interval
-        if isinstance(source, _config.SlackSourceConfig)
-        and source.active_window > timedelta(0)
-        else source.poll_interval
-    )
-    edit_window = (
-        source.edit_window
-        if isinstance(source, _config.SlackSourceConfig)
-        else timedelta(0)
-    )
-    pace = (
-        f'{interval}, {_config.format_duration(active)} while active'
-        if active < source.poll_interval
-        else interval
-    )
-    edits = (
-        f', edits within {_config.format_duration(edit_window)}'
-        if edit_window > timedelta(0)
-        else ''
-    )
-    discovers = (
-        ', discovers threads'
-        if isinstance(source, _config.SlackSourceConfig) and source.discover_threads
-        else ''
-    )
-    delay = (
-        f', delay {_config.format_duration(source.delay)}'
-        if isinstance(source, _config.FileSourceConfig | _config.GitSourceConfig)
-        and source.delay > timedelta(0)
-        else ''
-    )
-    quiet = (
-        f', reported quiet after {_config.format_duration(source.quiet_after)}'
-        if source.quiet_after is not None
-        else ''
-    )
-    return pace + edits + discovers + delay + quiet
-
-
-def _describe_activity(active: _quiet.Activity | None) -> str:
-    """Since when a source has been quiet, and when it was last reported, such
-    as ``, quiet since 2026-08-01 16:00:00 UTC``."""
-    quiet = (
-        f', quiet since {active.at:%Y-%m-%d %H:%M:%S} UTC' if active is not None else ''
-    )
-    reported = (
-        f', last reported {active.reported:%Y-%m-%d %H:%M:%S} UTC'
-        if active is not None and active.reported is not None
-        else ''
-    )
-    return quiet + reported
-
-
-def _print_table(shown: _Shown, state_path: Path | None) -> None:
-    quiet_timeout = _config.format_duration(shown.quiet_timeout)
-    linger = _config.format_duration(shown.linger)
-    print(f'quiet_timeout {quiet_timeout}, linger {linger}, ack {shown.ack}')
-    for kind in _SOURCE_TYPES:
-        defaults: _config.PollDefaults = getattr(shown.defaults, kind)
-        if _written(defaults):
-            print(f'defaults for {kind}: {json.dumps(_written(defaults))}')
-    if shown.doorbell is not None:
-        safety_net = _config.format_duration(shown.doorbell.poll_interval)
-        print(
-            f'doorbell {shown.doorbell.pubsub.subscription}'
-            f' on {shown.doorbell.pubsub.topic}, safety net {safety_net}',
-        )
-    width = max((len(source.key) for source in shown.sources), default=0)
-    for source in shown.sources:
-        settings = _describe_settings(source.config)
-        position = (
-            f'  {_describe_position(source.config, source.state)}'
-            + _describe_activity(source.active)
-            if state_path is not None
-            else ''
-        )
-        print(f'  {source.key:<{width}}  every {settings}{position}')
-    if not shown.sources:
-        print('  no sources')
-    if state_path is not None:
-        print(_describe_buffer(shown.buffered, shown.oldest_buffered))
-    if shown.unconfigured_state:
-        print(f'In {state_path} but no longer configured, dropped on the next run:')
-        for key in shown.unconfigured_state:
-            print(f'  {key}')
-
-
-def _describe_buffer(count: int, oldest: _state.Buffered | None) -> str:
-    """How many events await acknowledgement, and which is the oldest."""
-    noun = 'event' if count == 1 else 'events'
-    return (
-        f'{count} {noun} awaiting acknowledgement, the oldest seq {oldest.seq}:'
-        f' {oldest.event.type} from {oldest.source}'
-        f' at {oldest.event.time:%Y-%m-%d %H:%M:%S} UTC'
-        if oldest is not None
-        else 'no events awaiting acknowledgement'
-    )
-
-
 def _show_command(args: argparse.Namespace) -> None:
     config = _load_config(args.config)
     if args.state is not None and not args.state.exists():
@@ -880,14 +796,14 @@ def _show_command(args: argparse.Namespace) -> None:
     state = _read_state(args.state) if args.state is not None else _state.StateFile()
     stored = state.sources
     keys = {source.key for source in config.sources}
-    shown = _Shown(
+    shown = _show.Shown(
         quiet_timeout=config.quiet_timeout,
         linger=config.linger,
         ack=config.ack,
         defaults=config.defaults,
         doorbell=config.doorbell,
         sources=tuple(
-            _ShownSource(
+            _show.ShownSource(
                 key=source.key,
                 config=config.resolve(source),
                 state=stored.get(source.key),
@@ -902,7 +818,7 @@ def _show_command(args: argparse.Namespace) -> None:
     if args.json:
         print(shown.model_dump_json(indent=2))
     else:
-        _print_table(shown, args.state)
+        _show.print_table(shown, args.state)
 
 
 def main(argv: Sequence[str] | None = None) -> None:

@@ -1,11 +1,11 @@
-"""Selecting a file source's records, and cutting them to their fields."""
+"""Selecting records by their fields, and cutting them to the fields kept."""
 
 import pydantic
 import pytest
 import re
 import yaml
 from botwatch import _config
-from botwatch.file import _include
+from botwatch import _include
 from typing import Any
 
 _RECORD = {

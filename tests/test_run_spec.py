@@ -9,11 +9,15 @@ import io
 import json
 import pytest
 from . import _fake_github
+from . import _fake_pubsub
 from . import _fake_slack
 from ._file_helpers import append
 from ._file_helpers import create_include
 from ._git_repo import MAIN
 from ._git_repo import GitRepo
+from ._pubsub_helpers import SOURCE as PUBSUB_SOURCE
+from ._pubsub_helpers import create_fake
+from ._pubsub_helpers import encode
 from ._run_helpers import PARENT
 from ._run_helpers import PULL_REQUEST
 from ._run_helpers import THREAD
@@ -27,6 +31,7 @@ from botwatch import _state
 from botwatch import file
 from botwatch import git
 from botwatch import github
+from botwatch import pubsub
 from botwatch import slack
 from botwatch.file import _watch as _file_watch
 from collections.abc import Callable
@@ -128,9 +133,9 @@ def _list_github_ids(fake: _fake_github.FakeGitHub) -> list[str]:
 
 @dataclasses.dataclass(frozen=True)
 class _Local:
-    """A JSON-lines file and a git repository, each with some history before
-    the sources start, and the sources that watch them, each holding what it
-    finds for a moment."""
+    """A JSON-lines file, a git repository and a Pub/Sub subscription, each
+    with some history before the sources start, and the sources that watch
+    them, each holding what it finds for a moment."""
 
     path: Path
 
@@ -150,11 +155,21 @@ class _Local:
 
     git_source: _config.GitSourceConfig
 
+    fake_pubsub: _fake_pubsub.FakePubSub
+
+    started: datetime
+    """When the Pub/Sub source starts, by Pub/Sub's clock: after a backlog
+    that it never reports."""
+
+    pubsub_source: _config.PubSubSourceConfig
+
     def is_caught_up(self, state: _state.StateFile) -> bool:
-        """Whether the file and git sources in ``state`` have reported
-        everything, holding nothing back."""
+        """Whether the file, git and Pub/Sub sources in ``state`` have
+        reported everything, holding nothing back, and the subscription has
+        had every message acknowledged."""
         file_state = state.sources.get(self.file_source.key)
         git_state = state.sources.get(self.git_source.key)
+        pubsub_state = state.sources.get(self.pubsub_source.key)
         return (
             isinstance(file_state, file.FileState)
             and file_state.held_since is None
@@ -162,6 +177,9 @@ class _Local:
             and isinstance(git_state, git.GitState)
             and git_state.held_since is None
             and git_state.cursor == self.steps[-1]
+            and isinstance(pubsub_state, pubsub.PubSubState)
+            and pubsub_state.held_since is None
+            and not self.fake_pubsub.messages
         )
 
     @classmethod
@@ -185,6 +203,12 @@ class _Local:
             steps.append(repo.commit(f'step {number}', parents=merged, ref=None))
             parents[steps[-1]] = merged
         delay = timedelta(seconds=0.03)
+        fake_pubsub = create_fake(skew=timedelta(minutes=5))
+        started = fake_pubsub.now()
+        fake_pubsub.publish_message(
+            encode({'n': 0}),
+            publish_time=started - timedelta(seconds=1),
+        )
         return cls(
             path=path,
             repo=repo,
@@ -206,6 +230,15 @@ class _Local:
                 poll_interval=timedelta(seconds=0.05),
                 delay=delay,
             ),
+            fake_pubsub=fake_pubsub,
+            started=started,
+            pubsub_source=PUBSUB_SOURCE.model_copy(
+                update={
+                    'include': create_include({'data.n': r'\d+'}),
+                    'fields': ('data.n',),
+                    'delay': delay,
+                },
+            ),
         )
 
 
@@ -217,6 +250,20 @@ async def _append_over_time(path: Path, count: int) -> list[str]:
         await asyncio.sleep(0.02)
         offset = append(path, {'n': number}, {'skip': number})[0]
         ids.append(f'0:{offset}')
+    return ids
+
+
+async def _publish_over_time(fake: _fake_pubsub.FakePubSub, count: int) -> list[str]:
+    """Publishes ``count`` messages that a Pub/Sub source includes 20ms apart,
+    each with one it doesn't, and has Pub/Sub deliver again whatever is
+    leased twice along the way, returning the ID of each included one."""
+    ids: list[str] = []
+    for number in range(1, count + 1):
+        await asyncio.sleep(0.02)
+        ids.append(fake.publish_message(encode({'n': number})))
+        fake.publish_message(encode({'skip': number}))
+        if number in (4, 9):
+            fake.expire_leases()
     return ids
 
 
@@ -244,6 +291,7 @@ def _start_from_saved_state(local: _Local) -> tuple[_config.Config, _state.State
         PULL_REQUEST,
         local.file_source,
         local.git_source,
+        local.pubsub_source,
     )
     return _config.Config(sources=sources), _state.StateFile(
         sources={
@@ -255,6 +303,7 @@ def _start_from_saved_state(local: _Local) -> tuple[_config.Config, _state.State
             ),
             local.file_source.key: _file_watch._start(str(local.path)),
             local.git_source.key: git.GitState(cursor=local.base),
+            local.pubsub_source.key: pubsub.PubSubState(started=local.started),
         },
     )
 
@@ -272,19 +321,24 @@ def _start_from_start_after(local: _Local) -> tuple[_config.Config, _state.State
                     update={'start_after': local.path.stat().st_size},
                 ),
                 local.git_source.model_copy(update={'start_after': local.base}),
+                local.pubsub_source.model_copy(
+                    update={'start_after': local.started},
+                ),
             ),
         ),
         _state.StateFile(),
     )
 
 
-def _is_holding(state: _state.StateFile) -> bool:
-    """Whether a file or git source in ``state`` holds events back."""
-    return any(
-        isinstance(stored, file.FileState | git.GitState)
-        and stored.held_since is not None
+def _list_holding(state: _state.StateFile) -> set[str]:
+    """The types of the file, git and Pub/Sub sources in ``state`` holding
+    events back."""
+    return {
+        stored.type
         for stored in state.sources.values()
-    )
+        if isinstance(stored, file.FileState | git.GitState | pubsub.PubSubState)
+        and stored.held_since is not None
+    }
 
 
 _REPORTED = create_ts(13)
@@ -351,8 +405,11 @@ class _Watched:
     landed: dict[str, list[str]]
     """Each commit that landed, by SHA, with its parents."""
 
-    has_held: bool
-    """Whether a run saved a source holding events back."""
+    published: list[str]
+    """The IDs of the messages published that the Pub/Sub source includes."""
+
+    held: set[str]
+    """The types of the sources a run saved holding events back."""
 
     removed_after: str
     """The thread source's ``after`` when it was removed."""
@@ -383,6 +440,8 @@ class _Caller:
 
     clients: _config.Clients
 
+    fake_pubsub: _fake_pubsub.FakePubSub
+
     ack: _Ack
 
     crash_after: timedelta | None
@@ -395,8 +454,8 @@ class _Caller:
     acked: int = 0
     """The ``--ack`` it passes next."""
 
-    has_held: bool = False
-    """Whether a run has saved a source holding events back."""
+    held: set[str] = dataclasses.field(default_factory=set)
+    """The types of the sources a run has saved holding events back."""
 
     async def run(
         self,
@@ -410,25 +469,30 @@ class _Caller:
 
         async def save(state: _state.StateFile) -> None:
             saved.append(state)
-            self.has_held = self.has_held or _is_holding(state)
+            self.held |= _list_holding(state)
             await asyncio.sleep(0)  # so that a kill can land inside a save
 
         out = io.StringIO()
-        running = _run.run_once(
-            config,
-            state,
-            clients=self.clients,
-            out=out,
-            save=save,
-        )
         is_killed = False
-        if self.crash_after is not None and self.crashes:
-            try:
-                await asyncio.wait_for(running, self.crash_after.total_seconds())
-            except TimeoutError:
-                is_killed = True
-        else:
-            await running
+        async with self.fake_pubsub.create_client() as pubsub_client:
+            running = _run.run_once(
+                config,
+                state,
+                # An engine serves one run.
+                clients=dataclasses.replace(
+                    self.clients,
+                    pubsub=pubsub.PubSubEngine(pubsub_client),
+                ),
+                out=out,
+                save=save,
+            )
+            if self.crash_after is not None and self.crashes:
+                try:
+                    await asyncio.wait_for(running, self.crash_after.total_seconds())
+                except TimeoutError:
+                    is_killed = True
+            else:
+                await running
         lines = [json.loads(line) for line in out.getvalue().splitlines()]
         self.runs.append(_Run(list(state.buffer), lines, is_killed))
         self.acked = (
@@ -495,6 +559,7 @@ async def _watch_in_runs(
     ):
         caller = _Caller(
             create_clients(client, github_client),
+            local.fake_pubsub,
             ack,
             crash_after,
             crashes=crash_after is not None,
@@ -504,6 +569,7 @@ async def _watch_in_runs(
             _post_to_github_over_time(fake_github, 12),
             _append_over_time(local.path, 12),
             _commit_over_time(local),
+            _publish_over_time(local.fake_pubsub, 12),
         )
         while not posters.done():
             state = await caller.run(config, state)
@@ -530,7 +596,8 @@ async def _watch_in_runs(
         removed_after=removed.after,
         appended=posters.result()[2],
         landed=posters.result()[3],
-        has_held=caller.has_held,
+        published=posters.result()[4],
+        held=caller.held,
     )
 
 
@@ -676,13 +743,14 @@ async def test_run_once__where_a_run_ends_never_changes_what_is_emitted(
         if source == PULL_REQUEST.key and type_.startswith('github.')
     ) == sorted(watched.github_ids)
     _check_local(watched)
+    _check_pubsub(watched)
     _check_quiet_reports(watched.runs)
 
 
 def _check_local(watched: _Watched) -> None:
     """The file source's records, as one sequence, and the git source's
     commits, as one set with each commit after its parents."""
-    assert watched.has_held
+    assert {'file', 'git'} <= watched.held
     first_seen = watched.first_seen
     appended = [
         id_
@@ -711,6 +779,20 @@ def _check_local(watched: _Watched) -> None:
         'file.record_appended',
         'git.commit_landed',
     }
+
+
+def _check_pubsub(watched: _Watched) -> None:
+    """The Pub/Sub source's messages, as one set: each one published after it
+    started that it includes, and nothing else."""
+    assert 'pubsub' in watched.held
+    reported = [
+        id_ for source, type_, id_ in watched.first_seen if source.startswith('pubsub:')
+    ]
+    assert len(watched.published) == 12
+    assert sorted(reported) == sorted(watched.published)
+    assert {
+        type_ for source, type_, _ in watched.records if source.startswith('pubsub:')
+    } == {'pubsub.message_received'}
 
 
 def _check_quiet_reports(runs: list[_Run]) -> None:

@@ -54,15 +54,34 @@ class DoorbellFailed(_source.Event):
     """Why it went down."""
 
 
+class SourceDown(_source.Event):
+    """A source's Pub/Sub subscription went down. It reopens, with backoff,
+    and recovers within the run."""
+
+    type: Literal['botwatch.source_down'] = 'botwatch.source_down'
+
+    error: str
+    """Why it went down."""
+
+
 DOORBELL_KEY = _config.SourceKey('botwatch:doorbell')
 """The key a :class:`DoorbellFailed` is written under, reserved for it."""
 
 
 type OutputEvent = Annotated[
-    _config.SourceEvent | _quiet.SourceQuiet | SourceFailed | DoorbellFailed,
+    _config.SourceEvent
+    | _quiet.SourceQuiet
+    | SourceFailed
+    | DoorbellFailed
+    | SourceDown,
     pydantic.Field(discriminator='type'),
 ]
 """Every event a run can write."""
+
+type _Failure = SourceFailed | DoorbellFailed | SourceDown
+"""What a run writes as it happens, and never buffers."""
+
+_FAILURES = (SourceFailed, DoorbellFailed, SourceDown)
 
 
 class Record(pydantic.BaseModel):
@@ -99,7 +118,7 @@ class OutputError(Exception):
 def _wakes(event: OutputEvent) -> bool:
     """Whether ``event``, new or replayed for the first time, wakes the
     caller: all but failures and reports that a source has gone quiet."""
-    return not isinstance(event, SourceFailed | DoorbellFailed | _quiet.SourceQuiet)
+    return not isinstance(event, (*_FAILURES, _quiet.SourceQuiet))
 
 
 def _create_failure(error: BaseException) -> SourceFailed:
@@ -279,7 +298,7 @@ class _Ledger:
                         event=record.event,
                     )
                     for record in records
-                    if not isinstance(record.event, SourceFailed | DoorbellFailed)
+                    if not isinstance(record.event, _FAILURES)
                 ),
             ),
             next_seq=first + len(records),
@@ -317,11 +336,7 @@ class _Ledger:
             started=self.started | {key},
         )
 
-    async def report(
-        self,
-        key: _config.SourceKey,
-        failure: SourceFailed | DoorbellFailed,
-    ) -> None:
+    async def report(self, key: _config.SourceKey, failure: _Failure) -> None:
         """Saves the ``seq`` ``failure`` takes, and then writes it. A failure
         is never buffered."""
         await self._commit(
@@ -429,24 +444,44 @@ async def run_once(
     final save.
 
     A doorbell in ``clients`` is started before any source, and each time it
-    goes down a :class:`DoorbellFailed` is written.
+    goes down a :class:`DoorbellFailed` is written. So is a Pub/Sub engine,
+    closed once the sources are, and each time a source's subscription goes
+    down a :class:`SourceDown` is written under its key.
     """
     writer = _utils.lines.LineWriter(out)
     ledger = _Ledger(config=config, loaded=state, save=save, writer=writer)
-    doorbell_failures: asyncio.Queue[DoorbellFailed] = asyncio.Queue()
+    failures: asyncio.Queue[tuple[_config.SourceKey, _Failure]] = asyncio.Queue()
 
     def report_doorbell_failure(error: str) -> None:
-        doorbell_failures.put_nowait(
-            DoorbellFailed(
-                id=uuid.uuid4().hex,
-                time=datetime.now(timezone.utc),
-                error=error,
+        failures.put_nowait(
+            (
+                DOORBELL_KEY,
+                DoorbellFailed(
+                    id=uuid.uuid4().hex,
+                    time=datetime.now(timezone.utc),
+                    error=error,
+                ),
+            ),
+        )
+
+    def report_source_down(subscription: str, error: str) -> None:
+        failures.put_nowait(
+            (
+                _config.get_pubsub_key(subscription),
+                SourceDown(
+                    id=uuid.uuid4().hex,
+                    time=datetime.now(timezone.utc),
+                    error=error,
+                ),
             ),
         )
 
     try:
         ledger.replay()
         async with contextlib.AsyncExitStack() as stack:
+            if clients.pubsub is not None:
+                clients.pubsub.start(report_source_down)
+                stack.push_async_callback(clients.pubsub.aclose)
             if clients.doorbell is not None:
                 await clients.doorbell.start(report_doorbell_failure)
                 stack.push_async_callback(clients.doorbell.aclose)
@@ -454,7 +489,7 @@ async def run_once(
                 config,
                 state,
                 ledger,
-                doorbell_failures,
+                failures,
                 clients=clients,
             )
         await ledger.report_quiet()
@@ -517,10 +552,14 @@ async def _end_with_none[ItemT](
     yield None
 
 
+type _Reported = tuple[_config.SourceKey, _Failure]
+
+
 async def _drain(
-    queue: asyncio.Queue[DoorbellFailed],
-) -> AsyncGenerator[DoorbellFailed, None]:
-    """``queue``'s doorbell failures, as they arrive, forever."""
+    queue: asyncio.Queue[_Reported],
+) -> AsyncGenerator[_Reported, None]:
+    """``queue``'s doorbell failures and sources gone down, as they arrive,
+    forever."""
     while True:
         yield await queue.get()
 
@@ -535,14 +574,14 @@ async def _select_sources(
     config: _config.Config,
     state: _state.StateFile,
     ledger: _Ledger,
-    doorbell_failures: asyncio.Queue[DoorbellFailed],
+    failures: asyncio.Queue[_Reported],
     *,
     clients: _config.Clients,
 ) -> None:
     """Selects over the configured sources until the run departs, saving
     each update, then writing its events, before the select resumes its
-    source, and reporting each doorbell failure as it comes. Everything the
-    ledger saves goes through here, one at a time."""
+    source, and reporting each doorbell failure and source gone down as it
+    comes. Everything the ledger saves goes through here, one at a time."""
     sources: dict[
         _config.SourceKey,
         _source.Source[_config.SourceState, _config.SourceEvent],
@@ -559,19 +598,20 @@ async def _select_sources(
     # amerge resumes each of its sources only once this loop comes back for
     # more, so the select still resumes a source only after its update is
     # handled.
-    merged: list[AsyncGenerator[_Selected | DoorbellFailed | None, None]] = [
+    merged: list[AsyncGenerator[_Selected | _Reported | None, None]] = [
         _end_with_none(updates),
-        _drain(doorbell_failures),
+        _drain(failures),
     ]
     items = turbopipes.amerge(merged)
     async with contextlib.aclosing(items):
         async for item in items:
             if item is None:  # the select has departed
                 break
-            if isinstance(item, DoorbellFailed):
-                await ledger.report(DOORBELL_KEY, item)
+            key, reported = item
+            if isinstance(reported, asyncio.Task):
+                await _handle(ledger, key, reported)
             else:
-                await _handle(ledger, *item)
+                await ledger.report(key, reported)
 
 
 async def _handle(

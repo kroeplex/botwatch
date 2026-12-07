@@ -1,12 +1,17 @@
 import pydantic
 import pytest
 import re
+import yaml
 from botwatch import _config
 from botwatch import file
 from botwatch import git
 from botwatch import github
 from botwatch import slack
+from botwatch.pubsub import DEFAULT_MAX_MESSAGE
+from botwatch.pubsub import PubSubState
+from datetime import datetime
 from datetime import timedelta
+from datetime import timezone
 from pathlib import Path
 
 
@@ -67,6 +72,7 @@ class Test_Config__load:
         assert [source.key for source in config.sources] == [
             'github:octo-org/octo-repo#26',
         ]
+        assert isinstance(config.sources[0], _config.GitHubSourceConfig)
         assert config.sources[0].poll_interval == timedelta(minutes=1)
 
 
@@ -570,3 +576,117 @@ def test_Config__resolve__applies_local_defaults_without_exclude_rules() -> None
     assert isinstance(resolved_git, _config.GitSourceConfig)
     assert resolved_git.delay == timedelta(0)
     assert resolved_git.poll_interval == git.DEFAULT_POLL_INTERVAL
+
+
+def test_Config__reads_pubsub_sources(tmp_path: Path) -> None:
+    path = tmp_path / 'watch.yaml'
+    path.write_text(
+        'sources:\n'
+        '  - type: pubsub\n'
+        '    subscription: projects/me/subscriptions/alerts\n'
+        '    topic: projects/app/topics/alerts\n'
+        '    include: [{attributes.type: alert, data.severity: 3}]\n'
+        '    fields: [data.summary]\n'
+        '    start_after: 2026-08-01T16:00:00Z\n'
+        '  - type: pubsub\n'
+        '    subscription: projects/me/subscriptions/other\n',
+    )
+
+    config = _config.Config.load(path)
+
+    first, second = config.sources
+    assert isinstance(first, _config.PubSubSourceConfig)
+    assert isinstance(second, _config.PubSubSourceConfig)
+    assert first.key == 'pubsub:projects/me/subscriptions/alerts'
+    assert [
+        {path: pattern.pattern for path, pattern in rule.items()}
+        for rule in first.include
+    ] == [{'attributes.type': 'alert', 'data.severity': '3'}]
+    assert first.start_state == PubSubState(
+        started=datetime(2026, 8, 1, 16, tzinfo=timezone.utc),
+    )
+    assert (second.topic, second.max_message, second.delay, second.start_state) == (
+        None,
+        DEFAULT_MAX_MESSAGE,
+        timedelta(0),
+        None,
+    )
+    assert _config.Config.load(path) == _config.Config.model_validate(
+        yaml.safe_load(config.to_text()),
+    )
+
+
+@pytest.mark.parametrize(
+    'source',
+    [
+        {'type': 'pubsub', 'subscription': 'alerts'},
+        {'type': 'pubsub', 'subscription': 'projects/me/topics/alerts'},
+        {
+            'type': 'pubsub',
+            'subscription': 'projects/me/subscriptions/alerts',
+            'topic': 'alerts',
+        },
+        {
+            'type': 'pubsub',
+            'subscription': 'projects/me/subscriptions/alerts',
+            'max_message': 0,
+        },
+        {
+            'type': 'pubsub',
+            'subscription': 'projects/me/subscriptions/alerts',
+            'poll_interval': '5s',
+        },
+        {
+            'type': 'pubsub',
+            'subscription': 'projects/me/subscriptions/alerts',
+            'start_after': 1785600000,
+        },
+    ],
+)
+def test_Config__rejects_an_invalid_pubsub_source(source: dict[str, object]) -> None:
+    with pytest.raises(pydantic.ValidationError):
+        _config.Config.model_validate({'sources': [source]})
+
+
+def test_Config__rejects_a_doorbell_sharing_a_sources_subscription() -> None:
+    subscription = 'projects/me/subscriptions/shared'
+
+    with pytest.raises(pydantic.ValidationError, match='subscription of its own'):
+        _config.Config.model_validate(
+            {
+                'doorbell': {
+                    'pubsub': {
+                        'topic': 'projects/app/topics/slack-doorbells',
+                        'subscription': subscription,
+                    },
+                },
+                'sources': [{'type': 'pubsub', 'subscription': subscription}],
+            },
+        )
+
+
+def test_Config__resolve__applies_pubsub_defaults() -> None:
+    source = _config.PubSubSourceConfig(
+        type='pubsub',
+        subscription='projects/me/subscriptions/alerts',
+        max_message=10,
+    )
+    config = _config.Config(
+        defaults=_config.Defaults(
+            pubsub=_config.PubSubDefaults(
+                delay=timedelta(seconds=30),
+                max_message=20,
+                quiet_after=timedelta(days=1),
+            ),
+        ),
+        sources=(source,),
+    )
+
+    resolved = config.resolve(source)
+
+    assert isinstance(resolved, _config.PubSubSourceConfig)
+    assert (resolved.delay, resolved.max_message, resolved.quiet_after) == (
+        timedelta(seconds=30),
+        10,
+        timedelta(days=1),
+    )

@@ -1,18 +1,32 @@
 """The state file: how far each source has got, when each was last active, and
-the events printed but not yet acknowledged, kept between runs."""
+the events printed but not yet acknowledged, kept between runs; and the lock
+on it that one run holds."""
 
 import asyncio
+import contextlib
+import fcntl
+import os
 import pydantic
 import secrets
+import signal
 import time
 import yaml
 from . import _config
 from . import _quiet
 from . import _utils
+from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Annotated
 from typing import Self
+
+LOCK_WAIT = timedelta(seconds=10)
+"""How long a run waits for the run it has signalled to release the lock,
+which covers a closing run's acknowledgements."""
+
+_LOCK_POLL = timedelta(milliseconds=20)
+"""How often a waiting run tries the lock again."""
 
 type BufferedEvent = Annotated[
     _config.SourceEvent | _quiet.SourceQuiet,
@@ -177,3 +191,80 @@ class StateStore:
                 f'cannot save the state file {self.path}: {error}'
             ) from error
         self.generation = generation
+
+
+class LockError(Exception):
+    """Another run held on to the state file's lock."""
+
+
+def get_lock_path(path: Path) -> Path:
+    """The lock sidecar beside the state file at ``path``."""
+    return path.with_name(f'{path.name}.lock')
+
+
+def _try_lock(descriptor: int) -> bool:
+    """Whether it took the lock, without waiting."""
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        is_locked = False
+    else:
+        is_locked = True
+    return is_locked
+
+
+def _read_holder(descriptor: int) -> int | None:
+    """The PID the lock's holder wrote, unless it's empty, unparsable or this
+    process's own."""
+    text = os.pread(descriptor, 32, 0).decode('ascii', errors='replace').strip()
+    pid = int(text) if text.isdigit() else None
+    return pid if pid is not None and pid > 0 and pid != os.getpid() else None
+
+
+def _stop_holder(descriptor: int) -> None:
+    """Asks the lock's holder, by the PID it wrote, to end."""
+    pid = _read_holder(descriptor)
+    if pid is not None:
+        with contextlib.suppress(ProcessLookupError, PermissionError, OverflowError):
+            os.kill(pid, signal.SIGTERM)
+
+
+def _wait_for_lock(descriptor: int, wait: timedelta) -> bool:
+    """Whether it took the lock within ``wait``."""
+    deadline = time.monotonic() + wait.total_seconds()
+    is_locked = _try_lock(descriptor)
+    while not is_locked and time.monotonic() < deadline:
+        time.sleep(_LOCK_POLL.total_seconds())
+        is_locked = _try_lock(descriptor)
+    return is_locked
+
+
+@contextlib.contextmanager
+def lock(path: Path) -> Iterator[None]:
+    """Holds the lock on the state file at ``path``, an ``flock`` on its
+    sidecar, which is never removed. The newest run wins: if another holds
+    it, this one sends the PID that run wrote in the sidecar SIGTERM, and
+    waits up to :data:`LOCK_WAIT` for it. Once it holds the lock, it writes
+    its own PID there.
+
+    Raises :class:`LockError` if the lock isn't free in time, and
+    :class:`OSError` if the sidecar can't be opened."""
+    # Not inherited, so a child process can't keep the lock past this run.
+    descriptor = os.open(
+        get_lock_path(path),
+        os.O_RDWR | os.O_CREAT | os.O_CLOEXEC,
+        0o644,
+    )
+    try:
+        if not _try_lock(descriptor):
+            _stop_holder(descriptor)
+            if not _wait_for_lock(descriptor, LOCK_WAIT):
+                raise LockError(
+                    f'another run still holds {get_lock_path(path)} after'
+                    f' {LOCK_WAIT.total_seconds():g}s',
+                )
+        os.ftruncate(descriptor, 0)
+        os.pwrite(descriptor, f'{os.getpid()}\n'.encode('ascii'), 0)
+        yield
+    finally:
+        os.close(descriptor)

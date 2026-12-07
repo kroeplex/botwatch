@@ -350,6 +350,7 @@ class Test_main__add:
         assert unchanged == 'unchanged slack:C1\n'
         config = _config.Config.load(path)
         assert [source.key for source in config.sources] == ['slack:C1', 'slack:C2']
+        assert isinstance(config.sources[0], _config.SlackSourceConfig)
         assert config.sources[0].poll_interval == timedelta(minutes=1)
 
     @pytest.mark.parametrize(
