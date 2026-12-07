@@ -9,6 +9,14 @@
 
 ## [Unreleased]
 
+## <span id="0-12-0" /> [0.12.0](https://github.com/kroeplex/botwatch/compare/0.11.0...0.12.0) - 2026-12-06
+
+### Changes
+
+* Reserve RFC 0022 - Watch a Pub/Sub subscription as a source, and make the doorbell one
+* RFC 0022: Watch a Pub/Sub subscription as a source, and make the doorbell one ([#59](https://github.com/kroeplex/botwatch/pull/59))
+* Watch a Pub/Sub subscription as a source ([#60](https://github.com/kroeplex/botwatch/pull/60))
+
 ### Upgrade notes
 
 botwatch can now watch a Pub/Sub subscription ([RFC 0022](docs/issues/0022.md)):
