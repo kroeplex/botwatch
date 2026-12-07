@@ -5,7 +5,8 @@ import os
 import pydantic
 import re
 import yaml
-from . import _doorbell
+from . import _defaults
+from . import _duration
 from . import _exclude
 from . import _include
 from . import _source
@@ -41,59 +42,6 @@ def parse_thread_key(key: SourceKey) -> tuple[str, slack.SlackTs] | None:
     ``None`` for any other key."""
     match = _SLACK_THREAD_KEY.fullmatch(key)
     return (match['conversation'], match['ts']) if match is not None else None
-
-
-_DURATION_PATTERN = re.compile(r'(\d+(?:\.\d+)?)(ms|s|m|h|d)')
-
-_DURATION_UNITS = {
-    'ms': timedelta(milliseconds=1),
-    's': timedelta(seconds=1),
-    'm': timedelta(minutes=1),
-    'h': timedelta(hours=1),
-    'd': timedelta(days=1),
-}
-
-
-def _parse_duration(value: object) -> timedelta:
-    """Parses text such as ``'500ms'``, ``'5s'``, ``'55m'``, ``'1h'`` or
-    ``'3d'``. A timedelta passes through."""
-    if isinstance(value, timedelta):
-        duration = value
-    elif isinstance(value, str) and (match := _DURATION_PATTERN.fullmatch(value)):
-        try:
-            duration = float(match[1]) * _DURATION_UNITS[match[2]]
-        except OverflowError as error:
-            raise ValueError(f'duration too long: {value}') from error
-    else:
-        raise ValueError(f'not a duration such as 5s or 55m: {value!r}')
-    if duration % timedelta(milliseconds=1):
-        raise ValueError(f'not a whole number of milliseconds: {value}')
-    return duration
-
-
-def format_duration(duration: timedelta) -> str:
-    """Writes a duration in the largest unit up to hours that keeps it whole,
-    so it reads back unchanged, even by a botwatch that doesn't read days."""
-    milliseconds = duration // timedelta(milliseconds=1)
-    unit, size = next(
-        (unit, size)
-        for unit, size in [('h', 3_600_000), ('m', 60_000), ('s', 1000), ('ms', 1)]
-        if milliseconds % size == 0
-    )
-    return f'{milliseconds // size}{unit}' if milliseconds else '0s'
-
-
-type Duration = Annotated[
-    timedelta,
-    pydantic.BeforeValidator(_parse_duration),
-    pydantic.PlainSerializer(format_duration, when_used='json'),
-]
-"""A timedelta, written in a config as ``500ms``, ``5s``, ``55m``, ``1h`` or
-``3d``."""
-
-
-_MAX_QUIET_AFTER = timedelta(days=36_500)
-"""The longest ``quiet_after``, so that adding it to a time can't overflow."""
 
 
 def _normalize_path(path: str) -> str:
@@ -147,16 +95,20 @@ handled as it starts its next run (``explicit``), or the run's own normal end
 @dataclass(frozen=True)
 class Clients:
     """One API client per source type, shared by every source of that type, the
-    Pub/Sub engine, if the config has a Pub/Sub source, and the doorbell, if
-    it has one."""
+    Pub/Sub engine, if the config has a Pub/Sub source or a ring source, and
+    the ring source, the doorbell, on that engine, if it has one."""
 
     slack: slack.SlackClient
 
     github: github.GitHubClient
 
-    doorbell: _doorbell.PubSubDoorbell | None = None
+    doorbell: pubsub.RingSource | None = None
 
     pubsub: pubsub.PubSubEngine | None = None
+
+    def __post_init__(self) -> None:
+        if self.doorbell is not None and self.doorbell.engine is not self.pubsub:
+            raise ValueError('the doorbell rings through the Pub/Sub engine')
 
 
 type TopicName = Annotated[
@@ -179,6 +131,49 @@ def get_pubsub_key(subscription: str) -> SourceKey:
     return SourceKey(f'pubsub:{subscription}')
 
 
+_DEFAULT_SAFETY_NET = timedelta(minutes=5)
+
+
+class PubSubRingConfig(pydantic.BaseModel):
+    """A Pub/Sub subscription whose messages ring other sources rather than
+    being reported: with ``rings: slack``, each is a Slack doorbell, which
+    rings the Slack sources it names. It configures the Pub/Sub engine rather
+    than being a source in the select, so it has no key, state or activity,
+    and ``defaults.pubsub`` doesn't apply to it."""
+
+    model_config = pydantic.ConfigDict(extra='forbid', frozen=True)
+
+    type: Literal['pubsub']
+
+    subscription: SubscriptionName
+    """The caller's own subscription, such as
+    ``projects/my-project/subscriptions/botwatch-me``."""
+
+    topic: TopicName | None = None
+    """The topic the publisher rings, to create the subscription on if it's
+    missing, which it must then be attached to, such as
+    ``projects/app-project/topics/slack-doorbells``; without it, a missing
+    subscription leaves the doorbell down for the run."""
+
+    rings: Literal['slack']
+    """What its messages ring: Slack sources, as Slack doorbells."""
+
+    safety_net: _duration.Duration = pydantic.Field(
+        default=_DEFAULT_SAFETY_NET,
+        gt=timedelta(0),
+    )
+    """How often a rung source polls while the ring source is up."""
+
+    def create(self, engine: pubsub.PubSubEngine) -> pubsub.RingSource:
+        """Its ring source, on ``engine``."""
+        return pubsub.RingSource(
+            engine,
+            self.subscription,
+            topic=self.topic,
+            poll_interval=self.safety_net,
+        )
+
+
 class PubSubDoorbellConfig(pydantic.BaseModel):
     """Where a doorbell hears its rings."""
 
@@ -199,13 +194,23 @@ class DoorbellConfig(pydantic.BaseModel):
 
     model_config = pydantic.ConfigDict(extra='forbid', frozen=True)
 
-    poll_interval: Duration = pydantic.Field(
-        default=timedelta(minutes=5),
+    poll_interval: _duration.Duration = pydantic.Field(
+        default=_DEFAULT_SAFETY_NET,
         gt=timedelta(0),
     )
     """The safety net while the doorbell is up."""
 
     pubsub: PubSubDoorbellConfig
+
+    def to_ring(self) -> PubSubRingConfig:
+        """The ring source it stands for."""
+        return PubSubRingConfig(
+            type='pubsub',
+            subscription=self.pubsub.subscription,
+            topic=self.pubsub.topic,
+            rings='slack',
+            safety_net=self.poll_interval,
+        )
 
 
 class SlackSourceConfig(pydantic.BaseModel):
@@ -221,25 +226,25 @@ class SlackSourceConfig(pydantic.BaseModel):
     thread_ts: slack.SlackTs | None = None
     """The thread's parent ``ts``, to watch that thread."""
 
-    poll_interval: Duration = pydantic.Field(
+    poll_interval: _duration.Duration = pydantic.Field(
         default=slack.DEFAULT_POLL_INTERVAL,
         gt=timedelta(0),
     )
     """How often to poll while the conversation is quiet."""
 
-    active_poll_interval: Duration = pydantic.Field(
+    active_poll_interval: _duration.Duration = pydantic.Field(
         default=slack.DEFAULT_ACTIVE_POLL_INTERVAL,
         gt=timedelta(0),
     )
     """How often to poll while the conversation is active, if more often."""
 
-    active_window: Duration = pydantic.Field(
+    active_window: _duration.Duration = pydantic.Field(
         default=slack.DEFAULT_ACTIVE_WINDOW,
         ge=timedelta(0),
     )
     """How long a conversation stays active after a message."""
 
-    edit_window: Duration = pydantic.Field(
+    edit_window: _duration.Duration = pydantic.Field(
         default=slack.DEFAULT_EDIT_WINDOW,
         ge=timedelta(0),
     )
@@ -261,10 +266,10 @@ class SlackSourceConfig(pydantic.BaseModel):
     """For a top level: also announce a reply in any of the conversation's
     threads that no source watches, as ``slack.thread_active``."""
 
-    quiet_after: Duration | None = pydantic.Field(
+    quiet_after: _duration.Duration | None = pydantic.Field(
         default=None,
         gt=timedelta(0),
-        le=_MAX_QUIET_AFTER,
+        le=_duration.MAX_QUIET_AFTER,
     )
     """How long it can go without events before it's reported as
     ``botwatch.source_quiet``, and again after each further ``quiet_after``
@@ -350,7 +355,7 @@ class GitHubSourceConfig(pydantic.BaseModel):
     pull: int = pydantic.Field(gt=0)
     """The pull request's number."""
 
-    poll_interval: Duration = pydantic.Field(
+    poll_interval: _duration.Duration = pydantic.Field(
         default=github.DEFAULT_POLL_INTERVAL,
         gt=timedelta(0),
     )
@@ -359,10 +364,10 @@ class GitHubSourceConfig(pydantic.BaseModel):
     """Comments and reviews to skip: those matching any of these rules, such as
     the caller's own. Skipped ones still advance the source."""
 
-    quiet_after: Duration | None = pydantic.Field(
+    quiet_after: _duration.Duration | None = pydantic.Field(
         default=None,
         gt=timedelta(0),
-        le=_MAX_QUIET_AFTER,
+        le=_duration.MAX_QUIET_AFTER,
     )
     """How long it can go without events before it's reported as
     ``botwatch.source_quiet``, and again after each further ``quiet_after``
@@ -433,19 +438,19 @@ class FileSourceConfig(pydantic.BaseModel):
     """The longest line read, in bytes; longer ones are skipped with a
     warning."""
 
-    poll_interval: Duration = pydantic.Field(
+    poll_interval: _duration.Duration = pydantic.Field(
         default=file.DEFAULT_POLL_INTERVAL,
         gt=timedelta(0),
     )
 
-    delay: Duration = pydantic.Field(default=timedelta(0), ge=timedelta(0))
+    delay: _duration.Duration = pydantic.Field(default=timedelta(0), ge=timedelta(0))
     """How long after it finds a record it reports, with those found
     meanwhile; ``0s`` reports each poll's at once."""
 
-    quiet_after: Duration | None = pydantic.Field(
+    quiet_after: _duration.Duration | None = pydantic.Field(
         default=None,
         gt=timedelta(0),
-        le=_MAX_QUIET_AFTER,
+        le=_duration.MAX_QUIET_AFTER,
     )
     """How long it can go without events before it's reported as
     ``botwatch.source_quiet``, and again after each further ``quiet_after``
@@ -502,19 +507,19 @@ class GitSourceConfig(pydantic.BaseModel):
     ref: git.Ref
     """The ref's full name, such as ``refs/heads/main``."""
 
-    poll_interval: Duration = pydantic.Field(
+    poll_interval: _duration.Duration = pydantic.Field(
         default=git.DEFAULT_POLL_INTERVAL,
         gt=timedelta(0),
     )
 
-    delay: Duration = pydantic.Field(default=timedelta(0), ge=timedelta(0))
+    delay: _duration.Duration = pydantic.Field(default=timedelta(0), ge=timedelta(0))
     """How long after it finds a commit it reports, with those landed
     meanwhile; ``0s`` reports each poll's at once."""
 
-    quiet_after: Duration | None = pydantic.Field(
+    quiet_after: _duration.Duration | None = pydantic.Field(
         default=None,
         gt=timedelta(0),
-        le=_MAX_QUIET_AFTER,
+        le=_duration.MAX_QUIET_AFTER,
     )
     """How long it can go without events before it's reported as
     ``botwatch.source_quiet``, and again after each further ``quiet_after``
@@ -585,14 +590,14 @@ class PubSubSourceConfig(pydantic.BaseModel):
     """The largest payload decoded, in bytes; a larger one is reported with
     an ``error`` instead."""
 
-    delay: Duration = pydantic.Field(default=timedelta(0), ge=timedelta(0))
+    delay: _duration.Duration = pydantic.Field(default=timedelta(0), ge=timedelta(0))
     """How long after it pulls a message it reports, with those pulled
     meanwhile; ``0s`` reports each pull's at once."""
 
-    quiet_after: Duration | None = pydantic.Field(
+    quiet_after: _duration.Duration | None = pydantic.Field(
         default=None,
         gt=timedelta(0),
-        le=_MAX_QUIET_AFTER,
+        le=_duration.MAX_QUIET_AFTER,
     )
     """How long it can go without events before it's reported as
     ``botwatch.source_quiet``, and again after each further ``quiet_after``
@@ -651,119 +656,33 @@ type SourceConfig = Annotated[
     | PubSubSourceConfig,
     pydantic.Field(discriminator='type'),
 ]
+"""A source in the select."""
 
 
-class PollDefaults(pydantic.BaseModel):
-    """Settings for every source of one type."""
-
-    model_config = pydantic.ConfigDict(extra='forbid', frozen=True)
-
-    poll_interval: Duration | None = pydantic.Field(default=None, gt=timedelta(0))
-    """The poll interval of each source that doesn't set its own."""
-
-
-class TypeDefaults[RuleT: pydantic.BaseModel](PollDefaults):
-    """Settings for every source of a type with exclude rules."""
-
-    exclude: tuple[RuleT, ...] = ()
-    """Rules every source applies ahead of its own, such as one skipping the
-    caller's own posts."""
-
-
-class SlackDefaults(TypeDefaults[slack.ExcludeRule]):
-    """Settings for every Slack source."""
-
-    active_poll_interval: Duration | None = pydantic.Field(
-        default=None,
-        gt=timedelta(0),
+def _tag_entry(entry: object) -> str | None:
+    """The kind of an entry in a config's ``sources``: its ``type``, or
+    ``ring`` for a Pub/Sub one that rings, or sets ``safety_net``, which only
+    a ring source takes."""
+    kind, is_ring = (
+        (entry.get('type'), 'rings' in entry or 'safety_net' in entry)
+        if isinstance(entry, dict)
+        else (getattr(entry, 'type', None), isinstance(entry, PubSubRingConfig))
     )
-    """The active poll interval of each source that doesn't set its own."""
-
-    active_window: Duration | None = pydantic.Field(default=None, ge=timedelta(0))
-    """The active window of each source that doesn't set its own."""
-
-    edit_window: Duration | None = pydantic.Field(default=None, ge=timedelta(0))
-    """The edit window of each source that doesn't set its own."""
-
-    discover_threads: bool | None = None
-    """Whether each top-level source that doesn't set its own discovers
-    threads. Thread sources never do."""
-
-    quiet_after: Duration | None = pydantic.Field(
-        default=None,
-        gt=timedelta(0),
-        le=_MAX_QUIET_AFTER,
+    return (
+        'ring' if kind == 'pubsub' and is_ring else None if kind is None else str(kind)
     )
-    """The ``quiet_after`` of each thread source that doesn't set its own. Top
-    levels never inherit it."""
 
 
-class GitHubDefaults(TypeDefaults[github.ExcludeRule]):
-    """Settings for every GitHub source."""
-
-    quiet_after: Duration | None = pydantic.Field(
-        default=None,
-        gt=timedelta(0),
-        le=_MAX_QUIET_AFTER,
-    )
-    """The ``quiet_after`` of each source that doesn't set its own."""
-
-
-class LocalDefaults(PollDefaults):
-    """Settings for every source of a local type, file or git. They have no
-    defaults for which records to report: rules are OR'd, so a default would
-    widen each source rather than narrow it."""
-
-    delay: Duration | None = pydantic.Field(default=None, ge=timedelta(0))
-    """The delay of each source that doesn't set its own."""
-
-    quiet_after: Duration | None = pydantic.Field(
-        default=None,
-        gt=timedelta(0),
-        le=_MAX_QUIET_AFTER,
-    )
-    """The ``quiet_after`` of each source that doesn't set its own."""
-
-
-class PubSubDefaults(pydantic.BaseModel):
-    """Settings for every Pub/Sub source. Like file sources', they have no
-    defaults for which messages to report."""
-
-    model_config = pydantic.ConfigDict(extra='forbid', frozen=True)
-
-    delay: Duration | None = pydantic.Field(default=None, ge=timedelta(0))
-    """The delay of each source that doesn't set its own."""
-
-    max_message: int | None = pydantic.Field(default=None, gt=0)
-    """The largest payload decoded by each source that doesn't set its
-    own."""
-
-    quiet_after: Duration | None = pydantic.Field(
-        default=None,
-        gt=timedelta(0),
-        le=_MAX_QUIET_AFTER,
-    )
-    """The ``quiet_after`` of each source that doesn't set its own."""
-
-
-type AnyDefaults = SlackDefaults | GitHubDefaults | LocalDefaults | PubSubDefaults
-"""One type's defaults."""
-
-
-class Defaults(pydantic.BaseModel):
-    """Settings for every source of each type."""
-
-    model_config = pydantic.ConfigDict(extra='forbid', frozen=True)
-
-    slack: SlackDefaults = SlackDefaults()
-
-    github: GitHubDefaults = GitHubDefaults()
-
-    file: LocalDefaults = LocalDefaults()
-
-    git: LocalDefaults = LocalDefaults()
-
-    pubsub: PubSubDefaults = PubSubDefaults()
+type SourceEntry = Annotated[
+    Annotated[SlackSourceConfig, pydantic.Tag('slack')]
+    | Annotated[GitHubSourceConfig, pydantic.Tag('github')]
+    | Annotated[FileSourceConfig, pydantic.Tag('file')]
+    | Annotated[GitSourceConfig, pydantic.Tag('git')]
+    | Annotated[PubSubSourceConfig, pydantic.Tag('pubsub')]
+    | Annotated[PubSubRingConfig, pydantic.Tag('ring')],
+    pydantic.Discriminator(_tag_entry),
+]
+"""An entry in a config's ``sources``: a source, or the ring source."""
 
 
 class Config(pydantic.BaseModel):
@@ -771,13 +690,13 @@ class Config(pydantic.BaseModel):
 
     model_config = pydantic.ConfigDict(extra='forbid', frozen=True)
 
-    quiet_timeout: Duration = pydantic.Field(
+    quiet_timeout: _duration.Duration = pydantic.Field(
         default=timedelta(minutes=20),
         gt=timedelta(0),
     )
     """How long a run waits for its first event."""
 
-    linger: Duration = pydantic.Field(
+    linger: _duration.Duration = pydantic.Field(
         default=timedelta(seconds=5),
         ge=timedelta(0),
     )
@@ -787,20 +706,24 @@ class Config(pydantic.BaseModel):
     """What acknowledges a run's output. Until it's acknowledged, every run
     prints it again."""
 
-    defaults: Defaults = Defaults()
+    defaults: _defaults.Defaults = _defaults.Defaults()
 
     doorbell: DoorbellConfig | None = None
-    """Wakes Slack sources as soon as their conversations change, if set."""
+    """Wakes Slack sources as soon as their conversations change, if set:
+    shorthand for a ring source in ``sources``."""
 
-    sources: tuple[SourceConfig, ...] = ()
+    sources: tuple[SourceEntry, ...] = ()
+    """The sources in the select, and the ring source, if there is one."""
 
     @pydantic.field_validator('sources')
     @classmethod
     def _check_unique_keys(
         cls,
-        sources: Sequence[SourceConfig],
-    ) -> Sequence[SourceConfig]:
-        keys = [source.key for source in sources]
+        sources: Sequence[SourceEntry],
+    ) -> Sequence[SourceEntry]:
+        keys = [
+            source.key for source in sources if not isinstance(source, PubSubRingConfig)
+        ]
         duplicates = sorted({key for key in keys if keys.count(key) > 1})
         if duplicates:
             listed = ', '.join(duplicates)
@@ -808,18 +731,42 @@ class Config(pydantic.BaseModel):
         return sources
 
     @pydantic.model_validator(mode='after')
-    def _check_doorbell_is_apart(self) -> Self:
-        """A doorbell and a source sharing a subscription would split its
-        messages."""
-        if (
-            self.doorbell is not None
-            and self.find(get_pubsub_key(self.doorbell.pubsub.subscription)) is not None
-        ):
+    def _check_ring(self) -> Self:
+        """A Slack source takes one doorbell, so a config has at most one
+        ring source, counting the ``doorbell`` key. A ring source and a
+        source sharing a subscription would split its messages."""
+        rings = [
+            *(entry for entry in self.sources if isinstance(entry, PubSubRingConfig)),
+            *([self.doorbell.to_ring()] if self.doorbell is not None else []),
+        ]
+        if len(rings) > 1:
             raise ValueError(
-                f'{self.doorbell.pubsub.subscription} is both the doorbell and'
-                ' a source: each needs a subscription of its own',
+                'more than one ring source, counting the doorbell key: a config'
+                ' has at most one',
+            )
+        if rings and self.find(get_pubsub_key(rings[0].subscription)) is not None:
+            raise ValueError(
+                f'{rings[0].subscription} is both the doorbell and a source:'
+                ' each needs a subscription of its own',
             )
         return self
+
+    @property
+    def watched(self) -> tuple[SourceConfig, ...]:
+        """The sources in the select: every entry in ``sources`` but the ring
+        source."""
+        return tuple(
+            entry for entry in self.sources if not isinstance(entry, PubSubRingConfig)
+        )
+
+    @property
+    def ring(self) -> PubSubRingConfig | None:
+        """The ring source, the doorbell: the entry in ``sources`` that rings,
+        or the one the ``doorbell`` key stands for, if either."""
+        return next(
+            (entry for entry in self.sources if isinstance(entry, PubSubRingConfig)),
+            self.doorbell.to_ring() if self.doorbell is not None else None,
+        )
 
     def resolve(self, source: SourceConfig) -> SourceConfig:
         """``source``, as configured, as it runs: with its type's defaults
@@ -827,7 +774,7 @@ class Config(pydantic.BaseModel):
         own and each of their other settings unless it sets its own. Slack's
         ``discover_threads`` applies to top levels only, and its
         ``quiet_after`` to threads only."""
-        defaults: AnyDefaults
+        defaults: _defaults.AnyDefaults
         match source:
             case SlackSourceConfig() if source.thread_ts is not None:
                 defaults = self.defaults.slack.model_copy(
@@ -856,7 +803,7 @@ class Config(pydantic.BaseModel):
         }
         excluded = (
             {'exclude': (*defaults.exclude, *source.exclude)}
-            if isinstance(defaults, TypeDefaults)
+            if isinstance(defaults, _defaults.TypeDefaults)
             and isinstance(source, SlackSourceConfig | GitHubSourceConfig)
             else {}
         )
@@ -866,23 +813,28 @@ class Config(pydantic.BaseModel):
         """The ``thread_ts`` of each thread source on ``conversation``."""
         return frozenset(
             source.thread_ts
-            for source in self.sources
+            for source in self.watched
             if isinstance(source, SlackSourceConfig)
             and source.conversation == conversation
             and source.thread_ts is not None
         )
 
-    def with_defaults(self, defaults: Defaults) -> Self:
+    def with_defaults(self, defaults: _defaults.Defaults) -> Self:
         return self.model_copy(update={'defaults': defaults})
 
     def find(self, key: SourceKey) -> SourceConfig | None:
-        return next((source for source in self.sources if source.key == key), None)
+        return next((source for source in self.watched if source.key == key), None)
 
     def with_source(self, source: SourceConfig) -> Self:
         """This config with ``source`` added, or replacing the one with its key
         in place."""
         sources = [
-            source if existing.key == source.key else existing
+            (
+                source
+                if not isinstance(existing, PubSubRingConfig)
+                and existing.key == source.key
+                else existing
+            )
             for existing in self.sources
         ]
         if self.find(source.key) is None:
@@ -890,11 +842,14 @@ class Config(pydantic.BaseModel):
         return self.model_copy(update={'sources': tuple(sources)})
 
     def without(self, keys: Collection[SourceKey]) -> Self:
-        """This config without the sources whose keys are in ``keys``."""
+        """This config without the sources whose keys are in ``keys``. The
+        ring source stays."""
         return self.model_copy(
             update={
                 'sources': tuple(
-                    source for source in self.sources if source.key not in keys
+                    entry
+                    for entry in self.sources
+                    if isinstance(entry, PubSubRingConfig) or entry.key not in keys
                 ),
             },
         )

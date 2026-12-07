@@ -1,11 +1,12 @@
-"""A doorbell: hears, through Pub/Sub, when a Slack conversation changes, so
-that its sources can poll at once. See ``docs/design.md``."""
+"""The ring source: a Pub/Sub subscription whose messages ring Slack sources,
+as doorbells, rather than being reported, so that they poll at once. See
+``docs/design.md``."""
 
 import asyncio
-import contextlib
 import logging
-from . import _pubsub
-from . import slack
+from .. import _pubsub
+from .. import slack
+from . import _engine
 from collections.abc import Callable
 from collections.abc import Collection
 from collections.abc import Mapping
@@ -16,49 +17,10 @@ from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
 
-START_TIMEOUT = timedelta(seconds=10)
-"""How long a doorbell may take to find or create its subscription."""
-
-DOWN_AFTER = timedelta(seconds=30)
-"""How long pulls may keep failing before the doorbell counts as down."""
-
-ACK_DEADLINE = timedelta(seconds=60)
-"""Enough for a ring's poll and its retries; a ring delivered again after a
-slower one is skipped."""
-
-EXPIRE_AFTER = timedelta(days=4)
-"""At least :data:`RETENTION`, as Pub/Sub requires, and a day more, so that a
-caller away a whole weekend keeps its subscription, and one that stops for good
-leaves nothing behind for long."""
-
-RETENTION = timedelta(days=3)
-"""How long a ring waits for a run to hear it. A run's opening poll covers most
-of what happened while none was listening, but not a reply in a thread found
-only through its ring, so it spans a weekend with the caller's machine
-asleep."""
-
-_RETRY_PAUSE = timedelta(seconds=1)
-"""How long to wait before trying a failed call again, while the doorbell is
-up or still opening."""
-
-_FIRST_BACKOFF = timedelta(seconds=1)
-"""How long a doorbell that's down waits before reopening; it doubles each
-time it fails, up to :data:`_MAX_BACKOFF`, until a pull succeeds."""
-
-_MAX_BACKOFF = timedelta(minutes=1)
-
-_ACK_TIMEOUT = timedelta(seconds=5)
-"""How long closing waits for acknowledgements still in flight."""
-
 _logger = logging.getLogger(__name__)
 
 type Report = Callable[[str], None]
-"""Reports why the doorbell went down."""
-
-
-class _WrongTopic(_pubsub.PubSubError):
-    """The subscription is attached to another topic, which trying again won't
-    change."""
+"""Reports why the ring source went down."""
 
 
 @dataclass
@@ -80,7 +42,7 @@ class Listener:
     unwatched threads apart from its own.
     """
 
-    _doorbell: 'PubSubDoorbell'
+    _doorbell: 'RingSource'
 
     _heard: list[_Heard] = field(default_factory=list)
 
@@ -200,20 +162,25 @@ class Listener:
 
 
 @dataclass(eq=False)
-class PubSubDoorbell:
-    """A doorbell on a Pub/Sub subscription of the caller's own.
+class RingSource:
+    """A subscription of the caller's own whose messages are Slack doorbells,
+    each ringing the Slack sources it names, on the Pub/Sub engine.
 
-    :meth:`start` it before starting any source, so that a message posted after
-    a source's opening poll rings, and close it with :meth:`aclose`.
+    :meth:`start` it once the engine has started, and before starting any
+    source, so that a message posted after a source's opening poll rings. The
+    engine closes it.
     """
 
-    client: _pubsub.PubSubClient
-
-    topic: str
+    engine: _engine.PubSubEngine
 
     subscription: str
 
+    topic: str | None
+    """The topic to create the subscription on, if it's missing, and that it
+    must be attached to; ``None`` to take it as it is."""
+
     poll_interval: timedelta
+    """The safety net: how often a rung source polls while it's up."""
 
     is_up: bool = field(default=False, init=False)
 
@@ -222,6 +189,12 @@ class PubSubDoorbell:
 
     up_at: float | None = field(default=None, init=False)
     """When it last came up, by the event loop's clock."""
+
+    _is_down: bool = field(default=False, init=False)
+    """Whether it has gone down since it last came up, or since it
+    started."""
+
+    _feed: _engine.Feed = field(init=False)
 
     _listeners: dict[tuple[str, slack.SlackTs | None], Listener] = field(
         default_factory=dict,
@@ -233,9 +206,17 @@ class PubSubDoorbell:
 
     _report: Report = field(default=lambda _error: None, init=False)
 
-    _runner: asyncio.Task[None] | None = field(default=None, init=False)
+    _settled: asyncio.Event = field(default_factory=asyncio.Event, init=False)
+    """Set once it has come up or gone down for the first time."""
 
-    _acks: set[asyncio.Task[None]] = field(default_factory=set, init=False)
+    def __post_init__(self) -> None:
+        self._feed = self.engine.feed(
+            self.subscription,
+            topic=self.topic,
+            mode='ring',
+            report_down=self._go_down,
+            on_up=lambda: self._set_up(True),
+        )
 
     def listen(
         self,
@@ -252,79 +233,39 @@ class PubSubDoorbell:
             self._discovering.add(conversation)
         return self._listeners.setdefault((conversation, thread_ts), Listener(self))
 
-    async def _open_once(self) -> None:
-        found = await self.client.get_subscription(self.subscription)
-        subscription = (
-            found
-            if found is not None
-            else await self.client.create_subscription(
-                self.subscription,
-                topic=self.topic,
-                ack_deadline=ACK_DEADLINE,
-                message_retention=RETENTION,
-                expire_after=EXPIRE_AFTER,
-            )
-        )
-        if subscription.topic != self.topic:
-            raise _WrongTopic(
-                f'{self.subscription} is attached to {subscription.topic},'
-                f' not {self.topic}',
-            )
-
-    async def _open(self) -> None:
-        """Finds the subscription, or creates it, trying a failed call again
-        until :data:`START_TIMEOUT` runs out, and then raising its error."""
-        last_error: _pubsub.PubSubError | None = None
-        try:
-            async with asyncio.timeout(START_TIMEOUT.total_seconds()):
-                is_open = False
-                while not is_open:
-                    try:
-                        await self._open_once()
-                    except _WrongTopic:
-                        raise
-                    except _pubsub.PubSubError as error:
-                        last_error = error
-                        await asyncio.sleep(_RETRY_PAUSE.total_seconds())
-                    else:
-                        is_open = True
-        except TimeoutError as error:
-            raise _pubsub.PubSubError(
-                f'{self.subscription}: not open within {START_TIMEOUT}:'
-                f' {last_error}',
-            ) from error
-
     def _set_up(self, is_up: bool) -> None:
         self.is_up = is_up
+        self._is_down = not is_up
         self.up_since = datetime.now(timezone.utc) if is_up else None
         self.up_at = asyncio.get_running_loop().time() if is_up else None
+        self._settled.set()
         for listener in self._listeners.values():
             listener.notify()
 
-    def _go_down(self, error: BaseException | str) -> None:
-        _logger.warning('doorbell %s is down: %s', self.subscription, error)
-        self._set_up(False)
-        self._report(error if isinstance(error, str) else repr(error))
+    def _go_down(self, error: str) -> None:
+        """Reports it down, unless it already is."""
+        if not self._is_down:
+            self._set_up(False)
+            self._report(error)
 
     async def start(self, report: Report) -> None:
-        """Opens the subscription, within :data:`START_TIMEOUT`, and starts
-        hearing rings. A doorbell that can't open is down, and keeps trying."""
+        """Opens the subscription, within the engine's open timeout, and
+        starts hearing rings. One that can't open is down, and keeps trying,
+        unless trying again won't help."""
         self._report = report
-        try:
-            await self._open()
-        except _pubsub.PubSubError as error:
-            self._go_down(error)
-        else:
-            self._set_up(True)
-        self._runner = asyncio.create_task(self._run())
-        self._runner.add_done_callback(self._on_runner_done)
+        runner = self.engine.run(self._run())
+        runner.add_done_callback(self._on_runner_done)
+        await self._settled.wait()
 
     def _on_runner_done(self, runner: asyncio.Task[None]) -> None:
-        """Takes the doorbell down if its runner dies, which only a bug in it
-        would cause, rather than leaving it up and deaf."""
+        """Takes it down for the rest of the run if its runner fails, on an
+        error that trying again won't change, or on a bug, rather than leaving
+        it up and deaf."""
         error = runner.exception() if not runner.cancelled() else None
         if error is not None:
-            self._go_down(error)
+            _logger.warning('ring source %s failed: %r', self.subscription, error)
+            self._go_down(repr(error))
+        self._settled.set()
 
     def _find_discoverer(self, ring: slack.Ring) -> Listener | None:
         """The top-level listener that hears ``ring``, a ring for a thread with
@@ -366,59 +307,16 @@ class PubSubDoorbell:
         self.acknowledge(unwanted)
 
     async def _run(self) -> None:
-        """Pulls while up; while down, reopens with backoff. Up turns down once
-        pulls have kept failing for :data:`DOWN_AFTER`."""
-        loop = asyncio.get_running_loop()
-        backoff = _FIRST_BACKOFF.total_seconds()
-        outage = _pubsub.Outage()
+        """Opens the subscription, and then pulls continuously, the feed
+        taking it down and back up as pulls fail and recover."""
+        await self._feed.open()
+        if not self.is_up:
+            self._set_up(True)
         while True:
-            if not self.is_up:
-                await asyncio.sleep(backoff)
-                backoff = min(backoff * 2, _MAX_BACKOFF.total_seconds())
-                with contextlib.suppress(_pubsub.PubSubError):
-                    await self._open()
-                    self._set_up(True)
-                    outage.end()
-            else:
-                pull_started = loop.time()
-                try:
-                    messages = await self.client.pull(self.subscription)
-                except _pubsub.PubSubError as error:
-                    if outage.fail(error, pull_started) > DOWN_AFTER.total_seconds():
-                        self._go_down(error)
-                    else:
-                        await asyncio.sleep(_RETRY_PAUSE.total_seconds())
-                else:
-                    outage.end()
-                    backoff = _FIRST_BACKOFF.total_seconds()
-                    self._dispatch(messages)
+            messages = await self._feed.pull()
+            self._dispatch(messages)
 
     def acknowledge(self, ack_ids: Sequence[str]) -> None:
         """Acknowledges in the background; a failure only means that Pub/Sub
         delivers the rings again."""
-        if ack_ids:
-            task = asyncio.create_task(self._acknowledge(list(ack_ids)))
-            self._acks.add(task)
-            task.add_done_callback(self._acks.discard)
-
-    async def _acknowledge(self, ack_ids: list[str]) -> None:
-        try:
-            await self.client.acknowledge(self.subscription, ack_ids)
-        except _pubsub.PubSubError as error:
-            _logger.warning('doorbell %s: %s', self.subscription, error)
-
-    async def aclose(self) -> None:
-        """Stops hearing rings, and waits briefly for acknowledgements in
-        flight, cancelling any that outlast the wait."""
-        if self._runner is not None:
-            self._runner.remove_done_callback(self._on_runner_done)
-            self._runner.cancel()
-            await asyncio.gather(self._runner, return_exceptions=True)
-        if self._acks:
-            _done, pending = await asyncio.wait(
-                self._acks,
-                timeout=_ACK_TIMEOUT.total_seconds(),
-            )
-            for task in pending:
-                task.cancel()
-            await asyncio.gather(*pending, return_exceptions=True)
+        self._feed.acknowledge(ack_ids)

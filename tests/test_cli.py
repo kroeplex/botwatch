@@ -9,6 +9,7 @@ from ._cli_helpers import fail
 from ._cli_helpers import invoke
 from botwatch import _cli
 from botwatch import _config
+from botwatch import _defaults
 from botwatch import _run
 from botwatch import _state
 from botwatch import slack
@@ -349,7 +350,7 @@ class Test_main__add:
         assert updated == 'updated slack:C1\n'
         assert unchanged == 'unchanged slack:C1\n'
         config = _config.Config.load(path)
-        assert [source.key for source in config.sources] == ['slack:C1', 'slack:C2']
+        assert [source.key for source in config.watched] == ['slack:C1', 'slack:C2']
         assert isinstance(config.sources[0], _config.SlackSourceConfig)
         assert config.sources[0].poll_interval == timedelta(minutes=1)
 
@@ -489,7 +490,7 @@ class Test_main__add:
 
         assert [await process.wait() for process in processes] == [0] * 8
         config = _config.Config.load(path)
-        assert sorted(source.key for source in config.sources) == [
+        assert sorted(source.key for source in config.watched) == [
             f'slack:C{number}' for number in range(8)
         ]
 
@@ -750,7 +751,7 @@ class Test_main__defaults:
         )
 
         assert out == 'updated defaults for slack\n'
-        assert _config.Config.load(path).defaults.slack == _config.SlackDefaults(
+        assert _config.Config.load(path).defaults.slack == _defaults.SlackDefaults(
             exclude=(slack.ExcludeRule(user='U0OTHER'),),
         )
 
@@ -851,7 +852,7 @@ class Test_main__remove:
         assert out == 'removed slack:C1\nremoved slack:C3\n'
         assert err == 'botwatch: not watched: slack:C9\n'
         config = _config.Config.load(path)
-        assert [source.key for source in config.sources] == ['slack:C2']
+        assert [source.key for source in config.watched] == ['slack:C2']
 
     def test__leaves_the_config_alone_when_nothing_is_removed(
         self,

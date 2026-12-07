@@ -13,7 +13,7 @@ import time
 from . import _fake_doorbell
 from . import _fake_pubsub
 from . import _fake_slack
-from botwatch import _doorbell
+from botwatch import pubsub
 from botwatch import slack
 from botwatch.slack import _watch
 from collections.abc import Callable
@@ -169,10 +169,11 @@ class Test_watch:
             fake.create_client() as client,
             fake_pubsub.create_client() as pubsub_client,
         ):
-            doorbell = _doorbell.PubSubDoorbell(
-                pubsub_client,
+            engine = pubsub.PubSubEngine(pubsub_client)
+            doorbell = pubsub.RingSource(
+                engine,
+                _fake_pubsub.SUBSCRIPTION,
                 topic=_fake_pubsub.TOPIC,
-                subscription=_fake_pubsub.SUBSCRIPTION,
                 poll_interval=timedelta(minutes=1),
             )
             listener = doorbell.listen(_CONVERSATION, None)
@@ -196,7 +197,7 @@ class Test_watch:
                         lambda: len(fake_pubsub.acked) == 1,
                     )
             finally:
-                await doorbell.aclose()
+                await engine.aclose()
 
         assert texts == ['rung']
 

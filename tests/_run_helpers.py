@@ -8,15 +8,16 @@ from . import _fake_github
 from . import _fake_pubsub
 from . import _fake_slack
 from botwatch import _config
-from botwatch import _doorbell
 from botwatch import _pubsub
 from botwatch import _run
 from botwatch import _state
 from botwatch import github
+from botwatch import pubsub
 from botwatch import slack
 from botwatch.slack import _ts
 from collections.abc import Callable
 from datetime import timedelta
+from typing import Literal
 
 PARENT = '1785600000.000000'
 """The first message of :data:`THREAD`."""
@@ -76,18 +77,16 @@ async def run(
     out: io.StringIO | None = None,
     save: _run.Save | None = None,
 ) -> tuple[_state.StateFile, io.StringIO]:
-    """One run on ``client``, and on a doorbell through ``pubsub_client``
-    when the config has one, returning its state and output."""
+    """One run on ``client``, and on a Pub/Sub engine through
+    ``pubsub_client``, with the config's ring source, if it has one,
+    returning its state and output."""
     clients = create_clients(client)
-    if config.doorbell is not None and pubsub_client is not None:
+    if pubsub_client is not None:
+        engine = pubsub.PubSubEngine(pubsub_client)
         clients = dataclasses.replace(
             clients,
-            doorbell=_doorbell.PubSubDoorbell(
-                pubsub_client,
-                topic=_fake_pubsub.TOPIC,
-                subscription=_fake_pubsub.SUBSCRIPTION,
-                poll_interval=config.doorbell.poll_interval,
-            ),
+            pubsub=engine,
+            doorbell=config.ring.create(engine) if config.ring is not None else None,
         )
     out = out if out is not None else io.StringIO()
     new_state = await _run.run_once(
@@ -147,6 +146,50 @@ def create_doorbell_config(poll_interval: timedelta) -> _config.DoorbellConfig:
     )
 
 
+def create_ring_config(
+    safety_net: timedelta,
+    *,
+    subscription: str = _fake_pubsub.SUBSCRIPTION,
+) -> _config.PubSubRingConfig:
+    """A ``rings: slack`` entry on ``subscription``, attached to
+    :data:`_fake_pubsub.TOPIC`."""
+    return _config.PubSubRingConfig(
+        type='pubsub',
+        subscription=subscription,
+        topic=_fake_pubsub.TOPIC,
+        rings='slack',
+        safety_net=safety_net,
+    )
+
+
+type RingForm = Literal['doorbell', 'rings']
+"""How a config sets its doorbell: through the ``doorbell`` key, or as a
+``rings: slack`` entry in its sources."""
+
+RING_FORMS: tuple[RingForm, ...] = ('doorbell', 'rings')
+
+
+def with_doorbell(
+    config: _config.Config,
+    safety_net: timedelta,
+    form: RingForm,
+) -> _config.Config:
+    """``config`` with a doorbell on :data:`_fake_pubsub.SUBSCRIPTION`, set
+    as ``form`` says."""
+    return (
+        config.model_copy(update={'doorbell': create_doorbell_config(safety_net)})
+        if form == 'doorbell'
+        else config.model_copy(
+            update={
+                'sources': (
+                    *config.sources,
+                    create_ring_config(safety_net),
+                ),
+            },
+        )
+    )
+
+
 async def post_and_ring(
     fake_slack: _fake_slack.FakeSlack,
     fake_pubsub: _fake_pubsub.FakePubSub,
@@ -169,20 +212,24 @@ def create_rung_config(
     *,
     quiet_timeout: timedelta,
     linger: timedelta,
+    form: RingForm = 'doorbell',
 ) -> _config.Config:
-    """A config with a doorbell, watching ``top``, which polls at once when
-    it rings and every minute otherwise."""
+    """A config with a doorbell, set as ``form`` says, watching ``top``,
+    which polls at once when it rings and every minute otherwise."""
     quiet = timedelta(minutes=1)
-    return _config.Config(
-        quiet_timeout=quiet_timeout,
-        linger=linger,
-        doorbell=create_doorbell_config(quiet),
-        sources=(
-            top.model_copy(
-                update={
-                    'poll_interval': quiet,
-                    'active_poll_interval': timedelta(seconds=0.05),
-                },
+    return with_doorbell(
+        _config.Config(
+            quiet_timeout=quiet_timeout,
+            linger=linger,
+            sources=(
+                top.model_copy(
+                    update={
+                        'poll_interval': quiet,
+                        'active_poll_interval': timedelta(seconds=0.05),
+                    },
+                ),
             ),
         ),
+        quiet,
+        form,
     )

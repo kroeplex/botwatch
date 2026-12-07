@@ -13,6 +13,7 @@ from ._run_helpers import Saves
 from ._run_helpers import create_clients
 from ._run_helpers import run
 from botwatch import _config
+from botwatch import _defaults
 from botwatch import _run
 from botwatch import _state
 from botwatch import file
@@ -214,9 +215,9 @@ async def test_run_once__reports_within_its_delay_and_a_run_beside_a_busier_sour
         # Long enough for the git source to report once due, however loaded
         # the machine.
         linger=timedelta(seconds=0.3),
-        defaults=_config.Defaults(
-            file=_config.LocalDefaults(delay=delay),
-            git=_config.LocalDefaults(delay=delay),
+        defaults=_defaults.Defaults(
+            file=_defaults.LocalDefaults(delay=delay),
+            git=_defaults.LocalDefaults(delay=delay),
         ),
         sources=(_TOP, local),
     )

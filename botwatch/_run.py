@@ -139,7 +139,7 @@ def _find_seeding(
     its starting checkpoint, which is seeded from them."""
     discovering = {
         resolved.conversation
-        for source in config.sources
+        for source in config.watched
         if isinstance(resolved := config.resolve(source), _config.SlackSourceConfig)
         and resolved.discover_threads
         and resolved.key not in started
@@ -196,7 +196,7 @@ class _Ledger:
         self.state = self.loaded
         self.latest = {
             source.key: self.loaded.sources[source.key]
-            for source in self.config.sources
+            for source in self.config.watched
             if source.key in self.loaded.sources
         }
         now = _quiet.get_now()
@@ -206,7 +206,7 @@ class _Ledger:
                 if source.key in self.loaded.active
                 else _quiet.Activity(at=now)
             )
-            for source in self.config.sources
+            for source in self.config.watched
         }
 
     def write(self, record: Record) -> None:
@@ -355,7 +355,7 @@ class _Ledger:
         reports = (
             [
                 (source.key, report)
-                for source in self.config.sources
+                for source in self.config.watched
                 if (quiet_after := self.config.resolve(source).quiet_after) is not None
                 and (report := self.active[source.key].report(quiet_after, now))
                 is not None
@@ -443,10 +443,11 @@ async def run_once(
     Raises :class:`OutputError` if writing to ``out`` failed, without that
     final save.
 
-    A doorbell in ``clients`` is started before any source, and each time it
-    goes down a :class:`DoorbellFailed` is written. So is a Pub/Sub engine,
-    closed once the sources are, and each time a source's subscription goes
-    down a :class:`SourceDown` is written under its key.
+    A Pub/Sub engine in ``clients`` is started before any source, and closed
+    once they are, and each time a source's subscription goes down a
+    :class:`SourceDown` is written under its key. So is the doorbell, the
+    ring source on that engine, and each time it goes down a
+    :class:`DoorbellFailed` is written.
     """
     writer = _utils.lines.LineWriter(out)
     ledger = _Ledger(config=config, loaded=state, save=save, writer=writer)
@@ -484,7 +485,6 @@ async def run_once(
                 stack.push_async_callback(clients.pubsub.aclose)
             if clients.doorbell is not None:
                 await clients.doorbell.start(report_doorbell_failure)
-                stack.push_async_callback(clients.doorbell.aclose)
             await _select_sources(
                 config,
                 state,
@@ -587,7 +587,7 @@ async def _select_sources(
         _source.Source[_config.SourceState, _config.SourceEvent],
     ] = {
         source.key: _watch(config, source, state, clients=clients)
-        for source in config.sources
+        for source in config.watched
     }
     updates = _select.select(
         sources,

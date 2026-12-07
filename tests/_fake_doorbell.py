@@ -58,8 +58,8 @@ class FakeDoorbell:
         self._changed.set()
 
     def ring_thread(self, thread_ts: _ts.SlackTs, ts: _ts.SlackTs) -> None:
-        """Rings for a new reply in a thread no source watches, as the hub
-        routes it to a top level that discovers threads."""
+        """Rings for a new reply in a thread no source watches, as the ring
+        source routes it to a top level that discovers threads."""
         ring = slack.Ring(
             conversation=_fake_slack.CONVERSATION,
             thread_ts=thread_ts,

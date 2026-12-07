@@ -4,6 +4,8 @@ a table."""
 import json
 import pydantic
 from . import _config
+from . import _defaults
+from . import _duration
 from . import _quiet
 from . import _state
 from . import slack
@@ -52,15 +54,20 @@ class ShownSource(pydantic.BaseModel):
 class Shown(pydantic.BaseModel):
     """What ``show --json`` prints."""
 
-    quiet_timeout: _config.Duration
+    quiet_timeout: _duration.Duration
 
-    linger: _config.Duration
+    linger: _duration.Duration
 
     ack: _config.Ack
 
-    defaults: _config.Defaults
+    defaults: _defaults.Defaults
 
     doorbell: _config.DoorbellConfig | None
+    """The ``doorbell`` key, as configured."""
+
+    ring: _config.PubSubRingConfig | None
+    """The ring source, the doorbell, from either the ``doorbell`` key or an
+    entry in ``sources``."""
 
     sources: tuple[ShownSource, ...]
 
@@ -85,7 +92,7 @@ def _describe_pace(
 ) -> str:
     """How often ``source`` polls, such as ``every 30s, 10s while active``,
     and for how long it reports edits, such as ``, edits within 15m``."""
-    interval = _config.format_duration(source.poll_interval)
+    interval = _duration.format_duration(source.poll_interval)
     active = (
         source.active_poll_interval
         if isinstance(source, _config.SlackSourceConfig)
@@ -98,12 +105,12 @@ def _describe_pace(
         else timedelta(0)
     )
     pace = (
-        f'every {interval}, {_config.format_duration(active)} while active'
+        f'every {interval}, {_duration.format_duration(active)} while active'
         if active < source.poll_interval
         else f'every {interval}'
     )
     edits = (
-        f', edits within {_config.format_duration(edit_window)}'
+        f', edits within {_duration.format_duration(edit_window)}'
         if edit_window > timedelta(0)
         else ''
     )
@@ -128,7 +135,7 @@ def _describe_settings(source: _config.SourceConfig) -> str:
         else ''
     )
     delay = (
-        f', delay {_config.format_duration(source.delay)}'
+        f', delay {_duration.format_duration(source.delay)}'
         if isinstance(
             source,
             _config.FileSourceConfig
@@ -139,7 +146,7 @@ def _describe_settings(source: _config.SourceConfig) -> str:
         else ''
     )
     quiet = (
-        f', reported quiet after {_config.format_duration(source.quiet_after)}'
+        f', reported quiet after {_duration.format_duration(source.quiet_after)}'
         if source.quiet_after is not None
         else ''
     )
@@ -161,18 +168,18 @@ def _describe_activity(active: _quiet.Activity | None) -> str:
 
 
 def print_table(shown: Shown, state_path: Path | None) -> None:
-    quiet_timeout = _config.format_duration(shown.quiet_timeout)
-    linger = _config.format_duration(shown.linger)
+    quiet_timeout = _duration.format_duration(shown.quiet_timeout)
+    linger = _duration.format_duration(shown.linger)
     print(f'quiet_timeout {quiet_timeout}, linger {linger}, ack {shown.ack}')
     for kind, defaults in shown.defaults:
         written = defaults.model_dump(mode='json', exclude_unset=True)
         if written:
             print(f'defaults for {kind}: {json.dumps(written)}')
-    if shown.doorbell is not None:
-        safety_net = _config.format_duration(shown.doorbell.poll_interval)
+    if shown.ring is not None:
+        topic = f' on {shown.ring.topic}' if shown.ring.topic is not None else ''
+        safety_net = _duration.format_duration(shown.ring.safety_net)
         print(
-            f'doorbell {shown.doorbell.pubsub.subscription}'
-            f' on {shown.doorbell.pubsub.topic}, safety net {safety_net}',
+            f'doorbell {shown.ring.subscription}{topic}, safety net {safety_net}',
         )
     width = max((len(source.key) for source in shown.sources), default=0)
     for source in shown.sources:

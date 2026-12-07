@@ -9,6 +9,7 @@ from . import _fake_pubsub
 from . import _fake_slack
 from ._run_helpers import run
 from botwatch import _config
+from botwatch import _defaults
 from botwatch import _state
 from botwatch import slack
 from botwatch.slack import _ts
@@ -198,8 +199,8 @@ async def test_run_once__never_excludes_an_announcement() -> None:
     config = _config.Config(
         quiet_timeout=timedelta(seconds=2),
         linger=timedelta(0),
-        defaults=_config.Defaults(
-            slack=_config.SlackDefaults(exclude=(slack.ExcludeRule(user='U0ME'),)),
+        defaults=_defaults.Defaults(
+            slack=_defaults.SlackDefaults(exclude=(slack.ExcludeRule(user='U0ME'),)),
         ),
         sources=(_TOP,),
     )

@@ -1,9 +1,12 @@
 """Runs with a Pub/Sub source: what's acknowledged in Pub/Sub, and when."""
 
 import asyncio
+import json
 import pytest
 import time
 from . import _fake_pubsub
+from . import _fake_slack
+from . import _run_helpers
 from ._pubsub_helpers import KEY
 from ._pubsub_helpers import SOURCE
 from ._pubsub_helpers import SUBSCRIPTION
@@ -12,9 +15,15 @@ from ._pubsub_helpers import create_fake
 from ._pubsub_helpers import list_reported
 from ._pubsub_helpers import quicken
 from ._pubsub_helpers import run
+from ._run_helpers import TOP
 from ._run_helpers import Saves
+from ._run_helpers import create_ring_config
+from ._run_helpers import create_ts
+from ._run_helpers import read_records
+from botwatch import _config
 from botwatch import _state
 from botwatch import pubsub
+from botwatch import slack
 from botwatch.pubsub import _engine
 from datetime import datetime
 from datetime import timedelta
@@ -293,3 +302,64 @@ async def test_run_once__reports_an_outage_and_recovers(mocker: MockerFixture) -
     assert list_reported(records) == [message_id]
     # Written as it happened, and never buffered.
     assert [entry.event.type for entry in state.buffer] == ['pubsub.message_received']
+
+
+_RINGS = 'projects/me/subscriptions/botwatch-rings'
+
+
+async def test_run_once__shares_one_engine_between_a_ring_and_a_source() -> None:
+    fake_slack = _fake_slack.FakeSlack()
+    fake_slack.post(create_ts(1))
+    fake = create_fake()
+    config = _config.Config(
+        quiet_timeout=timedelta(seconds=5),
+        linger=timedelta(seconds=0.1),
+        sources=(
+            TOP.model_copy(
+                update={
+                    'poll_interval': timedelta(minutes=1),
+                    'active_poll_interval': timedelta(seconds=0.05),
+                },
+            ),
+            create_ring_config(timedelta(minutes=1), subscription=_RINGS),
+            SOURCE,
+        ),
+    )
+
+    async def post_and_ring() -> str:
+        await asyncio.sleep(0.2)
+        fake_slack.post(create_ts(2), text='rung')
+        for attributes in slack.doorbells(
+            {
+                'type': 'message',
+                'channel': _fake_slack.CONVERSATION,
+                'ts': create_ts(2),
+            },
+        ):
+            fake.publish(attributes, subscription=_RINGS)
+        return fake.publish_message(b'"alert"')
+
+    async with (
+        fake_slack.create_client() as slack_client,
+        fake.create_client() as pubsub_client,
+    ):
+        ringer = asyncio.create_task(post_and_ring())
+        _, out = await _run_helpers.run(
+            config,
+            _started(),
+            slack_client,
+            pubsub_client=pubsub_client,
+        )
+        reported = await ringer
+
+    assert sorted(record[:2] for record in read_records(out)) == [
+        (KEY, 'pubsub.message_received'),
+        (TOP.key, 'slack.message_posted'),
+    ]
+    # The ring was answered once the source polled, and the message once
+    # saved, each on its own subscription, through the one client.
+    assert not fake.messages
+    assert reported in fake.acked_messages
+    created = [request for request in fake.requests if request.method == 'PUT']
+    assert [request.url.path for request in created] == [f'/v1/{_RINGS}']
+    assert json.loads(created[0].content)['messageRetentionDuration'] == '259200s'

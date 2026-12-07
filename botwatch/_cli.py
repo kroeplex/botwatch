@@ -14,7 +14,7 @@ import sys
 import yaml
 from . import __version__
 from . import _config
-from . import _doorbell
+from . import _defaults
 from . import _pubsub
 from . import _run
 from . import _show
@@ -439,19 +439,14 @@ async def _watch(
                 if get_pubsub_headers is not None
                 else None
             )
-            doorbell = (
-                _doorbell.PubSubDoorbell(
-                    pubsub_client,
-                    topic=config.doorbell.pubsub.topic,
-                    subscription=config.doorbell.pubsub.subscription,
-                    poll_interval=config.doorbell.poll_interval,
-                )
-                if config.doorbell is not None and pubsub_client is not None
-                else None
-            )
             engine = (
                 pubsub.PubSubEngine(pubsub_client)
-                if _has_pubsub_sources(config) and pubsub_client is not None
+                if pubsub_client is not None
+                else None
+            )
+            doorbell = (
+                config.ring.create(engine)
+                if config.ring is not None and engine is not None
                 else None
             )
             await _run.run_once(
@@ -476,8 +471,9 @@ def _cancel(task: asyncio.Task[None] | None) -> None:
 
 
 def _has_pubsub_sources(config: _config.Config) -> bool:
+    """Whether the config has a Pub/Sub source, other than the ring source."""
     return any(
-        isinstance(source, _config.PubSubSourceConfig) for source in config.sources
+        isinstance(source, _config.PubSubSourceConfig) for source in config.watched
     )
 
 
@@ -504,7 +500,7 @@ def _read_tokens(config: _config.Config) -> dict[str, str]:
     missing = sorted(
         {
             _TOKEN_VARIABLES[source.type]
-            for source in config.sources
+            for source in config.watched
             if source.type in tokens and not tokens[source.type]
         },
     )
@@ -607,7 +603,7 @@ def _run_command(args: argparse.Namespace) -> None:
         tokens = _read_tokens(config)
         get_pubsub_headers = (
             _get_pubsub_headers_getter()
-            if config.doorbell is not None or _has_pubsub_sources(config)
+            if config.ring is not None or _has_pubsub_sources(config)
             else None
         )
         save = store.save if store is not None else None
@@ -752,7 +748,7 @@ def _add_command(args: argparse.Namespace) -> None:
 def _defaults_command(args: argparse.Namespace) -> None:
     with _lock_config(args.config):
         config = _load_config(args.config) if args.config.exists() else _config.Config()
-        existing: _config.AnyDefaults = getattr(config.defaults, args.type)
+        existing: _defaults.AnyDefaults = getattr(config.defaults, args.type)
         try:
             updated = type(existing).model_validate(
                 {
@@ -795,13 +791,14 @@ def _show_command(args: argparse.Namespace) -> None:
         print(f'botwatch: no state file at {args.state} yet', file=sys.stderr)
     state = _read_state(args.state) if args.state is not None else _state.StateFile()
     stored = state.sources
-    keys = {source.key for source in config.sources}
+    keys = {source.key for source in config.watched}
     shown = _show.Shown(
         quiet_timeout=config.quiet_timeout,
         linger=config.linger,
         ack=config.ack,
         defaults=config.defaults,
         doorbell=config.doorbell,
+        ring=config.ring,
         sources=tuple(
             _show.ShownSource(
                 key=source.key,
@@ -809,7 +806,7 @@ def _show_command(args: argparse.Namespace) -> None:
                 state=stored.get(source.key),
                 active=state.active.get(source.key),
             )
-            for source in config.sources
+            for source in config.watched
         ),
         unconfigured_state=tuple(sorted(key for key in stored if key not in keys)),
         buffered=len(state.buffer),

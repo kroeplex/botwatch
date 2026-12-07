@@ -9,6 +9,21 @@
 
 ## [Unreleased]
 
+### Upgrade notes
+
+The doorbell now runs on the shared Pub/Sub engine as a ring source
+([RFC 0022](docs/issues/0022.md)). Nothing changes for callers:
+- **A new form.** A `pubsub` entry in `sources` with `rings: slack` is a ring
+  source, the doorbell, taking only `subscription`, `topic`, `rings` and
+  `safety_net`. A config has at most one, and it can't share a subscription
+  with a Pub/Sub source.
+- **The `doorbell` key is unchanged.** It's shorthand for one ring source, and
+  existing configs keep working as they are, with the same output: a doorbell
+  that goes down is still reported as `botwatch.doorbell_failed` under
+  `botwatch:doorbell`, and needs no `--state`.
+- **`botwatch show --json`** gains `ring`, the doorbell from either form, or
+  `null`.
+
 ## <span id="0-12-0" /> [0.12.0](https://github.com/kroeplex/botwatch/compare/0.11.0...0.12.0) - 2026-12-06
 
 ### Changes

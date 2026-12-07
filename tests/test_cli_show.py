@@ -256,6 +256,7 @@ class Test_main__show:
                 'pubsub': {'delay': None, 'max_message': None, 'quiet_after': None},
             },
             'doorbell': None,
+            'ring': None,
             'sources': [
                 {
                     'key': 'slack:C1',
