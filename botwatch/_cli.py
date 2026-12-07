@@ -405,6 +405,13 @@ def _save_config(
     config: _config.Config,
     path: Path,
 ) -> None:
+    """Saves an edited config, once it validates as it will be read back."""
+    try:
+        _config.Config.model_validate(
+            config.model_dump(mode='json', exclude_unset=True),
+        )
+    except ValueError as error:
+        _fail(f'not saving the config {path}, which would not load: {error}')
     try:
         config.save(path)
     except OSError as error:

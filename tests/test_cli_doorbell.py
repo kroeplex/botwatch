@@ -4,6 +4,7 @@ import pytest
 import sys
 from . import _fake_pubsub
 from . import _fake_slack
+from ._cli_helpers import fail
 from ._cli_helpers import invoke
 from botwatch import _cli
 from botwatch import _pubsub
@@ -133,3 +134,20 @@ def test_main__run__reports_a_doorbell_that_goes_down(
     assert record['event']['type'] == 'botwatch.doorbell_failed'
     assert 'projects/app/topics/other' in record['event']['error']
     assert record['wake'] is False
+
+
+@_CONFIGS
+def test_main__add__refuses_a_source_on_the_doorbells_subscription(
+    config: str,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    path = tmp_path / 'watch.yaml'
+    path.write_text(config)
+    shared = 'projects/me/subscriptions/botwatch-me'
+
+    err = fail(capsys, 'add', '--config', path, 'pubsub', shared)
+
+    assert 'would not load' in err
+    assert 'subscription of its own' in err
+    assert path.read_text() == config  # unchanged

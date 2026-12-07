@@ -177,6 +177,8 @@ threads, so a reply posted in the meantime is still announced.
 `add`, `defaults` and `remove` rewrite the config atomically, keeping just the
 settings it gives, so comments and formatting in it are lost. A `.json` config stays JSON.
 They hold a lock on its directory, so edits made at the same time all land.
+An edit that would leave a config that doesn't load, such as a Pub/Sub source
+on the doorbell's subscription, exits 2 and saves nothing.
 
 ## `show`
 

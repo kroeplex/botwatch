@@ -804,8 +804,8 @@ async def test_run_once__where_a_run_ends_never_changes_what_is_emitted(
     _check_pubsub(watched)
     _check_quiet_reports(watched.runs)
     # The doorbell, on the engine the Pub/Sub source uses, never went down,
-    # which `_check_delivery` would have caught, and its rings were answered.
-    assert set(watched.rung) & set(watched.acknowledged)
+    # which `_check_delivery` would have caught, and every ring was answered.
+    assert set(watched.rung) <= set(watched.acknowledged)
 
 
 def _check_local(watched: _Watched) -> None:

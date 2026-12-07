@@ -413,7 +413,7 @@ async def test_RingSource__is_down_on_a_missing_subscription_without_a_topic() -
     assert 'does not exist' in reports[0]
 
 
-async def test_RingSource__reports_going_down_once_until_it_comes_back(
+async def test_RingSource__reports_going_down_once_and_then_giving_up(
     mocker: MockerFixture,
 ) -> None:
     mocker.patch.object(_engine, 'DOWN_AFTER', timedelta(seconds=0.05))
@@ -424,12 +424,16 @@ async def test_RingSource__reports_going_down_once_until_it_comes_back(
         fake.failing = True
         await _until(lambda: not doorbell.is_up)
         await asyncio.sleep(0.1)  # reopening, and failing, meanwhile
-        fake.fail_status = 403
-        await asyncio.sleep(0.1)  # failing for good
+
+        assert len(reports) == 1  # reopening isn't reported again
+
+        fake.fail_status = 403  # failing for good
+        await _until(lambda: len(reports) == 2)
         fake.failing = False
         await asyncio.sleep(0.1)
 
         assert not doorbell.is_up
 
-    assert len(reports) == 1
+    assert len(reports) == 2
     assert 'HTTP 503' in reports[0]
+    assert 'HTTP 403' in reports[1]  # giving up, though already down

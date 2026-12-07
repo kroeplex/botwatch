@@ -267,16 +267,18 @@ config. [RFC 0016](issues/0016.md) has the reasoning. The logic is in
 
 `botwatch add`, `botwatch defaults` and `botwatch remove` load the config,
 change it (`Config.with_source`, `Config.without`, or a type's `defaults`),
-keeping the doorbell's entry where it is, and write it back atomically,
-keeping just the settings it gives, under a lock on its directory. They never touch the state file: since keys derive from what a
-source watches, an added source has no entry until a run saves one, and a
-removed source's entry is dropped by the next run's first save, or for a
-removed thread, once its conversation's discovering top level has saved its
-starting checkpoint, along with its activity. Its buffered events are kept
-until acknowledged. That run still loads the entry, which is how a removed
-thread's position reaches a top level that discovers threads. `botwatch show`
-reads both files and changes neither, and reports each source's quiet time
-and last report, how many events the buffer holds, and its oldest.
+keeping the doorbell's entry where it is, validate it as it will be read back,
+exiting 2 on a config that wouldn't load, and write it back atomically,
+keeping just the settings it gives, under a lock on its directory. They never
+touch the state file: since keys derive from what a source watches, an added
+source has no entry until a run saves one, and a removed source's entry is
+dropped by the next run's first save, or for a removed thread, once its
+conversation's discovering top level has saved its starting checkpoint, along
+with its activity. Its buffered events are kept until acknowledged. That run
+still loads the entry, which is how a removed thread's position reaches a top
+level that discovers threads. `botwatch show` reads both files and changes
+neither, and reports each source's quiet time and last report, how many events
+the buffer holds, and its oldest.
 
 **Defaults.** A config's `defaults` hold settings for every source of a type.
 `Config.resolve` applies them to a source as it runs: for Slack and GitHub, the
@@ -568,7 +570,8 @@ channel rings both views, edited or new. botwatch itself never publishes.
   it holds a pull, so a hung one shows only at the client's 120s read
   timeout. An error the engine counts as lasting, such as a subscription on
   another topic, keeps it down for the rest of the run. Each time it goes
-  down, the run writes a `botwatch.doorbell_failed` under the reserved key
+  down, and when it gives up for the run, even if it's already down, the run
+  writes a `botwatch.doorbell_failed` under the reserved key
   `botwatch:doorbell`, rather than a `botwatch.source_down`, which, like a
   source's failure, never starts the linger. Should its runner ever die, it
   goes down too, rather than staying up and deaf.
@@ -990,7 +993,8 @@ Adding a source type means adding:
 - its event models, to `SourceEvent` (`_config.py`);
 - a config model with a `key`, a `start_after` and its `start_state`, and a
   `watch(clients, state=…)` method, to `SourceConfig`;
-- its field in `Defaults` (`_defaults.py`), and its branch in `Config.resolve`;
+- its field in `Defaults`, in `_defaults.py`, and its branch in
+  `Config.resolve`;
 - if it needs one, its client, to `Clients`, created in `_cli.py` with its
   token, read through `_TOKEN_VARIABLES`, or with its credentials;
 - its arguments to `botwatch add`, and a `describe()` on its state for

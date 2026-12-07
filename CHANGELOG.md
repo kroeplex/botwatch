@@ -12,17 +12,30 @@
 ### Upgrade notes
 
 The doorbell now runs on the shared Pub/Sub engine as a ring source
-([RFC 0022](docs/issues/0022.md)). Nothing changes for callers:
+([RFC 0022](docs/issues/0022.md)). Existing configs keep working, with these
+differences:
+- **Lasting errors** (400, 403, 404, a wrong topic, or a third 401 or missing
+  credentials in a row) keep the doorbell down for the rest of the run
+  instead of retrying, and Slack sources poll at their own pace meanwhile.
+  For example, an IAM grant that's still propagating costs the first run its
+  doorbell.
+- **On close**, unanswered rings are handed back, so the next run hears them
+  at once.
+- **`doorbell_failed`'s `error`** text reads differently.
+
+Also:
 - **A new form.** A `pubsub` entry in `sources` with `rings: slack` is a ring
   source, the doorbell, taking only `subscription`, `topic`, `rings` and
   `safety_net`. A config has at most one, and it can't share a subscription
   with a Pub/Sub source.
-- **The `doorbell` key is unchanged.** It's shorthand for one ring source, and
-  existing configs keep working as they are, with the same output: a doorbell
-  that goes down is still reported as `botwatch.doorbell_failed` under
+- **The `doorbell` key** is shorthand for one ring source. A doorbell that
+  goes down is still reported as `botwatch.doorbell_failed` under
   `botwatch:doorbell`, and needs no `--state`.
 - **`botwatch show --json`** gains `ring`, the doorbell from either form, or
   `null`.
+- **`botwatch add`, `defaults` and `remove`** validate the edited config
+  before saving it, and exit 2 on one that wouldn't load, such as a Pub/Sub
+  source on the doorbell's subscription.
 
 ## <span id="0-12-0" /> [0.12.0](https://github.com/kroeplex/botwatch/compare/0.11.0...0.12.0) - 2026-12-06
 

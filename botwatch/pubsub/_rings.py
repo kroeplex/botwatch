@@ -175,11 +175,11 @@ class RingSource:
 
     subscription: str
 
-    topic: str | None
+    topic: str | None = field(kw_only=True)
     """The topic to create the subscription on, if it's missing, and that it
     must be attached to; ``None`` to take it as it is."""
 
-    poll_interval: timedelta
+    poll_interval: timedelta = field(kw_only=True)
     """The safety net: how often a rung source polls while it's up."""
 
     is_up: bool = field(default=False, init=False)
@@ -260,11 +260,12 @@ class RingSource:
     def _on_runner_done(self, runner: asyncio.Task[None]) -> None:
         """Takes it down for the rest of the run if its runner fails, on an
         error that trying again won't change, or on a bug, rather than leaving
-        it up and deaf."""
+        it up and deaf. Giving up is reported even if it's already down."""
         error = runner.exception() if not runner.cancelled() else None
         if error is not None:
             _logger.warning('ring source %s failed: %r', self.subscription, error)
-            self._go_down(repr(error))
+            self._set_up(False)
+            self._report(repr(error))
         self._settled.set()
 
     def _find_discoverer(self, ring: slack.Ring) -> Listener | None:
