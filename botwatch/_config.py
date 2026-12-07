@@ -7,11 +7,13 @@ import re
 import yaml
 from . import _doorbell
 from . import _exclude
+from . import _include
 from . import _source
 from . import _utils
 from . import file
 from . import git
 from . import github
+from . import pubsub
 from . import slack
 from collections.abc import Collection
 from collections.abc import Mapping
@@ -107,7 +109,11 @@ type LocalPath = Annotated[str, pydantic.AfterValidator(_normalize_path)]
 
 
 type SourceState = Annotated[
-    slack.SlackState | github.GitHubState | file.FileState | git.GitState,
+    slack.SlackState
+    | github.GitHubState
+    | file.FileState
+    | git.GitState
+    | pubsub.PubSubState,
     pydantic.Field(discriminator='type'),
 ]
 """Any source's state."""
@@ -127,6 +133,7 @@ type SourceEvent = (
     | git.CommitLanded
     | git.RefForced
     | git.CommitsSkipped
+    | pubsub.MessageReceived
 )
 """Every event a source can emit."""
 
@@ -139,8 +146,9 @@ handled as it starts its next run (``explicit``), or the run's own normal end
 
 @dataclass(frozen=True)
 class Clients:
-    """One API client per source type, shared by every source of that type, and
-    the doorbell, if the config has one."""
+    """One API client per source type, shared by every source of that type, the
+    Pub/Sub engine, if the config has a Pub/Sub source, and the doorbell, if
+    it has one."""
 
     slack: slack.SlackClient
 
@@ -148,23 +156,39 @@ class Clients:
 
     doorbell: _doorbell.PubSubDoorbell | None = None
 
+    pubsub: pubsub.PubSubEngine | None = None
+
+
+type TopicName = Annotated[
+    str,
+    pydantic.StringConstraints(pattern=r'^projects/[^/]+/topics/[^/]+$'),
+]
+"""A Pub/Sub topic's full name, such as
+``projects/app-project/topics/slack-doorbells``."""
+
+type SubscriptionName = Annotated[
+    str,
+    pydantic.StringConstraints(pattern=r'^projects/[^/]+/subscriptions/[^/]+$'),
+]
+"""A Pub/Sub subscription's full name, such as
+``projects/my-project/subscriptions/botwatch-me``."""
+
+
+def get_pubsub_key(subscription: str) -> SourceKey:
+    """The key of the Pub/Sub source on ``subscription``."""
+    return SourceKey(f'pubsub:{subscription}')
+
 
 class PubSubDoorbellConfig(pydantic.BaseModel):
     """Where a doorbell hears its rings."""
 
     model_config = pydantic.ConfigDict(extra='forbid', frozen=True)
 
-    topic: Annotated[
-        str,
-        pydantic.StringConstraints(pattern=r'^projects/[^/]+/topics/[^/]+$'),
-    ]
+    topic: TopicName
     """The topic the publisher rings, such as
     ``projects/app-project/topics/slack-doorbells``."""
 
-    subscription: Annotated[
-        str,
-        pydantic.StringConstraints(pattern=r'^projects/[^/]+/subscriptions/[^/]+$'),
-    ]
+    subscription: SubscriptionName
     """The caller's own subscription to it, created if missing, such as
     ``projects/my-project/subscriptions/botwatch-me``."""
 
@@ -532,8 +556,99 @@ class GitSourceConfig(pydantic.BaseModel):
         )
 
 
+class PubSubSourceConfig(pydantic.BaseModel):
+    """Watches the messages on a Pub/Sub subscription."""
+
+    model_config = pydantic.ConfigDict(extra='forbid', frozen=True)
+
+    type: Literal['pubsub']
+
+    subscription: SubscriptionName
+    """The caller's own subscription, such as
+    ``projects/my-project/subscriptions/alerts``."""
+
+    topic: TopicName | None = None
+    """The topic to create the subscription on if it's missing, which it must
+    then be attached to; without it, a missing subscription fails the
+    source."""
+
+    include: tuple[_include.IncludeRule, ...] = ()
+    """The messages to report: those whose view, ``{"attributes": …, "data":
+    …}``, matches any of these rules, or every message without any. One
+    whose payload can't be reported is reported whatever they say."""
+
+    fields: tuple[_include.FieldPath, ...] | None = None
+    """The field paths of the view to keep in each message reported, each
+    nested as it was; ``None`` keeps the whole view."""
+
+    max_message: int = pydantic.Field(default=pubsub.DEFAULT_MAX_MESSAGE, gt=0)
+    """The largest payload decoded, in bytes; a larger one is reported with
+    an ``error`` instead."""
+
+    delay: Duration = pydantic.Field(default=timedelta(0), ge=timedelta(0))
+    """How long after it pulls a message it reports, with those pulled
+    meanwhile; ``0s`` reports each pull's at once."""
+
+    quiet_after: Duration | None = pydantic.Field(
+        default=None,
+        gt=timedelta(0),
+        le=_MAX_QUIET_AFTER,
+    )
+    """How long it can go without events before it's reported as
+    ``botwatch.source_quiet``, and again after each further ``quiet_after``
+    since its last report; ``None`` never reports it."""
+
+    start_after: github.Time | None = None
+    """When the source starts while it has no saved state, such as before
+    now: it reports the messages published from then on that the
+    subscription still holds. Without it, the source starts from the run
+    that first watches it."""
+
+    @property
+    def key(self) -> SourceKey:
+        return get_pubsub_key(self.subscription)
+
+    @property
+    def start_state(self) -> pubsub.PubSubState | None:
+        """The state it starts from while it has no saved state, if not
+        now."""
+        return (
+            pubsub.PubSubState(started=self.start_after)
+            if self.start_after is not None
+            else None
+        )
+
+    def watch(
+        self,
+        clients: Clients,
+        *,
+        state: SourceState | None,
+    ) -> _source.Source[pubsub.PubSubState, pubsub.PubSubEvent]:
+        """Its source, from ``state``, or else its start state; a state of
+        another type, which its key rules out, counts as none. Raises
+        :class:`ValueError` without a Pub/Sub engine in ``clients``."""
+        if clients.pubsub is None:
+            raise ValueError('a Pub/Sub source needs a Pub/Sub engine')
+        return pubsub.watch(
+            clients.pubsub,
+            self.subscription,
+            state=(
+                state if isinstance(state, pubsub.PubSubState) else self.start_state
+            ),
+            topic=self.topic,
+            include=self.include,
+            fields=self.fields,
+            max_message=self.max_message,
+            delay=self.delay,
+        )
+
+
 type SourceConfig = Annotated[
-    SlackSourceConfig | GitHubSourceConfig | FileSourceConfig | GitSourceConfig,
+    SlackSourceConfig
+    | GitHubSourceConfig
+    | FileSourceConfig
+    | GitSourceConfig
+    | PubSubSourceConfig,
     pydantic.Field(discriminator='type'),
 ]
 
@@ -610,6 +725,31 @@ class LocalDefaults(PollDefaults):
     """The ``quiet_after`` of each source that doesn't set its own."""
 
 
+class PubSubDefaults(pydantic.BaseModel):
+    """Settings for every Pub/Sub source. Like file sources', they have no
+    defaults for which messages to report."""
+
+    model_config = pydantic.ConfigDict(extra='forbid', frozen=True)
+
+    delay: Duration | None = pydantic.Field(default=None, ge=timedelta(0))
+    """The delay of each source that doesn't set its own."""
+
+    max_message: int | None = pydantic.Field(default=None, gt=0)
+    """The largest payload decoded by each source that doesn't set its
+    own."""
+
+    quiet_after: Duration | None = pydantic.Field(
+        default=None,
+        gt=timedelta(0),
+        le=_MAX_QUIET_AFTER,
+    )
+    """The ``quiet_after`` of each source that doesn't set its own."""
+
+
+type AnyDefaults = SlackDefaults | GitHubDefaults | LocalDefaults | PubSubDefaults
+"""One type's defaults."""
+
+
 class Defaults(pydantic.BaseModel):
     """Settings for every source of each type."""
 
@@ -622,6 +762,8 @@ class Defaults(pydantic.BaseModel):
     file: LocalDefaults = LocalDefaults()
 
     git: LocalDefaults = LocalDefaults()
+
+    pubsub: PubSubDefaults = PubSubDefaults()
 
 
 class Config(pydantic.BaseModel):
@@ -665,13 +807,27 @@ class Config(pydantic.BaseModel):
             raise ValueError(f'sources watched twice: {listed}')
         return sources
 
+    @pydantic.model_validator(mode='after')
+    def _check_doorbell_is_apart(self) -> Self:
+        """A doorbell and a source sharing a subscription would split its
+        messages."""
+        if (
+            self.doorbell is not None
+            and self.find(get_pubsub_key(self.doorbell.pubsub.subscription)) is not None
+        ):
+            raise ValueError(
+                f'{self.doorbell.pubsub.subscription} is both the doorbell and'
+                ' a source: each needs a subscription of its own',
+            )
+        return self
+
     def resolve(self, source: SourceConfig) -> SourceConfig:
         """``source``, as configured, as it runs: with its type's defaults
         applied, their exclude rules, for a type that has them, ahead of its
         own and each of their other settings unless it sets its own. Slack's
         ``discover_threads`` applies to top levels only, and its
         ``quiet_after`` to threads only."""
-        defaults: SlackDefaults | GitHubDefaults | LocalDefaults
+        defaults: AnyDefaults
         match source:
             case SlackSourceConfig() if source.thread_ts is not None:
                 defaults = self.defaults.slack.model_copy(
@@ -687,6 +843,8 @@ class Config(pydantic.BaseModel):
                 defaults = self.defaults.file
             case GitSourceConfig():
                 defaults = self.defaults.git
+            case PubSubSourceConfig():
+                defaults = self.defaults.pubsub
             case _:
                 assert_never(source)
         inherited = {

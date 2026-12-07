@@ -370,7 +370,7 @@ class PubSubDoorbell:
         pulls have kept failing for :data:`DOWN_AFTER`."""
         loop = asyncio.get_running_loop()
         backoff = _FIRST_BACKOFF.total_seconds()
-        failing_since: float | None = None
+        outage = _pubsub.Outage()
         while True:
             if not self.is_up:
                 await asyncio.sleep(backoff)
@@ -378,25 +378,18 @@ class PubSubDoorbell:
                 with contextlib.suppress(_pubsub.PubSubError):
                     await self._open()
                     self._set_up(True)
-                    failing_since = None
+                    outage.end()
             else:
                 pull_started = loop.time()
                 try:
                     messages = await self.client.pull(self.subscription)
                 except _pubsub.PubSubError as error:
-                    if failing_since is None:
-                        # A pull that hung was failing from when it began.
-                        failing_since = (
-                            pull_started
-                            if isinstance(error, _pubsub.PubSubTimeout)
-                            else loop.time()
-                        )
-                    if loop.time() - failing_since > DOWN_AFTER.total_seconds():
+                    if outage.fail(error, pull_started) > DOWN_AFTER.total_seconds():
                         self._go_down(error)
                     else:
                         await asyncio.sleep(_RETRY_PAUSE.total_seconds())
                 else:
-                    failing_since = None
+                    outage.end()
                     backoff = _FIRST_BACKOFF.total_seconds()
                     self._dispatch(messages)
 

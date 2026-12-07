@@ -3,9 +3,9 @@
 See :func:`watch`.
 """
 
-from ._include import FieldPath
-from ._include import IncludeRule
-from ._include import Pattern
+from .._include import FieldPath
+from .._include import IncludeRule
+from .._include import Pattern
 from ._watch import DEFAULT_MAX_LINE
 from ._watch import DEFAULT_POLL_INTERVAL
 from ._watch import FileEvent

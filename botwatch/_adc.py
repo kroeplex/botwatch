@@ -1,5 +1,5 @@
 """Pub/Sub credentials from Application Default Credentials. Needs the
-``pubsub`` extra, so only a config with a doorbell imports this."""
+``pubsub`` extra, so only a config that reads Pub/Sub imports this."""
 
 import asyncio
 import google.auth
@@ -16,13 +16,14 @@ def get_headers_getter() -> _pubsub.GetHeaders:
     """A getter for the headers that authorize a call with whatever
     credentials ADC finds: the token, and the quota project they name, if any.
     They're looked up on first use and refreshed in a thread, since
-    ``google-auth`` works synchronously. Any failure raises
-    :class:`~botwatch._pubsub.PubSubError`, so that the doorbell counts as down
-    rather than the run failing."""
+    ``google-auth`` works synchronously. Credentials that can't be found
+    raise :class:`~botwatch._pubsub.MissingCredentialsError`, and the next
+    call looks for them again; any other failure, such as a failed refresh,
+    raises :class:`~botwatch._pubsub.PubSubError`."""
     lock = asyncio.Lock()
     found: list[google.auth.credentials.Credentials] = []
 
-    async def get_headers() -> Mapping[str, str]:
+    async def get_headers(*, refresh: bool = False) -> Mapping[str, str]:
         headers: dict[str, str] = {}
         try:
             async with lock:
@@ -32,9 +33,11 @@ def get_headers_getter() -> _pubsub.GetHeaders:
                         scopes=[_SCOPE],
                     )
                     found.append(credentials)
-                if not found[0].valid:
+                if refresh or not found[0].valid:
                     await asyncio.to_thread(found[0].refresh, auth_requests.Request())
                 found[0].apply(headers)  # type: ignore[no-untyped-call]  # untyped upstream
+        except google.auth.exceptions.DefaultCredentialsError as error:
+            raise _pubsub.MissingCredentialsError(f'credentials: {error}') from error
         except google.auth.exceptions.GoogleAuthError as error:
             raise _pubsub.PubSubError(f'credentials: {error}') from error
         return headers

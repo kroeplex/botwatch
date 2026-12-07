@@ -1,3 +1,4 @@
+import botwatch
 import pytest
 import sys
 from botwatch import _cli
@@ -41,6 +42,7 @@ def test_main__a_doorbell_needs_the_pubsub_extra(
     path.write_text(_DOORBELL_CONFIG)
     monkeypatch.setenv('SLACK_TOKEN', 'xoxb-test')
     mocker.patch.dict(sys.modules, {'botwatch._adc': None})  # as if not installed
+    monkeypatch.delattr(botwatch, '_adc', raising=False)
     watch = mocker.patch.object(_cli, '_watch')
 
     with pytest.raises(SystemExit) as exited:

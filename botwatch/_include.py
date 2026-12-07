@@ -1,5 +1,5 @@
-"""Selecting a file source's records by their fields, and cutting them down to
-the fields kept."""
+"""Selecting records by their fields, and cutting them down to the fields
+kept, for the file and Pub/Sub sources."""
 
 import json
 import pydantic

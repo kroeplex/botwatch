@@ -1,0 +1,410 @@
+"""The Pub/Sub engine: one per run, serving every Pub/Sub source in it. It
+opens or creates each source's subscription, pulls on demand, keeps what it
+pulled leased until it's acknowledged, hands back what wasn't as the run
+departs, and notices when a subscription is down. See ``docs/design.md``."""
+
+import asyncio
+import logging
+from .. import _pubsub
+from .. import _quiet
+from collections.abc import Awaitable
+from collections.abc import Callable
+from collections.abc import Sequence
+from dataclasses import dataclass
+from dataclasses import field
+from datetime import datetime
+from datetime import timedelta
+
+OPEN_TIMEOUT = timedelta(seconds=10)
+"""How long a feed may take to open its subscription before it's down."""
+
+DOWN_AFTER = timedelta(seconds=30)
+"""How long pulls may keep failing before a feed is down."""
+
+LEASE = timedelta(seconds=60)
+"""The acknowledgement deadline set on each message pulled, renewed at half
+that while it's held, so that a killed run's leases lapse within a minute."""
+
+RENEW_EVERY = LEASE / 2
+"""How often a feed renews the leases it holds."""
+
+MAX_OUTSTANDING = 100
+"""The most messages a feed holds leased at once."""
+
+ACK_DEADLINE = timedelta(seconds=60)
+"""The acknowledgement deadline of a subscription botwatch creates."""
+
+RETENTION = timedelta(days=7)
+"""How long a subscription botwatch creates keeps a message, so a feed that's
+quiet for a week loses nothing."""
+
+EXPIRE_AFTER = timedelta(days=31)
+"""How long a subscription botwatch creates lasts without use."""
+
+UNAUTHORIZED_LIMIT = 3
+"""How many 401s, each refreshing the credentials, or failures to find
+credentials, in a row, fail a feed."""
+
+_LASTING_STATUSES = frozenset({400, 403, 404})
+"""HTTP statuses that trying again won't change."""
+
+_RETRY_PAUSE = timedelta(seconds=1)
+"""How long to wait before trying a failed call again, while a feed is up or
+still opening."""
+
+_FIRST_BACKOFF = timedelta(seconds=1)
+"""How long a feed that's down first waits before reopening."""
+
+_MAX_BACKOFF = timedelta(minutes=1)
+
+_DRAIN_TIMEOUT = timedelta(seconds=5)
+"""How long closing waits for acknowledgements and hand-backs in flight."""
+
+_logger = logging.getLogger(__name__)
+
+type ReportDown = Callable[[str, str], None]
+"""Reports that a subscription, by name, has gone down, and why."""
+
+
+class MissingSubscriptionError(_pubsub.PubSubError):
+    """The subscription doesn't exist, and no topic is given to create it
+    on."""
+
+
+class WrongTopicError(_pubsub.PubSubError):
+    """The subscription is attached to another topic than the one given."""
+
+
+@dataclass
+class _Backoff:
+    """How long a feed that's down waits before each try at reopening: it
+    doubles each time, up to :data:`_MAX_BACKOFF`, until a pull succeeds."""
+
+    _next: float | None = None
+
+    async def wait(self) -> None:
+        seconds = (
+            self._next if self._next is not None else _FIRST_BACKOFF.total_seconds()
+        )
+        await asyncio.sleep(seconds)
+        self._next = min(seconds * 2, _MAX_BACKOFF.total_seconds())
+
+    def reset(self) -> None:
+        self._next = None
+
+
+@dataclass(eq=False)
+class Feed:
+    """One source's subscription: what it has pulled and not yet
+    acknowledged, which stays leased until it is."""
+
+    _engine: 'PubSubEngine'
+
+    subscription: str
+
+    topic: str | None
+    """The topic to create the subscription on, if it's missing, and that
+    it must be attached to; ``None`` to take it as it is."""
+
+    _leased: set[str] = field(default_factory=set)
+    """The ack IDs pulled and not yet acknowledged or handed back."""
+
+    _pulling: asyncio.Task[list[_pubsub.ReceivedMessage]] | None = None
+
+    _renewer: asyncio.Task[None] | None = None
+
+    _leasing: set[asyncio.Task[None]] = field(default_factory=set)
+    """The calls setting leases still in flight, which a hand-back waits
+    for."""
+
+    _is_down: bool = False
+
+    _backoff: _Backoff = field(default_factory=_Backoff)
+
+    _unauthorized: int = 0
+    """How many 401s, or failures to find credentials, it has had in a
+    row."""
+
+    _is_closed: bool = False
+
+    @property
+    def is_full(self) -> bool:
+        """Whether it holds as many messages leased as it may."""
+        return len(self._leased) >= MAX_OUTSTANDING
+
+    @property
+    def _client(self) -> _pubsub.PubSubClient:
+        return self._engine.client
+
+    def _is_lasting(self, error: _pubsub.PubSubError) -> bool:
+        """Whether ``error`` fails the feed, rather than being tried again,
+        counting 401s and missing credentials in a row: after a 401 the
+        client refreshes the credentials, and after missing ones it looks for
+        them again, so only a few in a row do."""
+        is_unauthorized = error.status == 401 or isinstance(
+            error,
+            _pubsub.MissingCredentialsError,
+        )
+        self._unauthorized = self._unauthorized + 1 if is_unauthorized else 0
+        return (
+            isinstance(error, MissingSubscriptionError | WrongTopicError)
+            or error.status in _LASTING_STATUSES
+            or self._unauthorized >= UNAUTHORIZED_LIMIT
+        )
+
+    def _go_down(self, error: _pubsub.PubSubError | str) -> None:
+        _logger.warning('subscription %s is down: %s', self.subscription, error)
+        self._is_down = True
+        self._engine.report_down(
+            self.subscription,
+            error if isinstance(error, str) else repr(error),
+        )
+
+    async def _open_once(self) -> datetime:
+        """Finds the subscription, or creates it on :attr:`topic`, returning
+        Pub/Sub's clock as it answered, or the local clock without one."""
+        found = await self._client.get_subscription(self.subscription)
+        if found is None and self.topic is None:
+            raise MissingSubscriptionError(
+                f'{self.subscription} does not exist, and no topic is given to'
+                ' create it on',
+            )
+        subscription = (
+            found
+            if found is not None
+            else await self._client.create_subscription(
+                self.subscription,
+                topic=self.topic or '',
+                ack_deadline=ACK_DEADLINE,
+                message_retention=RETENTION,
+                expire_after=EXPIRE_AFTER,
+            )
+        )
+        if self.topic is not None and subscription.topic != self.topic:
+            raise WrongTopicError(
+                f'{self.subscription} is attached to {subscription.topic},'
+                f' not {self.topic}',
+            )
+        self._unauthorized = 0
+        return subscription.date if subscription.date is not None else _quiet.get_now()
+
+    async def open(self) -> datetime:
+        """Opens the subscription, creating it if it's missing and a topic is
+        given, and returns Pub/Sub's clock as it answered. A feed that can't
+        open within :data:`OPEN_TIMEOUT` is down, and keeps reopening, with
+        backoff, until it does. Raises :class:`~botwatch._pubsub.PubSubError`
+        for a failure that trying again won't change."""
+        opened: datetime | None = None
+        last_error: _pubsub.PubSubError | None = None
+        try:
+            async with asyncio.timeout(OPEN_TIMEOUT.total_seconds()):
+                while opened is None:
+                    try:
+                        opened = await self._open_once()
+                    except _pubsub.PubSubError as error:
+                        if self._is_lasting(error):
+                            raise
+                        last_error = error
+                        await asyncio.sleep(_RETRY_PAUSE.total_seconds())
+        except TimeoutError:
+            self._go_down(
+                f'{self.subscription}: not open within {OPEN_TIMEOUT}: {last_error}',
+            )
+            opened = await self._reopen()
+        return opened
+
+    async def _reopen(self) -> datetime:
+        """Opens the subscription of a feed that's down, with backoff."""
+        opened: datetime | None = None
+        while opened is None:
+            await self._backoff.wait()
+            try:
+                opened = await self._open_once()
+            except _pubsub.PubSubError as error:
+                if self._is_lasting(error):
+                    raise
+        self._is_down = False
+        return opened
+
+    async def _pull_some(self) -> list[_pubsub.ReceivedMessage]:
+        """Pulls until it gets messages, and leases them. While up, a pull that
+        fails is tried again, and once pulls have failed for
+        :data:`DOWN_AFTER` the feed is down, and reopens with backoff."""
+        loop = asyncio.get_running_loop()
+        outage = _pubsub.Outage()
+        messages: tuple[_pubsub.ReceivedMessage, ...] = ()
+        while not messages:
+            if self._is_down:
+                await self._reopen()
+                outage.end()
+            pull_started = loop.time()
+            try:
+                messages = await self._client.pull(
+                    self.subscription,
+                    max_messages=max(1, MAX_OUTSTANDING - len(self._leased)),
+                )
+            except _pubsub.PubSubError as error:
+                if self._is_lasting(error):
+                    raise
+                failing_for = outage.fail(error, pull_started)
+                if failing_for <= DOWN_AFTER.total_seconds():
+                    await asyncio.sleep(_RETRY_PAUSE.total_seconds())
+                else:
+                    self._go_down(error)
+            else:
+                self._unauthorized = 0
+                self._backoff.reset()
+                outage.end()
+        self._lease([message.ack_id for message in messages])
+        return list(messages)
+
+    def _set_lease(self, ack_ids: Sequence[str], failure: str) -> asyncio.Task[None]:
+        """Sets the lease on ``ack_ids`` in the background, as a call that a
+        hand-back waits for, so that none lands after it."""
+        leasing = self._engine.spawn(
+            self._client.modify_ack_deadline(self.subscription, ack_ids, LEASE),
+            f'{self.subscription}: {failure}',
+        )
+        self._leasing.add(leasing)
+        leasing.add_done_callback(self._leasing.discard)
+        return leasing
+
+    def _lease(self, ack_ids: Sequence[str]) -> None:
+        """Sets the lease on messages just pulled, and keeps renewing it."""
+        self._leased.update(ack_ids)
+        self._set_lease(ack_ids, 'cannot lease messages')
+        if self._renewer is None:
+            self._renewer = asyncio.create_task(self._renew())
+
+    async def _renew(self) -> None:
+        """Renews every lease held, at half its length, while the feed
+        lasts. Cancelling it leaves a renewal in flight to land, and a
+        hand-back to wait for it."""
+        while True:
+            await asyncio.sleep(RENEW_EVERY.total_seconds())
+            if self._leased:
+                await asyncio.shield(
+                    self._set_lease(sorted(self._leased), 'cannot renew leases'),
+                )
+
+    async def pull(self, timeout: float | None = None) -> list[_pubsub.ReceivedMessage]:
+        """The messages pulled next, each leased until it's acknowledged,
+        waiting up to ``timeout`` seconds for them, or without one for as long
+        as it takes; none if the wait runs out. A pull still in flight then
+        carries on, and its messages come with the next call. Raises
+        :class:`~botwatch._pubsub.PubSubError` for a failure that trying
+        again won't change."""
+        pulling = (
+            self._pulling
+            if self._pulling is not None
+            else asyncio.create_task(self._pull_some())
+        )
+        self._pulling = pulling
+        done, _pending = await asyncio.wait({pulling}, timeout=timeout)
+        if done:
+            self._pulling = None
+        return pulling.result() if done else []
+
+    def acknowledge(self, ack_ids: Sequence[str]) -> None:
+        """Acknowledges messages in the background. It never waits, so a
+        source can hand them over as it's resumed, before anything can cancel
+        it; closing the engine waits, briefly, for it to finish. A failure is
+        logged, and Pub/Sub delivers the messages again."""
+        self._leased.difference_update(ack_ids)
+        if ack_ids:
+            self._engine.spawn(
+                self._client.acknowledge(self.subscription, ack_ids),
+                f'{self.subscription}: cannot acknowledge messages',
+            )
+
+    def close(self) -> None:
+        """Stops pulling and renewing, and hands back every message leased and
+        not acknowledged, for Pub/Sub to deliver again at once. A pull still
+        in flight is abandoned, and its messages lapse with the subscription's
+        own deadline."""
+        if not self._is_closed:
+            self._is_closed = True
+            for task in [self._pulling, self._renewer]:
+                if task is not None:
+                    task.cancel()
+                    self._engine.keep(task)
+            if self._leased:
+                self._engine.spawn(
+                    self._hand_back(sorted(self._leased), set(self._leasing)),
+                    f'{self.subscription}: cannot hand back messages',
+                )
+            self._leased.clear()
+
+    async def _hand_back(
+        self,
+        ack_ids: Sequence[str],
+        leasing: set[asyncio.Task[None]],
+    ) -> None:
+        """Sets the messages' deadline to 0, once the calls leasing them have
+        landed, so that none of those lands after it."""
+        if leasing:
+            await asyncio.wait(leasing)
+        await self._client.modify_ack_deadline(self.subscription, ack_ids, timedelta(0))
+
+
+@dataclass(eq=False)
+class PubSubEngine:
+    """Serves every Pub/Sub source in a run. :meth:`start` it before the
+    sources start, and :meth:`aclose` it once they're closed."""
+
+    client: _pubsub.PubSubClient
+
+    report_down: ReportDown = field(default=lambda _subscription, _error: None)
+
+    _feeds: list[Feed] = field(default_factory=list, init=False)
+
+    _calls: set[asyncio.Task[None]] = field(default_factory=set, init=False)
+    """Acknowledgements and lease changes in flight."""
+
+    _closing: list[asyncio.Task[object]] = field(default_factory=list, init=False)
+    """Pulls and renewers cancelled, still to be awaited."""
+
+    def start(self, report_down: ReportDown) -> None:
+        self.report_down = report_down
+
+    def feed(self, subscription: str, *, topic: str | None) -> Feed:
+        """A new feed on ``subscription``, for one source. It opens it with
+        :meth:`Feed.open`."""
+        feed = Feed(self, subscription, topic)
+        self._feeds.append(feed)
+        return feed
+
+    async def call_logged(self, call: Awaitable[None], failure: str) -> None:
+        """Awaits ``call``, logging, as ``failure``, any error it raises."""
+        try:
+            await call
+        except _pubsub.PubSubError as error:
+            _logger.warning('%s: %s', failure, error)
+
+    def spawn(self, call: Awaitable[None], failure: str) -> asyncio.Task[None]:
+        """Runs ``call`` in the background, logging any error, until
+        :meth:`aclose`."""
+        task = asyncio.create_task(self.call_logged(call, failure))
+        self._calls.add(task)
+        task.add_done_callback(self._calls.discard)
+        return task
+
+    def keep(self, task: asyncio.Task[object]) -> None:
+        """Holds on to a cancelled task until :meth:`aclose` awaits it."""
+        self._closing.append(task)
+
+    async def aclose(self) -> None:
+        """Closes every feed, and waits up to :data:`_DRAIN_TIMEOUT` for the
+        acknowledgements and hand-backs in flight, cancelling any that outlast
+        it."""
+        for feed in self._feeds:
+            feed.close()
+        await asyncio.gather(*self._closing, return_exceptions=True)
+        if self._calls:
+            _done, pending = await asyncio.wait(
+                self._calls,
+                timeout=_DRAIN_TIMEOUT.total_seconds(),
+            )
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)

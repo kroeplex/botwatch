@@ -1,10 +1,11 @@
-"""``botwatch run`` as a process of its own, for what only a real stdout and
-real signals show."""
+"""``botwatch run`` as a process of its own, for what only a real stdout,
+real signals and real locks show."""
 
 import pytest
 import signal
 import subprocess
 import sys
+import time
 from ._run_helpers import create_posted
 from botwatch import _config
 from botwatch import _state
@@ -126,3 +127,66 @@ def test_run__exits_on_sigint(tmp_path: Path) -> None:
     assert process.returncode == 128 + signal.SIGINT, errors
     assert 'Traceback' not in errors
     assert _is_untouched(state_path)
+
+
+def _start_quiet(
+    tmp_path: Path,
+    state_path: Path,
+    quiet_timeout: str,
+) -> subprocess.Popen[str]:
+    """Starts a run on a quiet conversation, with no buffered events."""
+    config_path = tmp_path / f'watch-{quiet_timeout}.yaml'
+    config_path.write_text(
+        f'quiet_timeout: {quiet_timeout}\n'
+        'sources: [{type: slack, conversation: C0123456789}]\n',
+    )
+    return subprocess.Popen(
+        [
+            sys.executable,
+            '-c',
+            _DRIVER,
+            '--config',
+            str(config_path),
+            '--state',
+            str(state_path),
+        ],
+        cwd=_ROOT,
+        env={'SLACK_TOKEN': 'xoxb-test', 'PATH': ''},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
+def _names(sidecar: Path, pid: int) -> bool:
+    """Whether the lock sidecar names the process ``pid``."""
+    return sidecar.exists() and sidecar.read_text().split()[-1:] == [str(pid)]
+
+
+@pytest.mark.timeout(_TIMEOUT * 2)
+def test_run__the_newest_run_takes_over_the_state_file(tmp_path: Path) -> None:
+    state_path = tmp_path / 'state.yaml'
+    sidecar = tmp_path / 'state.yaml.lock'
+    with _start_quiet(tmp_path, state_path, '1h') as first:
+        deadline = time.monotonic() + _TIMEOUT
+        while not _names(sidecar, first.pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        while not state_path.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)  # the first run is under way
+        with _start_quiet(tmp_path, state_path, '300ms') as second:
+            while not _names(sidecar, second.pid) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            is_named = _names(sidecar, second.pid)
+            _, second_errors = second.communicate(timeout=_TIMEOUT)
+        _, first_errors = first.communicate(timeout=_TIMEOUT)
+
+    assert first.returncode == 128 + signal.SIGTERM, first_errors
+    assert second.returncode == 0, second_errors
+    assert is_named
+    assert sidecar.read_text() == ''  # cleared, and never removed
+    assert (
+        _config.SourceKey('slack:C0123456789')
+        in _state.StateFile.load(
+            state_path,
+        ).sources
+    )

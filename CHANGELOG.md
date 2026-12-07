@@ -9,6 +9,38 @@
 
 ## [Unreleased]
 
+### Upgrade notes
+
+botwatch can now watch a Pub/Sub subscription ([RFC 0022](docs/issues/0022.md)):
+- **A new source type.** `pubsub` reports each message on a subscription as
+  `pubsub.message_received`, with its `attributes` and its payload as `data`,
+  filtered by `include` rules and cut to `fields` like a file's records, and
+  takes `topic`, `max_message`, `delay`, `start_after` and `quiet_after`.
+  `botwatch add pubsub` adds one, and `defaults.pubsub` takes `delay`,
+  `max_message` and `quiet_after`. It needs the `pubsub` extra and
+  Application Default Credentials, and `--state`: a run without it exits 2.
+  It acknowledges each message in Pub/Sub once it has saved it.
+- **New event types.** A run may write `pubsub.message_received`, and
+  `botwatch.source_down` when a source's subscription goes down, which never
+  wakes the caller and is never buffered. A reader that validates records
+  strictly needs to accept them.
+- **A lock on the state file.** A run with `--state` now holds an `flock` on
+  a sidecar beside it, `<state>.lock`, which botwatch never removes. The
+  newest run still wins: a run that finds the lock held sends SIGTERM to the
+  run holding it, which exits 143, and waits up to 10s for it, exiting 2 if
+  the lock isn't freed. A wrapper that treated 143 as unexpected should
+  expect it from a run another replaced. The state file's directory needs to
+  be writable for the sidecar, as it already was for saving.
+- **The state file** may hold a Pub/Sub source's state, which `botwatch show`
+  describes, and prints in its `--json` output. A tool that reads the state
+  file needs to accept it.
+- **Downgrading.** An older botwatch rejects a config with a `pubsub` source
+  or default, and a state file holding a Pub/Sub state or event. To
+  downgrade, remove those sources and defaults, run once so their states are
+  dropped, and acknowledge their buffered events, first. An older botwatch
+  ignores the lock sidecar, which can be deleted once no newer run uses the
+  state file.
+
 ## <span id="0-11-0" /> [0.11.0](https://github.com/kroeplex/botwatch/compare/0.10.1...0.11.0) - 2026-12-06
 
 ### Changes
