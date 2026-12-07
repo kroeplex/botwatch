@@ -25,9 +25,9 @@ Three properties shape everything below:
 ## Sources, updates and events
 
 A **source** watches one thing, such as one Slack conversation's top level,
-one Slack thread, one GitHub pull request, one JSON-lines file, or one ref of
-a local git repository. In code, a source is an async generator of **updates**
-(`botwatch.Source`):
+one Slack thread, one GitHub pull request, one JSON-lines file, one ref of a
+local git repository, or one Pub/Sub subscription. In code, a source is an
+async generator of **updates** (`botwatch.Source`):
 
 ```python
 @dataclass(frozen=True)
@@ -52,13 +52,14 @@ class Update[StateT, EventT: Event]:
 
 An **event** is a model with a `type` literal namespaced by its source type
 (`slack.message_posted`), or by `botwatch` for events the run emits itself
-(`botwatch.source_failed`, `botwatch.source_quiet`). Every event has an `id`,
+(`botwatch.source_failed`, `botwatch.source_down`, `botwatch.source_quiet`). Every event has an `id`,
 unique within its source and stable across replays, and a `time`. The set of
 event types is closed: the output is validated against their union.
 
 A source's **key** is derived from what it watches: `slack:C0123456789`, or
 `slack:C0123456789/1785600000.000200` for a thread, `github:octo-org/octo-repo#26`,
-`file:/home/me/session.jsonl`, or `git:/home/me/repo#refs/heads/main`. A source can therefore
+`file:/home/me/session.jsonl`, `git:/home/me/repo#refs/heads/main`, or
+`pubsub:projects/my-project/subscriptions/alerts`. A source can therefore
 never inherit another source's state, and the state file needs no migration
 when sources are added or removed.
 
@@ -66,13 +67,16 @@ when sources are added or removed.
 
 `botwatch --config watch.yaml [--state state.yaml] [--ack SEQ]`:
 
-1. **Load.** It loads and validates the config, and the state file if given,
-   noting its generation. Either failing exits 2 before anything starts. So
-   does a state file in a directory botwatch can't write to, and `--ack`
-   without `--state`. It applies `--ack`, dropping the buffered events up to
-   its `seq` ([acknowledgement](#acknowledgement)).
+1. **Load.** It loads and validates the config. Given a state file, it takes
+   its [lock](#the-lock), and then loads it, noting its generation. Any of
+   these failing exits 2 before anything starts. So does a state file in a
+   directory botwatch can't write to, `--ack` without `--state`, and a Pub/Sub
+   source without `--state`, since it consumes what it reports and needs a
+   durable record of it. It applies `--ack`, dropping the buffered events up
+   to its `seq` ([acknowledgement](#acknowledgement)).
 2. **Replay.** It writes the buffer, in order, before anything new.
-3. **Start.** It starts the doorbell, if the config has one, and then
+3. **Start.** It starts the [Pub/Sub engine](#the-pubsub-engine), if the
+   config has a Pub/Sub source, and the doorbell, if it has one, and then
    creates every configured source from its stored state. A Slack top level
    that discovers threads is also told which of its conversation's threads
    have sources of their own, and given the positions of those just removed
@@ -85,7 +89,8 @@ when sources are added or removed.
    knows that update is saved.
 5. **Depart.** `select` waits up to `quiet_timeout` for an update with events,
    then exactly `linger` more, counted from that update, and then closes every
-   source.
+   source, and then the doorbell and the Pub/Sub engine, which drains its
+   acknowledgements.
    - If the buffer holds an event that still wakes the caller, the linger
      starts with the select instead. Replays riding along, and quiet reports,
      never start it.
@@ -108,16 +113,18 @@ nothing new.
 
 **Saving.** The run's `_Ledger` is its only saver, and saves one thing at a
 time: during the select, a source's update or a failure's `seq`, and after
-it, the run's quiet reports. The doorbell reports going down through a queue
-that the select loop drains beside the select, and only a source's own update
-moves its saved state. Each save writes the whole state file atomically,
+it, the run's quiet reports. The doorbell and the Pub/Sub engine report going
+down through a queue that the select loop drains beside the select, and only
+a source's own update moves its saved state. Each save writes the whole state file atomically,
 through a temporary file and a rename, syncing the file and then its
 directory: the source states, each source's activity, the buffer, `next_seq`,
 and a fresh random `generation`. Before each save, the run checks that the file
 still holds the generation it last read or wrote. If it doesn't, another run
 has saved it, and the run exits 2 before any further save or ring
 acknowledgement. The check and the rename aren't atomic, so two saves moments
-apart can both pass, and the loser is caught at its next save. A save drops
+apart can both pass, and the loser is caught at its next save. The
+[lock](#the-lock) keeps two runs from saving at all; the check stays for
+filesystems where `flock` doesn't hold. A save drops
 the state and activity of sources no longer configured, except that a removed
 thread's are kept until its conversation's discovering top level, which it
 seeds, has saved its starting checkpoint. A save that fails exits 2.
@@ -129,17 +136,44 @@ that a write stuck on such a reader doesn't hold up exiting either. A run
 whose writer fails, because its reader has gone, doesn't end normally: it
 skips the final save, and exits 2.
 
-**Signals.** SIGINT and SIGTERM cancel the run, which closes its sources and
-doorbell, and exit 130 and 143. Everything the run wrote is already saved, so
-it doesn't save again.
+**Signals.** SIGINT and SIGTERM cancel the run, which closes its sources,
+doorbell and Pub/Sub engine, and exit 130 and 143. Everything the run wrote is
+already saved, so it doesn't save again. A newer run on the same state file
+ends one this way ([the lock](#the-lock)).
 
 **Failures.** A source that raises is reported as a `botwatch.source_failed`
 event with a fresh id, and stays down for the rest of the run. It keeps the
 state from its last update before the failure. Errors that are only transient
-never get this far: the API client retries them. A failure, like a
-`botwatch.doorbell_failed`, carries a `seq`, saved before it's written, but
-is never buffered or replayed: it describes the run it happened in, and the
-next run retries.
+never get this far: the API client retries them, or for a Pub/Sub source, the
+engine, which reports a subscription that's down as `botwatch.source_down`
+and recovers within the run. A failure, like a `botwatch.doorbell_failed` or
+a `botwatch.source_down`, carries a `seq`, saved before it's written, but is
+never buffered or replayed: it describes the run it happened in, and the next
+run retries.
+
+### The lock
+
+A run with a state file holds an `flock` on a sidecar beside it,
+`<state>.lock`, for as long as it runs, so that only one run at a time reads
+and saves it, which a source whose reads can't be repeated needs
+([RFC 0022](issues/0022.md)). The logic is `_state.lock`.
+- **Taken first,** before the state file is loaded, and released as the
+  process ends. The descriptor isn't inherited, so a child process can't keep
+  it.
+- **The newest run wins.** A run first tries the lock without waiting. If
+  another holds it, it reads the PID that run wrote in the sidecar, ignoring
+  one that's empty, unparsable or its own, sends that PID SIGTERM, and waits
+  up to 10s for the lock, which covers a closing run's acknowledgements. A
+  run ended this way exits 143, as on any SIGTERM, and doesn't save again;
+  whatever it pulled from Pub/Sub and didn't acknowledge is delivered again.
+  If the lock still isn't free, the new run exits 2.
+- **The PID.** A run that takes the lock truncates the sidecar and writes its
+  own PID. Until the run starts, SIGTERM ends it with 143 too.
+- **Never unlinked.** Removing a held lock's file would let a third run lock a
+  fresh one.
+- **Every config.** The lock applies whatever the sources, and since the
+  newest run still wins, callers see no change. A run without a state file
+  takes none.
 
 ### The buffer
 
@@ -245,9 +279,10 @@ and last report, how many events the buffer holds, and its oldest.
 `Config.resolve` applies them to a source as it runs: for Slack and GitHub, the
 default exclude rules ahead of the source's own, and each other default, such
 as the poll interval, unless the source sets its own. File and git defaults
-take only `poll_interval`, `delay` and `quiet_after`, with no rules: a file's
-`include` rules are OR'd, so a default rule would widen each source rather
-than narrow it. Slack's `discover_threads` applies to top
+take only `poll_interval`, `delay` and `quiet_after`, and Pub/Sub defaults,
+a model of their own, only `delay`, `max_message` and `quiet_after`, with no
+rules: `include` rules are OR'd, so a default rule would widen each source
+rather than narrow it. Slack's `discover_threads` applies to top
 levels only, and its `quiet_after` to threads only, so a discovering top
 level, which brings a removed thread back, is never reported quiet unless it
 sets its own. They never change a source's key, and the config keeps them
@@ -592,9 +627,10 @@ channel rings both views, edited or new. botwatch itself never publishes.
 
 ## The capped delay
 
-A busy local source, such as an agent's transcript, changes many times a
-minute, and reporting each change would wake the caller as often. File and git
-sources take `delay`, a duration, `0s` by default, which turns it off. A
+A busy source, such as an agent's transcript, changes many times a minute,
+and reporting each change would wake the caller as often. File, git and
+Pub/Sub sources take `delay`, a duration, `0s` by default, which turns it
+off. A
 source with a delay holds the events it finds, and reports them `delay` after
 it found the first, including whatever it finds meanwhile. [RFC
 0021](issues/0021.md) has the reasoning; the timing is in `_delay.py`.
@@ -619,7 +655,10 @@ it found the first, including whatever it finds meanwhile. [RFC
 - **Resuming.** A source that starts with `held_since` set reads again from
   its reported position, and reports at `held_since + delay`, or after its
   first poll if that has passed. It reads again, rather than trusting a run
-  to have kept what it held, since only the reported position is saved.
+  to have kept what it held, since only the reported position is saved. A
+  Pub/Sub source has no position to read again from: the previous run handed
+  back what it held, and Pub/Sub delivers it again
+  ([the Pub/Sub source](#the-pubsub-source)).
 
 ## The file source
 
@@ -638,7 +677,8 @@ symlinks, and polling follows a symlinked one.
 - **Opening.** The source opens the file without blocking, so a FIFO can't
   hang it, and fails with `NotRegularFileError` on anything but a regular
   file, such as a directory or a FIFO.
-- **Include rules** (`file/_include.py`). A rule maps field paths to patterns.
+- **Include rules** (`_include.py`, shared with the Pub/Sub source). A rule
+  maps field paths to patterns.
   A record matches a rule when every path exists in it and its value matches
   the pattern in full, as a regular expression; it's reported when it matches
   any rule, or always without any.
@@ -751,6 +791,120 @@ fetches; it watches the repository as it is.
     `after`. Their `id` is `ref_forced:<moves>` or `commits_skipped:<moves>`,
     counting each in turn, and their `time` is when the source found them.
 
+## The Pub/Sub source
+
+`pubsub.watch(engine, subscription, state=…, topic=…, include=…, fields=…,
+max_message=…, delay=…)` (`pubsub/_watch.py`) reports each message on a
+Pub/Sub subscription. Many systems already publish what a caller would want to
+wake on to Pub/Sub, such as monitoring alerts, budgets and security findings.
+[RFC 0022](issues/0022.md) has the reasoning. It's the first source whose
+reads can't be repeated: once botwatch acknowledges a message, it's gone.
+
+- **The subscription** is a full name, `projects/<p>/subscriptions/<s>`, and
+  the caller's own, since callers sharing one split its messages. A config
+  rejects a Pub/Sub source on the doorbell's subscription for the same
+  reason. With `topic`, a missing subscription is created on it, and an
+  existing one must be attached to it ([the engine](#the-pubsub-engine)).
+  Without `topic`, a missing subscription fails the source.
+- **The view.** `include` and `fields`, with the file source's semantics
+  ([the file source](#the-file-source)), see each message as
+  `{"attributes": {...}, "data": <payload>}`. `data` is the payload decoded
+  as UTF-8 JSON, or as a string if it isn't JSON, so `123` decodes to a
+  number and an empty payload to `""`. An attribute key containing `.` can't
+  be addressed; a subscription's own filter can select on it instead.
+- **A payload that can't be reported** is over `max_message` (1 MiB by
+  default), isn't UTF-8, or is JSON botwatch can't write back out: nested too
+  deeply to validate, with a lone surrogate escape, or a number JSON can't
+  hold, such as `NaN`. It's reported with `data: null` and an `error` saying
+  why, whatever `include` says, so a malformed message is never dropped
+  silently. `fields` still cuts its attributes.
+- **Filtering consumes.** A message that matches no `include` rule is
+  acknowledged and dropped at once, since a subscription can't hand it to
+  anyone else.
+- **State.** `started`, when the source started, by Pub/Sub's clock;
+  `held_since`; and `seen`, each message ID it reported in the last 10
+  minutes with when it reported it, at most 10,000, the newest kept. The
+  subscription is the cursor. `seen` is pruned as part of the source's next
+  update, never by a checkpoint of its own, and `held_since` and `seen` are
+  left out of the state file while empty.
+- **Starting.** A fresh source opens its subscription first, and starts from
+  the `Date` of the opening call, Pub/Sub's clock, so the local clock's skew
+  doesn't matter. `start_after` takes a time instead, to start earlier, but
+  reaches back only to what the subscription still holds. Every run, not only
+  the first, acknowledges and drops the messages published before `started`,
+  so a backlog a first run didn't get through isn't reported by the next.
+- **Acknowledgement.** The source holds each message it reports until its
+  update is saved. Resumed after its `yield`, and so after the save, it hands
+  the update's ack IDs to the engine before any `await`, so the handoff
+  survives a run that departs at once, as with `linger: 0s`; the engine
+  drains it as it closes. One closed at its `yield` treats the update as
+  unsaved, and its messages are handed back. A run that's killed first
+  leaves them leased, and Pub/Sub delivers them again once the lease lapses.
+  From there, an event is buffered and acknowledged to botwatch like any
+  other.
+- **Redeliveries.** Pub/Sub delivers at least once. A message in `seen` is
+  acknowledged and dropped rather than reported again, so a redelivery never
+  wakes the caller; leases are short and closing hands messages back, so one
+  comes back well within the window. A second delivery of a message the source
+  is holding is kept with it, and acknowledged with it. Callers still dedupe
+  on `(source, id)` for whatever falls outside the window.
+- **Holding.** With a `delay`, the source holds what it pulls, under the
+  capped delay ([the capped delay](#the-capped-delay)), with each message
+  leased and its lease renewed. A hold that fills the engine's cap of leased
+  messages reports at once, so a busy subscription keeps up. As a run departs,
+  what's held is handed back, and `held_since` is kept: a source that resumes
+  with it set and nothing held keeps it, even past due, until a message
+  arrives, which the hand-back makes immediate, and then reports at
+  `held_since + delay`, or at once if that has passed.
+- **Events.** `pubsub.message_received`, with `attributes` and `data`, cut to
+  `fields`, and `error` when set, left out otherwise. Its `id` is the message
+  ID, and its `time` its publish time.
+
+## The Pub/Sub engine
+
+`pubsub.PubSubEngine` (`pubsub/_engine.py`) serves every Pub/Sub source in a
+run, through `_pubsub.py`, a REST client on `httpx`, with credentials from
+Application Default Credentials through `_adc.py`, which needs the `pubsub`
+extra. A config with a Pub/Sub source without the extra exits 2. Each source
+takes a `Feed` of its own. The doorbell keeps its own hub
+([the doorbell](#the-doorbell)), and shares only `_pubsub.Outage`, which
+tracks how long calls have kept failing.
+
+- **Opening.** A feed reads its subscription, and with a `topic` creates a
+  missing one with no filter, an acknowledgement deadline of 60s, 7 days'
+  retention, so a feed that's quiet for a week loses nothing, and expiry after
+  31 days without use. botwatch never changes an existing subscription.
+- **Pulling on demand.** A feed pulls only when its source asks for more, and
+  holds at most 100 messages leased, so a run never leases what it won't
+  report. A source that stops waiting leaves the pull in flight, and its
+  messages come with the next request, rather than lapsing.
+- **Leases.** Each batch pulled has its acknowledgement deadline set to 60s
+  with `modifyAckDeadline`, whatever the subscription's own, and every lease
+  held is renewed every 30s, so a killed run's leases lapse within a minute.
+- **Closing.** As a run departs, the engine hands back every message leased
+  and not acknowledged, with a deadline of 0, once any call leasing it has
+  landed, and waits up to 5s for those and the acknowledgements in flight. The
+  next run gets the handed-back messages at once. A pull still in flight is
+  abandoned, and its messages lapse with the subscription's own deadline.
+- **Down isn't failed.** A feed is down when it can't open within 10s, or
+  when pulls have failed for 30s in a row; a hung pull was failing from when
+  it began. It reopens with a backoff that doubles from 1s up to a minute,
+  reset once a pull succeeds, and recovers within the run. Each time it goes
+  down, the run writes `botwatch.source_down` under the source's key, as it
+  happens, never buffered, and never waking the caller, so a broken
+  subscription is never silent.
+- **Lasting errors** fail the source, as `botwatch.source_failed`: a missing
+  subscription without `topic`; one attached to another topic, which only
+  `topic` can show; HTTP 400, 403 or 404; and missing credentials.
+- **Transient errors** are tried again: any other HTTP status, such as 408,
+  429 and 5xx, transport errors, and failed credential refreshes. After a
+  401, the client refreshes the credentials before its next call, and a 401
+  counts as lasting only on the third in a row. `PubSubError` carries the
+  HTTP status, and `MissingCredentialsError` the missing credentials.
+- **These classes apply to opening and pulling.** A failed acknowledgement or
+  `modifyAckDeadline` is logged, and left to redelivery and `seen`; an expired
+  ack ID can even answer 400.
+
 ## Stages
 
 A stage wraps a source and is itself a source. It pulls its inner source only
@@ -760,7 +914,8 @@ the events a predicate matches but keeps each update's state, so skipped events
 still move the source along. An update whose events are all dropped becomes a
 plain checkpoint. Slack's and GitHub's `exclude` config is built from it; file
 and git sources have none, and a file source selects its records with
-`include` instead ([the file source](#the-file-source)). Slack's
+`include` instead ([the file source](#the-file-source)), as does a Pub/Sub
+source. Slack's
 rules are over `user`, `bot_id`, `username` and a `text` regex, and apply to an
 edit as to a post, so an excluded edit is still recorded in `reported`, and an
 edit to a message whose post was excluded is reported unless it's excluded
@@ -776,19 +931,22 @@ rule matches.
 | `_select.py` | `select`, and the private `_linger` timing combinator |
 | `_exclude.py` | `exclude_events` |
 | `_config.py` | The config models: durations, source keys, each type's source config, the state and event unions, per-type `Defaults`, `Clients`, and the edits the commands make |
-| `_state.py` | `StateFile`, with each source's activity and the buffer, and `StateStore`, which saves it with the generation check |
+| `_state.py` | `StateFile`, with each source's activity and the buffer, `StateStore`, which saves it with the generation check, and its lock |
 | `_quiet.py` | `Activity`, when a source was last active and reported, and `SourceQuiet`, the report |
 | `_delay.py` | The capped delay's timing, shared by the file and git sources |
-| `_run.py` | `run_once`, the output `Record`, `SourceFailed` and `DoorbellFailed` |
+| `_include.py` | Include rules and fields, for the file and Pub/Sub sources |
+| `_run.py` | `run_once`, the output `Record`, `SourceFailed`, `DoorbellFailed` and `SourceDown` |
 | `_doorbell.py` | `PubSubDoorbell`, and each source's `Listener` |
-| `_pubsub.py` | The Pub/Sub REST client |
+| `_pubsub.py` | The Pub/Sub REST client, its errors, and `Outage` |
 | `_adc.py` | Pub/Sub tokens from Application Default Credentials, in the `pubsub` extra |
-| `_cli.py` | The `botwatch` command: `run`, `add`, `defaults`, `remove` and `show` |
+| `_cli.py` | The `botwatch` command: `run`, with the state file's lock, `add`, `defaults`, `remove` and `show` |
+| `_show.py` | What `botwatch show` prints |
 | `_utils/` | Datetime formatting, the atomic file write, the output's writer thread, and retrying HTTP calls |
 | `slack/` | The Slack client, timestamps, the events, the source and its thread discovery, `ExcludeRule`, and the doorbell contract (`doorbells`, `Ring`, `Doorbell`) |
 | `github/` | The GitHub client, the source and `ExcludeRule` |
-| `file/` | The file source, and its include rules and fields |
+| `file/` | The file source |
 | `git/` | Running git, and the git source |
+| `pubsub/` | The Pub/Sub source and engine |
 
 Adding a source type means adding:
 - a generator that yields updates;
@@ -798,7 +956,7 @@ Adding a source type means adding:
   `watch(clients, state=…)` method, to `SourceConfig`;
 - its field in `Defaults`, and its branch in `Config.resolve`;
 - if it needs one, its client, to `Clients`, created in `_cli.py` with its
-  token, read through `_TOKEN_VARIABLES`;
+  token, read through `_TOKEN_VARIABLES`, or with its credentials;
 - its arguments to `botwatch add`, and a `describe()` on its state for
   `botwatch show`.
 
@@ -854,6 +1012,11 @@ reported, or one the cap skips. `file.rewound`, `git.ref_forced` and
 which only by widening the window in which a rewind or a forced move can drop
 them.
 
+A Pub/Sub source is held to it as a set: every message published after the
+source started and matching `include` is reported, each under its message
+ID, in no guaranteed order. That holds while the subscription retains the
+message, since a message is acknowledged in Pub/Sub only after it's saved.
+
 Without either, a new source's state is first saved as soon as the source
 delivers its first update. Until then, each run starts it from that run's own
 now. The gap between runs observes nothing, so
@@ -866,5 +1029,8 @@ keeping the state from each killed run's last save, and acknowledges none,
 all, or a prefix of each run's output, or acknowledges by `ack: exit`. Its
 thread and pull request have a `quiet_after`, so quiet reports ride along, and
 it checks they are delivered like events without ever waking the caller. Its
-file and git sources have a delay, so holds are saved, and resumed, across
-runs that end and runs that are killed, and its git history has a merge.
+file, git and Pub/Sub sources have a delay, so holds are saved, and resumed,
+across runs that end and runs that are killed, and its git history has a
+merge. Its subscription holds a message published before the source started,
+which is never reported, and delivers what's leased again twice along the
+way.

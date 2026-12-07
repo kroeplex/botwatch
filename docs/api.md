@@ -4,7 +4,8 @@ botwatch's parts work as a library. The [design](design.md) explains how they
 fit together; the docstrings have the details.
 
 The command's own machinery isn't part of it: the state file, its buffer and
-acknowledgement, and the records the run writes itself, `botwatch.source_failed`,
+acknowledgement, the lock on the state file, and the records the run writes
+itself, `botwatch.source_failed`, `botwatch.source_down`,
 `botwatch.doorbell_failed` and `botwatch.source_quiet`. A library caller that
 wants to report sources that have gone quiet keeps its own record of when each
 last yielded an update with events, after any `exclude_events` stage.
@@ -73,6 +74,22 @@ last yielded an update with events, after any `exclude_events` stage.
 | `GitError` | Raised when git fails, such as on a path that isn't a repository. |
 | `resolve_full_name(repo, name)` | The full name of the ref a short name stands for, as `botwatch add` resolves it. |
 | `Ref`, `Sha` | Validated string types. |
+
+## `botwatch.pubsub`
+
+Needs the `pubsub` extra only for Application Default Credentials; the client
+takes any `GetHeaders`.
+
+| Name | What it is |
+| --- | --- |
+| `PubSubClient(get_headers)` | An async Pub/Sub REST client, used as an async context manager. `get_headers(refresh=False)` returns the headers that authorize a call, refreshing them when asked, as the client does after a 401. It doesn't retry, and raises `PubSubError`. |
+| `PubSubEngine(client)` | Serves every Pub/Sub source in a run: opens or creates each subscription, pulls on demand, keeps what it pulled leased until it's acknowledged, and tells when a subscription is down. `start(report_down)` it with a callback taking the subscription and why, and `aclose()` it once the sources are closed, which hands back what's leased and drains acknowledgements. |
+| `watch(engine, subscription, *, state, topic=None, include=(), fields=None, max_message=DEFAULT_MAX_MESSAGE, delay=timedelta(0))` | A source for the messages on a subscription, a full name such as `projects/my-project/subscriptions/alerts`, created on `topic` if it's missing and `topic` is given. It reports each message published since it started whose view, `{"attributes": …, "data": …}`, matches any of `include`, or every one without any, cut to `fields`. It acknowledges a message only once it's resumed after yielding the update that reports it. With a `delay`, it reports what it pulls that long after the first. |
+| `PubSubState` | A Pub/Sub source's state: `started`, by Pub/Sub's clock, `held_since`, and `seen`, the message IDs it has reported lately, with when. |
+| `MessageReceived` | The `pubsub.message_received` event, with `attributes`, `data`, and an `error` when the payload can't be reported. |
+| `PubSubEvent` | The union of the Pub/Sub events. |
+| `PubSubError`, `MissingCredentialsError`, `MissingSubscriptionError`, `WrongTopicError` | Raised by the client and the source; `PubSubError.status` is the HTTP status of an error response. The last three, HTTP 400, 403 and 404, and a third 401 in a row, fail a source; the rest are tried again. |
+| `GetHeaders` | What `PubSubClient` needs to authorize its calls. |
 
 ## Example
 

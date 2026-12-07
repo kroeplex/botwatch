@@ -3,9 +3,9 @@
 **Let your AI agent sleep until something actually happens.**
 
 An agent that reacts to the outside world, such as Slack channels and threads,
-GitHub pull requests, another agent's transcript or commits landing on a
-branch, usually polls: it wakes every few minutes, checks
-every source, finds nothing, and goes back to sleep. For an LLM agent each wake
+GitHub pull requests, another agent's transcript, commits landing on a branch
+or alerts arriving on a Pub/Sub subscription, usually polls: it wakes every
+few minutes, checks every source, finds nothing, and goes back to sleep. For an LLM agent each wake
 is a full turn over its whole context. Most of the tokens you pay for go on
 re-reading that context only to confirm nothing happened, and every real event
 still waits for the next tick.
@@ -65,14 +65,18 @@ a hosted service. botwatch is a small, one-shot command-line tool.
   again.
 - **The state file is its memory.** It records how far each source has got,
   and every event printed that you haven't acknowledged. It's written
-  atomically as the run goes, each event saved before it's printed. Without
-  one, every run starts each source from its `start_after`, or else from now.
+  atomically as the run goes, each event saved before it's printed, and one
+  run at a time holds it: a newer run on the same state file ends the older
+  one. Without one, every run starts each source from its `start_after`, or
+  else from now.
 - **Nothing printed is lost.** Each run prints the events you haven't
   acknowledged again, first, however the last run ended and whatever became of
   its output. Acknowledge by passing the last `seq` you handled as `--ack` to
   the next run. Dedupe on `(source, id)`.
 - **Failures don't wake you early.** A source that breaks prints a
-  `botwatch.source_failed` line and stays down for that run. A run with nothing
+  `botwatch.source_failed` line and stays down for that run. A Pub/Sub
+  subscription that's unreachable for a while prints `botwatch.source_down`,
+  and recovers within the run. A run with nothing
   to report always lasts the full quiet timeout, so a loop around botwatch never
   spins.
 
@@ -94,6 +98,10 @@ pull requests and their checks: a fine-grained token or GitHub App needs read
 access to pull requests, checks and commit statuses.
 
 File and git sources need no token. A git source needs `git` on the `PATH`.
+
+Pub/Sub sources, and the Slack doorbell, need the `pubsub` extra,
+`botwatch[pubsub]`, and Application Default Credentials, such as from
+`gcloud auth application-default login` or a service account.
 
 ## Using it from an agent
 
@@ -339,6 +347,60 @@ They poll locally, every second for a file and every 5 seconds for a ref by
 default, which costs nothing remote. `add` turns a short ref name into its
 full one with git.
 
+### Pub/Sub: alerts and other feeds
+
+Many systems already publish what an agent would want to wake on to Pub/Sub,
+such as Cloud Monitoring alerts, billing budgets and Security Command Center
+findings. A Pub/Sub source reports each message on a subscription of your
+own:
+
+```yaml
+sources:
+  - type: pubsub
+    subscription: projects/my-project/subscriptions/my-agent-alerts   # yours alone
+    topic: projects/my-project/topics/monitoring-alerts   # optional: create the subscription on it
+    include:                                     # optional: report a message matching any rule
+      - {data.incident.state: open}              # paths start attributes. or data.
+    fields: [data.incident.summary, data.incident.url]   # optional: keep just these
+    delay: 30s                                   # optional: batch a burst into one wake
+```
+
+```console
+$ botwatch add --config watch.yaml pubsub projects/my-project/subscriptions/my-agent-alerts \
+    --topic projects/my-project/topics/monitoring-alerts \
+    --include data.incident.state=open --field data.incident.summary
+added pubsub:projects/my-project/subscriptions/my-agent-alerts
+```
+
+- **Each message** arrives as `pubsub.message_received`, with its
+  `attributes`, and its payload as `data`: decoded as JSON, or as a string if
+  it isn't JSON. `include` and `fields` work as for a file's records, over
+  `{"attributes": …, "data": …}`. A payload that's over `max_message` (1 MiB),
+  isn't UTF-8 or can't be written back out as JSON arrives with `data: null`
+  and an `error`, whatever `include` says.
+- **It consumes the subscription.** botwatch acknowledges a message in
+  Pub/Sub once it has saved it, so the run needs `--state`, and a message no
+  rule matches is acknowledged and dropped. To keep every message, leave out
+  `include`, or filter in the subscription. Use a subscription per caller:
+  callers sharing one split its messages.
+- **Starting.** A new source starts from now, by Pub/Sub's clock, so a
+  subscription that's been filling doesn't flood the first wake.
+  `--start-after` takes a time to start earlier, as far back as the
+  subscription keeps messages.
+- **The subscription.** With `topic`, the first run creates a missing one,
+  with no filter, a 60s acknowledgement deadline, 7 days' retention and expiry
+  after 31 days without use. Without it, a missing subscription fails the
+  source, which suits subscriptions your infrastructure owns.
+- **Permissions:** `pubsub.subscriptions.get` and `pubsub.subscriptions.consume`
+  on the subscription, such as from Pub/Sub Viewer and Pub/Sub Subscriber on
+  it. With `topic`, also `pubsub.subscriptions.create` in the subscription's
+  project, and `pubsub.topics.attachSubscription` on the topic, which Pub/Sub
+  Subscriber on the topic grants.
+
+A message may arrive more than once, as Pub/Sub delivers at least once.
+botwatch drops a redelivery it has reported in the last 10 minutes; dedupe on
+`(source, id)` as for any source.
+
 ### Growing and pruning the watch set
 
 Long-running agents keep joining new threads, and eventually stop caring about
@@ -380,14 +442,14 @@ Each record is one JSON line:
 | --- | --- |
 | `seq` | An integer that increases through the output and is never reused within a state file. Pass the last one you handled as the next run's `--ack`. |
 | `replay` | Whether it repeats an event an earlier run printed that you haven't acknowledged. A replay keeps its `seq` and its event's `id`. |
-| `wake` | Whether it can end the wait: true for a new event, and for a replay that hasn't woken you before; false for a replay riding along, for a failure, and for a quiet report. |
+| `wake` | Whether it can end the wait: true for a new event, and for a replay that hasn't woken you before; false for a replay riding along, for a failure or outage, and for a quiet report. |
 | `source` | Which source it came from, or `botwatch:doorbell` for the doorbell. |
-| `event.type` | What happened: `slack.message_posted`, `slack.message_edited` or `slack.thread_active`; `github.comment_posted`, `github.review_submitted`, `github.head_changed`, `github.state_changed` or `github.checks_concluded`; `file.record_appended` or `file.rewound`; `git.commit_landed`, `git.ref_forced` or `git.commits_skipped`; or `botwatch.source_failed`, `botwatch.doorbell_failed` or `botwatch.source_quiet`. |
+| `event.type` | What happened: `slack.message_posted`, `slack.message_edited` or `slack.thread_active`; `github.comment_posted`, `github.review_submitted`, `github.head_changed`, `github.state_changed` or `github.checks_concluded`; `file.record_appended` or `file.rewound`; `git.commit_landed`, `git.ref_forced` or `git.commits_skipped`; `pubsub.message_received`; or `botwatch.source_failed`, `botwatch.source_down`, `botwatch.doorbell_failed` or `botwatch.source_quiet`. |
 | `event.id` | Unique within its source and stable across runs. Dedupe on `(source, id)`. A file record's `id` is unique only while the source's state lasts: a file source removed and added again, or run without `--state`, numbers its rewinds from 0 again. |
-| `event.time` | When it happened at the source. |
+| `event.time` | When it happened at the source; for a Pub/Sub message, when it was published. |
 
 Replays come first, in their original order, then new events, then quiet
-reports. A failure is never printed again; a quiet report is, until
+reports. A failure or outage is never printed again; a quiet report is, until
 acknowledged, but never wakes you.
 
 Each event type then carries its own fields: for Slack, `conversation`, `ts`,
@@ -406,15 +468,19 @@ and a checks conclusion's `head`, `conclusion` (`success`, `failure` or
 with an `id` of `<rewinds>:<offset>`, and a rewind's `reason`, `replaced` or
 `truncated`; for git, a commit's `sha`, which is also its `id`, `subject`,
 `author`, `email` and committer `time`, a forced move's `before` and `after`,
-and a skip's `count`, `before` and `after`; for
+and a skip's `count`, `before` and `after`; for Pub/Sub, a message's
+`attributes` and `data`, kept to `fields`, and `error` when its payload can't
+be reported, with the message ID as its `id`; for
 `botwatch.source_failed`, `error`, what the source raised; for
-`botwatch.doorbell_failed`, `error`, why it went down; and for
+`botwatch.source_down` and `botwatch.doorbell_failed`, `error`, why it went
+down; and for
 `botwatch.source_quiet`, `quiet_since`, when the source last had events, or
 when a run first saw it, if it has had none since, and `due`, when the report
 fell due, which is also its `id` and `time`. Diagnostics go to stderr. The
 exit status is 0 after a normal run, 2 for a bad config, state file or
-environment, a state file another run saved, or an output nobody reads any
-more, and 130 or 143 after SIGINT or SIGTERM. See the
+environment, a state file another run saved or held on to, or an output nobody
+reads any more, and 130 or 143 after SIGINT or SIGTERM, which is how a newer
+run on the same state file ends an older one. See the
 [CLI reference](docs/cli.md).
 
 ## Using it from Python
@@ -436,7 +502,8 @@ The same pieces work as a library: sources are async generators, and
 Early, but working: new messages in Slack conversations and threads, edits
 made soon after their posting, and replies in unwatched threads; new
 comments, reviews, pushes, state changes and checks on GitHub pull requests;
-records appended to JSON-lines files; and commits landing on local git refs.
+records appended to JSON-lines files; commits landing on local git refs; and
+messages on Pub/Sub subscriptions.
 Sources that have gone quiet are reported, for the caller to prune. Deletions
 and reactions aren't reported yet.
 
