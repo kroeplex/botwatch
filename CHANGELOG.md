@@ -9,6 +9,14 @@
 
 ## [Unreleased]
 
+## <span id="0-14-0" /> [0.14.0](https://github.com/kroeplex/botwatch/compare/0.13.0...0.14.0) - 2026-12-11
+
+### Changes
+
+* Reserve Enhancement 0023 - Peek at what a run would report, without consuming it
+* Propose botwatch peek: what a run would report, without consuming it ([#62](https://github.com/kroeplex/botwatch/pull/62))
+* Peek at what a run would report, without consuming it ([#63](https://github.com/kroeplex/botwatch/pull/63))
+
 ### Upgrade notes
 
 - **`botwatch peek`**, a new command, prints what a run would report without
