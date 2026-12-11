@@ -7,7 +7,7 @@ Conventions and how to write a good issue: **[the shared issue tracker guide](ht
 
 | # | Title | Kind | Status |
 |---|---|---|---|
-| [0023](0023.md) | (reserved) Peek at what a run would report, without consuming it | Enhancement | Open |
+| [0023](0023.md) | Peek at what a run would report, without consuming it | Enhancement | Open |
 | [0022](0022.md) | Watch a Pub/Sub subscription as a source, and make the doorbell one | RFC | Resolved |
 | [0021](0021.md) | Watch a JSON-lines file and a git ref as sources | RFC | Resolved |
 | [0020](0020.md) | Announce activity in a conversation's unwatched threads | RFC | Resolved |
