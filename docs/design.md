@@ -304,7 +304,8 @@ the caller's credentials, and its lock has to be the caller's.
   in full, handing back what it leased within its 5s drain, however late the
   signal comes. The peek then exits 3, having printed only what it already
   had. It holds the lock until the engine has closed, so the hand-back has
-  landed before the run's 10s wait for the lock runs out.
+  landed before the run's 10s wait for the lock runs out, however long the
+  peek's `--timeout`.
 - **Replay.** It writes the buffer as a run replays it, marking nothing
   replayed. A replay that would wake the caller settles it there, before any
   source starts.
@@ -313,7 +314,9 @@ the caller's credentials, and its lock has to be the caller's.
   delay to protect. It runs its own loop over `turbopipes.aselect` rather
   than `select`, which waits out its quiet timeout even once every source has
   ended. It ends at the first update with events, once every source has
-  returned, or after `--timeout`, 4s by default and at most (`TIMEOUT`).
+  returned, or after `--timeout`, 10s by default (`TIMEOUT`), which covers
+  a credentials token, a subscription's lookup and a pull taking seconds
+  each. The timeout needs no cap: a newer run never waits for it.
   - It never resumes a source after an update with events, since a resumed
     Pub/Sub source would acknowledge what it reported. Checkpoints are
     ignored.

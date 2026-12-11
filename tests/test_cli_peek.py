@@ -294,7 +294,29 @@ def test_main__peek__takes_a_missing_state_file_as_idle(
     assert not state.exists()  # never saved
 
 
-@pytest.mark.parametrize('timeout', ['0s', '5s', '4001ms', 'soon', '-1s'])
+@pytest.mark.parametrize(
+    ('arguments', 'timeout'),
+    [([], timedelta(seconds=10)), (['--timeout', '1h'], timedelta(hours=1))],
+    ids=['default', 'long'],
+)
+def test_main__peek__looks_for_its_timeout(
+    arguments: list[str],
+    timeout: timedelta,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    mocker: MockerFixture,
+) -> None:
+    config = _write(tmp_path, _SLACK_SOURCE)
+    state = _save(tmp_path / 'state.yaml')
+    peek_once = mocker.patch.object(peek_module, 'peek_once', return_value='nothing')
+
+    status, _, _ = _peek(capsys, '--config', config, '--state', state, *arguments)
+
+    assert status == 1
+    assert peek_once.call_args.kwargs['timeout'] == timeout
+
+
+@pytest.mark.parametrize('timeout', ['0s', '0ms', 'soon', '-1s'])
 def test_main__peek__fails_on_a_bad_timeout(
     timeout: str,
     tmp_path: Path,

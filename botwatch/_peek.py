@@ -27,8 +27,9 @@ from typing import TextIO
 
 _logger = logging.getLogger(__name__)
 
-TIMEOUT = timedelta(seconds=4)
-"""How long a peek looks: by default, and at most."""
+TIMEOUT = timedelta(seconds=10)
+"""How long a peek looks by default: long enough for a credentials token, a
+subscription's lookup and a pull, which can take several seconds."""
 
 type UncheckedReason = Literal[
     'dead_letter_policy',

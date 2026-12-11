@@ -235,7 +235,7 @@ async def test_peek_once__finds_nothing_at_once(tmp_path: Path) -> None:
     # would be "incomplete".
     assert outcome == 'nothing'
     assert not records
-    assert time.monotonic() - started < _peek.TIMEOUT.total_seconds()
+    assert time.monotonic() - started < 3
 
 
 async def test_peek_once__skips_what_a_run_excludes() -> None:

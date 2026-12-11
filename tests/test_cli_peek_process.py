@@ -19,25 +19,20 @@ from pathlib import Path
 _LOOK = '''
 import os
 import sys
-from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 from tests import _peek_helpers
 from botwatch import _cli
-from botwatch import _peek
 from botwatch import slack
 
 client = _peek_helpers.create_hanging_slack(Path(os.environ['LOOKING']))
-with (
-    mock.patch.object(_peek, 'TIMEOUT', timedelta(minutes=1)),
-    mock.patch.object(slack, 'SlackClient', return_value=client),
-):
-    _cli.main(sys.argv[1:])
+with mock.patch.object(slack, 'SlackClient', return_value=client):
+    _cli.main([*sys.argv[1:], '--timeout', '1m'])
 '''
 """Runs ``botwatch`` with its arguments on a Slack conversation that never
-answers, creating the file ``$LOOKING`` names once it's asked, with a peek's
-timeout a minute rather than 4s, so that a peek is still looking whenever the
-test acts."""
+answers, creating the file ``$LOOKING`` names once it's asked, and a peek's
+timeout of a minute, so that a peek is still looking whenever the test
+acts."""
 
 
 def _start(

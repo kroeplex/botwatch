@@ -104,7 +104,7 @@ caller's tokens and credentials, and takes the caller's lock.
 | `--config CONFIG` | The caller's config. |
 | `--state STATE` | The caller's state file, which a peek reads and never saves. |
 | `--idle DURATION` | Exits 3, printing nothing, if the state file was saved less than `DURATION` ago, such as `5m`. A run saves it as it goes and last as it ends, so its age is how long the caller has gone without a run, which tells a stalled caller from one still acting on its last output. |
-| `--timeout DURATION` | How long to look, at most `4s`, the default. |
+| `--timeout DURATION` | How long to look, `10s` unless given. Any length is safe: a newer run stops the look at once. |
 
 It takes the tokens a run does, and needs the `pubsub` extra only for a
 Pub/Sub source.
@@ -152,8 +152,9 @@ second.
 - A run holding the lock: the peek prints nothing and exits 3. A run is
   never disturbed.
 - A run that starts during a peek ends it, as the newest run does: the peek
-  stops looking, still hands back everything it pulled, and exits 3, well
-  within the run's 10s wait.
+  stops looking at once, whatever its `--timeout`, still hands back
+  everything it pulled, within its 5s drain, and exits 3, inside the run's
+  10s wait.
 - Another peek holding the lock: it exits 2.
 
 **Exit status:**

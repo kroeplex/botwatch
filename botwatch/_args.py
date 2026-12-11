@@ -47,14 +47,10 @@ def _parse_duration(text: str) -> timedelta:
 
 
 def _parse_timeout(text: str) -> timedelta:
-    """A peek's ``--timeout``: more than zero, and at most
-    :data:`botwatch._peek.TIMEOUT`."""
+    """A peek's ``--timeout``: more than zero."""
     timeout = _parse_duration(text)
-    if not timedelta(0) < timeout <= _peek.TIMEOUT:
-        raise argparse.ArgumentTypeError(
-            f'not more than 0s and at most {_duration.format_duration(_peek.TIMEOUT)}:'
-            f' {text}',
-        )
+    if timeout <= timedelta(0):
+        raise argparse.ArgumentTypeError(f'not more than 0s: {text}')
     return timeout
 
 
@@ -245,8 +241,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default=_peek.TIMEOUT,
         metavar='DURATION',
         help=(
-            'how long to look, at most'
-            f' {_duration.format_duration(_peek.TIMEOUT)}'
+            'how long to look, such as 30s; a newer run stops the look at once'
             f' (default: {_duration.format_duration(_peek.TIMEOUT)})'
         ),
     )
