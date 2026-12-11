@@ -169,10 +169,11 @@ and saves it, which a source whose reads can't be repeated needs
   line, ignoring
   one that's empty, unparsable, from another host or its own, sends that PID
   SIGTERM, and waits up to 10s for the lock, which covers a closing run's
-  acknowledgements. It reads the sidecar again on each try, and signals each
-  new PID it names, since a holder that has just taken the lock may not have
-  written its own yet, and a [peek](#peek) may take the lock just as the old
-  holder releases it. A run ended this way exits 143, as on any SIGTERM, and
+  acknowledgements. It reads the sidecar again on each try, since a holder
+  that has just taken the lock may not have written its own yet, and signals
+  a new PID it names when that holder is a [peek](#peek), which may take the
+  lock just as the old holder releases it. A newer run that takes the lock
+  meanwhile isn't signalled, so the newest run still wins. A run ended this way exits 143, as on any SIGTERM, and
   doesn't save again; whatever it pulled from Pub/Sub and didn't acknowledge
   is delivered again. If the lock still isn't free, the new run exits 2.
 - **The sidecar.** A run that takes the lock truncates the sidecar and writes
@@ -302,7 +303,9 @@ the caller's credentials, and its lock has to be the caller's.
   `peek_once` is running, the signal sets its `stop`, which cancels the look
   and only the look: the sources close, and the Pub/Sub engine still closes
   in full, handing back what it leased within its 5s drain, however late the
-  signal comes. The peek then exits 3, having printed only what it already
+  signal comes. The peek then stops waiting for its output's reader, leaving
+  the rest to the writer's thread, so a reader that has stopped reading
+  never holds the lock, and exits 3, having printed only what it already
   had. It holds the lock until the engine has closed, so the hand-back has
   landed before the run's 10s wait for the lock runs out, however long the
   peek's `--timeout`.
@@ -351,8 +354,9 @@ the caller's credentials, and its lock has to be the caller's.
   One not fully looked at gets `botwatch.source_unchecked`, with a `reason`:
   `dead_letter_policy`, `missing_subscription`, `cut_off` for a Pub/Sub
   pull request in flight at the timeout, or `timeout` for any other source
-  still looking then, such as one waiting to try a failed pull again. Neither wakes the caller. A peek that has printed a record that
-  would wake the caller ends without reporting the sources still looking.
+  still looking then, such as one waiting to try a failed pull again.
+  Neither wakes the caller. A peek that has printed a record that would wake
+  the caller ends without reporting the sources still looking.
 - **Exit status.** 0 if it printed a record that would wake the caller; 1 if
   every source finished its look and found nothing; 4 if a source failed or
   was unchecked; 3 for a live or recent run; 2 for an error, including

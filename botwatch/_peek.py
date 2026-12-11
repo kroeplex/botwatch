@@ -284,6 +284,28 @@ async def _look_until_stopped(
             await looking
 
 
+async def _drain(writer: _utils.lines.LineWriter, stop: asyncio.Event) -> None:
+    """Waits until ``writer`` has written everything, unless ``stop`` is set
+    first, as by a newer run, which leaves the rest to the writer's thread,
+    so that a reader that has stopped reading never holds the peek. Raises
+    :class:`botwatch._run.OutputError` if writing failed."""
+    draining = asyncio.ensure_future(writer.drain())
+    stopping = asyncio.create_task(stop.wait())
+    try:
+        await asyncio.wait({draining, stopping}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        stopping.cancel()
+        await asyncio.gather(stopping, return_exceptions=True)
+    if draining.done():
+        try:
+            draining.result()
+        except Exception as error:
+            raise _run.OutputError(f'cannot write the output: {error}') from error
+    else:
+        draining.cancel()
+        await asyncio.gather(draining, return_exceptions=True)
+
+
 async def peek_once(
     config: _config.Config,
     state: _state.StateFile,
@@ -306,7 +328,8 @@ async def peek_once(
 
     Setting ``stop``, as a newer run's signal does, cancels the look, and
     only the look: the Pub/Sub engine still closes in full, handing back what
-    it leased. A peek asked to stop at any point ends ``stopped``.
+    it leased. Then the peek stops waiting for ``out``'s reader. A peek asked
+    to stop at any point ends ``stopped``.
 
     A Pub/Sub engine in ``clients`` is started before any source and closed
     once they are, which hands back every message pulled and not dropped. A
@@ -331,10 +354,7 @@ async def peek_once(
                     timeout=timeout,
                     stop=stop,
                 )
-        try:
-            await writer.drain()
-        except Exception as error:
-            raise _run.OutputError(f'cannot write the output: {error}') from error
+        await _drain(writer, stop)
     finally:
         writer.close()
     return 'stopped' if stop.is_set() else look.outcome

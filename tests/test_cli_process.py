@@ -9,38 +9,22 @@ import time
 from ._process_helpers import QUIET_DRIVER
 from ._process_helpers import ROOT
 from ._process_helpers import TIMEOUT
-from ._run_helpers import create_posted
+from ._process_helpers import is_untouched
+from ._process_helpers import save_full_buffer
 from botwatch import _config
 from botwatch import _state
-from botwatch import slack
 from pathlib import Path
-
-_KEY = _config.SourceKey('slack:C0123456789')
-
-_EVENTS = 600
-"""Enough buffered events, at about 2 KiB each, to fill any pipe's buffer."""
 
 
 def _start(tmp_path: Path, config: str) -> tuple[subprocess.Popen[str], Path]:
-    """Starts a run on a state file whose buffer holds :data:`_EVENTS` events,
+    """Starts a run on a state file whose buffer holds :data:`EVENTS` events,
     none acknowledged, with stdout and stderr on pipes."""
     config_path = tmp_path / 'watch.yaml'
     config_path.write_text(
         config + 'sources: [{type: slack, conversation: C0123456789}]\n',
     )
     state_path = tmp_path / 'state.yaml'
-    _state.StateFile(
-        sources={_KEY: slack.SlackState(after='1785600000.000000')},
-        buffer=tuple(
-            _state.Buffered(
-                seq=number,
-                source=_KEY,
-                event=create_posted(f'{1785600000 + number}.000000', text='x' * 2000),
-            )
-            for number in range(1, _EVENTS + 1)
-        ),
-        next_seq=_EVENTS + 1,
-    ).save(state_path)
+    save_full_buffer(state_path)
     process = subprocess.Popen(  # pylint: disable=consider-using-with
         [
             sys.executable,
@@ -60,15 +44,6 @@ def _start(tmp_path: Path, config: str) -> tuple[subprocess.Popen[str], Path]:
     return process, state_path
 
 
-def _is_untouched(state_path: Path) -> bool:
-    """Whether the buffer still holds every event, none acknowledged or
-    marked replayed."""
-    buffer = _state.StateFile.load(state_path).buffer
-    return [(entry.seq, entry.replayed) for entry in buffer] == [
-        (number, False) for number in range(1, _EVENTS + 1)
-    ]
-
-
 @pytest.mark.timeout(TIMEOUT * 2)
 def test_run__exits_on_sigterm_while_stdout_is_full(tmp_path: Path) -> None:
     process, state_path = _start(tmp_path, 'quiet_timeout: 1h\nlinger: 1h\n')
@@ -81,7 +56,7 @@ def test_run__exits_on_sigterm_while_stdout_is_full(tmp_path: Path) -> None:
 
     assert first.startswith('{"seq":1,"replay":true,"wake":true,')
     assert status == 128 + signal.SIGTERM, errors
-    assert _is_untouched(state_path)
+    assert is_untouched(state_path)
 
 
 @pytest.mark.timeout(TIMEOUT * 2)
@@ -96,7 +71,7 @@ def test_run__fails_once_its_reader_has_gone(tmp_path: Path) -> None:
     assert status == 2, errors
     assert 'cannot write the output' in errors
     assert 'Exception ignored' not in errors
-    assert _is_untouched(state_path)  # under ack: exit, still unacknowledged
+    assert is_untouched(state_path)  # under ack: exit, still unacknowledged
 
 
 @pytest.mark.timeout(TIMEOUT * 2)
@@ -111,7 +86,7 @@ def test_run__exits_on_sigint(tmp_path: Path) -> None:
     assert first.startswith('{"seq":1,"replay":true,"wake":true,')
     assert process.returncode == 128 + signal.SIGINT, errors
     assert 'Traceback' not in errors
-    assert _is_untouched(state_path)
+    assert is_untouched(state_path)
 
 
 def _start_quiet(

@@ -120,11 +120,13 @@ def test_lock__signals_the_holder(mark: str, tmp_path: Path) -> None:
     assert status == -signal.SIGTERM
 
 
-def test_lock__signals_each_holder_the_sidecar_names(
+@pytest.mark.parametrize('mark', ['peek\n', ''], ids=['peek', 'run'])
+def test_lock__signals_a_peek_that_takes_the_lock_meanwhile(
+    mark: str,
     tmp_path: Path,
     mocker: MockerFixture,
 ) -> None:
-    mocker.patch.object(_state, 'LOCK_WAIT', timedelta(seconds=2))
+    mocker.patch.object(_state, 'LOCK_WAIT', timedelta(seconds=1))
     path = tmp_path / 'state.yaml'
     sidecar = tmp_path / 'state.yaml.lock'
     command = [sys.executable, '-c', 'import time; time.sleep(30)']
@@ -132,24 +134,28 @@ def test_lock__signals_each_holder_the_sidecar_names(
         try:
             with _state.lock(path):
                 sidecar.write_text(_name(first.pid))
-                # As if a peek took the lock as the first holder released it.
+                # As if a peek, or a newer run, took the lock as the first
+                # holder released it.
                 taken = threading.Timer(
                     0.2,
                     sidecar.write_text,
-                    [f'{_name(second.pid)}peek\n'],
+                    [f'{_name(second.pid)}{mark}'],
                 )
                 taken.start()
                 with pytest.raises(_state.LockError):
                     with _state.lock(path):
                         pass
                 taken.join()
-            statuses = [first.wait(timeout=10), second.wait(timeout=10)]
+            first_status = first.wait(timeout=10)
+            second_status = second.wait(timeout=10) if mark else second.poll()
         finally:
             for holder in [first, second]:
                 with contextlib.suppress(ProcessLookupError):
                     holder.kill()
 
-    assert statuses == [-signal.SIGTERM, -signal.SIGTERM]
+    assert first_status == -signal.SIGTERM
+    # A newer run that took the lock keeps it: the newest run wins.
+    assert second_status == (-signal.SIGTERM if mark else None)
 
 
 def test_lock__signals_a_holder_that_writes_its_pid_late(tmp_path: Path) -> None:

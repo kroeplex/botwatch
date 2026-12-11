@@ -10,6 +10,8 @@ import time
 from ._process_helpers import QUIET_DRIVER
 from ._process_helpers import ROOT
 from ._process_helpers import TIMEOUT
+from ._process_helpers import is_untouched
+from ._process_helpers import save_full_buffer
 from botwatch import _config
 from botwatch import _state
 from botwatch import slack
@@ -243,3 +245,29 @@ def test_peek__exits_130_on_sigint(tmp_path: Path) -> None:
     assert out == ''
     assert 'Traceback' not in errors
     assert sidecar.read_text() == ''
+
+
+@pytest.mark.timeout(TIMEOUT * 2)
+def test_peek__exits_3_on_sigterm_while_stdout_is_full(tmp_path: Path) -> None:
+    state = tmp_path / 'state.yaml'
+    save_full_buffer(state)
+    sidecar = tmp_path / 'state.yaml.lock'
+    with _started(
+        QUIET_DRIVER,
+        'peek',
+        '--config',
+        _write_config(tmp_path, '1s'),
+        '--state',
+        state,
+    ) as peeking:
+        assert peeking.stdout is not None
+        first = peeking.stdout.readline()  # then nobody reads stdout
+        peeking.send_signal(signal.SIGTERM)
+        status = peeking.wait(timeout=TIMEOUT)
+        assert peeking.stderr is not None
+        errors = peeking.stderr.read()
+
+    assert first.startswith('{"seq":1,"replay":true,"wake":true,')
+    assert status == 3, errors
+    assert sidecar.read_text() == ''
+    assert is_untouched(state)

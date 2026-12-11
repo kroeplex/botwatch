@@ -241,10 +241,21 @@ def _read_sidecar(descriptor: int) -> str:
     return os.pread(descriptor, 512, 0).decode('utf-8', errors='replace')
 
 
+def _is_peek(sidecar: str) -> bool:
+    """Whether the sidecar's text marks its holder as a peek."""
+    return sidecar.splitlines()[1:2] == [PEEK_MARK]
+
+
 def _read_holder(descriptor: int) -> int | None:
     """The PID the lock's holder wrote on the sidecar's first line, unless
     it's empty, unparsable, from another host, or this process's own."""
-    first, _, _rest = _read_sidecar(descriptor).partition('\n')
+    return _parse_holder(_read_sidecar(descriptor))
+
+
+def _parse_holder(sidecar: str) -> int | None:
+    """The PID on the sidecar's first line, as :func:`_read_holder` reads
+    it."""
+    first, _, _rest = sidecar.partition('\n')
     host, _, pid_text = first.strip().rpartition(' ')
     pid = int(pid_text) if pid_text.isdigit() else None
     return (
@@ -258,20 +269,26 @@ def _read_holder(descriptor: int) -> int | None:
 
 
 def _stop_holder(descriptor: int, signalled: int | None) -> int | None:
-    """Asks the lock's holder, by the PID it wrote, to end, unless it's
-    ``signalled``, the PID last asked, returning the PID last asked."""
-    pid = _read_holder(descriptor)
-    if pid is not None and pid != signalled:
+    """Asks the lock's holder, by the PID it wrote, to end: the first one the
+    sidecar names, and after that only a new one that's a peek, so a newer
+    run that took the lock keeps it. Returns the PID last asked, starting
+    from ``signalled``."""
+    sidecar = _read_sidecar(descriptor)
+    pid = _parse_holder(sidecar)
+    asked = (
+        pid if signalled is None or (pid != signalled and _is_peek(sidecar)) else None
+    )
+    if asked is not None:
         with contextlib.suppress(ProcessLookupError, PermissionError, OverflowError):
-            os.kill(pid, signal.SIGTERM)
-    return pid if pid is not None else signalled
+            os.kill(asked, signal.SIGTERM)
+    return asked if asked is not None else signalled
 
 
 def _wait_for_lock(descriptor: int, wait: timedelta) -> bool:
     """Whether it took the lock within ``wait``, having asked its holder to
-    end. Each try reads the sidecar again, and asks each new PID it names: a
-    holder may not have written its PID yet, or the lock may have passed to
-    another, such as a peek starting just as the old holder released it."""
+    end. Each try reads the sidecar again, since a holder may not have written
+    its PID yet, and asks a new PID it names when that holder is a peek, which
+    can take the lock just as the old holder releases it."""
     deadline = time.monotonic() + wait.total_seconds()
     signalled = _stop_holder(descriptor, None)
     is_locked = _try_lock(descriptor)
@@ -347,7 +364,7 @@ def lock_for_peek(path: Path) -> Iterator[None]:
     try:
         holder = _wait_for_holder(descriptor, HOLDER_WAIT)
         if holder is not None:
-            is_peek = holder.splitlines()[1:2] == [PEEK_MARK]
+            is_peek = _is_peek(holder)
             kind = 'a peek' if is_peek else 'a run'
             raise LockHeldError(
                 f'{kind} holds {get_lock_path(path)}',

@@ -23,7 +23,7 @@
   `peek`, so anything else that reads the sidecar should read just its first
   line. Upgrade the callers' botwatch before peeking them: an older run can't
   read a peek's sidecar, so it waits for the peek to end instead of
-  signalling it, and can give up after its 10s.
+  signalling it, and usually gives up after its 10s, exiting 2.
 
 ## <span id="0-13-0" /> [0.13.0](https://github.com/kroeplex/botwatch/compare/0.12.0...0.13.0) - 2026-12-06
 
