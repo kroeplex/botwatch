@@ -52,7 +52,8 @@ type Source[StateT, EventT: Event] = AsyncGenerator[Update[StateT, EventT], None
 
 A source is created from its previous state, or from none to start from now,
 and its first update is a checkpoint of its starting state. It yields forever,
-and it fails by raising.
+and it fails by raising. Created for one pass, with ``once``, it returns after
+its opening poll.
 
 Its consumer stops it by cancelling the pull in progress, or by closing it
 (e.g. with :func:`contextlib.aclosing`) when none is. Either way its cleanup

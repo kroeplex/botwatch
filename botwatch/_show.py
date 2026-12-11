@@ -136,12 +136,7 @@ def _describe_settings(source: _config.SourceConfig) -> str:
     )
     delay = (
         f', delay {_duration.format_duration(source.delay)}'
-        if isinstance(
-            source,
-            _config.FileSourceConfig
-            | _config.GitSourceConfig
-            | _config.PubSubSourceConfig,
-        )
+        if isinstance(source, _config.DELAYED_SOURCE_CONFIGS)
         and source.delay > timedelta(0)
         else ''
     )

@@ -60,6 +60,9 @@ class FakePubSub:
     subscriptions: dict[str, str] = field(default_factory=dict)
     """Each subscription's topic, by name."""
 
+    dead_letters: set[str] = field(default_factory=set)
+    """The subscriptions with a dead-letter policy."""
+
     ack_deadline: float = 60.0
     """Seconds a delivery is leased for, until ``modifyAckDeadline`` sets
     otherwise."""
@@ -265,8 +268,18 @@ class FakePubSub:
             )
         elif verb == 'get':
             topic = self.subscriptions.get(name)
+            policy = (
+                {
+                    'deadLetterPolicy': {
+                        'deadLetterTopic': f'{topic}-dead',
+                        'maxDeliveryAttempts': 5,
+                    },
+                }
+                if name in self.dead_letters
+                else {}
+            )
             response = (
-                httpx.Response(200, json={'name': name, 'topic': topic})
+                httpx.Response(200, json={'name': name, 'topic': topic, **policy})
                 if topic is not None
                 else httpx.Response(404, json={'error': {'message': 'not found'}})
             )

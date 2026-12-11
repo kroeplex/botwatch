@@ -274,7 +274,7 @@ def _find_wait(
     )
 
 
-async def watch(
+def watch(
     engine: _engine.PubSubEngine,
     subscription: str,
     *,
@@ -284,8 +284,10 @@ async def watch(
     fields: Sequence[str] | None = None,
     max_message: int = DEFAULT_MAX_MESSAGE,
     delay: timedelta = timedelta(0),
+    once: bool = False,
 ) -> _source.Source[PubSubState, PubSubEvent]:
-    """Watches a Pub/Sub subscription, forever, through ``engine``.
+    """Watches a Pub/Sub subscription, forever, through ``engine``, or with
+    ``once``, for one look.
 
     Opens the subscription, creating it on ``topic`` if it's missing and
     ``topic`` is given. Starts from ``state``, or when it's ``None`` from now,
@@ -309,11 +311,35 @@ async def watch(
     starts holding saves ``held_since``, so that the deadline outlives the
     run.
 
+    With ``once``, it never creates the subscription, and pulls until a pull
+    returns something to report, which it yields, or returns nothing, and
+    then returns. It acknowledges what it drops, and never what it reports,
+    which closing hands back. It raises :class:`MissingSubscriptionError` for
+    a missing subscription, and :class:`DeadLetterPolicyError`, without
+    pulling, for one with a dead-letter policy, under which a hand-back
+    counts as a delivery attempt.
+
     Raises :class:`~botwatch._pubsub.PubSubError` for a failure that trying
     again won't change, such as a missing subscription without ``topic``.
     """
     settings = _Settings(include=include, fields=fields, max_message=max_message)
     feed = engine.feed(subscription, topic=topic)
+    return (
+        _look(feed, state, settings, delay=delay)
+        if once
+        else _watch(feed, state, settings, delay=delay)
+    )
+
+
+async def _watch(
+    feed: _engine.Feed,
+    state: PubSubState | None,
+    settings: _Settings,
+    *,
+    delay: timedelta,
+) -> _source.Source[PubSubState, PubSubEvent]:
+    """Watches ``feed``'s subscription, forever, as :func:`watch`
+    describes."""
     try:
         saved = state if state is not None else PubSubState(started=await feed.open())
         opened = _delay.get_now()
@@ -346,5 +372,51 @@ async def watch(
                     )
                     held = {}
                 saved = update.state
+    finally:
+        feed.close()
+
+
+async def _look(
+    feed: _engine.Feed,
+    state: PubSubState | None,
+    settings: _Settings,
+    *,
+    delay: timedelta,
+) -> _source.Source[PubSubState, PubSubEvent]:
+    """One look at ``feed``'s subscription, as :func:`watch` describes with
+    ``once``."""
+    try:
+        found = await feed.look_up()
+        if found.dead_letter_policy is not None:
+            raise _engine.DeadLetterPolicyError(
+                f'{feed.subscription} has a dead-letter policy, under which'
+                ' handing messages back counts as a delivery attempt',
+            )
+        saved = (
+            state
+            if state is not None
+            else PubSubState(
+                started=found.date if found.date is not None else _delay.get_now(),
+            )
+        )
+        opened = _delay.get_now()
+        yield _source.Update(events=(), state=saved)
+
+        held: dict[str, _Held] = {}
+        is_pulling = True
+        while is_pulling:
+            messages = await feed.pull(until_any=False)
+            feed.acknowledge(_hold(messages, saved, held, settings))
+            is_pulling = bool(messages) and not held
+        update = _choose_update(
+            saved,
+            held,
+            now=_delay.get_now(),
+            opened=opened,
+            delay=delay,
+            is_full=feed.is_full,
+        )
+        if update is not None:
+            yield update
     finally:
         feed.close()

@@ -94,6 +94,13 @@ class Subscription(pydantic.BaseModel):
 
     topic: str
 
+    dead_letter_policy: dict[str, object] | None = pydantic.Field(
+        default=None,
+        alias='deadLetterPolicy',
+    )
+    """Where messages delivered too often go, if anywhere. With one, every
+    delivery, a message handed back included, counts as an attempt."""
+
     date: datetime | None = None
     """Pub/Sub's clock as it answered, from the response's ``Date`` header,
     if it had one."""

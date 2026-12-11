@@ -8,6 +8,7 @@ from .. import _source
 from . import _api
 from . import _doorbells
 from . import _events
+from . import _pacing
 from . import _threads
 from . import _ts
 from collections.abc import AsyncGenerator
@@ -237,53 +238,6 @@ async def _fetch_start_state(
     return SlackState(after=latest)
 
 
-_OUT_OF_VIEW = _api.RecentHistory(messages=(), is_complete=False)
-"""What a thread reads in place of the shared history once a page has shown
-its first message to be older than the page: nothing, so the thread calls
-``conversations.replies`` on every poll. The message only ever scrolls further
-out. A short page can still mislead it, which costs a replies call per poll
-until the next run."""
-
-
-def _is_in_view(recent: _api.RecentHistory, thread_ts: _ts.SlackTs | None) -> bool:
-    """Whether ``recent`` leaves the top level, or a thread, in view of the
-    shared history: unless it shows something, and the thread's first message
-    is older than all of it."""
-    return thread_ts is None or not recent.messages or recent.covers(thread_ts)
-
-
-def _find_newest_ts(
-    recent: _api.RecentHistory,
-    *,
-    is_in_view: bool,
-    after: _ts.SlackTs,
-) -> _ts.SlackTs:
-    """The newest message a source can see without a call of its own: any
-    message or reply in ``recent`` while it's in view of the shared history,
-    and otherwise the source's own newest, ``after``."""
-    shared = [message.latest_ts for message in recent.messages] if is_in_view else []
-    return max([after, *shared])
-
-
-def _choose_poll_interval(
-    newest: _ts.SlackTs,
-    *,
-    now: datetime,
-    poll_interval: timedelta,
-    active_poll_interval: timedelta,
-    active_window: timedelta,
-) -> timedelta:
-    """``active_poll_interval``, when it's the shorter, while ``newest`` is
-    within ``active_window`` of ``now``, and ``poll_interval`` otherwise. A
-    ``newest`` after ``now``, by clock skew, counts as just posted."""
-    age = max(now - _ts.ts_to_datetime(newest), timedelta(0))
-    return (
-        min(poll_interval, active_poll_interval)
-        if age < active_window
-        else poll_interval
-    )
-
-
 _RETRY_DELAYS = (0.0, 1.0, 2.0, 4.0)
 """Seconds before each try at reading the messages a doorbell announced, since
 the Web API can briefly trail the event that rang it."""
@@ -398,7 +352,7 @@ class _Watch:
                 fetched_after=fetched_after,
             )
             if progress.is_in_view and not is_direct
-            else _OUT_OF_VIEW
+            else _pacing.OUT_OF_VIEW
         )
         messages = await (
             self.read_top_level(progress.state, recent, edits)
@@ -541,12 +495,12 @@ class _Watch:
         progress.last_poll = asyncio.get_running_loop().time()
         progress.last_fetch = started
         if recent is not None:
-            progress.is_in_view = progress.is_in_view and _is_in_view(
+            progress.is_in_view = progress.is_in_view and _pacing.stays_in_view(
                 recent,
                 self.thread_ts,
             )
         newest = (
-            _find_newest_ts(
+            _pacing.find_newest_ts(
                 recent,
                 is_in_view=progress.is_in_view,
                 after=progress.state.after,
@@ -554,7 +508,7 @@ class _Watch:
             if recent is not None
             else progress.state.after
         )
-        progress.own_interval = _choose_poll_interval(
+        progress.own_interval = _pacing.choose_poll_interval(
             newest,
             now=datetime.now(timezone.utc),
             poll_interval=self.poll_interval,
@@ -810,6 +764,25 @@ class _Watch:
         else:
             self.give_up(progress.state, targets, heard_before=first_started)
 
+    async def poll(
+        self,
+        progress: _Progress,
+        *,
+        once: bool,
+    ) -> AsyncGenerator[_source.Update[SlackState, _events.SlackEvent], None]:
+        """Polls whenever a poll is due, forever, or with ``once``, once."""
+        is_polling = True
+        while is_polling:
+            polls = (
+                self.poll_on_doorbell(progress)
+                if await self.wait_for_poll(progress)
+                else self.poll_on_schedule(progress)
+            )
+            async with contextlib.aclosing(polls):
+                async for update in polls:
+                    yield update
+            is_polling = not once
+
     def has_answered(
         self,
         state: SlackState,
@@ -909,9 +882,10 @@ async def watch(
     edit_window: timedelta = DEFAULT_EDIT_WINDOW,
     doorbell: _doorbells.Doorbell | None = None,
     discovery: _threads.ThreadDiscovery | None = None,
+    once: bool = False,
 ) -> _source.Source[SlackState, _events.SlackEvent]:
     """Watches a conversation's top level, or with ``thread_ts`` one thread,
-    forever.
+    forever, or with ``once``, for one poll.
 
     Starts from ``state``, or when it's ``None`` from just after the newest
     message already there, and first yields that starting state as a
@@ -947,6 +921,9 @@ async def watch(
     now. Each thread seeded from ``discovery`` that has scrolled out of the
     history is checked once, at the first poll. Without one, the source drops
     any records in ``state``.
+
+    With ``once``, it makes its opening poll, yields an update if the poll
+    found anything, and returns.
 
     Example::
 
@@ -988,13 +965,10 @@ async def watch(
         doorbell=doorbell,
         discovery=discovery,
     )
-    progress = _Progress(state=current, own_interval=poll_interval)
-    while True:
-        polls = (
-            watched.poll_on_doorbell(progress)
-            if await watched.wait_for_poll(progress)
-            else watched.poll_on_schedule(progress)
-        )
-        async with contextlib.aclosing(polls):
-            async for update in polls:
-                yield update
+    polls = watched.poll(
+        _Progress(state=current, own_interval=poll_interval),
+        once=once,
+    )
+    async with contextlib.aclosing(polls):
+        async for update in polls:
+            yield update

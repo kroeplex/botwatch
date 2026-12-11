@@ -10,6 +10,7 @@ import time
 from . import _fake_slack
 from botwatch import slack
 from botwatch.slack import _api
+from botwatch.slack import _pacing
 from botwatch.slack import _ts
 from botwatch.slack import _watch
 from datetime import datetime
@@ -355,7 +356,7 @@ def test_choose_poll_interval(
     active_window: timedelta,
     interval: int,
 ) -> None:
-    assert _watch._choose_poll_interval(
+    assert _pacing.choose_poll_interval(
         newest,
         now=_NOW,
         poll_interval=timedelta(seconds=poll_interval),
@@ -379,15 +380,15 @@ _RECENT = _api.RecentHistory(
         pytest.param(_RECENT, None, True, id='top-level'),
         pytest.param(_RECENT, '1785600001.000000', True, id='thread-in-the-page'),
         pytest.param(_RECENT, '1785600000.000000', False, id='thread-older'),
-        pytest.param(_watch._OUT_OF_VIEW, '1785600000.000000', True, id='empty-page'),
+        pytest.param(_pacing.OUT_OF_VIEW, '1785600000.000000', True, id='empty-page'),
     ],
 )
-def test_is_in_view(
+def test_stays_in_view(
     recent: _api.RecentHistory,
     thread_ts: str | None,
     is_in_view: bool,
 ) -> None:
-    assert _watch._is_in_view(recent, thread_ts) is is_in_view
+    assert _pacing.stays_in_view(recent, thread_ts) is is_in_view
 
 
 @pytest.mark.parametrize(
@@ -399,7 +400,7 @@ def test_is_in_view(
 )
 def test_find_newest_ts(is_in_view: bool, newest: str) -> None:
     assert (
-        _watch._find_newest_ts(
+        _pacing.find_newest_ts(
             _RECENT, is_in_view=is_in_view, after='1785600005.000000'
         )
         == newest

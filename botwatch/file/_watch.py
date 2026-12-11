@@ -529,8 +529,10 @@ async def watch(
     max_line: int = DEFAULT_MAX_LINE,
     poll_interval: timedelta = DEFAULT_POLL_INTERVAL,
     delay: timedelta = timedelta(0),
+    once: bool = False,
 ) -> _source.Source[FileState, FileEvent]:
-    """Watches a JSON-lines file for appended records, forever.
+    """Watches a JSON-lines file for appended records, forever, or with
+    ``once``, for one poll.
 
     Starts from ``state``, or when it's ``None`` from the end of the file, or
     from its beginning once a missing one appears. It first yields that state
@@ -546,6 +548,9 @@ async def watch(
     ``delay`` after it found the first, including those found meanwhile. The
     checkpoint that starts holding saves ``held_since``, so that the deadline
     outlives the run, and is the only one while it holds.
+
+    With ``once``, it makes its opening poll, yields an update if the poll
+    found anything, and returns.
     """
     settings = _Settings(
         path=path,
@@ -559,9 +564,7 @@ async def watch(
     polled = _Polled(state=saved.model_copy(update={'held_since': None}), scan=None)
     held: list[RecordAppended] = []
     checkpointed_at = time.monotonic()
-    wait = 0.0
     while True:
-        await asyncio.sleep(wait)
         now = _delay.get_now()
         polled = await asyncio.to_thread(
             _poll,
@@ -588,9 +591,13 @@ async def watch(
             checkpointed_at = time.monotonic()
             if saved.held_since is None:
                 held = []
-        wait = _delay.find_wait(
-            saved.held_since,
-            delay,
-            poll_interval,
-            _delay.get_now(),
+        if once:
+            break
+        await asyncio.sleep(
+            _delay.find_wait(
+                saved.held_since,
+                delay,
+                poll_interval,
+                _delay.get_now(),
+            ),
         )

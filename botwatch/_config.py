@@ -302,12 +302,14 @@ class SlackSourceConfig(pydantic.BaseModel):
         state: SourceState | None,
         watched_threads: Collection[slack.SlackTs] = (),
         seeds: Mapping[slack.SlackTs, slack.SlackTs] | None = None,
+        once: bool = False,
     ) -> _source.Source[slack.SlackState, slack.SlackEvent]:
         """Its source, from ``state``, or else its start state; a state of
         another type, which its key rules out, counts as none. A top level that
         discovers threads skips ``watched_threads``, those with sources of
         their own, and starts from the records in ``seeds``. Exclude rules
-        never apply to its announcements."""
+        never apply to its announcements. With ``once``, it makes one
+        poll."""
         return _exclude.exclude_events(
             slack.watch(
                 clients.slack,
@@ -337,6 +339,7 @@ class SlackSourceConfig(pydantic.BaseModel):
                     if self.discover_threads
                     else None
                 ),
+                once=once,
             ),
             lambda event: not isinstance(event, slack.ThreadActive)
             and any(rule.matches(event) for rule in self.exclude),
@@ -399,9 +402,11 @@ class GitHubSourceConfig(pydantic.BaseModel):
         clients: Clients,
         *,
         state: SourceState | None,
+        once: bool = False,
     ) -> _source.Source[github.GitHubState, github.GitHubEvent]:
         """Its source, from ``state``, or else its start state; a state of
-        another type, which its key rules out, counts as none."""
+        another type, which its key rules out, counts as none. With ``once``,
+        it makes one poll."""
         return _exclude.exclude_events(
             github.watch(
                 clients.github,
@@ -411,6 +416,7 @@ class GitHubSourceConfig(pydantic.BaseModel):
                     state if isinstance(state, github.GitHubState) else self.start_state
                 ),
                 poll_interval=self.poll_interval,
+                once=once,
             ),
             lambda event: any(rule.matches(event) for rule in self.exclude),
         )
@@ -480,9 +486,11 @@ class FileSourceConfig(pydantic.BaseModel):
         clients: Clients,  # pylint: disable=unused-argument
         *,
         state: SourceState | None,
+        once: bool = False,
     ) -> _source.Source[file.FileState, file.FileEvent]:
         """Its source, from ``state``, or else its start state; a state of
-        another type, which its key rules out, counts as none."""
+        another type, which its key rules out, counts as none. With ``once``,
+        it makes one poll."""
         return file.watch(
             self.path,
             state=state if isinstance(state, file.FileState) else self.start_state,
@@ -491,6 +499,7 @@ class FileSourceConfig(pydantic.BaseModel):
             max_line=self.max_line,
             poll_interval=self.poll_interval,
             delay=self.delay,
+            once=once,
         )
 
 
@@ -549,15 +558,18 @@ class GitSourceConfig(pydantic.BaseModel):
         clients: Clients,  # pylint: disable=unused-argument
         *,
         state: SourceState | None,
+        once: bool = False,
     ) -> _source.Source[git.GitState, git.GitEvent]:
         """Its source, from ``state``, or else its start state; a state of
-        another type, which its key rules out, counts as none."""
+        another type, which its key rules out, counts as none. With ``once``,
+        it makes one poll."""
         return git.watch(
             self.repo,
             self.ref,
             state=state if isinstance(state, git.GitState) else self.start_state,
             poll_interval=self.poll_interval,
             delay=self.delay,
+            once=once,
         )
 
 
@@ -628,9 +640,11 @@ class PubSubSourceConfig(pydantic.BaseModel):
         clients: Clients,
         *,
         state: SourceState | None,
+        once: bool = False,
     ) -> _source.Source[pubsub.PubSubState, pubsub.PubSubEvent]:
         """Its source, from ``state``, or else its start state; a state of
-        another type, which its key rules out, counts as none. Raises
+        another type, which its key rules out, counts as none. With ``once``,
+        it makes one look, and never creates its subscription. Raises
         :class:`ValueError` without a Pub/Sub engine in ``clients``."""
         if clients.pubsub is None:
             raise ValueError('a Pub/Sub source needs a Pub/Sub engine')
@@ -645,7 +659,12 @@ class PubSubSourceConfig(pydantic.BaseModel):
             fields=self.fields,
             max_message=self.max_message,
             delay=self.delay,
+            once=once,
         )
+
+
+DELAYED_SOURCE_CONFIGS = (FileSourceConfig, GitSourceConfig, PubSubSourceConfig)
+"""The source types that take a ``delay``."""
 
 
 type SourceConfig = Annotated[
