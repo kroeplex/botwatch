@@ -103,7 +103,7 @@ class FakePubSub:
 
     hold: float = 0.05
     """Seconds an empty pull is held open, as Pub/Sub holds one until a message
-    arrives."""
+    arrives, unless it's told to return immediately."""
 
     hanging: bool = False
     """Whether a pull hangs for :attr:`hold` and then times out."""
@@ -212,8 +212,11 @@ class FakePubSub:
         if self.hanging:
             await asyncio.sleep(self.hold)
             raise httpx.ReadTimeout('timed out', request=request)
-        max_messages = json.loads(request.content)['maxMessages']
-        deadline = time.monotonic() + self.hold
+        body = json.loads(request.content)
+        max_messages = body['maxMessages']
+        deadline = time.monotonic() + (
+            0.0 if body.get('returnImmediately') else self.hold
+        )
         delivered = self._deliver(name, max_messages)
         while not delivered and time.monotonic() < deadline:
             self._changed.clear()

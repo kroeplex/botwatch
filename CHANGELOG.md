@@ -21,7 +21,9 @@
 - **The lock's sidecar** is read from its first line only, where its holder
   writes its host and PID. A peek holding the lock adds a second line,
   `peek`, so anything else that reads the sidecar should read just its first
-  line.
+  line. Upgrade the callers' botwatch before peeking them: an older run can't
+  read a peek's sidecar, so it waits for the peek to end instead of
+  signalling it, and can give up after its 10s.
 
 ## <span id="0-13-0" /> [0.13.0](https://github.com/kroeplex/botwatch/compare/0.12.0...0.13.0) - 2026-12-06
 

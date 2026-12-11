@@ -19,6 +19,7 @@ from ._run_helpers import create_posted
 from ._run_helpers import create_ts
 from botwatch import _cli
 from botwatch import _config
+from botwatch import _peek as peek_module
 from botwatch import _pubsub
 from botwatch import _state
 from botwatch import pubsub
@@ -167,12 +168,40 @@ def test_main__peek__exits_1_for_nothing(
 ) -> None:
     config = _write(tmp_path, _SLACK_SOURCE, _PUBSUB_SOURCE)
     state = _save(tmp_path / 'state.yaml')
+    fake_pubsub.hold = 30.0  # an empty pull is held open, unless told not to
 
     status, records, _ = _peek(capsys, '--config', config, '--state', state)
 
+    pulls = [
+        json.loads(request.content)
+        for request in fake_pubsub.requests
+        if request.url.path.endswith(':pull')
+    ]
     assert status == 1
     assert not records
-    assert fake_slack.requests and fake_pubsub.requests  # it looked at both
+    assert fake_slack.requests
+    assert pulls == [{'maxMessages': 100, 'returnImmediately': True}]
+
+
+def test_main__peek__exits_2_for_a_crash(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    fake_slack: _fake_slack.FakeSlack,
+    mocker: MockerFixture,
+) -> None:
+    config = _write(tmp_path, _SLACK_SOURCE)
+    state = _save(tmp_path / 'state.yaml')
+    mocker.patch.object(peek_module, 'peek_once', side_effect=RuntimeError('a bug'))
+
+    status, records, _ = _peek(capsys, '--config', config, '--state', state)
+
+    assert status == 2
+    assert not records
+    assert 'peek failed' in caplog.text
+    assert 'RuntimeError: a bug' in caplog.text
+    assert not fake_slack.requests
+    assert (tmp_path / 'state.yaml.lock').read_text() == ''
 
 
 def test_main__peek__exits_4_for_a_dead_letter_policy(
@@ -406,6 +435,37 @@ def test_main__peek__never_starts_the_doorbell(
     assert status == 0
     assert [record['event']['id'] for record in records] == [create_ts(1)]
     headers.assert_not_called()
+
+
+@pytest.mark.usefixtures('fake_slack')
+def test_main__peek__never_starts_the_doorbell_beside_a_pubsub_source(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    fake_pubsub: _fake_pubsub.FakePubSub,
+) -> None:
+    doorbell = 'projects/me/subscriptions/doorbell'
+    fake_pubsub.subscriptions[doorbell] = _fake_pubsub.TOPIC
+    fake_pubsub.publish({'botwatch': '1'}, subscription=doorbell)
+    config = _write(
+        tmp_path,
+        _SLACK_SOURCE,
+        _PUBSUB_SOURCE,
+        doorbell=(
+            f'doorbell: {{pubsub: {{topic: {_fake_pubsub.TOPIC},'
+            f' subscription: {doorbell}}}}}\n'
+        ),
+    )
+    state = _save(tmp_path / 'state.yaml')
+
+    status, records, _ = _peek(capsys, '--config', config, '--state', state)
+
+    assert status == 1
+    assert not records
+    assert any(SUBSCRIPTION in request.url.path for request in fake_pubsub.requests)
+    assert not [
+        request for request in fake_pubsub.requests if doorbell in request.url.path
+    ]
+    assert fake_pubsub.count_unacknowledged(doorbell) == 1
 
 
 def test_main__peek__needs_a_state_file(

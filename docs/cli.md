@@ -128,8 +128,9 @@ it, and one it couldn't fully look at as `botwatch.source_unchecked`, with a
   isn't pulled.
 - `missing_subscription`: its subscription doesn't exist. A peek never
   creates one.
-- `cut_off`: a Pub/Sub pull was in flight at the timeout. Its messages come
-  back to the caller after the subscription's acknowledgement deadline.
+- `cut_off`: a Pub/Sub pull request was in flight at the timeout, which is
+  rare, since a peek's pulls are answered at once. Its messages come back to
+  the caller after the subscription's acknowledgement deadline.
 - `timeout`: it hadn't finished its look by then.
 
 Neither wakes the caller, and neither has a `seq`.
@@ -151,8 +152,8 @@ second.
 - A run holding the lock: the peek prints nothing and exits 3. A run is
   never disturbed.
 - A run that starts during a peek ends it, as the newest run does: the peek
-  stops looking, hands back what it pulled, and exits 3, well within the
-  run's 10s wait.
+  stops looking, still hands back everything it pulled, and exits 3, well
+  within the run's 10s wait.
 - Another peek holding the lock: it exits 2.
 
 **Exit status:**
@@ -160,8 +161,8 @@ second.
 - **1:** every source finished its look and found nothing.
 - **4:** the look was incomplete: a source failed or was unchecked.
 - **3:** a run holds the state file, saved it within `--idle`, or took over.
-- **2:** an error, as for any command, or another peek holding the state
-  file.
+- **2:** an error, as for any command, botwatch itself crashing included,
+  or another peek holding the state file.
 - **130:** it was stopped by SIGINT.
 
 **Cost.** Each source's opening poll, with no cache to make it cheaper: one

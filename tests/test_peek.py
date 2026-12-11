@@ -1,6 +1,7 @@
 """A peek, in process: Enhancement 0023."""
 
 import asyncio
+import contextlib
 import dataclasses
 import io
 import pytest
@@ -34,6 +35,8 @@ from botwatch import git
 from botwatch import github
 from botwatch import pubsub
 from botwatch import slack
+from botwatch.pubsub import _engine
+from collections.abc import AsyncIterator
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
@@ -283,7 +286,7 @@ async def test_peek_once__reports_a_source_it_could_not_finish() -> None:
 
 
 async def test_peek_once__reports_a_pull_cut_off() -> None:
-    fake = create_fake(hold=30.0)  # an empty pull held open
+    fake = create_fake(hanging=True, hold=30.0)  # a pull that hangs
 
     outcome, records = await peek(
         _config_of(PUBSUB),
@@ -424,37 +427,166 @@ async def test_peek_once__ends_at_the_first_wake() -> None:
     assert time.monotonic() - started < 2
 
 
-async def test_peek_once__stops_at_once_when_cancelled() -> None:
-    fake = create_fake(hold=30.0)
+@contextlib.asynccontextmanager
+async def _peeking(
+    config: _config.Config,
+    state: _state.StateFile,
+    fake: _fake_pubsub.FakePubSub,
+    stop: asyncio.Event,
+    *,
+    slack_client: slack.SlackClient | None = None,
+) -> AsyncIterator[tuple[asyncio.Task[_peek.Outcome], pubsub.PubSubEngine]]:
+    """A peek running in a task of its own, on ``fake``, until ``stop``."""
     async with (
-        create_hanging_slack() as slack_client,
+        slack_client or _fake_slack.FakeSlack().create_client() as slack_on,
         _fake_github.FakeGitHub().create_client() as github_client,
         fake.create_client() as pubsub_client,
     ):
         engine = pubsub.PubSubEngine(pubsub_client)
         peeking = asyncio.create_task(
             _peek.peek_once(
-                _config_of(_TOP, PUBSUB),
-                _at(create_ts(0), (PUBSUB_KEY, _pubsub_started())),
+                config,
+                state,
                 clients=dataclasses.replace(
-                    create_clients(slack_client, github_client),
+                    create_clients(slack_on, github_client),
                     pubsub=engine,
                 ),
                 out=io.StringIO(),
-                timeout=timedelta(seconds=4),
+                stop=stop,
             ),
         )
-        await _pubsub_helpers.until(
-            lambda: any(
-                request.url.path.endswith(':pull') for request in fake.requests
-            ),
-        )
-        started = time.monotonic()
-        peeking.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await peeking
-        stopped = time.monotonic() - started
-        is_cut_off = engine.is_cut_off(_pubsub_helpers.SUBSCRIPTION)
+        try:
+            yield peeking, engine
+        finally:
+            peeking.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await peeking
 
+
+def _has_called(fake: _fake_pubsub.FakePubSub, verb: str) -> bool:
+    return any(request.url.path.endswith(f':{verb}') for request in fake.requests)
+
+
+async def test_peek_once__stops_its_look_at_once() -> None:
+    fake = create_fake(hanging=True, hold=30.0)
+    stop = asyncio.Event()
+
+    async with _peeking(
+        _config_of(_TOP, PUBSUB),
+        _at(create_ts(0), (PUBSUB_KEY, _pubsub_started())),
+        fake,
+        stop,
+        slack_client=create_hanging_slack(),
+    ) as (peeking, engine):
+        await _pubsub_helpers.until(lambda: _has_called(fake, 'pull'))
+        started = time.monotonic()
+        stop.set()
+        outcome = await peeking
+        stopped = time.monotonic() - started
+
+    assert outcome == 'stopped'
     assert stopped < 1
-    assert is_cut_off
+    assert engine.is_cut_off(_pubsub_helpers.SUBSCRIPTION)
+
+
+async def test_peek_once__hands_back_in_full_when_stopped() -> None:
+    fake = create_fake(lease_gate=asyncio.Event())
+    message_id = fake.publish_message(encode({'n': 1}))
+    stop = asyncio.Event()
+
+    async with _peeking(
+        _config_of(PUBSUB),
+        _state.StateFile(sources={PUBSUB_KEY: _pubsub_started()}),
+        fake,
+        stop,
+    ) as (peeking, _):
+        # The message's lease is held up, and the hand-back waits for it.
+        await _pubsub_helpers.until(lambda: _has_called(fake, 'modifyAckDeadline'))
+        stop.set()
+        await asyncio.sleep(0.1)
+        is_handed_back_early = (['ack-1'], 0) in fake.deadlines
+        assert fake.lease_gate is not None
+        fake.lease_gate.set()
+        outcome = await peeking
+
+    assert outcome == 'stopped'
+    assert not is_handed_back_early
+    assert fake.deadlines[-1] == (['ack-1'], 0)  # after the lease
+    assert not fake.is_leased(message_id)
+    assert not fake.acked_messages
+
+
+async def test_peek_once__finds_nothing_where_pulls_would_be_held_open() -> None:
+    fake = create_fake(hold=30.0)  # an empty pull is held open, unless told not to
+    started = time.monotonic()
+
+    outcome, records = await peek(
+        _config_of(PUBSUB),
+        _state.StateFile(sources={PUBSUB_KEY: _pubsub_started()}),
+        fake_pubsub=fake,
+    )
+
+    assert outcome == 'nothing'
+    assert not records
+    assert time.monotonic() - started < 2
+
+
+async def test_peek_once__reports_a_wait_to_pull_again_as_a_timeout(
+    mocker: MockerFixture,
+) -> None:
+    mocker.patch.object(_engine, '_RETRY_PAUSE', timedelta(seconds=30))
+    fake = create_fake(failing=True, fail_verbs={'pull'})
+
+    outcome, records = await peek(
+        _config_of(PUBSUB),
+        _state.StateFile(sources={PUBSUB_KEY: _pubsub_started()}),
+        fake_pubsub=fake,
+        timeout=timedelta(seconds=0.3),
+    )
+
+    assert outcome == 'incomplete'
+    assert [record['event']['reason'] for record in records] == ['timeout']
+    assert _has_called(fake, 'pull')
+
+
+async def test_peek_once__wakes_after_a_failure() -> None:
+    fake = create_fake()
+    message_id = fake.publish_message(encode({'n': 1}))
+    other = _TOP.model_copy(update={'conversation': 'C0NOTFOUND'})
+
+    outcome, records = await peek(
+        _config_of(other, PUBSUB),
+        _state.StateFile(sources={PUBSUB_KEY: _pubsub_started()}),
+        fake_pubsub=fake,
+    )
+
+    assert outcome == 'woken'
+    assert summarize(records) == [
+        (None, False, False, other.key, 'botwatch.source_failed'),
+        (None, False, True, PUBSUB_KEY, 'pubsub.message_received'),
+    ]
+    assert records[1]['event']['id'] == message_id
+
+
+async def test_peek_once__finds_at_once_what_a_default_delay_would_hold(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / 'log.jsonl'
+    offset = append(path, {'n': 1})[0]
+    config = _config.Config.model_validate(
+        {
+            'quiet_timeout': '1h',
+            'defaults': {'file': {'delay': '1h'}},
+            'sources': [{'type': 'file', 'path': str(path), 'poll_interval': '1h'}],
+        },
+    )
+    [source] = config.watched
+
+    outcome, records = await peek(
+        config,
+        _state.StateFile(sources={source.key: file.FileState(offset=offset)}),
+    )
+
+    assert config.resolve(source).model_dump()['delay'] == _HOUR  # as a run has it
+    assert outcome == 'woken'
+    assert [record['event']['id'] for record in records] == [f'0:{offset}']

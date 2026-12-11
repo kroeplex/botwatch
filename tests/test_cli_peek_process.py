@@ -224,3 +224,27 @@ def test_peek__exits_2_while_another_peek_looks(tmp_path: Path) -> None:
     assert first.returncode == 3, first_errors
     assert first_out == ''
     assert sidecar.read_text() == ''
+
+
+@pytest.mark.timeout(TIMEOUT * 2)
+def test_peek__exits_130_on_sigint(tmp_path: Path) -> None:
+    state = _save_state(tmp_path)
+    sidecar = tmp_path / 'state.yaml.lock'
+    looking = tmp_path / 'looking'
+    with _started(
+        _LOOK,
+        'peek',
+        '--config',
+        _write_config(tmp_path, '1s'),
+        '--state',
+        state,
+        looking=looking,
+    ) as peeking:
+        _wait_for(looking)
+        peeking.send_signal(signal.SIGINT)
+        out, errors = peeking.communicate(timeout=TIMEOUT)
+
+    assert peeking.returncode == 128 + signal.SIGINT, errors
+    assert out == ''
+    assert 'Traceback' not in errors
+    assert sidecar.read_text() == ''

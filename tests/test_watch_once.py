@@ -5,6 +5,7 @@ poll would outlast the test's timeout."""
 
 import asyncio
 import botwatch
+import json
 import pytest
 from . import _fake_github
 from . import _fake_pubsub
@@ -278,10 +279,13 @@ async def test_pubsub_watch__once__ends_on_an_empty_pull() -> None:
             pubsub.watch(engine, SUBSCRIPTION, state=None, topic=TOPIC, once=True),
         )
 
+    pulls = [
+        json.loads(request.content)
+        for request in fake.requests
+        if request.url.path.endswith(':pull')
+    ]
     assert _ids(updates) == [[]]
-    assert [request.url.path.endswith(':pull') for request in fake.requests].count(
-        True,
-    ) == 1
+    assert pulls == [{'maxMessages': 100, 'returnImmediately': True}]
 
 
 @pytest.mark.usefixtures('quick')
@@ -316,3 +320,16 @@ async def test_pubsub_watch__once__never_pulls_with_a_dead_letter_policy() -> No
             )
 
     assert [request.method for request in fake.requests] == ['GET']
+
+
+@pytest.mark.usefixtures('quick')
+async def test_feed__never_creates_a_subscription_it_may_not() -> None:
+    fake = _fake_pubsub.FakePubSub()
+
+    async with started_engine(fake) as engine:
+        feed = engine.feed(SUBSCRIPTION, topic=TOPIC, may_create=False)
+        with pytest.raises(pubsub.MissingSubscriptionError, match='never creates'):
+            await feed.open()
+
+    assert [request.method for request in fake.requests] == ['GET']
+    assert not fake.subscriptions

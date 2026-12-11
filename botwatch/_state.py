@@ -257,27 +257,27 @@ def _read_holder(descriptor: int) -> int | None:
     )
 
 
-def _stop_holder(descriptor: int) -> bool:
-    """Asks the lock's holder, by the PID it wrote, to end, returning whether
-    the sidecar named one."""
+def _stop_holder(descriptor: int, signalled: int | None) -> int | None:
+    """Asks the lock's holder, by the PID it wrote, to end, unless it's
+    ``signalled``, the PID last asked, returning the PID last asked."""
     pid = _read_holder(descriptor)
-    if pid is not None:
+    if pid is not None and pid != signalled:
         with contextlib.suppress(ProcessLookupError, PermissionError, OverflowError):
             os.kill(pid, signal.SIGTERM)
-    return pid is not None
+    return pid if pid is not None else signalled
 
 
 def _wait_for_lock(descriptor: int, wait: timedelta) -> bool:
     """Whether it took the lock within ``wait``, having asked its holder to
-    end. The holder may not have written its PID yet, or may have released
-    the lock to another, so until one is signalled, each try reads it
-    again."""
+    end. Each try reads the sidecar again, and asks each new PID it names: a
+    holder may not have written its PID yet, or the lock may have passed to
+    another, such as a peek starting just as the old holder released it."""
     deadline = time.monotonic() + wait.total_seconds()
-    is_signalled = _stop_holder(descriptor)
+    signalled = _stop_holder(descriptor, None)
     is_locked = _try_lock(descriptor)
     while not is_locked and time.monotonic() < deadline:
         time.sleep(_LOCK_POLL.total_seconds())
-        is_signalled = is_signalled or _stop_holder(descriptor)
+        signalled = _stop_holder(descriptor, signalled)
         is_locked = _try_lock(descriptor)
     return is_locked
 

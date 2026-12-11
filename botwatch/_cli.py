@@ -61,7 +61,14 @@ _BUSY = 3
 _INCOMPLETE = 4
 """``peek``'s exit status when a source failed or wasn't fully looked at."""
 
-_PEEK_STATUSES = {'woken': 0, 'nothing': _NOTHING, 'incomplete': _INCOMPLETE}
+_PEEK_STATUSES = {
+    'woken': 0,
+    'nothing': _NOTHING,
+    'incomplete': _INCOMPLETE,
+    'stopped': _BUSY,
+}
+
+_logger = logging.getLogger(__name__)
 
 
 def _fail(message: str) -> NoReturn:
@@ -185,7 +192,7 @@ async def _watch(
         loop.remove_signal_handler(signal.SIGTERM)
 
 
-async def _peek_watch_set(
+async def _run_peek(
     config: _config.Config,
     state: _state.StateFile,
     tokens: Mapping[str, str],
@@ -194,10 +201,11 @@ async def _peek_watch_set(
     timeout: timedelta,
     out: TextIO,
 ) -> _peek.Outcome:
-    # SIGTERM, from a newer run, cancels the look, which closes its sources
-    # and hands back what the Pub/Sub engine leased.
+    # SIGTERM, from a newer run, stops the look, and only the look, so that
+    # the Pub/Sub engine still hands back everything it leased.
     loop = asyncio.get_running_loop()
-    loop.add_signal_handler(signal.SIGTERM, _cancel, asyncio.current_task())
+    stop = asyncio.Event()
+    loop.add_signal_handler(signal.SIGTERM, stop.set)
     try:
         async with contextlib.AsyncExitStack() as stack:
             outcome = await _peek.peek_once(
@@ -206,9 +214,12 @@ async def _peek_watch_set(
                 clients=await _open_clients(stack, tokens, get_pubsub_headers),
                 out=out,
                 timeout=timeout,
+                stop=stop,
             )
     finally:
         loop.remove_signal_handler(signal.SIGTERM)
+        # Removing the loop's handler resets SIGTERM to its default.
+        signal.signal(signal.SIGTERM, _exit_peek_on_sigterm)
     return outcome
 
 
@@ -361,7 +372,9 @@ def _is_recent(path: Path, idle: timedelta) -> bool:
     return age is not None and age < idle.total_seconds()
 
 
-def _peek_command(args: argparse.Namespace) -> None:
+def _peek_at_watch_set(args: argparse.Namespace) -> _peek.Outcome:
+    """Peeks at the watch set ``args`` name, holding the state file's lock,
+    and returns how the peek ended."""
     config = _load_config(args.config)
     with _lock_state_for_peek(args.state):
         if args.idle is not None and _is_recent(args.state, args.idle):
@@ -374,7 +387,7 @@ def _peek_command(args: argparse.Namespace) -> None:
         out = _open_output()
         try:
             outcome = asyncio.run(
-                _peek_watch_set(
+                _run_peek(
                     config,
                     state,
                     tokens,
@@ -388,8 +401,17 @@ def _peek_command(args: argparse.Namespace) -> None:
             _fail(str(error))
         except KeyboardInterrupt:
             raise SystemExit(128 + signal.SIGINT) from None
-        except asyncio.CancelledError:
-            raise SystemExit(_BUSY) from None
+    return outcome
+
+
+def _peek_command(args: argparse.Namespace) -> None:
+    # Python's own exit status for a crash, 1, would read as "nothing
+    # pending", so anything unexpected exits 2.
+    try:
+        outcome = _peek_at_watch_set(args)
+    except Exception:
+        _logger.exception('peek failed')
+        raise SystemExit(_USAGE_ERROR) from None
     raise SystemExit(_PEEK_STATUSES[outcome])
 
 

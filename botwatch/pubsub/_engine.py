@@ -140,6 +140,10 @@ class Feed:
 
     mode: Mode = 'report'
 
+    may_create: bool = True
+    """Whether it may create a missing subscription on :attr:`topic`; a
+    one-pass feed never does."""
+
     on_up: Callable[[], None] = lambda: None
     """Called when it comes back up after going down."""
 
@@ -165,8 +169,12 @@ class Feed:
     _is_closed: bool = False
 
     is_cut_off: bool = False
-    """Whether closing it abandoned a pull in flight, whose messages lapse
-    with the subscription's own deadline."""
+    """Whether closing it abandoned a pull request in flight, whose messages
+    lapse with the subscription's own deadline."""
+
+    _is_requesting: bool = False
+    """Whether a pull request is in flight, as opposed to waiting to try
+    again."""
 
     @property
     def is_full(self) -> bool:
@@ -198,14 +206,19 @@ class Feed:
         self._is_down = True
         self.report_down(error if isinstance(error, str) else repr(error))
 
-    async def _open_once(self) -> datetime:
-        """Finds the subscription, or creates it on :attr:`topic`, returning
-        Pub/Sub's clock as it answered, or the local clock without one."""
+    async def _find(self) -> _pubsub.Subscription:
+        """Finds the subscription, or creates it on :attr:`topic` if it may.
+        Raises :class:`MissingSubscriptionError` for a missing one it may not
+        create, and :class:`WrongTopicError` for one on another topic."""
         found = await self._client.get_subscription(self.subscription)
-        if found is None and self.topic is None:
+        if found is None and (self.topic is None or not self.may_create):
             raise MissingSubscriptionError(
-                f'{self.subscription} does not exist, and no topic is given to'
-                ' create it on',
+                f'{self.subscription} does not exist, and'
+                + (
+                    ' no topic is given to create it on'
+                    if self.may_create
+                    else ' a one-pass look never creates it'
+                ),
             )
         is_ring = self.mode == 'ring'
         subscription = (
@@ -225,6 +238,13 @@ class Feed:
                 f' not {self.topic}',
             )
         self._unauthorized = 0
+        return subscription
+
+    async def _open_once(self) -> datetime:
+        """Finds the subscription, or creates it on :attr:`topic` if it may,
+        returning Pub/Sub's clock as it answered, or the local clock without
+        one."""
+        subscription = await self._find()
         return subscription.date if subscription.date is not None else _quiet.get_now()
 
     async def open(self) -> datetime:
@@ -253,32 +273,20 @@ class Feed:
         return opened
 
     async def look_up(self) -> _pubsub.Subscription:
-        """The subscription, as it is, never creating it, and trying again
-        after a failure that may pass, for as long as it takes. Raises
-        :class:`MissingSubscriptionError` for a missing one,
+        """The subscription, as it is, trying again after a failure that may
+        pass, for as long as it takes. Raises
+        :class:`MissingSubscriptionError` for a missing one it may not create,
         :class:`WrongTopicError` for one on another topic than :attr:`topic`,
         and :class:`~botwatch._pubsub.PubSubError` for another failure that
         trying again won't change."""
         found: _pubsub.Subscription | None = None
-        is_answered = False
-        while not is_answered:
+        while found is None:
             try:
-                found = await self._client.get_subscription(self.subscription)
+                found = await self._find()
             except _pubsub.PubSubError as error:
                 if self._is_lasting(error):
                     raise
                 await asyncio.sleep(_RETRY_PAUSE.total_seconds())
-            else:
-                is_answered = True
-        if found is None:
-            raise MissingSubscriptionError(
-                f'{self.subscription} does not exist, and a look never creates it',
-            )
-        if self.topic is not None and found.topic != self.topic:
-            raise WrongTopicError(
-                f'{self.subscription} is attached to {found.topic}, not {self.topic}',
-            )
-        self._unauthorized = 0
         return found
 
     async def _reopen(self) -> datetime:
@@ -310,14 +318,7 @@ class Feed:
                 outage.end()
             pull_started = loop.time()
             try:
-                messages = await self._client.pull(
-                    self.subscription,
-                    max_messages=(
-                        MAX_OUTSTANDING
-                        if self.mode == 'ring'
-                        else max(1, MAX_OUTSTANDING - len(self._leased))
-                    ),
-                )
+                messages = await self._request_pull(until_any=until_any)
             except _pubsub.PubSubError as error:
                 if self._is_lasting(error):
                     raise
@@ -334,6 +335,29 @@ class Feed:
         if messages:
             self._lease([message.ack_id for message in messages])
         return list(messages)
+
+    async def _request_pull(
+        self,
+        *,
+        until_any: bool,
+    ) -> tuple[_pubsub.ReceivedMessage, ...]:
+        """One pull request, noting while it's in flight. Without
+        ``until_any``, Pub/Sub answers at once, rather than holding the pull
+        open until a message arrives."""
+        self._is_requesting = True
+        try:
+            messages = await self._client.pull(
+                self.subscription,
+                max_messages=(
+                    MAX_OUTSTANDING
+                    if self.mode == 'ring'
+                    else max(1, MAX_OUTSTANDING - len(self._leased))
+                ),
+                return_immediately=not until_any,
+            )
+        finally:
+            self._is_requesting = False
+        return messages
 
     def _set_lease(self, ack_ids: Sequence[str], failure: str) -> asyncio.Task[None]:
         """Sets the lease on ``ack_ids`` in the background, as a call that a
@@ -408,7 +432,7 @@ class Feed:
         own deadline."""
         if not self._is_closed:
             self._is_closed = True
-            self.is_cut_off = self._pulling is not None and not self._pulling.done()
+            self.is_cut_off = self._is_requesting
             for task in [self._pulling, self._renewer]:
                 if task is not None:
                     task.cancel()
@@ -461,11 +485,13 @@ class PubSubEngine:
         *,
         topic: str | None,
         mode: Mode = 'report',
+        may_create: bool = True,
         report_down: Callable[[str], None] | None = None,
         on_up: Callable[[], None] = lambda: None,
     ) -> Feed:
         """A new feed on ``subscription``, for one source, or with ``mode``
-        ``ring``, for the ring source. It opens it with :meth:`Feed.open`. It
+        ``ring``, for the ring source. It opens it with :meth:`Feed.open`, or
+        without ``may_create``, never creating it. It
         reports going down to ``report_down``, or else as the engine was
         started to, and coming back up to ``on_up``."""
         feed = Feed(
@@ -478,14 +504,15 @@ class PubSubEngine:
                 else lambda error: self.report_down(subscription, error)
             ),
             mode=mode,
+            may_create=may_create,
             on_up=on_up,
         )
         self._feeds.append(feed)
         return feed
 
     def is_cut_off(self, subscription: str) -> bool:
-        """Whether closing a feed on ``subscription`` abandoned a pull in
-        flight."""
+        """Whether closing a feed on ``subscription`` abandoned a pull request
+        in flight."""
         return any(
             feed.is_cut_off for feed in self._feeds if feed.subscription == subscription
         )

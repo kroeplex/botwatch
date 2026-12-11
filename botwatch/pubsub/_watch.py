@@ -311,10 +311,11 @@ def watch(
     starts holding saves ``held_since``, so that the deadline outlives the
     run.
 
-    With ``once``, it never creates the subscription, and pulls until a pull
-    returns something to report, which it yields, or returns nothing, and
-    then returns. It acknowledges what it drops, and never what it reports,
-    which closing hands back. It raises :class:`MissingSubscriptionError` for
+    With ``once``, it never creates the subscription, and pulls, each pull
+    answered at once rather than held open, until a pull returns something to
+    report, which it yields, or returns nothing, and then returns. It
+    acknowledges what it drops, and never what it reports, which closing
+    hands back. It raises :class:`MissingSubscriptionError` for
     a missing subscription, and :class:`DeadLetterPolicyError`, without
     pulling, for one with a dead-letter policy, under which a hand-back
     counts as a delivery attempt.
@@ -323,7 +324,7 @@ def watch(
     again won't change, such as a missing subscription without ``topic``.
     """
     settings = _Settings(include=include, fields=fields, max_message=max_message)
-    feed = engine.feed(subscription, topic=topic)
+    feed = engine.feed(subscription, topic=topic, may_create=not once)
     return (
         _look(feed, state, settings, delay=delay)
         if once

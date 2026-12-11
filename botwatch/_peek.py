@@ -88,10 +88,10 @@ class PeekRecord(pydantic.BaseModel):
     event: PeekEvent
 
 
-type Outcome = Literal['woken', 'nothing', 'incomplete']
+type Outcome = Literal['woken', 'nothing', 'incomplete', 'stopped']
 """How a peek ended: it wrote a record that would wake the caller; every
-source finished its look and found nothing; or a source failed, or wasn't
-fully looked at."""
+source finished its look and found nothing; a source failed, or wasn't fully
+looked at; or it was asked to stop, as by a newer run."""
 
 
 def _create_unchecked(reason: UncheckedReason) -> SourceUnchecked:
@@ -258,6 +258,31 @@ async def _look_at_sources(
                 )
 
 
+async def _look_until_stopped(
+    config: _config.Config,
+    state: _state.StateFile,
+    look: _Look,
+    *,
+    clients: _config.Clients,
+    timeout: timedelta,
+    stop: asyncio.Event,
+) -> None:
+    """Looks at the sources, as :func:`_look_at_sources` does, in a task of
+    its own, cancelling it once ``stop`` is set."""
+    looking = asyncio.create_task(
+        _look_at_sources(config, state, look, clients=clients, timeout=timeout),
+    )
+    stopping = asyncio.create_task(stop.wait())
+    try:
+        await asyncio.wait({looking, stopping}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in [looking, stopping]:
+            task.cancel()
+        await asyncio.gather(stopping, return_exceptions=True)
+        with contextlib.suppress(asyncio.CancelledError):
+            await looking
+
+
 async def peek_once(
     config: _config.Config,
     state: _state.StateFile,
@@ -265,6 +290,7 @@ async def peek_once(
     clients: _config.Clients,
     out: TextIO,
     timeout: timedelta = TIMEOUT,
+    stop: asyncio.Event | None = None,
 ) -> Outcome:
     """Writes to ``out``, as JSON lines of :class:`PeekRecord`, what a run
     would report from ``state``, and returns how the peek ended. It changes
@@ -277,11 +303,16 @@ async def peek_once(
     ``timeout`` passes, reporting each source whose look fell short. It
     never resumes a source after an update with events.
 
+    Setting ``stop``, as a newer run's signal does, cancels the look, and
+    only the look: the Pub/Sub engine still closes in full, handing back what
+    it leased. A peek asked to stop at any point ends ``stopped``.
+
     A Pub/Sub engine in ``clients`` is started before any source and closed
     once they are, which hands back every message pulled and not dropped. A
     doorbell in ``clients`` is never started. Raises
     :class:`botwatch._run.OutputError` if writing to ``out`` failed.
     """
+    stop = stop if stop is not None else asyncio.Event()
     writer = _utils.lines.LineWriter(out)
     look = _Look(writer)
     try:
@@ -291,12 +322,13 @@ async def peek_once(
                 if clients.pubsub is not None:
                     clients.pubsub.start(look.report_down)
                     stack.push_async_callback(clients.pubsub.aclose)
-                await _look_at_sources(
+                await _look_until_stopped(
                     config,
                     state,
                     look,
                     clients=clients,
                     timeout=timeout,
+                    stop=stop,
                 )
         try:
             await writer.drain()
@@ -304,4 +336,4 @@ async def peek_once(
             raise _run.OutputError(f'cannot write the output: {error}') from error
     finally:
         writer.close()
-    return look.outcome
+    return 'stopped' if stop.is_set() else look.outcome

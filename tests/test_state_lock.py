@@ -120,6 +120,38 @@ def test_lock__signals_the_holder(mark: str, tmp_path: Path) -> None:
     assert status == -signal.SIGTERM
 
 
+def test_lock__signals_each_holder_the_sidecar_names(
+    tmp_path: Path,
+    mocker: MockerFixture,
+) -> None:
+    mocker.patch.object(_state, 'LOCK_WAIT', timedelta(seconds=2))
+    path = tmp_path / 'state.yaml'
+    sidecar = tmp_path / 'state.yaml.lock'
+    command = [sys.executable, '-c', 'import time; time.sleep(30)']
+    with subprocess.Popen(command) as first, subprocess.Popen(command) as second:
+        try:
+            with _state.lock(path):
+                sidecar.write_text(_name(first.pid))
+                # As if a peek took the lock as the first holder released it.
+                taken = threading.Timer(
+                    0.2,
+                    sidecar.write_text,
+                    [f'{_name(second.pid)}peek\n'],
+                )
+                taken.start()
+                with pytest.raises(_state.LockError):
+                    with _state.lock(path):
+                        pass
+                taken.join()
+            statuses = [first.wait(timeout=10), second.wait(timeout=10)]
+        finally:
+            for holder in [first, second]:
+                with contextlib.suppress(ProcessLookupError):
+                    holder.kill()
+
+    assert statuses == [-signal.SIGTERM, -signal.SIGTERM]
+
+
 def test_lock__signals_a_holder_that_writes_its_pid_late(tmp_path: Path) -> None:
     path = tmp_path / 'state.yaml'
     sidecar = tmp_path / 'state.yaml.lock'
