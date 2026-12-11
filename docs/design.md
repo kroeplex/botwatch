@@ -166,16 +166,16 @@ and saves it, which a source whose reads can't be repeated needs
   it.
 - **The newest run wins.** A run first tries the lock without waiting. If
   another holds it, it reads the PID that run wrote in the sidecar's first
-  line, ignoring
-  one that's empty, unparsable, from another host or its own, sends that PID
-  SIGTERM, and waits up to 10s for the lock, which covers a closing run's
-  acknowledgements. It reads the sidecar again on each try, since a holder
-  that has just taken the lock may not have written its own yet, and signals
-  a new PID it names when that holder is a [peek](#peek), which may take the
-  lock just as the old holder releases it. A newer run that takes the lock
-  meanwhile isn't signalled, so the newest run still wins. A run ended this way exits 143, as on any SIGTERM, and
-  doesn't save again; whatever it pulled from Pub/Sub and didn't acknowledge
-  is delivered again. If the lock still isn't free, the new run exits 2.
+  line, ignoring one that's empty, unparsable, from another host or its own,
+  sends that PID SIGTERM, and waits up to 10s for the lock, which covers a
+  closing run's acknowledgements. It reads the sidecar again on each try, since
+  a holder that has just taken the lock may not have written its own yet, and
+  signals a new PID it names when that holder is a [peek](#peek), which may
+  take the lock just as the old holder releases it. A newer run that takes the
+  lock meanwhile isn't signalled, so the newest run still wins. A run ended
+  this way exits 143, as on any SIGTERM, and doesn't save again; whatever it
+  pulled from Pub/Sub and didn't acknowledge is delivered again. If the lock
+  still isn't free, the new run exits 2.
 - **The sidecar.** A run that takes the lock truncates the sidecar and writes
   its host and PID as its first line, such as `laptop 4242`, and truncates it
   again as it releases the lock, so a PID left there names a run that holds
