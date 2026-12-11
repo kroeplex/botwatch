@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import contextlib
+import dataclasses
 import fcntl
 import io
 import logging
@@ -11,10 +12,12 @@ import pydantic
 import re
 import signal
 import sys
+import time
 import yaml
-from . import __version__
+from . import _args
 from . import _config
 from . import _defaults
+from . import _peek
 from . import _pubsub
 from . import _run
 from . import _show
@@ -26,6 +29,7 @@ from . import slack
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
+from datetime import timedelta
 from pathlib import Path
 from typing import NoReturn
 from typing import TextIO
@@ -33,15 +37,6 @@ from typing import TextIO
 _TOKEN_VARIABLES = {'slack': 'SLACK_TOKEN', 'github': 'GITHUB_TOKEN'}
 """The environment variable holding the token of each source type that needs
 one."""
-
-_TOKEN_EPILOG = (
-    'Slack sources read their token from $SLACK_TOKEN, and GitHub sources from'
-    ' $GITHUB_TOKEN. Pub/Sub sources and the doorbell use Application Default'
-    " Credentials, through botwatch's pubsub extra. File and git sources need"
-    ' none.'
-)
-
-_SOURCE_TYPES = ['slack', 'github', 'file', 'git', 'pubsub']
 
 _PULL_REQUEST_PATTERN = re.compile(
     r'(?:https://github\.com/)?(?P<repo>[\w.-]+/[\w.-]+)(?:#|/pull/)(?P<pull>\d+)'
@@ -56,314 +51,22 @@ _SOURCE_CONFIG: pydantic.TypeAdapter[_config.SourceConfig] = pydantic.TypeAdapte
 _USAGE_ERROR = 2
 """The exit status for a bad command line, config or environment."""
 
+_NOTHING = 1
+"""``peek``'s exit status when every source finished its look and found
+nothing."""
+
+_BUSY = 3
+"""``peek``'s exit status for a live or recent run."""
+
+_INCOMPLETE = 4
+"""``peek``'s exit status when a source failed or wasn't fully looked at."""
+
+_PEEK_STATUSES = {'woken': 0, 'nothing': _NOTHING, 'incomplete': _INCOMPLETE}
+
 
 def _fail(message: str) -> NoReturn:
     print(f'botwatch: {message}', file=sys.stderr)
     raise SystemExit(_USAGE_ERROR)
-
-
-def _parse_seq(text: str) -> int:
-    """A ``seq`` to acknowledge, for ``--ack``."""
-    try:
-        seq = int(text)
-    except ValueError:
-        seq = -1
-    if seq < 0:
-        raise argparse.ArgumentTypeError(f'not a seq such as 1785600200041: {text}')
-    return seq
-
-
-def _add_config_argument(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        '--config',
-        type=Path,
-        required=True,
-        help='a YAML (or JSON) file naming the sources to watch',
-    )
-
-
-def _add_setting_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        '--poll-interval',
-        metavar='DURATION',
-        help=(
-            'how often to poll, e.g. 15s; for slack, while quiet; not for pubsub'
-            ' (built in: 30s for slack, 1m for github, 1s for file, 5s for git)'
-        ),
-    )
-    parser.add_argument(
-        '--delay',
-        metavar='DURATION',
-        help=(
-            'file, git and pubsub only: hold what a source finds, and report it'
-            ' this long after the first, with whatever it finds meanwhile, e.g.'
-            ' 60s; 0s reports at once (built in: 0s)'
-        ),
-    )
-    parser.add_argument(
-        '--max-message',
-        type=int,
-        metavar='BYTES',
-        help=(
-            'pubsub only: the largest payload decoded; a larger one is reported'
-            ' with an error instead (built in: 1048576)'
-        ),
-    )
-    parser.add_argument(
-        '--active-poll-interval',
-        metavar='DURATION',
-        help='slack only: how often to poll while active (built in: 10s)',
-    )
-    parser.add_argument(
-        '--active-window',
-        metavar='DURATION',
-        help=(
-            'slack only: how long a conversation stays active after a message'
-            ' (built in: 10m)'
-        ),
-    )
-    parser.add_argument(
-        '--edit-window',
-        metavar='DURATION',
-        help=(
-            "slack only: how long after a message's posting an edit to it is"
-            ' reported; 0s reports none (built in: 15m)'
-        ),
-    )
-    parser.add_argument(
-        '--discover-threads',
-        action=argparse.BooleanOptionalAction,
-        help=(
-            "slack only: on a conversation's top level, also announce a reply in"
-            ' any of its threads that no source watches, as slack.thread_active'
-            ' (built in: off)'
-        ),
-    )
-    parser.add_argument(
-        '--quiet-after',
-        metavar='DURATION',
-        help=(
-            'report a source that has had no events for this long, such as 3d,'
-            ' as botwatch.source_quiet, and again after each further'
-            ' DURATION since its last report; in slack defaults, for thread'
-            ' sources only (built in: never)'
-        ),
-    )
-    parser.add_argument(
-        '--exclude',
-        action='append',
-        default=[],
-        metavar='RULE',
-        help=(
-            'slack and github only: skip matching events: a YAML mapping of'
-            ' user and text (a regex), plus bot_id and username for slack, and'
-            ' type (such as github.head_changed) for github, e.g.'
-            ' "{user: U0123BOT}"; repeatable'
-        ),
-    )
-
-
-def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog='botwatch',
-        description=(
-            'Block until something happens at a configured source, then write'
-            ' the events to stdout as JSON lines. `run` is the default command;'
-            ' `botwatch COMMAND -h` describes each.'
-        ),
-        epilog=_TOKEN_EPILOG,
-        suggest_on_error=True,
-    )
-    parser.add_argument(
-        '--version',
-        action='version',
-        version=f'%(prog)s {__version__}',
-    )
-    commands = parser.add_subparsers(dest='command', required=True)
-
-    run = commands.add_parser(
-        'run',
-        help='wait for events and write them as JSON lines (the default)',
-        description=(
-            'Wait until something happens at a configured source, write the'
-            ' events to stdout as JSON lines, and exit, first writing again'
-            ' those not yet acknowledged. The state is saved as the run goes.'
-            ' The config is read once, as the run starts.'
-        ),
-        epilog=(
-            f'{_TOKEN_EPILOG} A Pub/Sub source needs --state. A run holds a lock'
-            ' on the state file, in a sidecar ending .lock, and stops any run'
-            ' already holding it, so the newest run wins.'
-        ),
-    )
-    _add_config_argument(run)
-    run.add_argument(
-        '--state',
-        type=Path,
-        help=(
-            'where to keep how far each source got, between runs; without it,'
-            ' every run starts each source from its start_after, or else from'
-            ' now'
-        ),
-    )
-    run.add_argument(
-        '--ack',
-        type=_parse_seq,
-        metavar='SEQ',
-        help=(
-            'acknowledge the output up to and including the record with this'
-            ' seq, the last the caller handled, so it is not printed again;'
-            ' 0 acknowledges nothing; needs --state'
-        ),
-    )
-
-    add = commands.add_parser(
-        'add',
-        help='watch a source, creating the config if needed',
-        description=(
-            'Watch a Slack conversation or one of its threads, a GitHub pull'
-            " request's comments and reviews, the records appended to a"
-            ' JSON-lines file, the commits that land on a ref of a local git'
-            ' repository, or the messages on a Pub/Sub subscription. For a'
-            ' source already watched, the'
-            ' options given replace its settings, and the rest are kept;'
-            ' `--exclude`, `--include` and `--field` each replace the whole'
-            ' list. Settings a source leaves'
-            " unset fall back to its type's defaults (see `botwatch defaults`)."
-        ),
-    )
-    _add_config_argument(add)
-    add.add_argument('type', choices=_SOURCE_TYPES, help='the kind of source')
-    add.add_argument(
-        'target',
-        help=(
-            'for slack, the conversation ID, e.g. C0123456789; for github, the'
-            ' pull request as OWNER/REPO#NUMBER or its URL; for file, its path;'
-            " for git, the repository's path; for pubsub, the subscription's"
-            ' full name, projects/PROJECT/subscriptions/NAME'
-        ),
-    )
-    add.add_argument(
-        '--thread',
-        metavar='TS',
-        help="slack only: a thread's first message `ts`, to watch just that thread",
-    )
-    add.add_argument(
-        '--ref',
-        metavar='REF',
-        help=(
-            'git only, and required: the ref to watch, such as main or'
-            ' refs/heads/main; a short name is resolved to its full name'
-        ),
-    )
-    add.add_argument(
-        '--topic',
-        metavar='TOPIC',
-        help=(
-            "pubsub only: the topic's full name, projects/PROJECT/topics/NAME,"
-            ' to create a missing subscription on, which it must then be'
-            ' attached to (default: a missing subscription fails the source)'
-        ),
-    )
-    add.add_argument(
-        '--start-after',
-        metavar='POSITION',
-        help=(
-            'where it starts until it has saved state: the newest `ts` (slack)'
-            ' or time such as 2026-08-01T16:00:00Z (github) already read there,'
-            ' not that of your own reply; a byte offset (file); the full'
-            ' SHA of a commit (git); or a time, to report the messages'
-            ' published since that the subscription still holds (pubsub)'
-            ' (default: the run that first watches it)'
-        ),
-    )
-    add.add_argument(
-        '--include',
-        action='append',
-        default=[],
-        metavar='FIELD=PATTERN',
-        help=(
-            'file and pubsub only: report only records whose FIELD, a dotted'
-            ' path, matches PATTERN, a regex, in full, e.g. type=assistant, or'
-            ' for pubsub, attributes.type=alert or data.incident.state=open;'
-            ' repeatable, each narrowing one rule (more rules need the config)'
-        ),
-    )
-    add.add_argument(
-        '--field',
-        action='append',
-        default=[],
-        metavar='PATH',
-        dest='fields',
-        help=(
-            'file and pubsub only: keep just this field of each record'
-            ' reported, a dotted path, e.g. message.role, or for pubsub,'
-            ' data.incident.summary; repeatable (default: the whole record)'
-        ),
-    )
-    add.add_argument(
-        '--max-line',
-        type=int,
-        metavar='BYTES',
-        help='file only: the longest line read (built in: 1048576)',
-    )
-    _add_setting_arguments(add)
-
-    defaults = commands.add_parser(
-        'defaults',
-        help='set the settings every source of a type falls back on',
-        description=(
-            'Set the defaults for every source of a type: its poll intervals,'
-            ' active and edit windows, thread discovery for Slack top levels,'
-            ' delay, largest Pub/Sub payload, and quiet time, for Slack threads'
-            ' only, unless a source sets its own, and exclude rules applied'
-            " ahead of each Slack or GitHub source's own. The"
-            ' options given replace those settings, and the rest are kept;'
-            ' `--exclude` replaces the whole list.'
-        ),
-    )
-    _add_config_argument(defaults)
-    defaults.add_argument('type', choices=_SOURCE_TYPES, help='the kind of source')
-    defaults.add_argument(
-        '--reset',
-        action='store_true',
-        help="drop the type's defaults before applying the options given",
-    )
-    _add_setting_arguments(defaults)
-
-    remove = commands.add_parser(
-        'remove',
-        help='stop watching sources',
-        description=(
-            'Stop watching sources, by key. Their state is dropped on the next run.'
-        ),
-    )
-    _add_config_argument(remove)
-    remove.add_argument('keys', nargs='+', metavar='KEY', help='e.g. slack:C0123456789')
-
-    show = commands.add_parser(
-        'show',
-        help='check and list the sources, and where each is up to',
-        description=(
-            'Validate the config, and the state file if given, and list each'
-            ' source with its position.'
-        ),
-    )
-    _add_config_argument(show)
-    show.add_argument('--state', type=Path, help='the state file to read')
-    show.add_argument('--json', action='store_true', help='print JSON instead')
-
-    return parser
-
-
-def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
-    arguments = list(sys.argv[1:] if argv is None else argv)
-    # `run` takes only options, so a leading option of its own means `run`.
-    is_run = bool(arguments) and (
-        arguments[0].startswith('-')
-        and arguments[0] not in ('-h', '--help', '--version')
-    )
-    return _build_parser().parse_args(['run', *arguments] if is_run else arguments)
 
 
 @contextlib.contextmanager
@@ -418,6 +121,35 @@ def _save_config(
         _fail(f'cannot save the config {path}: {error}')
 
 
+async def _open_clients(
+    stack: contextlib.AsyncExitStack,
+    tokens: Mapping[str, str],
+    get_pubsub_headers: _pubsub.GetHeaders | None,
+) -> _config.Clients:
+    """The clients, closed with ``stack``, and a Pub/Sub engine, given
+    ``get_pubsub_headers``, without a doorbell."""
+    slack_client = await stack.enter_async_context(
+        slack.SlackClient(tokens['slack']),
+    )
+    github_client = await stack.enter_async_context(
+        github.GitHubClient(tokens['github']),
+    )
+    pubsub_client = (
+        await stack.enter_async_context(
+            _pubsub.PubSubClient(get_pubsub_headers),
+        )
+        if get_pubsub_headers is not None
+        else None
+    )
+    return _config.Clients(
+        slack=slack_client,
+        github=github_client,
+        pubsub=(
+            pubsub.PubSubEngine(pubsub_client) if pubsub_client is not None else None
+        ),
+    )
+
+
 async def _watch(
     config: _config.Config,
     state: _state.StateFile,
@@ -433,43 +165,51 @@ async def _watch(
     loop.add_signal_handler(signal.SIGTERM, _cancel, asyncio.current_task())
     try:
         async with contextlib.AsyncExitStack() as stack:
-            slack_client = await stack.enter_async_context(
-                slack.SlackClient(tokens['slack']),
-            )
-            github_client = await stack.enter_async_context(
-                github.GitHubClient(tokens['github']),
-            )
-            pubsub_client = (
-                await stack.enter_async_context(
-                    _pubsub.PubSubClient(get_pubsub_headers),
-                )
-                if get_pubsub_headers is not None
-                else None
-            )
-            engine = (
-                pubsub.PubSubEngine(pubsub_client)
-                if pubsub_client is not None
-                else None
-            )
-            doorbell = (
-                config.ring.create(engine)
-                if config.ring is not None and engine is not None
-                else None
-            )
+            clients = await _open_clients(stack, tokens, get_pubsub_headers)
+            engine = clients.pubsub
             await _run.run_once(
                 config,
                 state,
-                clients=_config.Clients(
-                    slack=slack_client,
-                    github=github_client,
-                    doorbell=doorbell,
-                    pubsub=engine,
+                clients=dataclasses.replace(
+                    clients,
+                    doorbell=(
+                        config.ring.create(engine)
+                        if config.ring is not None and engine is not None
+                        else None
+                    ),
                 ),
                 out=out,
                 save=save,
             )
     finally:
         loop.remove_signal_handler(signal.SIGTERM)
+
+
+async def _peek_watch_set(
+    config: _config.Config,
+    state: _state.StateFile,
+    tokens: Mapping[str, str],
+    get_pubsub_headers: _pubsub.GetHeaders | None,
+    *,
+    timeout: timedelta,
+    out: TextIO,
+) -> _peek.Outcome:
+    # SIGTERM, from a newer run, cancels the look, which closes its sources
+    # and hands back what the Pub/Sub engine leased.
+    loop = asyncio.get_running_loop()
+    loop.add_signal_handler(signal.SIGTERM, _cancel, asyncio.current_task())
+    try:
+        async with contextlib.AsyncExitStack() as stack:
+            outcome = await _peek.peek_once(
+                config,
+                state,
+                clients=await _open_clients(stack, tokens, get_pubsub_headers),
+                out=out,
+                timeout=timeout,
+            )
+    finally:
+        loop.remove_signal_handler(signal.SIGTERM)
+    return outcome
 
 
 def _cancel(task: asyncio.Task[None] | None) -> None:
@@ -585,6 +325,72 @@ def _lock_state(path: Path | None) -> Iterator[None]:
             yield
     finally:
         signal.signal(signal.SIGTERM, previous)
+
+
+def _exit_peek_on_sigterm(_signal: int, _frame: object) -> None:
+    raise SystemExit(_BUSY)
+
+
+@contextlib.contextmanager
+def _lock_state_for_peek(path: Path) -> Iterator[None]:
+    """Holds the state file's lock for a peek, exiting 3 if a run holds it,
+    and 2 if another peek does, and until the look starts, ends with 3 on
+    SIGTERM, as a newer run sends it."""
+    previous = signal.signal(signal.SIGTERM, _exit_peek_on_sigterm)
+    try:
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(_state.lock_for_peek(path))
+            except _state.LockHeldError as error:
+                if error.is_peek:
+                    _fail(str(error))
+                raise SystemExit(_BUSY) from None
+            except OSError as error:
+                _fail(f'cannot lock the state file {path}: {error}')
+            yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def _is_recent(path: Path, idle: timedelta) -> bool:
+    """Whether the file at ``path`` was written less than ``idle`` ago."""
+    try:
+        age = time.time() - path.stat().st_mtime
+    except FileNotFoundError:
+        age = None
+    return age is not None and age < idle.total_seconds()
+
+
+def _peek_command(args: argparse.Namespace) -> None:
+    config = _load_config(args.config)
+    with _lock_state_for_peek(args.state):
+        if args.idle is not None and _is_recent(args.state, args.idle):
+            raise SystemExit(_BUSY)
+        state = _read_state(args.state)
+        tokens = _read_tokens(config)
+        get_pubsub_headers = (
+            _get_pubsub_headers_getter() if _has_pubsub_sources(config) else None
+        )
+        out = _open_output()
+        try:
+            outcome = asyncio.run(
+                _peek_watch_set(
+                    config,
+                    state,
+                    tokens,
+                    get_pubsub_headers,
+                    timeout=args.timeout,
+                    out=out,
+                ),
+            )
+        except _run.OutputError as error:
+            _discard_output(out)
+            _fail(str(error))
+        except KeyboardInterrupt:
+            raise SystemExit(128 + signal.SIGINT) from None
+        except asyncio.CancelledError:
+            raise SystemExit(_BUSY) from None
+    raise SystemExit(_PEEK_STATUSES[outcome])
 
 
 def _run_command(args: argparse.Namespace) -> None:
@@ -832,9 +638,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     if isinstance(sys.stdout, io.TextIOWrapper):
         sys.stdout.reconfigure(encoding='utf-8')  # JSON Lines is UTF-8
-    args = _parse_args(argv)
+    args = _args.parse_args(argv)
     {
         'run': _run_command,
+        'peek': _peek_command,
         'add': _add_command,
         'defaults': _defaults_command,
         'remove': _remove_command,

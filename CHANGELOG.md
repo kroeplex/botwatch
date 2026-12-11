@@ -9,6 +9,20 @@
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **`botwatch peek`**, a new command, prints what a run would report without
+  consuming it, so a supervisor can tell whether a caller that has stopped
+  has something waiting for it ([0023](docs/issues/0023.md)). It exits 0 for
+  a record that would wake the caller, 1 for nothing, 4 for an incomplete
+  look, 3 for a live or recent run, and 2 for an error. Its records carry a
+  `seq` only on a replay, and a source it couldn't fully look at is printed
+  as `botwatch.source_unchecked`, with a `reason`.
+- **The lock's sidecar** is read from its first line only, where its holder
+  writes its host and PID. A peek holding the lock adds a second line,
+  `peek`, so anything else that reads the sidecar should read just its first
+  line.
+
 ## <span id="0-13-0" /> [0.13.0](https://github.com/kroeplex/botwatch/compare/0.12.0...0.13.0) - 2026-12-06
 
 ### Changes

@@ -29,6 +29,13 @@ which covers a closing run's acknowledgements."""
 _LOCK_POLL = timedelta(milliseconds=20)
 """How often a waiting run tries the lock again."""
 
+HOLDER_WAIT = timedelta(seconds=1)
+"""How long a peek that finds the lock held with an empty sidecar reads it
+again, since the holder may not have written it yet."""
+
+PEEK_MARK = 'peek'
+"""The sidecar's second line while a peek holds the lock."""
+
 type BufferedEvent = Annotated[
     _config.SourceEvent | _quiet.SourceQuiet,
     pydantic.Field(discriminator='type'),
@@ -198,6 +205,16 @@ class LockError(Exception):
     """Another run held on to the state file's lock."""
 
 
+class LockHeldError(Exception):
+    """A peek found the state file's lock held, by a run or by another
+    peek."""
+
+    def __init__(self, message: str, *, is_peek: bool) -> None:
+        super().__init__(message)
+        self.is_peek = is_peek
+        """Whether the holder is a peek."""
+
+
 def get_lock_path(path: Path) -> Path:
     """The lock sidecar beside the state file at ``path``."""
     return path.with_name(f'{path.name}.lock')
@@ -220,11 +237,15 @@ def _describe_holder() -> str:
     return f'{socket.gethostname()} {os.getpid()}'
 
 
+def _read_sidecar(descriptor: int) -> str:
+    return os.pread(descriptor, 512, 0).decode('utf-8', errors='replace')
+
+
 def _read_holder(descriptor: int) -> int | None:
-    """The PID the lock's holder wrote, unless it's empty, unparsable, from
-    another host, or this process's own."""
-    text = os.pread(descriptor, 512, 0).decode('utf-8', errors='replace')
-    host, _, pid_text = text.strip().rpartition(' ')
+    """The PID the lock's holder wrote on the sidecar's first line, unless
+    it's empty, unparsable, from another host, or this process's own."""
+    first, _, _rest = _read_sidecar(descriptor).partition('\n')
+    host, _, pid_text = first.strip().rpartition(' ')
     pid = int(pid_text) if pid_text.isdigit() else None
     return (
         pid
@@ -285,6 +306,55 @@ def lock(path: Path) -> Iterator[None]:
             )
         os.ftruncate(descriptor, 0)
         os.pwrite(descriptor, f'{_describe_holder()}\n'.encode(), 0)
+        try:
+            yield
+        finally:
+            os.ftruncate(descriptor, 0)
+    finally:
+        os.close(descriptor)
+
+
+def _wait_for_holder(descriptor: int, wait: timedelta) -> str | None:
+    """What the lock's holder wrote in the sidecar, or ``None`` once this
+    process has taken the lock instead. A sidecar still empty after ``wait``
+    reads as empty."""
+    deadline = time.monotonic() + wait.total_seconds()
+    is_locked = _try_lock(descriptor)
+    text = '' if is_locked else _read_sidecar(descriptor)
+    while not is_locked and not text.strip() and time.monotonic() < deadline:
+        time.sleep(_LOCK_POLL.total_seconds())
+        is_locked = _try_lock(descriptor)
+        text = '' if is_locked else _read_sidecar(descriptor)
+    return None if is_locked else text
+
+
+@contextlib.contextmanager
+def lock_for_peek(path: Path) -> Iterator[None]:
+    """Holds the lock on the state file at ``path`` for a peek, which never
+    signals a holder: it writes its host and PID on the sidecar's first line,
+    as a run does, so that a newer run signals it, and :data:`PEEK_MARK` on
+    the second, and clears them as it releases it.
+
+    Raises :class:`LockHeldError` if the lock is held, saying whether by
+    another peek: one that marked the sidecar. A sidecar that stays empty for
+    :data:`HOLDER_WAIT` counts as a run's. Raises :class:`OSError` if the
+    sidecar can't be opened."""
+    descriptor = os.open(
+        get_lock_path(path),
+        os.O_RDWR | os.O_CREAT | os.O_CLOEXEC,
+        0o644,
+    )
+    try:
+        holder = _wait_for_holder(descriptor, HOLDER_WAIT)
+        if holder is not None:
+            is_peek = holder.splitlines()[1:2] == [PEEK_MARK]
+            kind = 'a peek' if is_peek else 'a run'
+            raise LockHeldError(
+                f'{kind} holds {get_lock_path(path)}',
+                is_peek=is_peek,
+            )
+        os.ftruncate(descriptor, 0)
+        os.pwrite(descriptor, f'{_describe_holder()}\n{PEEK_MARK}\n'.encode(), 0)
         try:
             yield
         finally:

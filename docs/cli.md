@@ -2,6 +2,7 @@
 
 ```console
 $ botwatch [run] --config CONFIG [--state STATE] [--ack SEQ]
+$ botwatch peek --config CONFIG --state STATE [--idle DURATION] [--timeout DURATION]
 $ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after TS] [--[no-]discover-threads] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--quiet-after DURATION] [--exclude RULE]…
 $ botwatch add --config CONFIG github PULL_REQUEST [--start-after TIME] [--poll-interval DURATION] [--quiet-after DURATION] [--exclude RULE]…
 $ botwatch add --config CONFIG file PATH [--include FIELD=PATTERN]… [--field PATH]… [--max-line BYTES] [--start-after OFFSET] [--poll-interval DURATION] [--delay DURATION] [--quiet-after DURATION]
@@ -15,7 +16,8 @@ $ botwatch show --config CONFIG [--state STATE] [--json]
 `run` is the default command, so `botwatch --config CONFIG` runs. Every command
 takes `-h` for its own help, and `botwatch --version` prints the version.
 
-**Exit status**, for every command:
+**Exit status**, for every command but `peek`, which has
+[its own](#peek):
 - **0:** success. For `run`, a normal run, whether or not anything happened.
 - **2:** a bad command line, config, state file or source, a file that
   couldn't be written, stdout's reader gone, or, for `run`, a state file
@@ -84,6 +86,92 @@ another run is using replaces that run.
 up the sources, only the run's exit, and one that has gone ends the run with
 exit status 2, acknowledging nothing. Diagnostics and retries are logged to
 stderr.
+
+## `peek`
+
+```console
+$ botwatch peek --config CONFIG --state STATE [--idle DURATION] [--timeout DURATION]
+```
+
+Looks once at every source, from where the state file has it, and prints what
+a run would report, without consuming it, so that a supervisor can tell
+whether a caller that has stopped running botwatch has something waiting for
+it. Run it as the caller's user on the caller's host: it reads with the
+caller's tokens and credentials, and takes the caller's lock.
+
+| Option | Meaning |
+| --- | --- |
+| `--config CONFIG` | The caller's config. |
+| `--state STATE` | The caller's state file, which a peek reads and never saves. |
+| `--idle DURATION` | Exits 3, printing nothing, if the state file was saved less than `DURATION` ago, such as `5m`. A run saves it as it goes and last as it ends, so its age is how long the caller has gone without a run, which tells a stalled caller from one still acting on its last output. |
+| `--timeout DURATION` | How long to look, at most `4s`, the default. |
+
+It takes the tokens a run does, and needs the `pubsub` extra only for a
+Pub/Sub source.
+
+**What it prints.** First the events not yet acknowledged, as a run replays
+them, marking nothing replayed. If one of them would wake the caller, it
+stops there. Otherwise it makes each source's opening poll, all at once, and
+stops at the first source with something new, once every source has
+finished, or at the timeout. Each record is a run's, with `seq` only on a
+replay, since a peek issues none:
+
+```json
+{"replay": false, "wake": true, "source": "slack:C0123456789", "event": {"type": "slack.message_posted", "id": "…", "time": "…", …}}
+```
+
+A source that fails is printed as `botwatch.source_failed`, as a run prints
+it, and one it couldn't fully look at as `botwatch.source_unchecked`, with a
+`reason`:
+- `dead_letter_policy`: its Pub/Sub subscription has a dead-letter policy,
+  under which handing a message back counts as a delivery attempt, so it
+  isn't pulled.
+- `missing_subscription`: its subscription doesn't exist. A peek never
+  creates one.
+- `cut_off`: a Pub/Sub pull was in flight at the timeout. Its messages come
+  back to the caller after the subscription's acknowledgement deadline.
+- `timeout`: it hadn't finished its look by then.
+
+Neither wakes the caller, and neither has a `seq`.
+
+**What it changes.** It never saves the state file, so every source's
+position stays where the caller left it. It starts no doorbell, since that
+would take its rings, so it can't see what only a ring shows, such as an
+edit to a message that has scrolled out of the conversation's newest 200, and
+it makes no quiet reports. A delay doesn't hold anything back from it. A
+Pub/Sub source alone changes:
+- It acknowledges what a run would drop: messages published before the
+  source started, already reported, or matching no `include` rule.
+- It hands back everything else it pulled, for the caller's next run to get
+  at once.
+
+**Who else is running.** A peek holds the state file's lock while it looks,
+writing its host and PID on the sidecar's first line and `peek` on its
+second.
+- A run holding the lock: the peek prints nothing and exits 3. A run is
+  never disturbed.
+- A run that starts during a peek ends it, as the newest run does: the peek
+  stops looking, hands back what it pulled, and exits 3, well within the
+  run's 10s wait.
+- Another peek holding the lock: it exits 2.
+
+**Exit status:**
+- **0:** it printed a record that would wake the caller.
+- **1:** every source finished its look and found nothing.
+- **4:** the look was incomplete: a source failed or was unchecked.
+- **3:** a run holds the state file, saved it within `--idle`, or took over.
+- **2:** an error, as for any command, or another peek holding the state
+  file.
+- **130:** it was stopped by SIGINT.
+
+**Cost.** Each source's opening poll, with no cache to make it cheaper: one
+`conversations.history` call per Slack conversation, plus one
+`conversations.replies` call per thread off its newest 200 messages; about
+seven calls per GitHub pull request, against the caller's own token; a local
+read for a file or git source; and a pull per Pub/Sub source. Peek only
+callers that are idle, with `--idle`, and at intervals of minutes: a caller
+watching 30 pull requests, peeked every 5 minutes while idle, spends about
+half its GitHub budget.
 
 ## `add`
 

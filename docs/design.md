@@ -44,6 +44,9 @@ class Update[StateT, EventT: Event]:
   It fails by raising. A source resumed after yielding an update can count on
   the run having saved that update; one closed at its `yield` can't, and
   treats that update as unsaved.
+- **One pass.** Created with `once`, a source makes its opening poll from its
+  state, yields an update if the poll found anything, and returns, for a
+  [peek](#peek).
 - **State.** A source's state is a typed model that only the source
   interprets. Whoever consumes the updates handles each one whole: the run
   saves its state together with its events, then writes the events. The state
@@ -52,7 +55,8 @@ class Update[StateT, EventT: Event]:
 
 An **event** is a model with a `type` literal namespaced by its source type
 (`slack.message_posted`), or by `botwatch` for events the run emits itself
-(`botwatch.source_failed`, `botwatch.source_down`, `botwatch.source_quiet`). Every event has an `id`,
+(`botwatch.source_failed`, `botwatch.source_down`, `botwatch.source_quiet`),
+or a peek does (`botwatch.source_unchecked`). Every event has an `id`,
 unique within its source and stable across replays, and a `time`. The set of
 event types is closed: the output is validated against their union.
 
@@ -161,7 +165,8 @@ and saves it, which a source whose reads can't be repeated needs
   process ends. The descriptor isn't inherited, so a child process can't keep
   it.
 - **The newest run wins.** A run first tries the lock without waiting. If
-  another holds it, it reads the PID that run wrote in the sidecar, ignoring
+  another holds it, it reads the PID that run wrote in the sidecar's first
+  line, ignoring
   one that's empty, unparsable, from another host or its own, sends that PID
   SIGTERM, and waits up to 10s for the lock, which covers a closing run's
   acknowledgements. Until it has signalled a PID, it reads the sidecar again
@@ -169,10 +174,13 @@ and saves it, which a source whose reads can't be repeated needs
   written its own yet. A run ended this way exits 143, as on any SIGTERM, and
   doesn't save again; whatever it pulled from Pub/Sub and didn't acknowledge
   is delivered again. If the lock still isn't free, the new run exits 2.
-- **The PID.** A run that takes the lock truncates the sidecar and writes its
-  host and PID, such as `laptop 4242`, and truncates it again as it releases
-  the lock, so a PID left there names a run that holds it. Until the run
-  starts, SIGTERM ends it with 143 too.
+- **The sidecar.** A run that takes the lock truncates the sidecar and writes
+  its host and PID as its first line, such as `laptop 4242`, and truncates it
+  again as it releases the lock, so a PID left there names a run that holds
+  it. Until the run starts, SIGTERM ends it with 143 too. A
+  [peek](#peek) holding the lock writes the same first line, so a newer run
+  signals it like any holder, and a second line, `peek`. Holders are read
+  from the first line only (`_read_holder`).
 - **Never unlinked.** Removing a held lock's file would let a third run lock a
   fresh one.
 - **Every config.** The lock applies whatever the sources. A run without a
@@ -262,6 +270,91 @@ config. [RFC 0016](issues/0016.md) has the reasoning. The logic is in
   in one save that also records each source's `reported` as the time they
   were made, before the run's final save. They're buffered and acknowledged
   like events.
+
+## Peek
+
+`botwatch peek --config CONFIG --state STATE [--idle D] [--timeout D]`
+(`_peek.py`) makes one bounded look at a watch set and prints what a run
+would report, changing nothing a run relies on. A supervisor can thus tell a
+caller that has stopped while something waits for it, which only a run could
+otherwise show, and a run would consume it. [0023](issues/0023.md) has the
+reasoning. It runs as the caller's user on the caller's host, since it needs
+the caller's credentials, and its lock has to be the caller's.
+
+- **Who else is running.** It takes the state file's
+  [lock](#the-lock) without waiting, through `_state.lock_for_peek`, which
+  never signals the holder.
+  - A run holding it: the peek prints nothing and exits 3.
+  - Another peek holding it, one whose sidecar's second line is `peek`: it
+    exits 2.
+  - An empty sidecar, as a holder that has just taken the lock leaves it, is
+    read again for up to 1s (`HOLDER_WAIT`), and if still empty counts as a
+    run's.
+  - Holding the lock, it writes its host and PID as the first line and
+    `peek` as the second. With `--idle D`, it then exits 3 if the state file
+    was written less than D ago. A run saves as it goes and last as it ends,
+    and a peek never saves, so the file's age is how long the caller has gone
+    without a run, which tells a stalled caller from one still acting on its
+    last output, whose buffered records would otherwise look pending.
+- **A newer run** reads the peek's PID and signals it, as it does any
+  holder. A peek signalled before its look starts exits 3 at once. One
+  signalled during it cancels the look, which closes its sources and then the
+  Pub/Sub engine, handing back what it leased within the engine's 5s drain,
+  and exits 3, having printed only what it already had. It holds the lock
+  until the engine has closed, so the hand-back has landed before the run's
+  10s wait for the lock runs out.
+- **Replay.** It writes the buffer as a run replays it, marking nothing
+  replayed. A replay that would wake the caller settles it there, before any
+  source starts.
+- **The look.** Otherwise it creates every configured source from its stored
+  state in its one-pass mode, with `delay: 0s`, since it saves nothing for a
+  delay to protect. It runs its own loop over `turbopipes.aselect` rather
+  than `select`, which waits out its quiet timeout even once every source has
+  ended. It ends at the first update with events, once every source has
+  returned, or after `--timeout`, 4s by default and at most (`TIMEOUT`).
+  - It never resumes a source after an update with events, since a resumed
+    Pub/Sub source would acknowledge what it reported. Checkpoints are
+    ignored.
+  - It starts no doorbell, since that would lease its rings, so it can't see
+    what only a ring shows: an edit to a message that has scrolled out of
+    the shared page, or a reply in an unwatched thread that's off it. It
+    makes no quiet reports.
+- **A one-pass Pub/Sub source** reads its subscription without creating it
+  (`Feed.look_up`). A missing one raises `MissingSubscriptionError`, and one
+  with a `deadLetterPolicy`, under which a hand-back counts as a delivery
+  attempt, raises `DeadLetterPolicyError` without being pulled. Then it
+  pulls, taking the first pull that succeeds, even an empty one.
+  - It acknowledges what a run would drop, as a run would: messages
+    published before `started`, already in `seen`, or matching no `include`
+    rule. After a pull of only those, it pulls again.
+  - It yields the first pull with anything to report, and returns after an
+    empty one, which is Pub/Sub's best answer, not proof that nothing is
+    pending.
+  - It never acknowledges what it reports: closing hands that back, with a
+    deadline of 0, so the next run gets it at once. A pull still in flight as
+    it closes is abandoned (`Feed.is_cut_off`), and its messages come back
+    only after the subscription's own deadline.
+- **Never saving.** Nothing a source carries in its state, such as
+  positions, `seen`, `reported` or thread records, outlives a peek. Only a
+  Pub/Sub subscription changes, as above.
+- **Records.** Each line is a `PeekRecord`: a run's [record](#the-run), with
+  a `seq` only on a replay, since a peek issues none. A source that fails is
+  printed as `botwatch.source_failed`, as a run prints it, without a `seq`.
+  One not fully looked at gets `botwatch.source_unchecked`, with a `reason`:
+  `dead_letter_policy`, `missing_subscription`, `cut_off` for a Pub/Sub pull
+  in flight at the timeout, or `timeout` for any other source still looking
+  then. Neither wakes the caller. A peek that has printed a record that
+  would wake the caller ends without reporting the sources still looking.
+- **Exit status.** 0 if it printed a record that would wake the caller; 1 if
+  every source finished its look and found nothing; 4 if a source failed or
+  was unchecked; 3 for a live or recent run; 2 for an error, including
+  another peek holding the lock.
+- **Cost.** Each source's opening poll, with no cache to make it cheaper: for
+  a Slack conversation, one `conversations.history` call, plus one
+  `conversations.replies` call per thread off the shared page; for a GitHub
+  pull request, about seven calls, against the caller's own token; for a file
+  or git source, a local read; and for a Pub/Sub source, one pull, or more
+  past drops.
 
 ## Editing the watch set
 
@@ -971,17 +1064,19 @@ rule matches.
 | `_config.py` | The config models: source keys, each type's source config, the ring source's and the `doorbell` key's, the state and event unions, `Clients`, and the edits the commands make |
 | `_duration.py` | Durations as a config writes them |
 | `_defaults.py` | Per-type `Defaults` |
-| `_state.py` | `StateFile`, with each source's activity and the buffer, `StateStore`, which saves it with the generation check, and its lock |
+| `_state.py` | `StateFile`, with each source's activity and the buffer, `StateStore`, which saves it with the generation check, and its lock, for a run and for a peek |
 | `_quiet.py` | `Activity`, when a source was last active and reported, and `SourceQuiet`, the report |
 | `_delay.py` | The capped delay's timing, shared by the file, git and Pub/Sub sources |
 | `_include.py` | Include rules and fields, for the file and Pub/Sub sources |
 | `_run.py` | `run_once`, the output `Record`, `SourceFailed`, `DoorbellFailed` and `SourceDown` |
+| `_peek.py` | `peek_once`, its `PeekRecord`, and `SourceUnchecked` |
 | `_pubsub.py` | The Pub/Sub REST client, its errors, and `Outage` |
 | `_adc.py` | Pub/Sub tokens from Application Default Credentials, in the `pubsub` extra |
-| `_cli.py` | The `botwatch` command: `run`, with the state file's lock, `add`, `defaults`, `remove` and `show` |
+| `_args.py` | The `botwatch` command's command line |
+| `_cli.py` | The `botwatch` command: `run` and `peek`, with the state file's lock, `add`, `defaults`, `remove` and `show` |
 | `_show.py` | What `botwatch show` prints |
 | `_utils/` | Datetime formatting, the atomic file write, the output's writer thread, and retrying HTTP calls |
-| `slack/` | The Slack client, timestamps, the events, the source and its thread discovery, `ExcludeRule`, and the doorbell contract (`doorbells`, `Ring`, `Doorbell`) |
+| `slack/` | The Slack client, timestamps, the events, the source, its pacing and its thread discovery, `ExcludeRule`, and the doorbell contract (`doorbells`, `Ring`, `Doorbell`) |
 | `github/` | The GitHub client, the source and `ExcludeRule` |
 | `file/` | The file source |
 | `git/` | Running git, and the git source |
@@ -992,7 +1087,8 @@ Adding a source type means adding:
 - its state model, with a `type` literal, to `SourceState` (`_config.py`);
 - its event models, to `SourceEvent` (`_config.py`);
 - a config model with a `key`, a `start_after` and its `start_state`, and a
-  `watch(clients, state=…)` method, to `SourceConfig`;
+  `watch(clients, state=…, once=…)` method, to `SourceConfig`, whose source
+  has a one-pass mode;
 - its field in `Defaults`, in `_defaults.py`, and its branch in
   `Config.resolve`;
 - if it needs one, its client, to `Clients`, created in `_cli.py` with its

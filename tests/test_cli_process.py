@@ -6,34 +6,19 @@ import signal
 import subprocess
 import sys
 import time
+from ._process_helpers import QUIET_DRIVER
+from ._process_helpers import ROOT
+from ._process_helpers import TIMEOUT
 from ._run_helpers import create_posted
 from botwatch import _config
 from botwatch import _state
 from botwatch import slack
 from pathlib import Path
 
-_DRIVER = '''
-import sys
-from unittest import mock
-from tests import _fake_slack
-from botwatch import _cli
-from botwatch import slack
-
-client = _fake_slack.FakeSlack().create_client()
-with mock.patch.object(slack, 'SlackClient', return_value=client):
-    _cli.main(sys.argv[1:])
-'''
-"""Runs ``botwatch`` with its arguments on a quiet fake Slack conversation."""
-
-_ROOT = Path(__file__).parent.parent
-
 _KEY = _config.SourceKey('slack:C0123456789')
 
 _EVENTS = 600
 """Enough buffered events, at about 2 KiB each, to fill any pipe's buffer."""
-
-_TIMEOUT = 60
-"""Seconds a process may take, generously, for a loaded machine."""
 
 
 def _start(tmp_path: Path, config: str) -> tuple[subprocess.Popen[str], Path]:
@@ -60,13 +45,13 @@ def _start(tmp_path: Path, config: str) -> tuple[subprocess.Popen[str], Path]:
         [
             sys.executable,
             '-c',
-            _DRIVER,
+            QUIET_DRIVER,
             '--config',
             str(config_path),
             '--state',
             str(state_path),
         ],
-        cwd=_ROOT,
+        cwd=ROOT,
         env={'SLACK_TOKEN': 'xoxb-test', 'PATH': ''},
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -84,14 +69,14 @@ def _is_untouched(state_path: Path) -> bool:
     ]
 
 
-@pytest.mark.timeout(_TIMEOUT * 2)
+@pytest.mark.timeout(TIMEOUT * 2)
 def test_run__exits_on_sigterm_while_stdout_is_full(tmp_path: Path) -> None:
     process, state_path = _start(tmp_path, 'quiet_timeout: 1h\nlinger: 1h\n')
     assert process.stdout is not None and process.stderr is not None
     with process:
         first = process.stdout.readline()  # then nobody reads stdout
         process.send_signal(signal.SIGTERM)
-        status = process.wait(timeout=_TIMEOUT)
+        status = process.wait(timeout=TIMEOUT)
         errors = process.stderr.read()
 
     assert first.startswith('{"seq":1,"replay":true,"wake":true,')
@@ -99,13 +84,13 @@ def test_run__exits_on_sigterm_while_stdout_is_full(tmp_path: Path) -> None:
     assert _is_untouched(state_path)
 
 
-@pytest.mark.timeout(_TIMEOUT * 2)
+@pytest.mark.timeout(TIMEOUT * 2)
 def test_run__fails_once_its_reader_has_gone(tmp_path: Path) -> None:
     process, state_path = _start(tmp_path, 'ack: exit\nquiet_timeout: 1h\n')
     assert process.stdout is not None and process.stderr is not None
     with process:
         process.stdout.close()  # the reader has gone
-        status = process.wait(timeout=_TIMEOUT)
+        status = process.wait(timeout=TIMEOUT)
         errors = process.stderr.read()
 
     assert status == 2, errors
@@ -114,14 +99,14 @@ def test_run__fails_once_its_reader_has_gone(tmp_path: Path) -> None:
     assert _is_untouched(state_path)  # under ack: exit, still unacknowledged
 
 
-@pytest.mark.timeout(_TIMEOUT * 2)
+@pytest.mark.timeout(TIMEOUT * 2)
 def test_run__exits_on_sigint(tmp_path: Path) -> None:
     process, state_path = _start(tmp_path, 'quiet_timeout: 1h\nlinger: 1h\n')
     assert process.stdout is not None
     with process:
         first = process.stdout.readline()
         process.send_signal(signal.SIGINT)
-        _, errors = process.communicate(timeout=_TIMEOUT)
+        _, errors = process.communicate(timeout=TIMEOUT)
 
     assert first.startswith('{"seq":1,"replay":true,"wake":true,')
     assert process.returncode == 128 + signal.SIGINT, errors
@@ -144,13 +129,13 @@ def _start_quiet(
         [
             sys.executable,
             '-c',
-            _DRIVER,
+            QUIET_DRIVER,
             '--config',
             str(config_path),
             '--state',
             str(state_path),
         ],
-        cwd=_ROOT,
+        cwd=ROOT,
         env={'SLACK_TOKEN': 'xoxb-test', 'PATH': ''},
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -163,12 +148,12 @@ def _names(sidecar: Path, pid: int) -> bool:
     return sidecar.exists() and sidecar.read_text().split()[-1:] == [str(pid)]
 
 
-@pytest.mark.timeout(_TIMEOUT * 2)
+@pytest.mark.timeout(TIMEOUT * 2)
 def test_run__the_newest_run_takes_over_the_state_file(tmp_path: Path) -> None:
     state_path = tmp_path / 'state.yaml'
     sidecar = tmp_path / 'state.yaml.lock'
     with _start_quiet(tmp_path, state_path, '1h') as first:
-        deadline = time.monotonic() + _TIMEOUT
+        deadline = time.monotonic() + TIMEOUT
         while not _names(sidecar, first.pid) and time.monotonic() < deadline:
             time.sleep(0.05)
         while not state_path.exists() and time.monotonic() < deadline:
@@ -177,8 +162,8 @@ def test_run__the_newest_run_takes_over_the_state_file(tmp_path: Path) -> None:
             while not _names(sidecar, second.pid) and time.monotonic() < deadline:
                 time.sleep(0.05)
             is_named = _names(sidecar, second.pid)
-            _, second_errors = second.communicate(timeout=_TIMEOUT)
-        _, first_errors = first.communicate(timeout=_TIMEOUT)
+            _, second_errors = second.communicate(timeout=TIMEOUT)
+        _, first_errors = first.communicate(timeout=TIMEOUT)
 
     assert first.returncode == 128 + signal.SIGTERM, first_errors
     assert second.returncode == 0, second_errors
