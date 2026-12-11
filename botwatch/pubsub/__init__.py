@@ -9,6 +9,7 @@ from .._pubsub import GetHeaders
 from .._pubsub import MissingCredentialsError
 from .._pubsub import PubSubClient
 from .._pubsub import PubSubError
+from ._engine import DeadLetterPolicyError
 from ._engine import MissingSubscriptionError
 from ._engine import PubSubEngine
 from ._engine import WrongTopicError
@@ -21,6 +22,7 @@ from ._watch import watch
 
 __all__ = [
     'DEFAULT_MAX_MESSAGE',
+    'DeadLetterPolicyError',
     'GetHeaders',
     'MessageReceived',
     'MissingCredentialsError',

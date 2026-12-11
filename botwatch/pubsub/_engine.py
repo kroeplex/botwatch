@@ -97,6 +97,12 @@ class WrongTopicError(_pubsub.PubSubError):
     """The subscription is attached to another topic than the one given."""
 
 
+class DeadLetterPolicyError(_pubsub.PubSubError):
+    """The subscription has a dead-letter policy, under which a message
+    handed back counts as a delivery attempt, so a one-pass look doesn't pull
+    it."""
+
+
 @dataclass
 class _Backoff:
     """How long a feed that's down waits before each try at reopening: it
@@ -134,6 +140,10 @@ class Feed:
 
     mode: Mode = 'report'
 
+    may_create: bool = True
+    """Whether it may create a missing subscription on :attr:`topic`; a
+    one-pass feed never does."""
+
     on_up: Callable[[], None] = lambda: None
     """Called when it comes back up after going down."""
 
@@ -157,6 +167,14 @@ class Feed:
     row."""
 
     _is_closed: bool = False
+
+    is_cut_off: bool = False
+    """Whether closing it abandoned a pull request in flight, whose messages
+    lapse with the subscription's own deadline."""
+
+    _is_requesting: bool = False
+    """Whether a pull request is in flight, as opposed to waiting to try
+    again."""
 
     @property
     def is_full(self) -> bool:
@@ -188,14 +206,19 @@ class Feed:
         self._is_down = True
         self.report_down(error if isinstance(error, str) else repr(error))
 
-    async def _open_once(self) -> datetime:
-        """Finds the subscription, or creates it on :attr:`topic`, returning
-        Pub/Sub's clock as it answered, or the local clock without one."""
+    async def _find(self) -> _pubsub.Subscription:
+        """Finds the subscription, or creates it on :attr:`topic` if it may.
+        Raises :class:`MissingSubscriptionError` for a missing one it may not
+        create, and :class:`WrongTopicError` for one on another topic."""
         found = await self._client.get_subscription(self.subscription)
-        if found is None and self.topic is None:
+        if found is None and (self.topic is None or not self.may_create):
             raise MissingSubscriptionError(
-                f'{self.subscription} does not exist, and no topic is given to'
-                ' create it on',
+                f'{self.subscription} does not exist, and'
+                + (
+                    ' no topic is given to create it on'
+                    if self.may_create
+                    else ' a one-pass look never creates it'
+                ),
             )
         is_ring = self.mode == 'ring'
         subscription = (
@@ -215,6 +238,13 @@ class Feed:
                 f' not {self.topic}',
             )
         self._unauthorized = 0
+        return subscription
+
+    async def _open_once(self) -> datetime:
+        """Finds the subscription, or creates it on :attr:`topic` if it may,
+        returning Pub/Sub's clock as it answered, or the local clock without
+        one."""
+        subscription = await self._find()
         return subscription.date if subscription.date is not None else _quiet.get_now()
 
     async def open(self) -> datetime:
@@ -242,6 +272,23 @@ class Feed:
             opened = await self._reopen()
         return opened
 
+    async def look_up(self) -> _pubsub.Subscription:
+        """The subscription, as it is, trying again after a failure that may
+        pass, for as long as it takes. Raises
+        :class:`MissingSubscriptionError` for a missing one it may not create,
+        :class:`WrongTopicError` for one on another topic than :attr:`topic`,
+        and :class:`~botwatch._pubsub.PubSubError` for another failure that
+        trying again won't change."""
+        found: _pubsub.Subscription | None = None
+        while found is None:
+            try:
+                found = await self._find()
+            except _pubsub.PubSubError as error:
+                if self._is_lasting(error):
+                    raise
+                await asyncio.sleep(_RETRY_PAUSE.total_seconds())
+        return found
+
     async def _reopen(self) -> datetime:
         """Opens the subscription of a feed that's down, with backoff."""
         opened: datetime | None = None
@@ -256,27 +303,22 @@ class Feed:
         self.on_up()
         return opened
 
-    async def _pull_some(self) -> list[_pubsub.ReceivedMessage]:
-        """Pulls until it gets messages, and leases them. While up, a pull that
-        fails is tried again, and once pulls have failed for
-        :data:`DOWN_AFTER` the feed is down, and reopens with backoff."""
+    async def _pull_some(self, *, until_any: bool) -> list[_pubsub.ReceivedMessage]:
+        """Pulls until a pull succeeds, and ``until_any``, until it gets
+        messages, and leases them. While up, a pull that fails is tried again,
+        and once pulls have failed for :data:`DOWN_AFTER` the feed is down,
+        and reopens with backoff."""
         loop = asyncio.get_running_loop()
         outage = _pubsub.Outage()
         messages: tuple[_pubsub.ReceivedMessage, ...] = ()
-        while not messages:
+        is_pulled = False
+        while not is_pulled:
             if self._is_down:
                 await self._reopen()
                 outage.end()
             pull_started = loop.time()
             try:
-                messages = await self._client.pull(
-                    self.subscription,
-                    max_messages=(
-                        MAX_OUTSTANDING
-                        if self.mode == 'ring'
-                        else max(1, MAX_OUTSTANDING - len(self._leased))
-                    ),
-                )
+                messages = await self._request_pull(until_any=until_any)
             except _pubsub.PubSubError as error:
                 if self._is_lasting(error):
                     raise
@@ -289,8 +331,33 @@ class Feed:
                 self._unauthorized = 0
                 self._backoff.reset()
                 outage.end()
-        self._lease([message.ack_id for message in messages])
+                is_pulled = bool(messages) or not until_any
+        if messages:
+            self._lease([message.ack_id for message in messages])
         return list(messages)
+
+    async def _request_pull(
+        self,
+        *,
+        until_any: bool,
+    ) -> tuple[_pubsub.ReceivedMessage, ...]:
+        """One pull request, noting while it's in flight. Without
+        ``until_any``, Pub/Sub answers at once, rather than holding the pull
+        open until a message arrives."""
+        self._is_requesting = True
+        try:
+            messages = await self._client.pull(
+                self.subscription,
+                max_messages=(
+                    MAX_OUTSTANDING
+                    if self.mode == 'ring'
+                    else max(1, MAX_OUTSTANDING - len(self._leased))
+                ),
+                return_immediately=not until_any,
+            )
+        finally:
+            self._is_requesting = False
+        return messages
 
     def _set_lease(self, ack_ids: Sequence[str], failure: str) -> asyncio.Task[None]:
         """Sets the lease on ``ack_ids`` in the background, as a call that a
@@ -322,17 +389,23 @@ class Feed:
                     self._set_lease(sorted(self._leased), 'cannot renew leases'),
                 )
 
-    async def pull(self, timeout: float | None = None) -> list[_pubsub.ReceivedMessage]:
+    async def pull(
+        self,
+        timeout: float | None = None,
+        *,
+        until_any: bool = True,
+    ) -> list[_pubsub.ReceivedMessage]:
         """The messages pulled next, each leased until it's acknowledged,
         waiting up to ``timeout`` seconds for them, or without one for as long
-        as it takes; none if the wait runs out. A pull still in flight then
-        carries on, and its messages come with the next call. Raises
-        :class:`~botwatch._pubsub.PubSubError` for a failure that trying
-        again won't change."""
+        as it takes; none if the wait runs out. Without ``until_any``, it
+        takes the first pull that succeeds, even an empty one. A pull still in
+        flight then carries on, and its messages come with the next call.
+        Raises :class:`~botwatch._pubsub.PubSubError` for a failure that
+        trying again won't change."""
         pulling = (
             self._pulling
             if self._pulling is not None
-            else asyncio.create_task(self._pull_some())
+            else asyncio.create_task(self._pull_some(until_any=until_any))
         )
         self._pulling = pulling
         done, _pending = await asyncio.wait({pulling}, timeout=timeout)
@@ -359,6 +432,7 @@ class Feed:
         own deadline."""
         if not self._is_closed:
             self._is_closed = True
+            self.is_cut_off = self._is_requesting
             for task in [self._pulling, self._renewer]:
                 if task is not None:
                     task.cancel()
@@ -411,11 +485,13 @@ class PubSubEngine:
         *,
         topic: str | None,
         mode: Mode = 'report',
+        may_create: bool = True,
         report_down: Callable[[str], None] | None = None,
         on_up: Callable[[], None] = lambda: None,
     ) -> Feed:
         """A new feed on ``subscription``, for one source, or with ``mode``
-        ``ring``, for the ring source. It opens it with :meth:`Feed.open`. It
+        ``ring``, for the ring source. It opens it with :meth:`Feed.open`, or
+        without ``may_create``, never creating it. It
         reports going down to ``report_down``, or else as the engine was
         started to, and coming back up to ``on_up``."""
         feed = Feed(
@@ -428,10 +504,18 @@ class PubSubEngine:
                 else lambda error: self.report_down(subscription, error)
             ),
             mode=mode,
+            may_create=may_create,
             on_up=on_up,
         )
         self._feeds.append(feed)
         return feed
+
+    def is_cut_off(self, subscription: str) -> bool:
+        """Whether closing a feed on ``subscription`` abandoned a pull request
+        in flight."""
+        return any(
+            feed.is_cut_off for feed in self._feeds if feed.subscription == subscription
+        )
 
     def run(self, coroutine: Coroutine[object, object, None]) -> asyncio.Task[None]:
         """Runs ``coroutine`` in the background until :meth:`aclose` cancels

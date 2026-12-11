@@ -60,6 +60,9 @@ class FakePubSub:
     subscriptions: dict[str, str] = field(default_factory=dict)
     """Each subscription's topic, by name."""
 
+    dead_letters: set[str] = field(default_factory=set)
+    """The subscriptions with a dead-letter policy."""
+
     ack_deadline: float = 60.0
     """Seconds a delivery is leased for, until ``modifyAckDeadline`` sets
     otherwise."""
@@ -100,7 +103,7 @@ class FakePubSub:
 
     hold: float = 0.05
     """Seconds an empty pull is held open, as Pub/Sub holds one until a message
-    arrives."""
+    arrives, unless it's told to return immediately."""
 
     hanging: bool = False
     """Whether a pull hangs for :attr:`hold` and then times out."""
@@ -209,8 +212,11 @@ class FakePubSub:
         if self.hanging:
             await asyncio.sleep(self.hold)
             raise httpx.ReadTimeout('timed out', request=request)
-        max_messages = json.loads(request.content)['maxMessages']
-        deadline = time.monotonic() + self.hold
+        body = json.loads(request.content)
+        max_messages = body['maxMessages']
+        deadline = time.monotonic() + (
+            0.0 if body.get('returnImmediately') else self.hold
+        )
         delivered = self._deliver(name, max_messages)
         while not delivered and time.monotonic() < deadline:
             self._changed.clear()
@@ -265,8 +271,18 @@ class FakePubSub:
             )
         elif verb == 'get':
             topic = self.subscriptions.get(name)
+            policy = (
+                {
+                    'deadLetterPolicy': {
+                        'deadLetterTopic': f'{topic}-dead',
+                        'maxDeliveryAttempts': 5,
+                    },
+                }
+                if name in self.dead_letters
+                else {}
+            )
             response = (
-                httpx.Response(200, json={'name': name, 'topic': topic})
+                httpx.Response(200, json={'name': name, 'topic': topic, **policy})
                 if topic is not None
                 else httpx.Response(404, json={'error': {'message': 'not found'}})
             )

@@ -6,7 +6,8 @@ fit together; the docstrings have the details.
 The command's own machinery isn't part of it: the state file, its buffer and
 acknowledgement, the lock on the state file, and the records the run writes
 itself, `botwatch.source_failed`, `botwatch.source_down`,
-`botwatch.doorbell_failed` and `botwatch.source_quiet`. A library caller that
+`botwatch.doorbell_failed` and `botwatch.source_quiet`, and a peek's records,
+with `botwatch.source_unchecked`. A library caller that
 wants to report sources that have gone quiet keeps its own record of when each
 last yielded an update with events, after any `exclude_events` stage.
 
@@ -14,7 +15,7 @@ last yielded an update with events, after any `exclude_events` stage.
 
 | Name | What it is |
 | --- | --- |
-| `Source[StateT, EventT]` | A source: an async generator of `Update`s that yields forever. Its first update is a checkpoint, and its consumer closes it. Resumed after a `yield`, it knows its consumer has handled that update; botwatch's run has saved it by then. |
+| `Source[StateT, EventT]` | A source: an async generator of `Update`s that yields forever, or created with `once`, makes its opening poll, yields an update if the poll found anything, and returns. Its first update is a checkpoint, and its consumer closes it. Resumed after a `yield`, it knows its consumer has handled that update; botwatch's run has saved it by then. |
 | `Update[StateT, EventT]` | Zero or more `events`, and the source's full `state` after them. |
 | `Event` | The base of every event model: `type`, `id` and `time`. |
 | `select(sources, *, quiet_timeout, linger, is_woken=False)` | Waits on a mapping of sources at once, yielding `(key, task)` pairs as [`turbopipes.aselect`](https://github.com/kkroening/turbopipes) does, until `linger` after the first update with events, or `quiet_timeout` if none comes. A caller that `is_woken` already, such as by events it wrote before selecting, departs `linger` after it starts. A source is resumed only once the caller comes back for another update. |
@@ -25,7 +26,7 @@ last yielded an update with events, after any `exclude_events` stage.
 | Name | What it is |
 | --- | --- |
 | `SlackClient(token)` | An async Web API client for one token, used as an async context manager. It retries transient failures. |
-| `watch(client, conversation, *, state, thread_ts=None, poll_interval=DEFAULT_POLL_INTERVAL, active_poll_interval=DEFAULT_ACTIVE_POLL_INTERVAL, active_window=DEFAULT_ACTIVE_WINDOW, edit_window=DEFAULT_EDIT_WINDOW, doorbell=None, discovery=None)` | A source for a conversation's top level, or with `thread_ts` one thread. It polls every `active_poll_interval` while the conversation has had a message within `active_window`, and every `poll_interval` otherwise; with a `doorbell` that's up, when it rings, and otherwise every `doorbell.poll_interval`. It reports new messages, and edits made within `edit_window` of their posting to messages it has reported. With a `discovery`, a top level also announces replies in the conversation's threads that no source watches. It acknowledges a ring only once it's resumed after yielding the update that answers it. |
+| `watch(client, conversation, *, state, thread_ts=None, poll_interval=DEFAULT_POLL_INTERVAL, active_poll_interval=DEFAULT_ACTIVE_POLL_INTERVAL, active_window=DEFAULT_ACTIVE_WINDOW, edit_window=DEFAULT_EDIT_WINDOW, doorbell=None, discovery=None, once=False)` | A source for a conversation's top level, or with `thread_ts` one thread. It polls every `active_poll_interval` while the conversation has had a message within `active_window`, and every `poll_interval` otherwise; with a `doorbell` that's up, when it rings, and otherwise every `doorbell.poll_interval`. It reports new messages, and edits made within `edit_window` of their posting to messages it has reported. With a `discovery`, a top level also announces replies in the conversation's threads that no source watches. It acknowledges a ring only once it's resumed after yielding the update that answers it. |
 | `ThreadDiscovery(watched=frozenset(), seeds={})` | What a top level needs to discover threads: the `thread_ts` of the threads that sources of their own watch, and records to start from, such as a removed thread source's `after`, by `thread_ts`. |
 | `SlackState` | A Slack source's state: `after`, since the source reports only messages after this `ts`; `reported`, each message it has reported that's still young enough to be edited, by `ts`, with the `edited.ts` it was last read at; and for a top level that discovers threads, `threads`, the newest `ts` in each unwatched thread that the caller has been told about, by `thread_ts`, and `unchecked`, the seeded threads whose check is pending. |
 | `MessagePosted`, `MessageEdited` | The `slack.message_posted` and `slack.message_edited` events; an edit carries the message's current text and `edited_ts`. |
@@ -43,7 +44,7 @@ last yielded an update with events, after any `exclude_events` stage.
 | Name | What it is |
 | --- | --- |
 | `GitHubClient(token)` | An async REST API client for one token, used as an async context manager. It retries transient failures, and asks again conditionally on each response's `ETag`. |
-| `watch(client, repo, pull, *, state, poll_interval=DEFAULT_POLL_INTERVAL)` | A source for one pull request's conversation comments, submitted reviews, pushes, state changes and checks conclusions. |
+| `watch(client, repo, pull, *, state, poll_interval=DEFAULT_POLL_INTERVAL, once=False)` | A source for one pull request's conversation comments, submitted reviews, pushes, state changes and checks conclusions. |
 | `GitHubState` | A GitHub source's state: `after`, by GitHub's clock, the `seen` IDs of the events from then on already reported, the last `head`, and the last `checks`, a `CheckResult`. |
 | `CommentPosted`, `ReviewSubmitted` | The `github.comment_posted` and `github.review_submitted` events; a review carries its `ReviewComment`s. |
 | `HeadChanged`, `StateChanged`, `ChecksConcluded` | The `github.head_changed` event, with the `before` and `after` SHAs; the `github.state_changed` event, with a `StateName`; and the `github.checks_concluded` event, with a `Conclusion` and the `failed` and `pending` check names. |
@@ -56,7 +57,7 @@ last yielded an update with events, after any `exclude_events` stage.
 
 | Name | What it is |
 | --- | --- |
-| `watch(path, *, state, include=(), fields=None, max_line=DEFAULT_MAX_LINE, poll_interval=DEFAULT_POLL_INTERVAL, delay=timedelta(0))` | A source for the records appended to a JSON-lines file: each line that's a JSON object and matches any of `include`, or every one without any, cut to `fields`. It needs no client. A file replaced or truncated is read from its beginning, and the rewind is reported just before the next record. With a `delay`, it reports what it finds that long after the first, with whatever it finds meanwhile. |
+| `watch(path, *, state, include=(), fields=None, max_line=DEFAULT_MAX_LINE, poll_interval=DEFAULT_POLL_INTERVAL, delay=timedelta(0), once=False)` | A source for the records appended to a JSON-lines file: each line that's a JSON object and matches any of `include`, or every one without any, cut to `fields`. It needs no client. A file replaced or truncated is read from its beginning, and the rewind is reported just before the next record. With a `delay`, it reports what it finds that long after the first, with whatever it finds meanwhile. |
 | `FileState` | A file source's state: `offset`, the file's `device` and `inode`, hashes of its start and of the bytes before `offset`, `rewinds`, `pending_rewind`, a `PendingRewind`, and `held_since`. |
 | `RecordAppended`, `Rewound` | The `file.record_appended` event, with `offset` and `record`, and the `file.rewound` event, with a `RewindReason`, `replaced` or `truncated`. |
 | `FileEvent` | The union of the file events. |
@@ -67,7 +68,7 @@ last yielded an update with events, after any `exclude_events` stage.
 
 | Name | What it is |
 | --- | --- |
-| `watch(repo, ref, *, state, poll_interval=DEFAULT_POLL_INTERVAL, delay=timedelta(0))` | A source for the commits that land on `ref`, a full name such as `refs/heads/main`, in the local repository `repo`, oldest first and after their parents, at most `MAX_COMMITS` at a time. It runs git and needs no client. With a `delay`, it reports what it finds that long after the first, from where it last reported to where the ref is then. |
+| `watch(repo, ref, *, state, poll_interval=DEFAULT_POLL_INTERVAL, delay=timedelta(0), once=False)` | A source for the commits that land on `ref`, a full name such as `refs/heads/main`, in the local repository `repo`, oldest first and after their parents, at most `MAX_COMMITS` at a time. It runs git and needs no client. With a `delay`, it reports what it finds that long after the first, from where it last reported to where the ref is then. |
 | `GitState` | A git source's state: `cursor`, the commit last reported, `moves`, the forced moves and skips reported, and `held_since`. |
 | `CommitLanded`, `RefForced`, `CommitsSkipped` | The `git.commit_landed` event, with `sha`, `subject`, `author` and `email`; the `git.ref_forced` event, with `before` and `after`; and the `git.commits_skipped` event, with `count`, `before` and `after`. |
 | `GitEvent` | The union of the git events. |
@@ -83,13 +84,13 @@ takes any `GetHeaders`.
 | Name | What it is |
 | --- | --- |
 | `PubSubClient(get_headers)` | An async Pub/Sub REST client, used as an async context manager. `get_headers(refresh=False)` returns the headers that authorize a call, refreshing them when asked, as the client does after a 401. It doesn't retry, and raises `PubSubError`. |
-| `PubSubEngine(client)` | Serves every Pub/Sub source in a run, and a `RingSource`: opens or creates each subscription, pulls on demand, keeps what it pulled leased until it's acknowledged, and tells when a subscription is down. `start(report_down)` it with a callback taking the subscription and why, and `aclose()` it once the sources are closed, which stops a ring source, hands back what's leased and drains acknowledgements. |
+| `PubSubEngine(client)` | Serves every Pub/Sub source in a run, and a `RingSource`: opens or creates each subscription, pulls on demand, keeps what it pulled leased until it's acknowledged, and tells when a subscription is down. `start(report_down)` it with a callback taking the subscription and why, and `aclose()` it once the sources are closed, which stops a ring source, hands back what's leased and drains acknowledgements. `is_cut_off(subscription)` tells whether closing abandoned a pull request in flight. |
 | `RingSource(engine, subscription, *, topic, poll_interval)` | A subscription on `engine` whose messages are Slack doorbells, created on `topic` if it's missing and `topic` is given, pulled continuously, each ringing the sources it names, which poll every `poll_interval` otherwise. `await start(report)` it after the engine and before any source, with a callback taking why it went down. `listen(conversation, thread_ts, *, discovers_threads=False)` gives a source's `slack.Doorbell`. |
-| `watch(engine, subscription, *, state, topic=None, include=(), fields=None, max_message=DEFAULT_MAX_MESSAGE, delay=timedelta(0))` | A source for the messages on a subscription, a full name such as `projects/my-project/subscriptions/alerts`, created on `topic` if it's missing and `topic` is given. It reports each message published since it started whose view, `{"attributes": …, "data": …}`, matches any of `include`, or every one without any, cut to `fields`. It acknowledges a message only once it's resumed after yielding the update that reports it. With a `delay`, it reports what it pulls that long after the first. |
+| `watch(engine, subscription, *, state, topic=None, include=(), fields=None, max_message=DEFAULT_MAX_MESSAGE, delay=timedelta(0), once=False)` | A source for the messages on a subscription, a full name such as `projects/my-project/subscriptions/alerts`, created on `topic` if it's missing and `topic` is given. It reports each message published since it started whose view, `{"attributes": …, "data": …}`, matches any of `include`, or every one without any, cut to `fields`. It acknowledges a message only once it's resumed after yielding the update that reports it. With a `delay`, it reports what it pulls that long after the first. With `once`, it never creates the subscription, raising `MissingSubscriptionError` for a missing one, raises `DeadLetterPolicyError` for one with a dead-letter policy without pulling it, pulls until a pull has something to report or is empty, acknowledging what it drops, and never acknowledges what it reports, which closing hands back. |
 | `PubSubState` | A Pub/Sub source's state: `started`, by Pub/Sub's clock, `held_since`, and `seen`, the message IDs it has reported lately, with when. |
 | `MessageReceived` | The `pubsub.message_received` event, with `attributes`, `data`, and an `error` when the payload can't be reported. |
 | `PubSubEvent` | The union of the Pub/Sub events. |
-| `PubSubError`, `MissingCredentialsError`, `MissingSubscriptionError`, `WrongTopicError` | Raised by the client and the source; `PubSubError.status` is the HTTP status of an error response. `MissingSubscriptionError`, `WrongTopicError`, HTTP 400, 403 and 404, and a third 401 or `MissingCredentialsError` in a row, fail a source; the rest are tried again. |
+| `PubSubError`, `MissingCredentialsError`, `MissingSubscriptionError`, `WrongTopicError`, `DeadLetterPolicyError` | Raised by the client and the source; `PubSubError.status` is the HTTP status of an error response. `MissingSubscriptionError`, `WrongTopicError`, `DeadLetterPolicyError`, HTTP 400, 403 and 404, and a third 401 or `MissingCredentialsError` in a row, fail a source; the rest are tried again. |
 | `GetHeaders` | What `PubSubClient` needs to authorize its calls. |
 
 ## Example

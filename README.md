@@ -450,6 +450,26 @@ a run that wakes reports one that has had none for `quiet_after` as
 last report. A report due between runs comes with the next run that wakes,
 however late, as one report. `show` prints each source's quiet time.
 
+### Checking on a caller
+
+A supervisor watching several callers can check whether one that has stopped
+running botwatch has something waiting for it, without consuming it:
+
+```console
+$ botwatch peek --config watch.yaml --state state.yaml --idle 5m
+{"replay":false,"wake":true,"source":"slack:C0123456789","event":{"type":"slack.message_posted",…}}
+$ echo $?
+0
+```
+
+`peek` looks once at each source and prints what a run would report. It
+exits 0 if any of it would wake the caller, 1 if nothing would, 4 if it
+couldn't look at every source, and 3 if a run holds the state file or saved
+it within `--idle`. It never saves the state file, and hands back any Pub/Sub
+message it pulled, so the caller's next run still gets everything. Run it as
+the caller's user on the caller's host. See the
+[CLI reference](docs/cli.md#peek).
+
 ## Output
 
 Each record is one JSON line:

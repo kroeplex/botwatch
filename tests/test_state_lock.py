@@ -82,7 +82,23 @@ def test_lock__signals_no_one_for_a_pid_it_ignores(
     assert kept == holder  # a run that didn't get the lock leaves it alone
 
 
-def test_lock__signals_the_holder(tmp_path: Path) -> None:
+def test_lock_for_peek__writes_its_pid_and_a_mark_and_clears_them(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / 'state.yaml'
+    sidecar = tmp_path / 'state.yaml.lock'
+
+    with _state.lock_for_peek(path):
+        written = sidecar.read_text()
+
+    assert written == f'{_name(os.getpid())}peek\n'
+    assert sidecar.read_text() == ''
+    with _state.lock(path):  # and free again
+        pass
+
+
+@pytest.mark.parametrize('mark', ['', 'peek\n'], ids=['run', 'peek'])
+def test_lock__signals_the_holder(mark: str, tmp_path: Path) -> None:
     path = tmp_path / 'state.yaml'
     with subprocess.Popen(
         [sys.executable, '-c', 'import time; time.sleep(30)']
@@ -90,7 +106,9 @@ def test_lock__signals_the_holder(tmp_path: Path) -> None:
         try:
             with _state.lock(path):
                 # This process holds the lock, but another wrote its PID.
-                (tmp_path / 'state.yaml.lock').write_text(_name(holder.pid))
+                (tmp_path / 'state.yaml.lock').write_text(
+                    _name(holder.pid) + mark,
+                )
                 with pytest.raises(_state.LockError):
                     with _state.lock(path):
                         pass
@@ -100,6 +118,44 @@ def test_lock__signals_the_holder(tmp_path: Path) -> None:
                 holder.kill()
 
     assert status == -signal.SIGTERM
+
+
+@pytest.mark.parametrize('mark', ['peek\n', ''], ids=['peek', 'run'])
+def test_lock__signals_a_peek_that_takes_the_lock_meanwhile(
+    mark: str,
+    tmp_path: Path,
+    mocker: MockerFixture,
+) -> None:
+    mocker.patch.object(_state, 'LOCK_WAIT', timedelta(seconds=1))
+    path = tmp_path / 'state.yaml'
+    sidecar = tmp_path / 'state.yaml.lock'
+    command = [sys.executable, '-c', 'import time; time.sleep(30)']
+    with subprocess.Popen(command) as first, subprocess.Popen(command) as second:
+        try:
+            with _state.lock(path):
+                sidecar.write_text(_name(first.pid))
+                # As if a peek, or a newer run, took the lock as the first
+                # holder released it.
+                taken = threading.Timer(
+                    0.2,
+                    sidecar.write_text,
+                    [f'{_name(second.pid)}{mark}'],
+                )
+                taken.start()
+                with pytest.raises(_state.LockError):
+                    with _state.lock(path):
+                        pass
+                taken.join()
+            first_status = first.wait(timeout=10)
+            second_status = second.wait(timeout=10) if mark else second.poll()
+        finally:
+            for holder in [first, second]:
+                with contextlib.suppress(ProcessLookupError):
+                    holder.kill()
+
+    assert first_status == -signal.SIGTERM
+    # A newer run that took the lock keeps it: the newest run wins.
+    assert second_status == (-signal.SIGTERM if mark else None)
 
 
 def test_lock__signals_a_holder_that_writes_its_pid_late(tmp_path: Path) -> None:

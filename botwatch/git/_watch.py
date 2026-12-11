@@ -281,9 +281,11 @@ async def watch(
     state: GitState | None,
     poll_interval: timedelta = DEFAULT_POLL_INTERVAL,
     delay: timedelta = timedelta(0),
+    once: bool = False,
 ) -> _source.Source[GitState, GitEvent]:
     """Watches the commits that land on ``ref``, a full name such as
-    ``refs/heads/main``, in the local repository ``repo``, forever.
+    ``refs/heads/main``, in the local repository ``repo``, forever, or with
+    ``once``, for one poll.
 
     Starts from ``state``, or when it's ``None`` from the ref's current commit,
     or from the first commit it sees there, reporting nothing. It first yields
@@ -298,6 +300,9 @@ async def watch(
     the ref is then. The checkpoint that starts holding saves
     ``held_since``, so that the deadline outlives the run.
 
+    With ``once``, it makes its opening poll, yields an update if the poll
+    found anything, and returns.
+
     Raises :class:`GitError` for a ``repo`` that's missing or isn't a
     repository, or that git refuses.
     """
@@ -305,7 +310,8 @@ async def watch(
     yield _source.Update(events=(), state=current)
 
     wait = 0.0
-    while True:
+    is_polling = True
+    while is_polling:
         await asyncio.sleep(wait)
         new = await _resolve(repo, ref)
         now = _delay.get_now()
@@ -345,3 +351,4 @@ async def watch(
             poll_interval,
             _delay.get_now(),
         )
+        is_polling = not once

@@ -647,6 +647,61 @@ async def _fetch_start_state(
     return current.model_copy(update={'head': head})
 
 
+async def _poll(
+    client: _api.GitHubClient,
+    repo: str,
+    pull: int,
+    current: GitHubState,
+) -> _source.Update[GitHubState, GitHubEvent]:
+    """One poll from ``current``: the events it finds, if any, and the state
+    after them."""
+    url = f'https://github.com/{repo}/pull/{pull}'
+    started_at = await client.fetch_time()
+    head = await client.fetch_head(repo, pull)
+    events = await _fetch_events(client, repo, pull, current, url)
+    head_changed = (
+        await _fetch_head_change(
+            client,
+            repo,
+            pull,
+            number=current.head_changes + 1,
+            before=current.head,
+            after=head,
+            time=started_at,
+        )
+        if current.head is not None and current.head != head
+        else None
+    )
+    verdict, checks = await _fetch_checks(client, repo, head, started_at)
+    checks_concluded = (
+        ChecksConcluded(
+            id=(f'checks-{current.checks_reports + 1}-{head}' f'-{verdict.conclusion}'),
+            time=started_at,
+            repo=repo,
+            pull=pull,
+            head=head,
+            conclusion=verdict.conclusion,
+            failed=verdict.failed,
+            pending=verdict.pending,
+            url=f'{url}/checks',
+        )
+        if verdict is not None and checks != current.checks
+        else None
+    )
+    return _apply_poll(
+        current,
+        events,
+        settled_before=started_at - _SETTLE_TIME,
+        head=head,
+        # Without a verdict, keep the last result: a workflow re-running on
+        # a head whose checks concluded mustn't make them conclude again.
+        checks=checks if verdict is not None else None,
+        found=[
+            event for event in (head_changed, checks_concluded) if event is not None
+        ],
+    )
+
+
 async def watch(
     client: _api.GitHubClient,
     repo: str,
@@ -654,71 +709,29 @@ async def watch(
     *,
     state: GitHubState | None,
     poll_interval: timedelta = DEFAULT_POLL_INTERVAL,
+    once: bool = False,
 ) -> _source.Source[GitHubState, GitHubEvent]:
     """Watches a pull request's comments, reviews, head, state and checks,
-    forever.
+    forever, or with ``once``, for one poll.
 
     Starts from ``state``, or when it's ``None`` from now by GitHub's clock. A
     state without a head takes the current one, and one without checks takes
     their conclusion as seen, unless it was reached at or after ``after``, which
     the first poll then reports. It first yields that starting state as a
     checkpoint, then polls every ``poll_interval`` and yields an update for
-    each poll that finds new events.
+    each poll that finds new events. With ``once``, it returns after its
+    first poll.
     """
     current = await _fetch_start_state(client, repo, pull, state)
     yield _source.Update(events=(), state=current)
 
-    url = f'https://github.com/{repo}/pull/{pull}'
-    while True:
-        started_at = await client.fetch_time()
-        head = await client.fetch_head(repo, pull)
-        events = await _fetch_events(client, repo, pull, current, url)
-        head_changed = (
-            await _fetch_head_change(
-                client,
-                repo,
-                pull,
-                number=current.head_changes + 1,
-                before=current.head,
-                after=head,
-                time=started_at,
-            )
-            if current.head is not None and current.head != head
-            else None
-        )
-        verdict, checks = await _fetch_checks(client, repo, head, started_at)
-        checks_concluded = (
-            ChecksConcluded(
-                id=(
-                    f'checks-{current.checks_reports + 1}-{head}'
-                    f'-{verdict.conclusion}'
-                ),
-                time=started_at,
-                repo=repo,
-                pull=pull,
-                head=head,
-                conclusion=verdict.conclusion,
-                failed=verdict.failed,
-                pending=verdict.pending,
-                url=f'{url}/checks',
-            )
-            if verdict is not None and checks != current.checks
-            else None
-        )
-        update = _apply_poll(
-            current,
-            events,
-            settled_before=started_at - _SETTLE_TIME,
-            head=head,
-            # Without a verdict, keep the last result: a workflow re-running on
-            # a head whose checks concluded mustn't make them conclude again.
-            checks=checks if verdict is not None else None,
-            found=[
-                event for event in (head_changed, checks_concluded) if event is not None
-            ],
-        )
+    is_polling = True
+    while is_polling:
+        update = await _poll(client, repo, pull, current)
         if update.events:
             yield update
         current = update.state
 
-        await asyncio.sleep(poll_interval.total_seconds())
+        is_polling = not once
+        if is_polling:
+            await asyncio.sleep(poll_interval.total_seconds())

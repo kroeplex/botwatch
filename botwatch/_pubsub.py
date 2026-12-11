@@ -94,6 +94,13 @@ class Subscription(pydantic.BaseModel):
 
     topic: str
 
+    dead_letter_policy: dict[str, object] | None = pydantic.Field(
+        default=None,
+        alias='deadLetterPolicy',
+    )
+    """Where messages delivered too often go, if anywhere. With one, every
+    delivery, a message handed back included, counts as an attempt."""
+
     date: datetime | None = None
     """Pub/Sub's clock as it answered, from the response's ``Date`` header,
     if it had one."""
@@ -293,14 +300,18 @@ class PubSubClient:
         name: str,
         *,
         max_messages: int = DEFAULT_MAX_MESSAGES,
+        return_immediately: bool = False,
     ) -> tuple[ReceivedMessage, ...]:
         """Up to ``max_messages`` of the messages waiting on the subscription,
-        which Pub/Sub may hold the request open for until one arrives;
-        possibly none."""
+        which Pub/Sub may hold the request open for until one arrives, unless
+        told to ``return_immediately``; possibly none."""
         response = await self._send(
             'POST',
             f'{name}:pull',
-            {'maxMessages': max_messages},
+            {
+                'maxMessages': max_messages,
+                **({'returnImmediately': True} if return_immediately else {}),
+            },
         )
         assert response is not None
         return _parse(_PullResponse, response).received_messages

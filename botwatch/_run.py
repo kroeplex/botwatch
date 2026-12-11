@@ -115,13 +115,13 @@ class OutputError(Exception):
     """Writing to the output failed, such as because its reader has gone."""
 
 
-def _wakes(event: OutputEvent) -> bool:
+def wakes(event: OutputEvent) -> bool:
     """Whether ``event``, new or replayed for the first time, wakes the
     caller: all but failures and reports that a source has gone quiet."""
     return not isinstance(event, (*_FAILURES, _quiet.SourceQuiet))
 
 
-def _create_failure(error: BaseException) -> SourceFailed:
+def create_failure(error: BaseException) -> SourceFailed:
     return SourceFailed(
         id=uuid.uuid4().hex,
         time=datetime.now(timezone.utc),
@@ -221,7 +221,7 @@ class _Ledger:
                 Record(
                     seq=entry.seq,
                     replay=True,
-                    wake=not entry.replayed and _wakes(entry.event),
+                    wake=not entry.replayed and wakes(entry.event),
                     source=entry.source,
                     event=entry.event,
                 ),
@@ -279,7 +279,7 @@ class _Ledger:
             Record(
                 seq=first + index,
                 replay=False,
-                wake=_wakes(event),
+                wake=wakes(event),
                 source=key,
                 event=event,
             )
@@ -517,17 +517,18 @@ def _find_seeds(
     }
 
 
-def _watch(
+def create_source(
     config: _config.Config,
     source: _config.SourceConfig,
     state: _state.StateFile,
     *,
     clients: _config.Clients,
+    once: bool = False,
 ) -> _source.Source[_config.SourceState, _config.SourceEvent]:
-    """``source``'s source, as it runs, from its state in ``state``. A Slack top
-    level that discovers threads is told which of its conversation's threads
-    have sources of their own, and is seeded with the positions of those that
-    have just been removed."""
+    """``source``'s source, as it runs, from its state in ``state``, or with
+    ``once``, for one look. A Slack top level that discovers threads is told
+    which of its conversation's threads have sources of their own, and is
+    seeded with the positions of those that have just been removed."""
     resolved = config.resolve(source)
     stored = state.sources.get(source.key)
     return (
@@ -536,9 +537,10 @@ def _watch(
             state=stored,
             watched_threads=config.list_threads(resolved.conversation),
             seeds=_find_seeds(config, state, resolved.conversation),
+            once=once,
         )
         if isinstance(resolved, _config.SlackSourceConfig) and resolved.discover_threads
-        else resolved.watch(clients, state=stored)
+        else resolved.watch(clients, state=stored, once=once)
     )
 
 
@@ -586,7 +588,7 @@ async def _select_sources(
         _config.SourceKey,
         _source.Source[_config.SourceState, _config.SourceEvent],
     ] = {
-        source.key: _watch(config, source, state, clients=clients)
+        source.key: create_source(config, source, state, clients=clients)
         for source in config.watched
     }
     updates = _select.select(
@@ -625,4 +627,4 @@ async def _handle(
         await ledger.deliver(key, task.result())
     else:
         _logger.error('source %s failed', key, exc_info=error)
-        await ledger.report(key, _create_failure(error))
+        await ledger.report(key, create_failure(error))
