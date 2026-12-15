@@ -7,7 +7,7 @@ Conventions and how to write a good issue: **[the shared issue tracker guide](ht
 
 | # | Title | Kind | Status |
 |---|---|---|---|
-| [0024](0024.md) | (reserved) Watch a Google Cloud resource's IAM policy as a source | Enhancement | Open |
+| [0024](0024.md) | Watch a Google Cloud resource's IAM policy as a source | Enhancement | Open |
 | [0023](0023.md) | Peek at what a run would report, without consuming it | Enhancement | Resolved |
 | [0022](0022.md) | Watch a Pub/Sub subscription as a source, and make the doorbell one | RFC | Resolved |
 | [0021](0021.md) | Watch a JSON-lines file and a git ref as sources | RFC | Resolved |
