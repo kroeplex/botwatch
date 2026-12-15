@@ -1102,11 +1102,11 @@ later being removed. [0024](issues/0024.md) has the reasoning.
   16 hex digits of the SHA-256 of the triple as compact JSON, so a binding
   removed and granted again gets a new id, and a replay keeps its own. The
   `time` is when the poll was answered, by the response's `Date` header.
-- **Errors.** HTTP 408, 429 and 5xx, and transport errors, are retried
-  without limit, with backoff, each retry logged. After a 401 the
-  credentials are refreshed before the next try; a 401, missing credentials
-  and a failed refresh each count towards three in a row, the third of which
-  fails the source. Any other error status fails it, 403 and 404 included;
+- **Errors.** HTTP 408, 429 and 5xx, and transport errors, a refresh's
+  included, are retried without limit, with backoff, each retry logged.
+  After a 401 the credentials are refreshed before the next try; a 401,
+  missing credentials and a rejected refresh each count towards three in a
+  row, the third of which fails the source. Any other error status fails it, 403 and 404 included;
   Resource Manager answers 403 for a project that doesn't exist.
 
 ## Stages

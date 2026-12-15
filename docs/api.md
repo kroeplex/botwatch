@@ -101,14 +101,14 @@ takes any `botwatch.pubsub.GetHeaders`, for `SCOPE`, `cloud-platform`.
 
 | Name | What it is |
 | --- | --- |
-| `IamClient(get_headers)` | An async client that reads a resource's IAM policy, used as an async context manager. `fetch_policy(resource)` returns the policy's `etag`, its bindings and when it was answered, by the `Date` header. It retries HTTP 408, 429 and 5xx and transport errors without limit, refreshes the credentials after a 401, and raises `IamError`. |
+| `IamClient(get_headers)` | An async client that reads a resource's IAM policy, used as an async context manager. `fetch_policy(resource)` returns the policy's `etag`, its bindings and when it was answered, by the `Date` header. It retries HTTP 408, 429 and 5xx and transport errors, a refresh's included, without limit, refreshes the credentials after a 401, and raises `IamError`. |
 | `watch(client, resource, *, state, member=None, poll_interval=DEFAULT_POLL_INTERVAL, once=False)` | A source for the bindings that appear in or disappear from `resource`'s IAM policy, `projects/<project-id>` or `buckets/<bucket>`, only `member`'s if it's given. Without a state, its first poll is a silent baseline. |
 | `IamState` | A `gcp_iam` source's state: `bindings`, the bindings last reported or baselined, and `changes`, the number of polls that have found a change. |
 | `BindingAdded`, `BindingRemoved` | The `gcp_iam.binding_added` and `gcp_iam.binding_removed` events, with `resource`, `role`, `member`, `condition` and the policy's `etag`. |
 | `IamEvent` | The union of the `gcp_iam` events. |
 | `Binding`, `Condition` | A binding as the state and `start_after` hold it, one role for one member, and its condition, `title` and `expression`. |
 | `select_bindings(bindings, member)` | `bindings` as a state holds them: sorted, one per triple, only `member`'s if it's given. |
-| `IamError` | Raised by the client and the source; `status` is the HTTP status of an error response. HTTP 403, 404 and other error statuses, and a third 401, missing credentials or failed refresh in a row, fail a source. |
+| `IamError` | Raised by the client and the source; `status` is the HTTP status of an error response. HTTP 403, 404 and other error statuses, and a third 401, missing credentials or rejected refresh in a row, fail a source. |
 | `Resource`, `Member` | Validated string types. |
 
 ## Example

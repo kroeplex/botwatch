@@ -216,7 +216,7 @@ def test_main__run__reports_a_grant(
     out, _ = invoke(capsys, '--config', config, '--state', state)
 
     [record] = [json.loads(line) for line in out.splitlines()]
-    digest = gcp_iam.Binding(role=VIEWER, member=MEMBER).digest()
+    digest = gcp_iam.Binding(role=VIEWER, member=MEMBER).compute_digest()
     assert record['source'] == _KEY
     assert record['event'] == {
         'type': 'gcp_iam.binding_added',

@@ -70,14 +70,14 @@ class Binding(pydantic.BaseModel):
             self.condition.expression if self.condition is not None else None,
         )
 
-    def digest(self) -> str:
+    def compute_digest(self) -> str:
         """The first :data:`_DIGEST_LENGTH` hex digits of the SHA-256 of its
         triple, as the JSON array ``[role, member, expression]``."""
         text = json.dumps(list(self.triple), separators=(',', ':'))
         return hashlib.sha256(text.encode()).hexdigest()[:_DIGEST_LENGTH]
 
 
-def _sort_key(binding: Binding) -> tuple[str, str, bool, str, str]:
+def _get_sort_key(binding: Binding) -> tuple[str, str, bool, str, str]:
     """By role and member, then by condition, unconditional first, and by
     title, so that of two bindings with one triple the first title wins."""
     condition = binding.condition
@@ -97,7 +97,7 @@ def select_bindings(
     """``bindings``, or with ``member`` only that principal's, one per
     triple, sorted by role and member."""
     selected: dict[tuple[str, str, str | None], Binding] = {}
-    for binding in sorted(bindings, key=_sort_key):
+    for binding in sorted(bindings, key=_get_sort_key):
         if member is None or binding.member == member:
             selected.setdefault(binding.triple, binding)
     return tuple(selected.values())
@@ -183,7 +183,7 @@ def _create_event(
     """The event of ``kind`` for ``binding``, found by the ``number``\\ th
     poll to find a change."""
     return kind(
-        id=f'{kind.VERB}:{number}:{binding.digest()}',
+        id=f'{kind.VERB}:{number}:{binding.compute_digest()}',
         time=time,
         resource=resource,
         role=binding.role,

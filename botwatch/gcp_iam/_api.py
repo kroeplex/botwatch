@@ -30,10 +30,6 @@ whole."""
 
 _TIMEOUT = httpx.Timeout(30.0)
 
-MAX_AUTH_FAILURES = 3
-"""How many authentication failures in a row fail a call: 401s, missing
-credentials or failed refreshes."""
-
 _TRANSIENT_STATUSES = frozenset(
     {http.HTTPStatus.REQUEST_TIMEOUT, http.HTTPStatus.TOO_MANY_REQUESTS},
 )
@@ -122,11 +118,12 @@ class IamClient:
     """An async client for reading IAM policies.
 
     Use it as an async context manager. Transient failures, meaning HTTP 408,
-    429 and 5xx and network errors, are retried without limit, each retry
-    logged as a warning. An authentication failure, a 401, missing
-    credentials or a failed refresh, is tried again, after a 401 with the
-    credentials refreshed, and raises on the :data:`MAX_AUTH_FAILURES`\\ th
-    in a row. Any other error raises :class:`IamError`.
+    429 and 5xx and network errors, a refresh's included, are retried without
+    limit, each retry logged as a warning. An authentication failure, a 401,
+    missing credentials or a rejected refresh, is tried again, after a 401
+    with the credentials refreshed, and raises on the
+    :data:`~botwatch._gcp.MAX_AUTH_FAILURES`\\ th in a row. Any other error
+    raises :class:`IamError`.
     """
 
     get_headers: _gcp.GetHeaders
@@ -196,17 +193,20 @@ class IamClient:
         """The IAM policy of ``resource``, ``projects/<project-id>`` or
         ``buckets/<bucket>``, with its conditional bindings whole."""
         failures = 0
+        backoff = _utils.http.INITIAL_BACKOFF
         outcome = await self._try_authorized(resource, refresh=False)
         while not isinstance(outcome, httpx.Response) or (
             outcome.status_code == http.HTTPStatus.UNAUTHORIZED
         ):
-            failures += 1
+            # A refresh that couldn't reach the network is transient.
+            if not isinstance(outcome, _gcp.CredentialsUnreachableError):
+                failures += 1
             reason = (
                 _gcp.describe_error(outcome)
                 if isinstance(outcome, httpx.Response)
                 else str(outcome)
             )
-            if failures == MAX_AUTH_FAILURES:
+            if failures == _gcp.MAX_AUTH_FAILURES:
                 raise IamError(
                     f'{resource}: {reason}',
                     status=(
@@ -215,9 +215,9 @@ class IamClient:
                         else None
                     ),
                 )
-            delay = _utils.http.INITIAL_BACKOFF * 2 ** (failures - 1)
-            _logger.warning('%s: %s; retrying in %.1fs', resource, reason, delay)
-            await asyncio.sleep(delay)
+            _logger.warning('%s: %s; retrying in %.1fs', resource, reason, backoff)
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, _utils.http.MAX_BACKOFF)
             outcome = await self._try_authorized(
                 resource,
                 refresh=isinstance(outcome, httpx.Response),

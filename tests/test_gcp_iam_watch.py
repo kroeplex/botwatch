@@ -63,15 +63,15 @@ class Test_Binding:
         )
         assert _binding(VIEWER).triple == (VIEWER, MEMBER, None)
 
-    def test_digest__is_of_the_triple(self) -> None:
+    def test_compute_digest__is_of_the_triple(self) -> None:
         retitled = UNTIL_JUNE.model_copy(update={'title': 'renamed'})
 
-        digest = _binding(VIEWER, condition=UNTIL_JUNE).digest()
+        digest = _binding(VIEWER, condition=UNTIL_JUNE).compute_digest()
 
         assert len(digest) == 16
-        assert digest == _binding(VIEWER, condition=retitled).digest()
-        assert digest != _binding(VIEWER).digest()
-        assert digest != _binding(VIEWER, condition=_UNTIL_JULY).digest()
+        assert digest == _binding(VIEWER, condition=retitled).compute_digest()
+        assert digest != _binding(VIEWER).compute_digest()
+        assert digest != _binding(VIEWER, condition=_UNTIL_JULY).compute_digest()
 
 
 class Test_select_bindings:
@@ -132,9 +132,9 @@ class Test_apply_poll:
             (_ADDED, _OWNER, MEMBER),
         ]
         assert [event.id for event in update.events] == [
-            f'removed:5:{_binding(CREATOR).digest()}',
-            f'added:5:{_binding(CREATOR, OTHER).digest()}',
-            f'added:5:{_binding(_OWNER).digest()}',
+            f'removed:5:{_binding(CREATOR).compute_digest()}',
+            f'added:5:{_binding(CREATOR, OTHER).compute_digest()}',
+            f'added:5:{_binding(_OWNER).compute_digest()}',
         ]
         assert {
             (event.resource, event.etag, event.time) for event in update.events
@@ -236,7 +236,7 @@ class Test_watch:
         binding = _binding(VIEWER, condition=UNTIL_JUNE)
         assert granted.events == (
             gcp_iam.BindingAdded(
-                id=f'added:1:{binding.digest()}',
+                id=f'added:1:{binding.compute_digest()}',
                 time=at(10),
                 resource=resource,
                 role=VIEWER,
@@ -248,7 +248,7 @@ class Test_watch:
         assert granted.state == gcp_iam.IamState(bindings=(binding,), changes=1)
         assert revoked.events == (
             gcp_iam.BindingRemoved(
-                id=f'removed:2:{binding.digest()}',
+                id=f'removed:2:{binding.compute_digest()}',
                 time=at(20),
                 resource=resource,
                 role=VIEWER,
@@ -326,7 +326,7 @@ class Test_watch:
                 change(PROJECT, VIEWER)
                 ids.extend(event.id for event in (await anext(source)).events)
 
-        digest = _binding(VIEWER).digest()
+        digest = _binding(VIEWER).compute_digest()
         assert ids == [f'added:1:{digest}', f'removed:2:{digest}', f'added:3:{digest}']
 
     async def test__reports_only_the_members_bindings(self) -> None:

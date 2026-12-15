@@ -4,7 +4,7 @@ IAM policy.
 See :func:`watch`.
 """
 
-from ._api import MAX_AUTH_FAILURES
+from .._gcp import MAX_AUTH_FAILURES
 from ._api import SCOPE
 from ._api import IamClient
 from ._api import IamError

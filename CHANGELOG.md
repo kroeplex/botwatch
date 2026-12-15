@@ -20,8 +20,10 @@
 - **A `gcp` extra**, `botwatch[gcp]`, holds the Google Cloud dependencies, for
   Pub/Sub and `gcp_iam` sources and the doorbell. The `pubsub` extra names the
   same ones, so existing installs keep working.
-- **Downgrading** past this release fails to load a config or state file with
-  a `gcp_iam` source: remove the source, and its state entry, first.
+- **Downgrading.** An older botwatch rejects a config with a `gcp_iam` source
+  or default, and a state file holding a `gcp_iam` state or event. To
+  downgrade, remove those sources and defaults, run once so their states are
+  dropped, and acknowledge their buffered events, first.
 
 ## <span id="0-14-0" /> [0.14.0](https://github.com/kroeplex/botwatch/compare/0.13.0...0.14.0) - 2026-12-11
 

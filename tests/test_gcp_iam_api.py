@@ -13,6 +13,7 @@ from botwatch import _gcp
 from botwatch import _utils
 from botwatch import gcp_iam
 from botwatch.gcp_iam import _api
+from collections.abc import Mapping
 from datetime import datetime
 from datetime import timezone
 from pytest_mock import MockerFixture
@@ -160,7 +161,9 @@ async def test_IamClient__fetch_policy__raises_lasting_failures(
     assert not fake.failures
 
 
-async def test_IamClient__fetch_policy__raises_a_failed_refresh_on_the_third() -> None:
+async def test_IamClient__fetch_policy__raises_a_rejected_refresh_on_the_third() -> (
+    None
+):
     calls: list[bool] = []
 
     async def get_headers(*, refresh: bool = False) -> dict[str, str]:
@@ -172,6 +175,30 @@ async def test_IamClient__fetch_policy__raises_a_failed_refresh_on_the_third() -
             await client.fetch_policy(PROJECT)
 
     assert calls == [False] * gcp_iam.MAX_AUTH_FAILURES
+
+
+async def test_IamClient__fetch_policy__retries_an_unreachable_refresh(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake = _fake_iam.FakeIam()
+    client = fake.create_client()
+    get_fake_headers = client.get_headers
+    unreachable = gcp_iam.MAX_AUTH_FAILURES * 2
+
+    async def get_headers(*, refresh: bool = False) -> Mapping[str, str]:
+        nonlocal unreachable
+        if unreachable:
+            unreachable -= 1
+            raise _gcp.CredentialsUnreachableError('credentials: unreachable')
+        return await get_fake_headers(refresh=refresh)
+
+    client.get_headers = get_headers
+    with caplog.at_level(logging.WARNING):
+        async with client:
+            policy = await client.fetch_policy(PROJECT)
+
+    assert policy.etag == fake.etag(PROJECT)
+    assert caplog.text.count('unreachable; retrying') == gcp_iam.MAX_AUTH_FAILURES * 2
 
 
 @pytest.mark.parametrize(

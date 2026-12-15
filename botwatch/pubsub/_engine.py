@@ -6,6 +6,7 @@ wasn't as the run departs, and notices when a subscription is down. See
 
 import asyncio
 import logging
+from .. import _gcp
 from .. import _pubsub
 from .. import _quiet
 from collections.abc import Awaitable
@@ -56,10 +57,6 @@ RING_EXPIRE_AFTER = timedelta(days=4)
 use: at least :data:`RING_RETENTION`, as Pub/Sub requires, and a day more, so
 that a caller away a whole weekend keeps it, and one that stops for good
 leaves nothing behind for long."""
-
-UNAUTHORIZED_LIMIT = 3
-"""How many 401s, each refreshing the credentials, or failures to find
-credentials, in a row, fail a feed."""
 
 _LASTING_STATUSES = frozenset({400, 403, 404})
 """HTTP statuses that trying again won't change."""
@@ -198,7 +195,7 @@ class Feed:
         return (
             isinstance(error, MissingSubscriptionError | WrongTopicError)
             or error.status in _LASTING_STATUSES
-            or self._unauthorized >= UNAUTHORIZED_LIMIT
+            or self._unauthorized >= _gcp.MAX_AUTH_FAILURES
         )
 
     def _go_down(self, error: _pubsub.PubSubError | str) -> None:

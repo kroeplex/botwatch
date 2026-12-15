@@ -2,6 +2,7 @@ import httpx
 import json
 import pytest
 from . import _fake_pubsub
+from botwatch import _gcp
 from botwatch import _pubsub
 from datetime import datetime
 from datetime import timedelta
@@ -148,6 +149,18 @@ async def test_PubSubClient__raises_network_errors() -> None:
             await client.pull(_SUBSCRIPTION)
 
     assert raised.value.status is None
+
+
+async def test_PubSubClient__raises_a_failed_refresh_as_transient() -> None:
+    async def get_headers(*, refresh: bool = False) -> dict[str, str]:
+        raise _gcp.CredentialsError('credentials: refresh failed')
+
+    async with _pubsub.PubSubClient(get_headers) as client:
+        with pytest.raises(_pubsub.PubSubError, match='refresh failed') as raised:
+            await client.pull(_SUBSCRIPTION)
+
+    assert raised.value.status is None
+    assert not isinstance(raised.value, _pubsub.MissingCredentialsError)
 
 
 async def test_PubSubClient__raises_on_an_error_page() -> None:

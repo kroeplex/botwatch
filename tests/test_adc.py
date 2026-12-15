@@ -60,6 +60,18 @@ async def test_get_headers_getter__raises_a_failed_refresh(
     assert not isinstance(raised.value, _gcp.MissingCredentialsError)
 
 
+async def test_get_headers_getter__raises_an_unreachable_refresh(
+    mocker: MockerFixture,
+) -> None:
+    credentials = mocker.Mock(valid=False)
+    exceptions: Any = google.auth.exceptions  # untyped upstream
+    credentials.refresh.side_effect = exceptions.TransportError('unreachable')
+    mocker.patch.object(google.auth, 'default', return_value=(credentials, None))
+
+    with pytest.raises(_gcp.CredentialsUnreachableError, match='unreachable'):
+        await _adc.get_headers_getter([_SCOPE])()
+
+
 async def test_get_headers_getter__asks_for_its_scopes(mocker: MockerFixture) -> None:
     credentials = mocker.Mock(valid=True)
     default = mocker.patch.object(

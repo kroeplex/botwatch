@@ -218,7 +218,9 @@ async def test_gcp_iam_watch__once__polls_once(resource: str) -> None:
             ),
         )
 
-    digest = gcp_iam.Binding(role=_fake_iam.VIEWER, member=_fake_iam.MEMBER).digest()
+    digest = gcp_iam.Binding(
+        role=_fake_iam.VIEWER, member=_fake_iam.MEMBER
+    ).compute_digest()
     assert _ids(updates) == [[], [f'added:1:{digest}']]
     assert len(fake.requests) == 1
 

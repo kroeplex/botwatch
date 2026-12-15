@@ -12,6 +12,11 @@ from datetime import datetime
 from datetime import timezone
 from typing import Protocol
 
+MAX_AUTH_FAILURES = 3
+"""How many authentication failures in a row fail a source or the doorbell:
+401s, each refreshing the credentials, missing credentials, and, for a
+``gcp_iam`` source, rejected refreshes."""
+
 
 class GetHeaders(Protocol):  # pylint: disable=too-few-public-methods
     """Returns the headers that authorize a call to a Google Cloud API:
@@ -28,6 +33,11 @@ class CredentialsError(Exception):
 
 class MissingCredentialsError(CredentialsError):
     """No credentials were found."""
+
+
+class CredentialsUnreachableError(CredentialsError):
+    """The credentials couldn't be refreshed for a network failure, such as
+    an unreachable token endpoint."""
 
 
 class _Error(pydantic.BaseModel):

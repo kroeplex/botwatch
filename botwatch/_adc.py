@@ -17,7 +17,9 @@ def get_headers_getter(scopes: Sequence[str]) -> _gcp.GetHeaders:
     name, if any. They're looked up on first use and refreshed in a thread,
     since ``google-auth`` works synchronously. Credentials that can't be found
     raise :class:`~botwatch._gcp.MissingCredentialsError`, and the next call
-    looks for them again; any other failure, such as a failed refresh, raises
+    looks for them again; a refresh that fails for a network failure raises
+    :class:`~botwatch._gcp.CredentialsUnreachableError`; and any other
+    failure, such as a rejected refresh, raises
     :class:`~botwatch._gcp.CredentialsError`."""
     lock = asyncio.Lock()
     found: list[google.auth.credentials.Credentials] = []
@@ -37,6 +39,8 @@ def get_headers_getter(scopes: Sequence[str]) -> _gcp.GetHeaders:
                 found[0].apply(headers)  # type: ignore[no-untyped-call]  # untyped upstream
         except google.auth.exceptions.DefaultCredentialsError as error:
             raise _gcp.MissingCredentialsError(f'credentials: {error}') from error
+        except google.auth.exceptions.TransportError as error:
+            raise _gcp.CredentialsUnreachableError(f'credentials: {error}') from error
         except google.auth.exceptions.GoogleAuthError as error:
             raise _gcp.CredentialsError(f'credentials: {error}') from error
         return headers
