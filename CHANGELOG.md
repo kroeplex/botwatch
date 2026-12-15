@@ -9,6 +9,14 @@
 
 ## [Unreleased]
 
+## <span id="0-15-0" /> [0.15.0](https://github.com/kroeplex/botwatch/compare/0.14.0...0.15.0) - 2026-12-15
+
+### Changes
+
+* Reserve Enhancement 0024 - Watch a Google Cloud resource's IAM policy as a source
+* Propose a gcp_iam source: wake on IAM grants and revocations ([#64](https://github.com/kroeplex/botwatch/pull/64))
+* Watch a Google Cloud resource's IAM policy as a source ([#65](https://github.com/kroeplex/botwatch/pull/65))
+
 ### Upgrade notes
 
 - **A `gcp_iam` source** watches a Google Cloud project's or bucket's IAM
