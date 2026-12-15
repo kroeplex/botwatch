@@ -10,6 +10,7 @@ import email.utils
 import httpx
 import json
 import time
+from ._gcp_helpers import create_get_headers
 from botwatch import _pubsub
 from collections.abc import Callable
 from collections.abc import Collection
@@ -318,14 +319,7 @@ class FakePubSub:
         return response
 
     def create_client(self) -> _pubsub.PubSubClient:
-        async def get_headers(*, refresh: bool = False) -> dict[str, str]:
-            self.refreshes += refresh
-            if self.missing_credentials:
-                self.missing_credentials -= 1
-                raise _pubsub.MissingCredentialsError('credentials: none found')
-            return {'Authorization': 'Bearer ya29.test'}
-
         return _pubsub.PubSubClient(
-            get_headers,
+            create_get_headers(self),
             transport=httpx.MockTransport(self._handle),
         )

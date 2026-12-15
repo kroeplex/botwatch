@@ -9,6 +9,22 @@
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **A `gcp_iam` source** watches a Google Cloud project's or bucket's IAM
+  policy, and reports each binding that appears or disappears, optionally for
+  one principal, as `gcp_iam.binding_added` and `gcp_iam.binding_removed`
+  ([0024](docs/issues/0024.md)). Readers that validate event types against a
+  closed set need the two new ones. It needs
+  `resourcemanager.projects.getIamPolicy` or `storage.buckets.getIamPolicy`.
+- **A `gcp` extra**, `botwatch[gcp]`, holds the Google Cloud dependencies, for
+  Pub/Sub and `gcp_iam` sources and the doorbell. The `pubsub` extra names the
+  same ones, so existing installs keep working.
+- **Downgrading.** An older botwatch rejects a config with a `gcp_iam` source
+  or default, and a state file holding a `gcp_iam` state or event. To
+  downgrade, remove those sources and defaults, run once so their states are
+  dropped, and acknowledge their buffered events, first.
+
 ## <span id="0-14-0" /> [0.14.0](https://github.com/kroeplex/botwatch/compare/0.13.0...0.14.0) - 2026-12-11
 
 ### Changes

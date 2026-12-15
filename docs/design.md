@@ -26,7 +26,8 @@ Three properties shape everything below:
 
 A **source** watches one thing, such as one Slack conversation's top level,
 one Slack thread, one GitHub pull request, one JSON-lines file, one ref of a
-local git repository, or one Pub/Sub subscription. In code, a source is an
+local git repository, one Pub/Sub subscription, or one Google Cloud
+resource's IAM policy. In code, a source is an
 async generator of **updates** (`botwatch.Source`):
 
 ```python
@@ -62,8 +63,9 @@ event types is closed: the output is validated against their union.
 
 A source's **key** is derived from what it watches: `slack:C0123456789`, or
 `slack:C0123456789/1785600000.000200` for a thread, `github:octo-org/octo-repo#26`,
-`file:/home/me/session.jsonl`, `git:/home/me/repo#refs/heads/main`, or
-`pubsub:projects/my-project/subscriptions/alerts`. A source can therefore
+`file:/home/me/session.jsonl`, `git:/home/me/repo#refs/heads/main`,
+`pubsub:projects/my-project/subscriptions/alerts`, or
+`gcp_iam:buckets/my-bucket#user:alice@example.com`. A source can therefore
 never inherit another source's state, and the state file needs no migration
 when sources are added or removed.
 
@@ -998,8 +1000,9 @@ reads can't be repeated: once botwatch acknowledges a message, it's gone.
 `pubsub.PubSubEngine` (`pubsub/_engine.py`) serves every Pub/Sub source in a
 run, and the doorbell, through one `_pubsub.py` client, a REST client on
 `httpx`, with credentials from Application Default Credentials through
-`_adc.py`, which needs the `pubsub` extra. A config with a Pub/Sub source or
-a doorbell without the extra exits 2. Each source takes a `Feed` of its own,
+`_adc.py`, which needs the `gcp` extra, or the `pubsub` extra, which names
+the same dependencies. A config with a Pub/Sub source or a doorbell without
+either exits 2. Each source takes a `Feed` of its own,
 and so does the doorbell, a feed in ring mode
 ([the doorbell](#the-doorbell)), which differs only where this section says.
 
@@ -1048,6 +1051,64 @@ and so does the doorbell, a feed in ring mode
   `modifyAckDeadline` is logged, and left to redelivery and `seen`; an expired
   ack ID can even answer 400.
 
+## The gcp_iam source
+
+`gcp_iam.watch(client, resource, state=…, member=…, poll_interval=…)`
+reports each binding that appears in or disappears from a Google Cloud
+resource's IAM policy, such as an access request's grants landing, and
+later being removed. [0024](issues/0024.md) has the reasoning.
+
+- **The resource** is `projects/<project-id>`, read through Resource
+  Manager v3's `projects.getIamPolicy`, or `buckets/<bucket>`, read through
+  the Cloud Storage JSON API's `buckets.getIamPolicy`. Another collection
+  would add an endpoint and a naming rule.
+- **The member,** if set, is a principal as the policy writes it, such as
+  `user:alice@example.com` or `allUsers`, matched exactly, and the source
+  watches only its bindings. It's part of the key,
+  `gcp_iam:<resource>#<member>`, so two sources can watch one resource for
+  different principals.
+- **Polling.** Every `poll_interval` (1m by default), one getIamPolicy call,
+  with `requestedPolicyVersion` 3, so conditional bindings come back whole.
+  Only `bindings` and `etag` are read. In its one-pass mode, the source makes
+  that one call.
+- **Credentials** come from Application Default Credentials, found on first
+  use and refreshed as they expire, with the `cloud-platform` scope; the
+  caller's IAM permissions, not the scope, limit what it reads. It needs
+  `resourcemanager.projects.getIamPolicy` on a project, or
+  `storage.buckets.getIamPolicy` on a bucket. The source needs the `gcp`
+  extra, or the `pubsub` extra, which names the same dependencies; a config
+  with a `gcp_iam` source and neither exits 2.
+- **Triples.** A poll compares the policy's triples, each (role, member,
+  condition expression), with the state's. A changed expression is a
+  removal and an addition; a retitle alone isn't a change, and the state
+  takes the new title with the next update that has changes. A time
+  condition that lapses leaves the policy as it was, so it isn't reported.
+- **State.** `bindings`, the triples last reported or baselined, each with
+  its condition's title, sorted by role and member, only the member's when
+  it's set; and `changes`, the number of polls that have found a change. A
+  fresh source's first poll is a silent baseline, saved as its opening
+  checkpoint; one that fails saves nothing. `start_after` is a list of
+  bindings, `{role, member, condition}`, the condition `{title, expression}`
+  or `null`, to start from instead, entries for other principals ignored, so
+  `[]` reports every binding present at the first poll. A policy written
+  without changing a watched triple yields nothing, and the state stays as
+  it was.
+- **Events.** `gcp_iam.binding_removed` for each triple gone, then
+  `gcp_iam.binding_added` for each new one, each sorted by role and member,
+  with `resource`, `role`, `member`, `condition`, its `title` and
+  `expression` or `null`, and `etag`, the policy's at that poll, for
+  information. The `id` is `<added|removed>:<n>:<digest>`, `n` being the
+  poll's number among those that found a change, and the digest the first
+  16 hex digits of the SHA-256 of the triple as compact JSON, so a binding
+  removed and granted again gets a new id, and a replay keeps its own. The
+  `time` is when the poll was answered, by the response's `Date` header.
+- **Errors.** HTTP 408, 429 and 5xx, and transport errors, a refresh's
+  included, are retried without limit, with backoff, each retry logged.
+  After a 401 the credentials are refreshed before the next try; a 401,
+  missing credentials and a rejected refresh each count towards three in a
+  row, the third of which fails the source. Any other error status fails it, 403 and 404 included;
+  Resource Manager answers 403 for a project that doesn't exist.
+
 ## Stages
 
 A stage wraps a source and is itself a source. It pulls its inner source only
@@ -1083,7 +1144,8 @@ rule matches.
 | `_run.py` | `run_once`, the output `Record`, `SourceFailed`, `DoorbellFailed` and `SourceDown` |
 | `_peek.py` | `peek_once`, its `PeekRecord`, and `SourceUnchecked` |
 | `_pubsub.py` | The Pub/Sub REST client, its errors, and `Outage` |
-| `_adc.py` | Pub/Sub tokens from Application Default Credentials, in the `pubsub` extra |
+| `_gcp.py` | What the Google Cloud clients share: the credentials interface, its errors, `MAX_AUTH_FAILURES`, and reading an error response and the `Date` header |
+| `_adc.py` | Tokens from Application Default Credentials, for given scopes, in the `gcp` extra |
 | `_args.py` | The `botwatch` command's command line |
 | `_cli.py` | The `botwatch` command: `run` and `peek`, with the state file's lock, `add`, `defaults`, `remove` and `show` |
 | `_show.py` | What `botwatch show` prints |
@@ -1093,6 +1155,7 @@ rule matches.
 | `file/` | The file source |
 | `git/` | Running git, and the git source |
 | `pubsub/` | The Pub/Sub source and engine, and the ring source, `RingSource`, with each Slack source's `Listener` |
+| `gcp_iam/` | The IAM policy client and the `gcp_iam` source |
 
 Adding a source type means adding:
 - a generator that yields updates;
@@ -1105,6 +1168,12 @@ Adding a source type means adding:
   `Config.resolve`;
 - if it needs one, its client, to `Clients`, created in `_cli.py` with its
   token, read through `_TOKEN_VARIABLES`, or with its credentials;
+- for a Google Cloud API, its scope, its headers from
+  `_adc.get_headers_getter`, read only when a source of the type is
+  configured, and its client mapping the credentials' errors, from
+  `_gcp.py`, to its own: a refresh that can't reach the network is transient,
+  and lasting auth failures fail the source at `MAX_AUTH_FAILURES` in a row;
+  the `gcp` extra already holds the dependencies;
 - its arguments to `botwatch add`, and a `describe()` on its state for
   `botwatch show`.
 
@@ -1165,6 +1234,11 @@ source started and matching `include` is reported, each under its message
 ID, in no guaranteed order. That holds while the subscription retains the
 message, since a message is acknowledged in Pub/Sub only after it's saved.
 
+A `gcp_iam` source is held to it in the form Slack edits are: each change to
+a watched triple that's still in place at a poll is reported once, wherever
+runs end. A binding granted and revoked between two polls is never seen, as
+with a slower poll.
+
 Without either, a new source's state is first saved as soon as the source
 delivers its first update. Until then, each run starts it from that run's own
 now. The gap between runs observes nothing, so
@@ -1181,6 +1255,7 @@ file, git and Pub/Sub sources have a delay, so holds are saved, and resumed,
 across runs that end and runs that are killed, and its git history has a
 merge. Its subscription holds a message published before the source started,
 which is never reported, and delivers what's leased again twice along the
-way. Its Slack sources have a doorbell, rung for each post and edit, on the
+way. Its IAM source watches one member on a bucket whose bindings are
+granted, revoked, retitled and changed for that member and another. Its Slack sources have a doorbell, rung for each post and edit, on the
 engine the Pub/Sub source uses, set through the `doorbell` key in some cases
 and as a ring source in the others.

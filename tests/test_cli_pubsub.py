@@ -1,12 +1,11 @@
 """The ``botwatch`` command with Pub/Sub sources: RFC 0022."""
 
-import botwatch
 import json
 import pytest
-import sys
 import yaml
 from ._cli_helpers import add
 from ._cli_helpers import fail
+from ._cli_helpers import hide_gcp_extra
 from ._cli_helpers import invoke
 from ._pubsub_helpers import KEY
 from ._pubsub_helpers import SUBSCRIPTION
@@ -203,7 +202,7 @@ def test_main__run__needs_a_state_file_for_a_pubsub_source(
     watch.assert_not_called()
 
 
-def test_main__run__needs_the_pubsub_extra(
+def test_main__run__needs_the_gcp_extra(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     mocker: MockerFixture,
@@ -211,13 +210,12 @@ def test_main__run__needs_the_pubsub_extra(
 ) -> None:
     config = tmp_path / 'watch.yaml'
     _write_config(config)
-    mocker.patch.dict(sys.modules, {'botwatch._adc': None})  # as if not installed
-    monkeypatch.delattr(botwatch, '_adc', raising=False)
+    hide_gcp_extra(mocker, monkeypatch)
     watch = mocker.patch.object(_cli, '_watch')
 
     err = fail(capsys, '--config', config, '--state', tmp_path / 'state.yaml')
 
-    assert "needs botwatch's pubsub extra" in err
+    assert "needs botwatch's gcp extra" in err
     watch.assert_not_called()
 
 

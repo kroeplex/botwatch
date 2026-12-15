@@ -109,7 +109,20 @@ class PubSubDefaults(pydantic.BaseModel):
     """The ``quiet_after`` of each source that doesn't set its own."""
 
 
-type AnyDefaults = SlackDefaults | GitHubDefaults | LocalDefaults | PubSubDefaults
+class GcpIamDefaults(PollDefaults):
+    """Settings for every ``gcp_iam`` source."""
+
+    quiet_after: _duration.Duration | None = pydantic.Field(
+        default=None,
+        gt=timedelta(0),
+        le=_duration.MAX_QUIET_AFTER,
+    )
+    """The ``quiet_after`` of each source that doesn't set its own."""
+
+
+type AnyDefaults = (
+    SlackDefaults | GitHubDefaults | LocalDefaults | PubSubDefaults | GcpIamDefaults
+)
 """One type's defaults."""
 
 
@@ -127,3 +140,5 @@ class Defaults(pydantic.BaseModel):
     git: LocalDefaults = LocalDefaults()
 
     pubsub: PubSubDefaults = PubSubDefaults()
+
+    gcp_iam: GcpIamDefaults = GcpIamDefaults()

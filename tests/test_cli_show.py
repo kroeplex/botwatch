@@ -254,6 +254,7 @@ class Test_main__show:
                 'file': {'poll_interval': None, 'delay': None, 'quiet_after': None},
                 'git': {'poll_interval': None, 'delay': None, 'quiet_after': None},
                 'pubsub': {'delay': None, 'max_message': None, 'quiet_after': None},
+                'gcp_iam': {'poll_interval': None, 'quiet_after': None},
             },
             'doorbell': None,
             'ring': None,

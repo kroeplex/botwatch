@@ -17,11 +17,13 @@ import yaml
 from . import _args
 from . import _config
 from . import _defaults
+from . import _gcp
 from . import _peek
 from . import _pubsub
 from . import _run
 from . import _show
 from . import _state
+from . import gcp_iam
 from . import git
 from . import github
 from . import pubsub
@@ -128,24 +130,45 @@ def _save_config(
         _fail(f'cannot save the config {path}: {error}')
 
 
+@dataclasses.dataclass(frozen=True)
+class _Credentials:
+    """What the clients authorize their calls with: each source type's token,
+    and for Google Cloud, a headers getter for each client that needs one."""
+
+    tokens: Mapping[str, str]
+
+    get_pubsub_headers: _gcp.GetHeaders | None = None
+    """For the Pub/Sub engine, if the config needs one."""
+
+    get_iam_headers: _gcp.GetHeaders | None = None
+    """For the IAM client, if the config has a ``gcp_iam`` source."""
+
+
 async def _open_clients(
     stack: contextlib.AsyncExitStack,
-    tokens: Mapping[str, str],
-    get_pubsub_headers: _pubsub.GetHeaders | None,
+    credentials: _Credentials,
 ) -> _config.Clients:
-    """The clients, closed with ``stack``, and a Pub/Sub engine, given
-    ``get_pubsub_headers``, without a doorbell."""
+    """The clients, closed with ``stack``, with a Pub/Sub engine and an IAM
+    client where ``credentials`` have headers for them, and without a
+    doorbell."""
     slack_client = await stack.enter_async_context(
-        slack.SlackClient(tokens['slack']),
+        slack.SlackClient(credentials.tokens['slack']),
     )
     github_client = await stack.enter_async_context(
-        github.GitHubClient(tokens['github']),
+        github.GitHubClient(credentials.tokens['github']),
     )
     pubsub_client = (
         await stack.enter_async_context(
-            _pubsub.PubSubClient(get_pubsub_headers),
+            _pubsub.PubSubClient(credentials.get_pubsub_headers),
         )
-        if get_pubsub_headers is not None
+        if credentials.get_pubsub_headers is not None
+        else None
+    )
+    iam_client = (
+        await stack.enter_async_context(
+            gcp_iam.IamClient(credentials.get_iam_headers),
+        )
+        if credentials.get_iam_headers is not None
         else None
     )
     return _config.Clients(
@@ -154,14 +177,14 @@ async def _open_clients(
         pubsub=(
             pubsub.PubSubEngine(pubsub_client) if pubsub_client is not None else None
         ),
+        gcp_iam=iam_client,
     )
 
 
 async def _watch(
     config: _config.Config,
     state: _state.StateFile,
-    tokens: Mapping[str, str],
-    get_pubsub_headers: _pubsub.GetHeaders | None,
+    credentials: _Credentials,
     *,
     save: _run.Save | None,
     out: TextIO,
@@ -172,7 +195,7 @@ async def _watch(
     loop.add_signal_handler(signal.SIGTERM, _cancel, asyncio.current_task())
     try:
         async with contextlib.AsyncExitStack() as stack:
-            clients = await _open_clients(stack, tokens, get_pubsub_headers)
+            clients = await _open_clients(stack, credentials)
             engine = clients.pubsub
             await _run.run_once(
                 config,
@@ -195,8 +218,7 @@ async def _watch(
 async def _run_peek(
     config: _config.Config,
     state: _state.StateFile,
-    tokens: Mapping[str, str],
-    get_pubsub_headers: _pubsub.GetHeaders | None,
+    credentials: _Credentials,
     *,
     timeout: timedelta,
     out: TextIO,
@@ -211,7 +233,7 @@ async def _run_peek(
             outcome = await _peek.peek_once(
                 config,
                 state,
-                clients=await _open_clients(stack, tokens, get_pubsub_headers),
+                clients=await _open_clients(stack, credentials),
                 out=out,
                 timeout=timeout,
                 stop=stop,
@@ -228,25 +250,24 @@ def _cancel(task: asyncio.Task[None] | None) -> None:
         task.cancel()
 
 
-def _has_pubsub_sources(config: _config.Config) -> bool:
-    """Whether the config has a Pub/Sub source, other than the ring source."""
-    return any(
-        isinstance(source, _config.PubSubSourceConfig) for source in config.watched
-    )
+def _has_sources(
+    config: _config.Config,
+    kind: type[_config.PubSubSourceConfig | _config.GcpIamSourceConfig],
+) -> bool:
+    """Whether the config has a source of ``kind``; the ring source isn't
+    one."""
+    return any(isinstance(source, kind) for source in config.watched)
 
 
-def _get_pubsub_headers_getter() -> _pubsub.GetHeaders:
-    """Pub/Sub tokens from Application Default Credentials, which need the
-    ``pubsub`` extra."""
+def _get_adc_headers_getter(scope: str, *, needed_by: str) -> _gcp.GetHeaders:
+    """Tokens for ``scope`` from Application Default Credentials, which need
+    the ``gcp`` extra, for what ``needed_by`` names."""
     try:
-        # Imported here: only a config that reads Pub/Sub needs the extra.
+        # Imported here: only a config that reads Google Cloud needs the extra.
         from . import _adc  # pylint: disable=import-outside-toplevel
     except ImportError as error:
-        _fail(
-            "a Pub/Sub source or a doorbell needs botwatch's pubsub extra,"
-            f' botwatch[pubsub]: {error}',
-        )
-    return _adc.get_headers_getter()
+        _fail(f"{needed_by} needs botwatch's gcp extra, botwatch[gcp]: {error}")
+    return _adc.get_headers_getter([scope])
 
 
 def _read_tokens(config: _config.Config) -> dict[str, str]:
@@ -265,6 +286,27 @@ def _read_tokens(config: _config.Config) -> dict[str, str]:
     if missing:
         _fail('set ' + ' and '.join(missing))
     return tokens
+
+
+def _read_credentials(config: _config.Config, *, has_ring: bool) -> _Credentials:
+    """The credentials the config's sources need, and the doorbell's, if it
+    ``has_ring``."""
+    return _Credentials(
+        tokens=_read_tokens(config),
+        get_pubsub_headers=(
+            _get_adc_headers_getter(
+                _pubsub.SCOPE,
+                needed_by='a Pub/Sub source or a doorbell',
+            )
+            if has_ring or _has_sources(config, _config.PubSubSourceConfig)
+            else None
+        ),
+        get_iam_headers=(
+            _get_adc_headers_getter(gcp_iam.SCOPE, needed_by='a gcp_iam source')
+            if _has_sources(config, _config.GcpIamSourceConfig)
+            else None
+        ),
+    )
 
 
 def _open_state(path: Path) -> tuple[_state.StateStore, _state.StateFile]:
@@ -380,18 +422,15 @@ def _peek_at_watch_set(args: argparse.Namespace) -> _peek.Outcome:
         if args.idle is not None and _is_recent(args.state, args.idle):
             raise SystemExit(_BUSY)
         state = _read_state(args.state)
-        tokens = _read_tokens(config)
-        get_pubsub_headers = (
-            _get_pubsub_headers_getter() if _has_pubsub_sources(config) else None
-        )
+        # A peek starts no doorbell.
+        credentials = _read_credentials(config, has_ring=False)
         out = _open_output()
         try:
             outcome = asyncio.run(
                 _run_peek(
                     config,
                     state,
-                    tokens,
-                    get_pubsub_headers,
+                    credentials,
                     timeout=args.timeout,
                     out=out,
                 ),
@@ -419,7 +458,7 @@ def _run_command(args: argparse.Namespace) -> None:
     if args.ack is not None and args.state is None:
         _fail('--ack needs --state, which holds what it acknowledges')
     config = _load_config(args.config)
-    if args.state is None and _has_pubsub_sources(config):
+    if args.state is None and _has_sources(config, _config.PubSubSourceConfig):
         _fail(
             'a Pub/Sub source needs --state: it consumes the messages it'
             ' reports, so it needs a durable record of them',
@@ -435,18 +474,11 @@ def _run_command(args: argparse.Namespace) -> None:
         if args.ack is not None:
             state = _acknowledge(state, args.ack)
 
-        tokens = _read_tokens(config)
-        get_pubsub_headers = (
-            _get_pubsub_headers_getter()
-            if config.ring is not None or _has_pubsub_sources(config)
-            else None
-        )
+        credentials = _read_credentials(config, has_ring=config.ring is not None)
         save = store.save if store is not None else None
         out = _open_output()
         try:
-            asyncio.run(
-                _watch(config, state, tokens, get_pubsub_headers, save=save, out=out),
-            )
+            asyncio.run(_watch(config, state, credentials, save=save, out=out))
         except _state.SaveError as error:
             _fail(str(error))
         except _run.OutputError as error:
@@ -467,16 +499,24 @@ def _resolve_ref(repo: str, name: str) -> str:
     return full_name
 
 
-def _describe_target(args: argparse.Namespace) -> dict[str, object]:
-    """The thing ``add``'s arguments name, as the start of a source config. A
-    local path is made absolute, and a short ref name full."""
-    target: dict[str, object]
+def _check_target_options(args: argparse.Namespace) -> None:
+    """Fails on an option ``add`` was given for another type of source, or
+    on a git source without ``--ref``."""
     if args.thread is not None and args.type != 'slack':
         _fail('--thread is only for slack sources')
     if (args.ref is not None) != (args.type == 'git'):
         _fail('--ref is for git sources, and they need it')
     if args.topic is not None and args.type != 'pubsub':
         _fail('--topic is only for pubsub sources')
+    if args.member is not None and args.type != 'gcp_iam':
+        _fail('--member is only for gcp_iam sources')
+
+
+def _describe_target(args: argparse.Namespace) -> dict[str, object]:
+    """The thing ``add``'s arguments name, as the start of a source config. A
+    local path is made absolute, and a short ref name full."""
+    target: dict[str, object]
+    _check_target_options(args)
     if args.type == 'pubsub':
         target = {'type': 'pubsub', 'subscription': args.target}
         if args.topic is not None:
@@ -485,6 +525,10 @@ def _describe_target(args: argparse.Namespace) -> dict[str, object]:
         target = {'type': 'slack', 'conversation': args.target}
         if args.thread is not None:
             target['thread_ts'] = args.thread
+    elif args.type == 'gcp_iam':
+        target = {'type': 'gcp_iam', 'resource': args.target}
+        if args.member is not None:
+            target['member'] = args.member
     elif args.type == 'file':
         target = {'type': 'file', 'path': os.path.abspath(args.target)}
     elif args.type == 'git':
@@ -548,7 +592,12 @@ def _parse_source(
     try:
         given = {**_describe_target(args), **_parse_settings(args)}
         if args.start_after is not None:
-            given['start_after'] = args.start_after
+            # A gcp_iam source starts after a list of bindings.
+            given['start_after'] = (
+                yaml.safe_load(args.start_after)
+                if args.type == 'gcp_iam'
+                else args.start_after
+            )
         if args.include:
             given['include'] = [_parse_include(args.include)]
         if args.fields:

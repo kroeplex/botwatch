@@ -5,7 +5,7 @@ and :class:`RingSource`, a subscription whose messages ring Slack sources
 instead.
 """
 
-from .._pubsub import GetHeaders
+from .._gcp import GetHeaders
 from .._pubsub import MissingCredentialsError
 from .._pubsub import PubSubClient
 from .._pubsub import PubSubError

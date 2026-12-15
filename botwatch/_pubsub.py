@@ -3,19 +3,15 @@ uses: reading and creating a subscription, pulling, acknowledging and setting
 acknowledgement deadlines."""
 
 import asyncio
-import email.utils
 import httpx
 import pydantic
-from collections.abc import Awaitable
-from collections.abc import Mapping
+from . import _gcp
 from collections.abc import Sequence
 from dataclasses import InitVar
 from dataclasses import dataclass
 from dataclasses import field
 from datetime import datetime
 from datetime import timedelta
-from datetime import timezone
-from typing import Protocol
 from typing import Self
 
 _BASE_URL = 'https://pubsub.googleapis.com/v1/'
@@ -26,14 +22,8 @@ arrives, for which it documents no bound."""
 
 DEFAULT_MAX_MESSAGES = 100
 
-
-class GetHeaders(Protocol):  # pylint: disable=too-few-public-methods
-    """Returns the headers that authorize a call to Pub/Sub: ``Authorization``,
-    and a quota project when the credentials name one. It refreshes them as
-    needed, and at once when asked to ``refresh``, such as after Pub/Sub has
-    rejected them."""
-
-    def __call__(self, *, refresh: bool = False) -> Awaitable[Mapping[str, str]]: ...
+SCOPE = 'https://www.googleapis.com/auth/pubsub'
+"""The OAuth scope the client's credentials need."""
 
 
 class PubSubError(Exception):
@@ -75,14 +65,6 @@ class Outage:
     def end(self) -> None:
         """Notes a call that succeeded."""
         self._since = None
-
-
-class _Error(pydantic.BaseModel):
-    message: str = ''
-
-
-class _ErrorBody(pydantic.BaseModel):
-    error: _Error = _Error()
 
 
 class Subscription(pydantic.BaseModel):
@@ -154,18 +136,6 @@ def _to_seconds(duration: timedelta) -> str:
     return f'{int(duration.total_seconds())}s'
 
 
-def _describe_error(response: httpx.Response) -> str:
-    """The message in an error response, or its status line when the body
-    isn't Pub/Sub's JSON, as for an HTML page from a front end."""
-    try:
-        message = _ErrorBody.model_validate_json(
-            response.content or b'{}'
-        ).error.message
-    except pydantic.ValidationError:
-        message = response.reason_phrase
-    return f'HTTP {response.status_code}: {message}'
-
-
 def _parse[ModelT: pydantic.BaseModel](
     model: type[ModelT],
     response: httpx.Response,
@@ -177,23 +147,9 @@ def _parse[ModelT: pydantic.BaseModel](
     return parsed
 
 
-def _read_date(response: httpx.Response) -> datetime | None:
-    """The response's ``Date``, if it has one that parses."""
-    header = response.headers.get('Date')
-    try:
-        date = (
-            email.utils.parsedate_to_datetime(header).astimezone(timezone.utc)
-            if header is not None
-            else None
-        )
-    except TypeError, ValueError:
-        date = None
-    return date
-
-
 def _parse_subscription(response: httpx.Response) -> Subscription:
     return _parse(Subscription, response).model_copy(
-        update={'date': _read_date(response)},
+        update={'date': _gcp.read_date(response)},
     )
 
 
@@ -207,7 +163,7 @@ class PubSubClient:
     its next call refreshes them first.
     """
 
-    get_headers: GetHeaders
+    get_headers: _gcp.GetHeaders
 
     transport: InitVar[httpx.AsyncBaseTransport | None] = None
     """Replaces the network, e.g. with :class:`httpx.MockTransport` in tests."""
@@ -241,7 +197,12 @@ class PubSubClient:
         """Sends one request, returning its response, or ``None`` for a 404 when
         ``allow_not_found``."""
         refresh, self._is_rejected = self._is_rejected, False
-        headers = dict(await self.get_headers(refresh=refresh))
+        try:
+            headers = dict(await self.get_headers(refresh=refresh))
+        except _gcp.MissingCredentialsError as error:
+            raise MissingCredentialsError(str(error)) from error
+        except _gcp.CredentialsError as error:
+            raise PubSubError(str(error)) from error
         try:
             response = await self._http.request(
                 method,
@@ -260,7 +221,7 @@ class PubSubClient:
             result = None
         elif response.is_error:
             raise PubSubError(
-                f'{method} {path}: {_describe_error(response)}',
+                f'{method} {path}: {_gcp.describe_error(response)}',
                 status=response.status_code,
             )
         else:

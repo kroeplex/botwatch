@@ -6,6 +6,7 @@ from botwatch import _config
 from botwatch import _defaults
 from botwatch import _duration
 from botwatch import file
+from botwatch import gcp_iam
 from botwatch import git
 from botwatch import github
 from botwatch import slack
@@ -857,3 +858,124 @@ def test_Config__edits_keep_the_ring_source() -> None:
     assert removed.ring == config.ring
     assert [source.key for source in removed.watched] == [thread.key]
     assert removed.find(_config.get_pubsub_key(_RING['subscription'])) is None
+
+
+def test_Config__reads_gcp_iam_sources(tmp_path: Path) -> None:
+    path = tmp_path / 'watch.yaml'
+    path.write_text(
+        'sources:\n'
+        '  - type: gcp_iam\n'
+        '    resource: buckets/my-bucket\n'
+        '    member: user:alice@example.com\n'
+        '    poll_interval: 30s\n'
+        '    start_after:\n'
+        '      - {role: roles/storage.objectViewer, member: user:alice@example.com}\n'
+        '      - role: roles/storage.objectViewer\n'
+        '        member: user:bob@example.com\n'
+        '        condition: {title: until-june, expression: request.time < x}\n'
+        '  - type: gcp_iam\n'
+        '    resource: buckets/my-bucket\n'
+        '  - type: gcp_iam\n'
+        '    resource: projects/my-project\n'
+        '    start_after: []\n',
+    )
+
+    config = _config.Config.load(path)
+
+    first, second, third = config.sources
+    assert isinstance(first, _config.GcpIamSourceConfig)
+    assert isinstance(second, _config.GcpIamSourceConfig)
+    assert isinstance(third, _config.GcpIamSourceConfig)
+    assert [first.key, second.key, third.key] == [
+        'gcp_iam:buckets/my-bucket#user:alice@example.com',
+        'gcp_iam:buckets/my-bucket',
+        'gcp_iam:projects/my-project',
+    ]
+    # Another principal's entry is ignored.
+    assert first.start_state == gcp_iam.IamState(
+        bindings=(
+            gcp_iam.Binding(
+                role='roles/storage.objectViewer',
+                member='user:alice@example.com',
+            ),
+        ),
+    )
+    assert (second.poll_interval, second.member, second.start_state) == (
+        gcp_iam.DEFAULT_POLL_INTERVAL,
+        None,
+        None,
+    )
+    assert third.start_state == gcp_iam.IamState()
+    assert _config.Config.load(path) == _config.Config.model_validate(
+        yaml.safe_load(config.to_text()),
+    )
+
+
+@pytest.mark.parametrize(
+    'source',
+    [
+        {'type': 'gcp_iam', 'resource': 'my-bucket'},
+        {'type': 'gcp_iam', 'resource': 'folders/123'},
+        {'type': 'gcp_iam', 'resource': 'projects/My-Project'},
+        {'type': 'gcp_iam', 'resource': 'buckets/a'},
+        {'type': 'gcp_iam', 'resource': 'buckets/b', 'member': 'user: x'},
+        {'type': 'gcp_iam', 'resource': 'buckets/bkt', 'delay': '5s'},
+        {'type': 'gcp_iam', 'resource': 'buckets/bkt', 'start_after': '[]'},
+        {
+            'type': 'gcp_iam',
+            'resource': 'buckets/bkt',
+            'start_after': [{'role': 'roles/viewer'}],
+        },
+    ],
+)
+def test_Config__rejects_an_invalid_gcp_iam_source(source: dict[str, object]) -> None:
+    with pytest.raises(pydantic.ValidationError):
+        _config.Config.model_validate({'sources': [source]})
+
+
+@pytest.mark.parametrize(
+    'resource',
+    ['projects/my-project', 'projects/example.com:my-project', 'buckets/my.bucket_1'],
+)
+def test_Config__reads_gcp_iam_resources(resource: str) -> None:
+    config = _config.Config.model_validate(
+        {'sources': [{'type': 'gcp_iam', 'resource': resource}]},
+    )
+
+    assert config.watched[0].key == f'gcp_iam:{resource}'
+
+
+def test_Config__resolve__applies_gcp_iam_defaults() -> None:
+    source = _config.GcpIamSourceConfig(
+        type='gcp_iam',
+        resource='buckets/my-bucket',
+        poll_interval=timedelta(seconds=30),
+    )
+    config = _config.Config(
+        defaults=_defaults.Defaults(
+            gcp_iam=_defaults.GcpIamDefaults(
+                poll_interval=timedelta(minutes=5),
+                quiet_after=timedelta(days=1),
+            ),
+        ),
+        sources=(source,),
+    )
+
+    resolved = config.resolve(source)
+
+    assert isinstance(resolved, _config.GcpIamSourceConfig)
+    assert (resolved.poll_interval, resolved.quiet_after) == (
+        timedelta(seconds=30),
+        timedelta(days=1),
+    )
+
+
+def test_GcpIamSourceConfig__watch__needs_an_iam_client() -> None:
+    source = _config.GcpIamSourceConfig(type='gcp_iam', resource='buckets/my-bucket')
+    clients = _config.Clients(
+        slack=slack.SlackClient('xoxb-test'),
+        github=github.GitHubClient('ghp-test'),
+    )
+
+    with pytest.raises(ValueError, match='needs an IAM client'):
+        source.watch(clients, state=None)

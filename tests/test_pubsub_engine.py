@@ -9,6 +9,7 @@ from ._pubsub_helpers import create_fake
 from ._pubsub_helpers import quicken
 from ._pubsub_helpers import started_engine
 from ._pubsub_helpers import until
+from botwatch import _gcp
 from botwatch import pubsub
 from botwatch.pubsub import _engine
 from datetime import timedelta
@@ -311,7 +312,7 @@ async def test_Feed__pull__fails_only_after_a_few_401s_in_a_row() -> None:
     async with started_engine(fake) as engine:
         feed = engine.feed(SUBSCRIPTION, topic=TOPIC)
         await feed.open()
-        fake.fail_next = _engine.UNAUTHORIZED_LIMIT - 1
+        fake.fail_next = _gcp.MAX_AUTH_FAILURES - 1
         message_id = fake.publish_message(b'x')
         [message] = await feed.pull()
         refreshes = fake.refreshes
@@ -322,13 +323,13 @@ async def test_Feed__pull__fails_only_after_a_few_401s_in_a_row() -> None:
 
     assert message.message_id == message_id
     # Each 401 refreshes the credentials for the next call.
-    assert refreshes == _engine.UNAUTHORIZED_LIMIT - 1
-    assert failed_after == _engine.UNAUTHORIZED_LIMIT - 1
+    assert refreshes == _gcp.MAX_AUTH_FAILURES - 1
+    assert failed_after == _gcp.MAX_AUTH_FAILURES - 1
 
 
 @pytest.mark.parametrize(
     ('missing', 'is_open'),
-    [(_engine.UNAUTHORIZED_LIMIT - 1, True), (_engine.UNAUTHORIZED_LIMIT, False)],
+    [(_gcp.MAX_AUTH_FAILURES - 1, True), (_gcp.MAX_AUTH_FAILURES, False)],
     ids=['found_again', 'missing'],
 )
 async def test_Feed__open__fails_only_after_missing_credentials_a_few_times(

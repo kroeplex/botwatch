@@ -3,8 +3,9 @@
 **Let your AI agent sleep until something actually happens.**
 
 An agent that reacts to the outside world, such as Slack channels and threads,
-GitHub pull requests, another agent's transcript, commits landing on a branch
-or alerts arriving on a Pub/Sub subscription, usually polls: it wakes every
+GitHub pull requests, another agent's transcript, commits landing on a branch,
+alerts arriving on a Pub/Sub subscription or access landing on a Google Cloud
+resource, usually polls: it wakes every
 few minutes, checks every source, finds nothing, and goes back to sleep. For an LLM agent each wake
 is a full turn over its whole context. Most of the tokens you pay for go on
 re-reading that context only to confirm nothing happened, and every real event
@@ -45,7 +46,9 @@ it left off.
 - you run an agent loop, such as a Claude Code session or your own harness,
   that should react to Slack conversations or GitHub pull requests, or to
   local activity: records appended to a JSON-lines file, such as another
-  agent's transcript or a log, or commits landing on a git ref;
+  agent's transcript or a log, or commits landing on a git ref; or to Google
+  Cloud: messages on a Pub/Sub subscription, or IAM grants landing on a
+  project or bucket;
 - you want it idle and cheap between events, rather than polling on a timer;
 - you'd rather not stand up infrastructure to make that happen.
 
@@ -99,9 +102,10 @@ access to pull requests, checks and commit statuses.
 
 File and git sources need no token. A git source needs `git` on the `PATH`.
 
-Pub/Sub sources, and the Slack doorbell, need the `pubsub` extra,
-`botwatch[pubsub]`, and Application Default Credentials, such as from
-`gcloud auth application-default login` or a service account.
+Pub/Sub and `gcp_iam` sources, and the Slack doorbell, need the `gcp` extra,
+`botwatch[gcp]`, and Application Default Credentials, such as from
+`gcloud auth application-default login` or a service account. The `pubsub`
+extra names the same dependencies.
 
 ## Using it from an agent
 
@@ -278,7 +282,7 @@ It needs three things:
   `botwatch.slack.doorbells(event)`. [RFC 0018](docs/issues/0018.md) has the
   contract, and [RFC 0019](docs/issues/0019.md) its rings for edits. The app
   must be in every conversation you watch.
-- **The `pubsub` extra**, `botwatch[pubsub]`, and Application Default
+- **The `gcp` extra**, `botwatch[gcp]`, and Application Default
   Credentials, such as from `gcloud auth application-default login`.
 - **Permissions:** `pubsub.subscriptions.get`, `pubsub.subscriptions.create`
   and `pubsub.subscriptions.consume` in the subscription's project, and
@@ -421,6 +425,45 @@ A message may arrive more than once, as Pub/Sub delivers at least once.
 botwatch drops a redelivery it has reported in the last 10 minutes; dedupe on
 `(source, id)` as for any source.
 
+### Google Cloud IAM: access landing and leaving
+
+An agent tracking an access request, perhaps one filed for someone else, can
+wake as each grant lands on a project or bucket, and again if one is later
+removed. A `gcp_iam` source polls the resource's IAM policy and reports each
+binding that appears or disappears:
+
+```yaml
+sources:
+  - type: gcp_iam
+    resource: buckets/my-bucket          # or projects/my-project
+    member: user:alice@example.com       # optional: only this principal's bindings
+    poll_interval: 1m                    # optional: else the type's default, or 1m
+    start_after: []                      # optional: the bindings you already know of
+```
+
+```console
+$ botwatch add --config watch.yaml gcp_iam buckets/my-bucket \
+    --member user:alice@example.com --start-after '[]'
+added gcp_iam:buckets/my-bucket#user:alice@example.com
+```
+
+- **Each change** to a (role, member, condition expression) triple arrives
+  as `gcp_iam.binding_removed`, then `gcp_iam.binding_added`, with the
+  binding's `role`, `member` and `condition`. A changed condition is a
+  removal and an addition; a retitle alone isn't reported. A time condition
+  that lapses leaves the policy as it was, so it isn't reported either.
+- **Starting.** Without `start_after`, the first poll is a silent baseline.
+  `start_after` lists the bindings you already know of, each `{role, member,
+  condition}`, so the first poll reports the rest: `[]` reports every binding
+  present, closing the gap between filing a request and the first run.
+- **It reads the resource's own policy.** A grant through a group, or
+  inherited from a folder or organization, isn't in it.
+- **Permissions:** `resourcemanager.projects.getIamPolicy` on a project, or
+  `storage.buckets.getIamPolicy` on a bucket, such as from the Security
+  Reviewer role. botwatch asks for the `cloud-platform` scope; your IAM
+  permissions limit what it reads. Resource Manager answers a project that
+  doesn't exist as permission denied.
+
 ### Growing and pruning the watch set
 
 Long-running agents keep joining new threads, and eventually stop caring about
@@ -484,9 +527,9 @@ Each record is one JSON line:
 | `replay` | Whether it repeats an event an earlier run printed that you haven't acknowledged. A replay keeps its `seq` and its event's `id`. |
 | `wake` | Whether it can end the wait: true for a new event, and for a replay that hasn't woken you before; false for a replay riding along, for a failure or outage, and for a quiet report. |
 | `source` | Which source it came from, or `botwatch:doorbell` for the doorbell. |
-| `event.type` | What happened: `slack.message_posted`, `slack.message_edited` or `slack.thread_active`; `github.comment_posted`, `github.review_submitted`, `github.head_changed`, `github.state_changed` or `github.checks_concluded`; `file.record_appended` or `file.rewound`; `git.commit_landed`, `git.ref_forced` or `git.commits_skipped`; `pubsub.message_received`; or `botwatch.source_failed`, `botwatch.source_down`, `botwatch.doorbell_failed` or `botwatch.source_quiet`. |
+| `event.type` | What happened: `slack.message_posted`, `slack.message_edited` or `slack.thread_active`; `github.comment_posted`, `github.review_submitted`, `github.head_changed`, `github.state_changed` or `github.checks_concluded`; `file.record_appended` or `file.rewound`; `git.commit_landed`, `git.ref_forced` or `git.commits_skipped`; `pubsub.message_received`; `gcp_iam.binding_added` or `gcp_iam.binding_removed`; or `botwatch.source_failed`, `botwatch.source_down`, `botwatch.doorbell_failed` or `botwatch.source_quiet`. |
 | `event.id` | Unique within its source and stable across runs. Dedupe on `(source, id)`. A file record's `id` is unique only while the source's state lasts: a file source removed and added again, or run without `--state`, numbers its rewinds from 0 again. |
-| `event.time` | When it happened at the source; for a Pub/Sub message, when it was published. |
+| `event.time` | When it happened at the source; for a Pub/Sub message, when it was published; for an IAM binding, when the poll that found it was answered. |
 
 Replays come first, in their original order, then new events, then quiet
 reports. A failure or outage is never printed again; a quiet report is, until
@@ -510,7 +553,10 @@ with an `id` of `<rewinds>:<offset>`, and a rewind's `reason`, `replaced` or
 `author`, `email` and committer `time`, a forced move's `before` and `after`,
 and a skip's `count`, `before` and `after`; for Pub/Sub, a message's
 `attributes` and `data`, kept to `fields`, and `error` when its payload can't
-be reported, with the message ID as its `id`; for
+be reported, with the message ID as its `id`; for an IAM binding, `resource`,
+`role`, `member`, `condition`, with its `title` and `expression`, or `null`,
+and the policy's `etag`, with an `id` of `<added|removed>:<n>:<digest>`, `n`
+counting the polls that found a change; for
 `botwatch.source_failed`, `error`, what the source raised; for
 `botwatch.source_down` and `botwatch.doorbell_failed`, `error`, why it went
 down; and for
