@@ -1144,7 +1144,7 @@ rule matches.
 | `_run.py` | `run_once`, the output `Record`, `SourceFailed`, `DoorbellFailed` and `SourceDown` |
 | `_peek.py` | `peek_once`, its `PeekRecord`, and `SourceUnchecked` |
 | `_pubsub.py` | The Pub/Sub REST client, its errors, and `Outage` |
-| `_gcp.py` | What the Google Cloud clients share: the credentials interface, its errors, and reading an error response and the `Date` header |
+| `_gcp.py` | What the Google Cloud clients share: the credentials interface, its errors, `MAX_AUTH_FAILURES`, and reading an error response and the `Date` header |
 | `_adc.py` | Tokens from Application Default Credentials, for given scopes, in the `gcp` extra |
 | `_args.py` | The `botwatch` command's command line |
 | `_cli.py` | The `botwatch` command: `run` and `peek`, with the state file's lock, `add`, `defaults`, `remove` and `show` |
@@ -1171,7 +1171,9 @@ Adding a source type means adding:
 - for a Google Cloud API, its scope, its headers from
   `_adc.get_headers_getter`, read only when a source of the type is
   configured, and its client mapping the credentials' errors, from
-  `_gcp.py`, to its own; the `gcp` extra already holds the dependencies;
+  `_gcp.py`, to its own: a refresh that can't reach the network is transient,
+  and lasting auth failures fail the source at `MAX_AUTH_FAILURES` in a row;
+  the `gcp` extra already holds the dependencies;
 - its arguments to `botwatch add`, and a `describe()` on its state for
   `botwatch show`.
 
