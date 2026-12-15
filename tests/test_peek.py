@@ -7,6 +7,7 @@ import io
 import pytest
 import time
 from . import _fake_github
+from . import _fake_iam
 from . import _fake_pubsub
 from . import _fake_slack
 from . import _pubsub_helpers
@@ -31,6 +32,7 @@ from botwatch import _config
 from botwatch import _peek
 from botwatch import _state
 from botwatch import file
+from botwatch import gcp_iam
 from botwatch import git
 from botwatch import github
 from botwatch import pubsub
@@ -590,3 +592,57 @@ async def test_peek_once__finds_at_once_what_a_default_delay_would_hold(
     assert config.resolve(source).model_dump()['delay'] == _HOUR  # as a run has it
     assert outcome == 'woken'
     assert [record['event']['id'] for record in records] == [f'0:{offset}']
+
+
+_IAM = _config.GcpIamSourceConfig(
+    type='gcp_iam',
+    resource=_fake_iam.BUCKET,
+    member=_fake_iam.MEMBER,
+    poll_interval=_HOUR,
+)
+
+
+@pytest.mark.parametrize(
+    ('state', 'outcome', 'types'),
+    [
+        pytest.param(
+            gcp_iam.IamState(),
+            'woken',
+            ['gcp_iam.binding_added'],
+            id='saved',
+        ),
+        pytest.param(None, 'nothing', [], id='baseline'),
+    ],
+)
+async def test_peek_once__looks_at_an_iam_policy(
+    state: gcp_iam.IamState | None,
+    outcome: _peek.Outcome,
+    types: list[str],
+) -> None:
+    fake = _fake_iam.FakeIam()
+    fake.grant(_fake_iam.BUCKET, _fake_iam.VIEWER)
+    sources: dict[_config.SourceKey, _config.SourceState] = (
+        {_IAM.key: state} if state is not None else {}
+    )
+
+    peeked, records = await peek(
+        _config.Config(quiet_timeout=_HOUR, linger=timedelta(0), sources=(_IAM,)),
+        _state.StateFile(sources=sources),
+        fake_iam=fake,
+    )
+
+    assert peeked == outcome
+    assert [record['event']['type'] for record in records] == types
+    assert len(fake.requests) == 1
+
+
+async def test_peek_once__reports_a_denied_iam_policy_as_failed() -> None:
+    fake = _fake_iam.FakeIam()
+    fake.failures = [403]
+
+    outcome, records = await peek(_config_of(_IAM), _state.StateFile(), fake_iam=fake)
+
+    assert outcome == 'incomplete'
+    assert summarize(records) == [
+        (None, False, False, _IAM.key, 'botwatch.source_failed'),
+    ]

@@ -12,12 +12,12 @@ from pathlib import Path
 
 _TOKEN_EPILOG = (
     'Slack sources read their token from $SLACK_TOKEN, and GitHub sources from'
-    ' $GITHUB_TOKEN. Pub/Sub sources and the doorbell use Application Default'
-    " Credentials, through botwatch's pubsub extra. File and git sources need"
-    ' none.'
+    ' $GITHUB_TOKEN. Pub/Sub and gcp_iam sources and the doorbell use'
+    " Application Default Credentials, through botwatch's gcp extra. File and"
+    ' git sources need none.'
 )
 
-_SOURCE_TYPES = ['slack', 'github', 'file', 'git', 'pubsub']
+_SOURCE_TYPES = ['slack', 'github', 'file', 'git', 'pubsub', 'gcp_iam']
 
 
 _DURATION: pydantic.TypeAdapter[timedelta] = pydantic.TypeAdapter(
@@ -69,7 +69,8 @@ def _add_setting_arguments(parser: argparse.ArgumentParser) -> None:
         metavar='DURATION',
         help=(
             'how often to poll, e.g. 15s; for slack, while quiet; not for pubsub'
-            ' (built in: 30s for slack, 1m for github, 1s for file, 5s for git)'
+            ' (built in: 30s for slack, 1m for github, 1s for file, 5s for git,'
+            ' 1m for gcp_iam)'
         ),
     )
     parser.add_argument(
@@ -253,7 +254,8 @@ def _build_parser() -> argparse.ArgumentParser:
             'Watch a Slack conversation or one of its threads, a GitHub pull'
             " request's comments and reviews, the records appended to a"
             ' JSON-lines file, the commits that land on a ref of a local git'
-            ' repository, or the messages on a Pub/Sub subscription. For a'
+            ' repository, the messages on a Pub/Sub subscription, or the'
+            " bindings in a Google Cloud project's or bucket's IAM policy. For a"
             ' source already watched, the'
             ' options given replace its settings, and the rest are kept;'
             ' `--exclude`, `--include` and `--field` each replace the whole'
@@ -269,7 +271,8 @@ def _build_parser() -> argparse.ArgumentParser:
             'for slack, the conversation ID, e.g. C0123456789; for github, the'
             ' pull request as OWNER/REPO#NUMBER or its URL; for file, its path;'
             " for git, the repository's path; for pubsub, the subscription's"
-            ' full name, projects/PROJECT/subscriptions/NAME'
+            ' full name, projects/PROJECT/subscriptions/NAME; for gcp_iam, the'
+            ' resource, projects/PROJECT or buckets/BUCKET'
         ),
     )
     add.add_argument(
@@ -295,14 +298,24 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     add.add_argument(
+        '--member',
+        metavar='PRINCIPAL',
+        help=(
+            "gcp_iam only: watch only this principal's bindings, as the policy"
+            ' writes it, e.g. user:alice@example.com (default: every binding)'
+        ),
+    )
+    add.add_argument(
         '--start-after',
         metavar='POSITION',
         help=(
             'where it starts until it has saved state: the newest `ts` (slack)'
             ' or time such as 2026-08-01T16:00:00Z (github) already read there,'
             ' not that of your own reply; a byte offset (file); the full'
-            ' SHA of a commit (git); or a time, to report the messages'
-            ' published since that the subscription still holds (pubsub)'
+            ' SHA of a commit (git); a time, to report the messages'
+            ' published since that the subscription still holds (pubsub); or'
+            " the bindings already known of, as YAML, such as '[]' to report"
+            ' every binding the first poll finds (gcp_iam)'
             ' (default: the run that first watches it)'
         ),
     )

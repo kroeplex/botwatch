@@ -9,12 +9,18 @@ import io
 import json
 import pytest
 from . import _fake_github
+from . import _fake_iam
 from . import _fake_pubsub
 from . import _fake_slack
 from ._file_helpers import append
 from ._file_helpers import create_include
 from ._git_repo import MAIN
 from ._git_repo import GitRepo
+from ._iam_helpers import check_iam_events
+from ._iam_helpers import create_fake_iam
+from ._iam_helpers import grant_over_time
+from ._iam_helpers import list_iam_triples
+from ._iam_helpers import list_starting_bindings
 from ._pubsub_helpers import SOURCE as PUBSUB_SOURCE
 from ._pubsub_helpers import create_fake
 from ._pubsub_helpers import encode
@@ -31,6 +37,7 @@ from botwatch import _defaults
 from botwatch import _run
 from botwatch import _state
 from botwatch import file
+from botwatch import gcp_iam
 from botwatch import git
 from botwatch import github
 from botwatch import pubsub
@@ -200,14 +207,25 @@ class _Local:
 
     pubsub_source: _config.PubSubSourceConfig
 
+    fake_iam: _fake_iam.FakeIam
+
+    iam_source: _config.GcpIamSourceConfig
+    """Watches one member's bindings in a bucket's policy, which another
+    member's are written to as well."""
+
     def is_caught_up(self, state: _state.StateFile) -> bool:
-        """Whether the file, git and Pub/Sub sources in ``state`` have
+        """Whether the file, git, Pub/Sub and IAM sources in ``state`` have
         reported everything, holding nothing back, and the source's
         subscription has had every message acknowledged."""
         file_state = state.sources.get(self.file_source.key)
         git_state = state.sources.get(self.git_source.key)
         pubsub_state = state.sources.get(self.pubsub_source.key)
+        iam_state = state.sources.get(self.iam_source.key)
         return (
+            isinstance(iam_state, gcp_iam.IamState)
+            and {binding.triple for binding in iam_state.bindings}
+            == list_iam_triples(self.fake_iam)
+        ) and (
             isinstance(file_state, file.FileState)
             and file_state.held_since is None
             and file_state.offset == self.path.stat().st_size
@@ -276,6 +294,13 @@ class _Local:
                     'delay': delay,
                 },
             ),
+            fake_iam=create_fake_iam(),
+            iam_source=_config.GcpIamSourceConfig(
+                type='gcp_iam',
+                resource=_fake_iam.BUCKET,
+                member=_fake_iam.MEMBER,
+                poll_interval=timedelta(seconds=0.01),
+            ),
         )
 
 
@@ -329,6 +354,7 @@ def _start_from_saved_state(local: _Local) -> tuple[_config.Config, _state.State
         local.file_source,
         local.git_source,
         local.pubsub_source,
+        local.iam_source,
     )
     doorbell = _config.DoorbellConfig(
         poll_interval=_SAFETY_NET,
@@ -347,6 +373,9 @@ def _start_from_saved_state(local: _Local) -> tuple[_config.Config, _state.State
             local.file_source.key: _file_watch._start(str(local.path)),
             local.git_source.key: git.GitState(cursor=local.base),
             local.pubsub_source.key: pubsub.PubSubState(started=local.started),
+            local.iam_source.key: gcp_iam.IamState(
+                bindings=list_starting_bindings([_fake_iam.MEMBER]),
+            ),
         },
     )
 
@@ -366,6 +395,14 @@ def _start_from_start_after(local: _Local) -> tuple[_config.Config, _state.State
                 local.git_source.model_copy(update={'start_after': local.base}),
                 local.pubsub_source.model_copy(
                     update={'start_after': local.started},
+                ),
+                # Another member's entry is ignored.
+                local.iam_source.model_copy(
+                    update={
+                        'start_after': list_starting_bindings(
+                            [_fake_iam.MEMBER, _fake_iam.OTHER],
+                        ),
+                    },
                 ),
                 create_ring_config(_SAFETY_NET, subscription=_RINGS),
             ),
@@ -455,6 +492,9 @@ class _Watched:
     held: set[str]
     """The types of the sources a run saved holding events back."""
 
+    iam_triples: set[tuple[str, str, str | None]]
+    """The watched member's triples in the bucket's policy at the end."""
+
     rung: list[str]
     """The ID of each doorbell rung for a message posted or edited."""
 
@@ -492,6 +532,8 @@ class _Caller:
 
     fake_pubsub: _fake_pubsub.FakePubSub
 
+    fake_iam: _fake_iam.FakeIam
+
     ack: _Ack
 
     crash_after: timedelta | None
@@ -524,7 +566,10 @@ class _Caller:
 
         out = io.StringIO()
         is_killed = False
-        async with self.fake_pubsub.create_client() as pubsub_client:
+        async with (
+            self.fake_pubsub.create_client() as pubsub_client,
+            self.fake_iam.create_client() as iam_client,
+        ):
             # An engine serves one run, and so does the doorbell on it.
             engine = pubsub.PubSubEngine(pubsub_client)
             running = _run.run_once(
@@ -533,6 +578,7 @@ class _Caller:
                 clients=dataclasses.replace(
                     self.clients,
                     pubsub=engine,
+                    gcp_iam=iam_client,
                     doorbell=(
                         config.ring.create(engine) if config.ring is not None else None
                     ),
@@ -616,6 +662,7 @@ async def _watch_in_runs(
         caller = _Caller(
             create_clients(client, github_client),
             local.fake_pubsub,
+            local.fake_iam,
             ack,
             crash_after,
             crashes=crash_after is not None,
@@ -626,6 +673,7 @@ async def _watch_in_runs(
             _append_over_time(local.path, 12),
             _commit_over_time(local),
             _publish_over_time(local.fake_pubsub, 12),
+            grant_over_time(local.fake_iam, 12),
         )
         while not posters.done():
             state = await caller.run(config, state)
@@ -654,6 +702,7 @@ async def _watch_in_runs(
         landed=posters.result()[3],
         published=posters.result()[4],
         held=caller.held,
+        iam_triples=list_iam_triples(local.fake_iam),
         rung=posters.result()[0],
         acknowledged=local.fake_pubsub.acked_messages,
     )
@@ -802,6 +851,7 @@ async def test_run_once__where_a_run_ends_never_changes_what_is_emitted(
     ) == sorted(watched.github_ids)
     _check_local(watched)
     _check_pubsub(watched)
+    _check_iam(watched)
     _check_quiet_reports(watched.runs)
     # The doorbell, on the engine the Pub/Sub source uses, never went down,
     # which `_check_delivery` would have caught, and every ring was answered.
@@ -862,6 +912,18 @@ def _check_pubsub(watched: _Watched) -> None:
     assert {
         type_ for source, type_, _ in watched.records if source.startswith('pubsub:')
     } == {'pubsub.message_received'}
+
+
+def _check_iam(watched: _Watched) -> None:
+    check_iam_events(
+        [
+            line['event']
+            for run in watched.runs
+            for line in run.lines
+            if line['source'].startswith('gcp_iam:')
+        ],
+        watched.iam_triples,
+    )
 
 
 def _check_quiet_reports(runs: list[_Run]) -> None:

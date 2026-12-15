@@ -14,6 +14,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+gcp = ['google-auth[requests] (>=2)']
 pubsub = ['google-auth[requests] (>=2)']
 
 [project.scripts]

@@ -1599,9 +1599,10 @@ socks = ["pysocks (>=1.5.6,!=1.5.7,<2.0)"]
 zstd = ["backports-zstd (>=1.0.0) ; python_version < \"3.14\""]
 
 [extras]
+gcp = ["google-auth"]
 pubsub = ["google-auth"]
 
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.14,<4"
-content-hash = "264651b6831986e1fbe6c01105a52956682851f4676b31c35944538b762d2657"
+content-hash = "bf5d20f42b8989e026723e59bb1dd1ed032eb1aa938b5418aab9b6c0ee45981d"

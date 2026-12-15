@@ -450,7 +450,7 @@ def test_main__peek__never_starts_the_doorbell(
     )
     state = _save(tmp_path / 'state.yaml')
     fake_slack.post(create_ts(1))
-    headers = mocker.patch.object(_cli, '_get_pubsub_headers_getter')
+    headers = mocker.patch.object(_cli, '_get_adc_headers_getter')
 
     status, records, _ = _peek(capsys, '--config', config, '--state', state)
 

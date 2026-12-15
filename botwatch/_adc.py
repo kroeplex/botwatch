@@ -1,25 +1,24 @@
-"""Pub/Sub credentials from Application Default Credentials. Needs the
-``pubsub`` extra, so only a config that reads Pub/Sub imports this."""
+"""Google Cloud credentials from Application Default Credentials. Needs the
+``gcp`` extra, so only a config that reads Google Cloud imports this."""
 
 import asyncio
 import google.auth
 import google.auth.credentials
 import google.auth.exceptions
-from . import _pubsub
+from . import _gcp
 from collections.abc import Mapping
+from collections.abc import Sequence
 from google.auth.transport import requests as auth_requests
 
-_SCOPE = 'https://www.googleapis.com/auth/pubsub'
 
-
-def get_headers_getter() -> _pubsub.GetHeaders:
-    """A getter for the headers that authorize a call with whatever
-    credentials ADC finds: the token, and the quota project they name, if any.
-    They're looked up on first use and refreshed in a thread, since
-    ``google-auth`` works synchronously. Credentials that can't be found
-    raise :class:`~botwatch._pubsub.MissingCredentialsError`, and the next
-    call looks for them again; any other failure, such as a failed refresh,
-    raises :class:`~botwatch._pubsub.PubSubError`."""
+def get_headers_getter(scopes: Sequence[str]) -> _gcp.GetHeaders:
+    """A getter for the headers that authorize a call, for ``scopes``, with
+    whatever credentials ADC finds: the token, and the quota project they
+    name, if any. They're looked up on first use and refreshed in a thread,
+    since ``google-auth`` works synchronously. Credentials that can't be found
+    raise :class:`~botwatch._gcp.MissingCredentialsError`, and the next call
+    looks for them again; any other failure, such as a failed refresh, raises
+    :class:`~botwatch._gcp.CredentialsError`."""
     lock = asyncio.Lock()
     found: list[google.auth.credentials.Credentials] = []
 
@@ -30,16 +29,16 @@ def get_headers_getter() -> _pubsub.GetHeaders:
                 if not found:
                     credentials, _project = await asyncio.to_thread(
                         google.auth.default,
-                        scopes=[_SCOPE],
+                        scopes=list(scopes),
                     )
                     found.append(credentials)
                 if refresh or not found[0].valid:
                     await asyncio.to_thread(found[0].refresh, auth_requests.Request())
                 found[0].apply(headers)  # type: ignore[no-untyped-call]  # untyped upstream
         except google.auth.exceptions.DefaultCredentialsError as error:
-            raise _pubsub.MissingCredentialsError(f'credentials: {error}') from error
+            raise _gcp.MissingCredentialsError(f'credentials: {error}') from error
         except google.auth.exceptions.GoogleAuthError as error:
-            raise _pubsub.PubSubError(f'credentials: {error}') from error
+            raise _gcp.CredentialsError(f'credentials: {error}') from error
         return headers
 
     return get_headers

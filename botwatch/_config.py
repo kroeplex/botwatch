@@ -12,6 +12,7 @@ from . import _include
 from . import _source
 from . import _utils
 from . import file
+from . import gcp_iam
 from . import git
 from . import github
 from . import pubsub
@@ -61,7 +62,8 @@ type SourceState = Annotated[
     | github.GitHubState
     | file.FileState
     | git.GitState
-    | pubsub.PubSubState,
+    | pubsub.PubSubState
+    | gcp_iam.IamState,
     pydantic.Field(discriminator='type'),
 ]
 """Any source's state."""
@@ -82,6 +84,8 @@ type SourceEvent = (
     | git.RefForced
     | git.CommitsSkipped
     | pubsub.MessageReceived
+    | gcp_iam.BindingAdded
+    | gcp_iam.BindingRemoved
 )
 """Every event a source can emit."""
 
@@ -105,6 +109,9 @@ class Clients:
     doorbell: pubsub.RingSource | None = None
 
     pubsub: pubsub.PubSubEngine | None = None
+
+    gcp_iam: gcp_iam.IamClient | None = None
+    """The IAM client, if the config has a ``gcp_iam`` source."""
 
     def __post_init__(self) -> None:
         if self.doorbell is not None and self.doorbell.engine is not self.pubsub:
@@ -663,6 +670,81 @@ class PubSubSourceConfig(pydantic.BaseModel):
         )
 
 
+class GcpIamSourceConfig(pydantic.BaseModel):
+    """Watches the bindings in a Google Cloud resource's IAM policy."""
+
+    model_config = pydantic.ConfigDict(extra='forbid', frozen=True)
+
+    type: Literal['gcp_iam']
+
+    resource: gcp_iam.Resource
+    """``projects/<project-id>`` or ``buckets/<bucket>``."""
+
+    member: gcp_iam.Member | None = None
+    """The one principal whose bindings to watch, as the policy writes it,
+    such as ``user:alice@example.com``; ``None`` watches every binding."""
+
+    poll_interval: _duration.Duration = pydantic.Field(
+        default=gcp_iam.DEFAULT_POLL_INTERVAL,
+        gt=timedelta(0),
+    )
+
+    quiet_after: _duration.Duration | None = pydantic.Field(
+        default=None,
+        gt=timedelta(0),
+        le=_duration.MAX_QUIET_AFTER,
+    )
+    """How long it can go without events before it's reported as
+    ``botwatch.source_quiet``, and again after each further ``quiet_after``
+    since its last report; ``None`` never reports it."""
+
+    start_after: tuple[gcp_iam.Binding, ...] | None = None
+    """The bindings the caller already knows of, which the source starts from
+    while it has no saved state, so that its first poll reports the rest;
+    ``[]`` reports every binding present then. Without it, the source starts
+    from the policy as the run that first watches it finds it."""
+
+    @property
+    def key(self) -> SourceKey:
+        member = f'#{self.member}' if self.member is not None else ''
+        return SourceKey(f'gcp_iam:{self.resource}{member}')
+
+    @property
+    def start_state(self) -> gcp_iam.IamState | None:
+        """The state it starts from while it has no saved state, if not the
+        policy as it finds it: the ``start_after`` bindings, or with a
+        ``member`` only that principal's."""
+        return (
+            gcp_iam.IamState(
+                bindings=gcp_iam.select_bindings(self.start_after, self.member),
+            )
+            if self.start_after is not None
+            else None
+        )
+
+    def watch(
+        self,
+        clients: Clients,
+        *,
+        state: SourceState | None,
+        once: bool = False,
+    ) -> _source.Source[gcp_iam.IamState, gcp_iam.IamEvent]:
+        """Its source, from ``state``, or else its start state; a state of
+        another type, which its key rules out, counts as none. With ``once``,
+        it makes one call. Raises :class:`ValueError` without an IAM client in
+        ``clients``."""
+        if clients.gcp_iam is None:
+            raise ValueError('a gcp_iam source needs an IAM client')
+        return gcp_iam.watch(
+            clients.gcp_iam,
+            self.resource,
+            state=state if isinstance(state, gcp_iam.IamState) else self.start_state,
+            member=self.member,
+            poll_interval=self.poll_interval,
+            once=once,
+        )
+
+
 DELAYED_SOURCE_CONFIGS = (FileSourceConfig, GitSourceConfig, PubSubSourceConfig)
 """The source types that take a ``delay``."""
 
@@ -672,7 +754,8 @@ type SourceConfig = Annotated[
     | GitHubSourceConfig
     | FileSourceConfig
     | GitSourceConfig
-    | PubSubSourceConfig,
+    | PubSubSourceConfig
+    | GcpIamSourceConfig,
     pydantic.Field(discriminator='type'),
 ]
 """A source in the select."""
@@ -698,6 +781,7 @@ type SourceEntry = Annotated[
     | Annotated[FileSourceConfig, pydantic.Tag('file')]
     | Annotated[GitSourceConfig, pydantic.Tag('git')]
     | Annotated[PubSubSourceConfig, pydantic.Tag('pubsub')]
+    | Annotated[GcpIamSourceConfig, pydantic.Tag('gcp_iam')]
     | Annotated[PubSubRingConfig, pydantic.Tag('ring')],
     pydantic.Discriminator(_tag_entry),
 ]
@@ -811,6 +895,8 @@ class Config(pydantic.BaseModel):
                 defaults = self.defaults.git
             case PubSubSourceConfig():
                 defaults = self.defaults.pubsub
+            case GcpIamSourceConfig():
+                defaults = self.defaults.gcp_iam
             case _:
                 assert_never(source)
         inherited = {

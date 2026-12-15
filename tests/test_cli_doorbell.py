@@ -1,10 +1,9 @@
-import botwatch
 import json
 import pytest
-import sys
 from . import _fake_pubsub
 from . import _fake_slack
 from ._cli_helpers import fail
+from ._cli_helpers import hide_gcp_extra
 from ._cli_helpers import invoke
 from botwatch import _cli
 from botwatch import _pubsub
@@ -82,7 +81,7 @@ def test_main__show__json__the_doorbell(
 
 
 @_CONFIGS
-def test_main__a_doorbell_needs_the_pubsub_extra(
+def test_main__a_doorbell_needs_the_gcp_extra(
     config: str,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -92,8 +91,7 @@ def test_main__a_doorbell_needs_the_pubsub_extra(
     path = tmp_path / 'watch.yaml'
     path.write_text(config)
     monkeypatch.setenv('SLACK_TOKEN', 'xoxb-test')
-    mocker.patch.dict(sys.modules, {'botwatch._adc': None})  # as if not installed
-    monkeypatch.delattr(botwatch, '_adc', raising=False)
+    hide_gcp_extra(mocker, monkeypatch)
     watch = mocker.patch.object(_cli, '_watch')
 
     with pytest.raises(SystemExit) as exited:
@@ -101,7 +99,7 @@ def test_main__a_doorbell_needs_the_pubsub_extra(
     err = capsys.readouterr().err
 
     assert exited.value.code == 2
-    assert "needs botwatch's pubsub extra" in err
+    assert "needs botwatch's gcp extra" in err
     watch.assert_not_called()
 
 

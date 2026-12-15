@@ -8,6 +8,7 @@ import botwatch
 import json
 import pytest
 from . import _fake_github
+from . import _fake_iam
 from . import _fake_pubsub
 from . import _fake_slack
 from ._file_helpers import append
@@ -22,6 +23,7 @@ from ._pubsub_helpers import quicken
 from ._pubsub_helpers import started_engine
 from ._run_helpers import create_ts
 from botwatch import file
+from botwatch import gcp_iam
 from botwatch import git
 from botwatch import github
 from botwatch import pubsub
@@ -198,6 +200,64 @@ async def test_git_watch__once__finds_nothing(tmp_path: Path) -> None:
     )
 
     assert _ids(updates) == [[]]
+
+
+@pytest.mark.parametrize('resource', [_fake_iam.PROJECT, _fake_iam.BUCKET])
+async def test_gcp_iam_watch__once__polls_once(resource: str) -> None:
+    fake = _fake_iam.FakeIam()
+    fake.grant(resource, _fake_iam.VIEWER)
+
+    async with fake.create_client() as client:
+        updates = await _collect(
+            gcp_iam.watch(
+                client,
+                resource,
+                state=gcp_iam.IamState(),
+                poll_interval=_HOUR,
+                once=True,
+            ),
+        )
+
+    digest = gcp_iam.Binding(role=_fake_iam.VIEWER, member=_fake_iam.MEMBER).digest()
+    assert _ids(updates) == [[], [f'added:1:{digest}']]
+    assert len(fake.requests) == 1
+
+
+async def test_gcp_iam_watch__once__baselines_with_one_call() -> None:
+    fake = _fake_iam.FakeIam()
+    fake.grant(_fake_iam.BUCKET, _fake_iam.VIEWER)
+
+    async with fake.create_client() as client:
+        updates = await _collect(
+            gcp_iam.watch(
+                client,
+                _fake_iam.BUCKET,
+                state=None,
+                poll_interval=_HOUR,
+                once=True,
+            ),
+        )
+
+    assert _ids(updates) == [[]]
+    assert len(fake.requests) == 1
+
+
+async def test_gcp_iam_watch__once__finds_nothing() -> None:
+    fake = _fake_iam.FakeIam()
+
+    async with fake.create_client() as client:
+        updates = await _collect(
+            gcp_iam.watch(
+                client,
+                _fake_iam.PROJECT,
+                state=gcp_iam.IamState(),
+                poll_interval=_HOUR,
+                once=True,
+            ),
+        )
+
+    assert _ids(updates) == [[]]
+    assert len(fake.requests) == 1
 
 
 @pytest.fixture(name='quick')

@@ -7,6 +7,7 @@ import httpx
 import io
 import json
 from . import _fake_github
+from . import _fake_iam
 from . import _fake_pubsub
 from . import _fake_slack
 from ._run_helpers import create_clients
@@ -41,6 +42,7 @@ async def peek(
     slack_client: slack.SlackClient | None = None,
     fake_github: _fake_github.FakeGitHub | None = None,
     fake_pubsub: _fake_pubsub.FakePubSub | None = None,
+    fake_iam: _fake_iam.FakeIam | None = None,
     timeout: timedelta = _peek.TIMEOUT,
 ) -> tuple[_peek.Outcome, list[dict[str, Any]]]:
     """One peek, on fakes, returning how it ended and its records, each
@@ -65,6 +67,11 @@ async def peek(
                 pubsub=pubsub.PubSubEngine(
                     await stack.enter_async_context(fake_pubsub.create_client()),
                 ),
+            )
+        if fake_iam is not None:
+            clients = dataclasses.replace(
+                clients,
+                gcp_iam=await stack.enter_async_context(fake_iam.create_client()),
             )
         outcome = await _peek.peek_once(
             config,

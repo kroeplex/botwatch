@@ -88,6 +88,7 @@ def _describe_pace(
         | _config.GitHubSourceConfig
         | _config.FileSourceConfig
         | _config.GitSourceConfig
+        | _config.GcpIamSourceConfig
     ),
 ) -> str:
     """How often ``source`` polls, such as ``every 30s, 10s while active``,
