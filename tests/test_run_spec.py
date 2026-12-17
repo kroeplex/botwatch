@@ -13,6 +13,8 @@ from . import _fake_github
 from . import _fake_iam
 from . import _fake_pubsub
 from . import _fake_slack
+from ._command_helpers import change_over_time
+from ._command_helpers import check_command_events
 from ._iam_helpers import check_iam_events
 from ._iam_helpers import grant_over_time
 from ._iam_helpers import list_iam_triples
@@ -34,6 +36,7 @@ from botwatch import _defaults
 from botwatch import _pubsub_config
 from botwatch import _run
 from botwatch import _state
+from botwatch import command
 from botwatch import file
 from botwatch import gcp_iam
 from botwatch import git
@@ -183,7 +186,7 @@ type _Start = Callable[[Local], tuple[_config.Config, _state.StateFile]]
 
 
 def _start_from_saved_state(local: Local) -> tuple[_config.Config, _state.StateFile]:
-    sources = (
+    sources: tuple[_config.SourceEntry, ...] = (
         TOP.model_copy(update=_DISCOVERING),
         THREAD.model_copy(update=_WATCHING_EDITS),
         PULL_REQUEST,
@@ -191,6 +194,7 @@ def _start_from_saved_state(local: Local) -> tuple[_config.Config, _state.StateF
         local.git_source,
         local.pubsub_source,
         local.iam_source,
+        *local.commands.sources,
     )
     doorbell = _pubsub_config.DoorbellConfig(
         poll_interval=_SAFETY_NET,
@@ -212,6 +216,7 @@ def _start_from_saved_state(local: Local) -> tuple[_config.Config, _state.StateF
             local.iam_source.key: gcp_iam.IamState(
                 bindings=list_starting_bindings([_fake_iam.MEMBER]),
             ),
+            **local.commands.create_states(),
         },
     )
 
@@ -240,6 +245,7 @@ def _start_from_start_after(local: Local) -> tuple[_config.Config, _state.StateF
                         ),
                     },
                 ),
+                *local.commands.list_started(),
                 create_ring_config(_SAFETY_NET, subscription=_RINGS),
             ),
         ),
@@ -248,12 +254,15 @@ def _start_from_start_after(local: Local) -> tuple[_config.Config, _state.StateF
 
 
 def _list_holding(state: _state.StateFile) -> set[str]:
-    """The types of the file, git and Pub/Sub sources in ``state`` holding
-    events back."""
+    """The types of the file, git, Pub/Sub and command sources in ``state``
+    holding events back."""
     return {
         stored.type
         for stored in state.sources.values()
-        if isinstance(stored, file.FileState | git.GitState | pubsub.PubSubState)
+        if isinstance(
+            stored,
+            file.FileState | git.GitState | pubsub.PubSubState | command.CommandState,
+        )
         and stored.held_since is not None
     }
 
@@ -294,6 +303,10 @@ class _Run:
 
     is_killed: bool
 
+    is_ended: bool
+    """Whether it ended normally, its last save marking what it replayed as
+    replayed, as one killed only after that save did."""
+
 
 type _Ack = Literal['exit', 'none', 'all', 'prefix']
 """How a simulated caller acknowledges: by the run's normal end, under ``ack:
@@ -330,6 +343,9 @@ class _Watched:
 
     iam_triples: set[tuple[str, str, str | None]]
     """The watched member's triples in the bucket's policy at the end."""
+
+    streamed: list[str]
+    """The ids of the records appended to the stream that it includes."""
 
     rung: list[str]
     """The ID of each doorbell rung for a message posted or edited."""
@@ -393,6 +409,9 @@ class _Caller:
 
     fake_iam: _fake_iam.FakeIam
 
+    commands_cwd: Path
+    """Where each run's process supervisor runs commands."""
+
     ack: _Ack
 
     crash_after: timedelta | None
@@ -438,6 +457,8 @@ class _Caller:
                     self.clients,
                     pubsub=engine,
                     gcp_iam=iam_client,
+                    # A supervisor serves one run, as an engine does.
+                    commands=command.Supervisor(cwd=str(self.commands_cwd)),
                     doorbell=(
                         config.ring.create(engine) if config.ring is not None else None
                     ),
@@ -450,7 +471,11 @@ class _Caller:
             else:
                 await running
         lines = [json.loads(line) for line in out.getvalue().splitlines()]
-        self.runs.append(_Run(list(state.buffer), lines, is_killed))
+        replayed = {entry.seq for entry in state.buffer}
+        is_ended = not is_killed or all(
+            entry.replayed for entry in saved[-1].buffer if entry.seq in replayed
+        )
+        self.runs.append(_Run(list(state.buffer), lines, is_killed, is_ended))
         self.acked = (
             _choose_ack(self.ack, lines, self.acked) if self.ack != 'exit' else 0
         )
@@ -490,8 +515,8 @@ async def _watch_in_runs(
     """Runs botwatch again and again, as a :class:`_Caller`, from ``start``'s
     sources and state, with the doorbell, set through the ``doorbell`` key or
     as a ring source, while messages, edits, comments, reviews, records,
-    commits and Pub/Sub messages arrive, and until a run finds nothing new and
-    nothing is held.
+    commits, Pub/Sub messages and command output arrive, and until a run finds
+    nothing new and nothing is held.
     Then, with a run between each, it posts :data:`_REPORTED`, its first
     reply, and, having removed the thread source, a reply to that thread."""
     fake = _fake_slack.FakeSlack()
@@ -519,19 +544,23 @@ async def _watch_in_runs(
             create_clients(client, github_client),
             local.fake_pubsub,
             local.fake_iam,
+            directory,
             ack,
             crash_after,
             crashes=crash_after is not None,
         )
-        posters = asyncio.gather(
-            _post_over_time(fake, 12, local.fake_pubsub),
-            _post_to_github_over_time(fake_github, 12),
-            append_over_time(local.path, 12),
-            commit_over_time(local),
-            publish_over_time(local.fake_pubsub, 12),
-            grant_over_time(local.fake_iam, 12),
+        posting = asyncio.gather(
+            asyncio.gather(
+                _post_over_time(fake, 12, local.fake_pubsub),
+                _post_to_github_over_time(fake_github, 12),
+                append_over_time(local.path, 12),
+                commit_over_time(local),
+                publish_over_time(local.fake_pubsub, 12),
+                grant_over_time(local.fake_iam, 12),
+            ),
+            change_over_time(directory),
         )
-        while not posters.done():
+        while not posting.done():
             state = await caller.run(config, state)
         caller.crashes = False
         state = await _drain(caller, config, state, local)
@@ -554,12 +583,13 @@ async def _watch_in_runs(
         announcements=_read_announcements(_join(caller.runs)),
         github_ids=_list_github_ids(fake_github),
         removed_after=removed.after,
-        appended=posters.result()[2],
-        landed=posters.result()[3],
-        published=posters.result()[4],
+        appended=posting.result()[0][2],
+        landed=posting.result()[0][3],
+        published=posting.result()[0][4],
         held=caller.held,
         iam_triples=list_iam_triples(local.fake_iam),
-        rung=posters.result()[0],
+        streamed=posting.result()[1],
+        rung=posting.result()[0][0],
         acknowledged=local.fake_pubsub.acked_messages,
     )
 
@@ -608,7 +638,7 @@ def _check_delivery(runs: list[_Run], ack: _Ack) -> None:
             (line['source'], line['event']['id']) for line in written.values()
         }
         written.update((line['seq'], line) for line in new)
-        if not run.is_killed and ack != 'exit':
+        if run.is_ended and ack != 'exit':
             calmed.update(entry.seq for entry in run.replays)
     replayed = sum(len(run.replays) for run in runs)
     if ack in ('none', 'prefix'):
@@ -708,6 +738,7 @@ async def test_run_once__where_a_run_ends_never_changes_what_is_emitted(
     _check_local(watched)
     _check_pubsub(watched)
     _check_iam(watched)
+    _check_commands(watched)
     _check_quiet_reports(watched.runs)
     # The doorbell, on the engine the Pub/Sub source uses, never went down,
     # which `_check_delivery` would have caught, and every ring was answered.
@@ -779,6 +810,14 @@ def _check_iam(watched: _Watched) -> None:
             if line['source'].startswith('gcp_iam:')
         ],
         watched.iam_triples,
+    )
+
+
+def _check_commands(watched: _Watched) -> None:
+    assert 'command' in watched.held
+    check_command_events(
+        (line for run in watched.runs for line in run.lines),
+        watched.streamed,
     )
 
 

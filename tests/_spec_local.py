@@ -5,6 +5,7 @@ import asyncio
 import dataclasses
 from . import _fake_iam
 from . import _fake_pubsub
+from ._command_helpers import SpecCommands
 from ._file_helpers import append
 from ._file_helpers import create_include
 from ._git_repo import MAIN
@@ -64,10 +65,13 @@ class Local:
     """Watches one member's bindings in a bucket's policy, which another
     member's are written to as well."""
 
+    commands: SpecCommands
+    """Command sources on files changed over time."""
+
     def is_caught_up(self, state: _state.StateFile) -> bool:
-        """Whether the file, git, Pub/Sub and IAM sources in ``state`` have
-        reported everything, holding nothing back, and the source's
-        subscription has had every message acknowledged."""
+        """Whether the file, git, Pub/Sub, IAM and command sources in
+        ``state`` have reported everything, holding nothing back, and the
+        source's subscription has had every message acknowledged."""
         file_state = state.sources.get(self.file_source.key)
         git_state = state.sources.get(self.git_source.key)
         pubsub_state = state.sources.get(self.pubsub_source.key)
@@ -86,6 +90,7 @@ class Local:
             and isinstance(pubsub_state, pubsub.PubSubState)
             and pubsub_state.held_since is None
             and not self.fake_pubsub.count_unacknowledged()
+            and self.commands.is_caught_up(state)
         )
 
     @classmethod
@@ -152,6 +157,7 @@ class Local:
                 member=_fake_iam.MEMBER,
                 poll_interval=timedelta(seconds=0.01),
             ),
+            commands=SpecCommands.create(directory, delay),
         )
 
 
