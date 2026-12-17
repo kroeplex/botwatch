@@ -6,6 +6,7 @@ import pydantic
 from . import _config
 from . import _defaults
 from . import _duration
+from . import _pubsub_config
 from . import _quiet
 from . import _state
 from . import slack
@@ -62,10 +63,10 @@ class Shown(pydantic.BaseModel):
 
     defaults: _defaults.Defaults
 
-    doorbell: _config.DoorbellConfig | None
+    doorbell: _pubsub_config.DoorbellConfig | None
     """The ``doorbell`` key, as configured."""
 
-    ring: _config.PubSubRingConfig | None
+    ring: _pubsub_config.PubSubRingConfig | None
     """The ring source, the doorbell, from either the ``doorbell`` key or an
     entry in ``sources``."""
 

@@ -10,6 +10,7 @@ from . import _fake_slack
 from ._run_helpers import run
 from botwatch import _config
 from botwatch import _defaults
+from botwatch import _pubsub_config
 from botwatch import _state
 from botwatch import slack
 from botwatch.slack import _ts
@@ -229,9 +230,9 @@ async def test_run_once__hears_a_ring_for_an_unwatched_thread_off_the_page() -> 
     config = _config.Config(
         quiet_timeout=timedelta(seconds=5),
         linger=timedelta(0),
-        doorbell=_config.DoorbellConfig(
+        doorbell=_pubsub_config.DoorbellConfig(
             poll_interval=timedelta(minutes=1),
-            pubsub=_config.PubSubDoorbellConfig(
+            pubsub=_pubsub_config.PubSubDoorbellConfig(
                 topic=_fake_pubsub.TOPIC,
                 subscription=_fake_pubsub.SUBSCRIPTION,
             ),

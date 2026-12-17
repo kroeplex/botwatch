@@ -9,6 +9,7 @@ from . import _defaults
 from . import _duration
 from . import _exclude
 from . import _include
+from . import _pubsub_config
 from . import _source
 from . import _utils
 from . import file
@@ -118,106 +119,9 @@ class Clients:
             raise ValueError('the doorbell rings through the Pub/Sub engine')
 
 
-type TopicName = Annotated[
-    str,
-    pydantic.StringConstraints(pattern=r'^projects/[^/]+/topics/[^/]+$'),
-]
-"""A Pub/Sub topic's full name, such as
-``projects/app-project/topics/slack-doorbells``."""
-
-type SubscriptionName = Annotated[
-    str,
-    pydantic.StringConstraints(pattern=r'^projects/[^/]+/subscriptions/[^/]+$'),
-]
-"""A Pub/Sub subscription's full name, such as
-``projects/my-project/subscriptions/botwatch-me``."""
-
-
 def get_pubsub_key(subscription: str) -> SourceKey:
     """The key of the Pub/Sub source on ``subscription``."""
     return SourceKey(f'pubsub:{subscription}')
-
-
-_DEFAULT_SAFETY_NET = timedelta(minutes=5)
-
-
-class PubSubRingConfig(pydantic.BaseModel):
-    """A Pub/Sub subscription whose messages ring other sources rather than
-    being reported: with ``rings: slack``, each is a Slack doorbell, which
-    rings the Slack sources it names. It configures the Pub/Sub engine rather
-    than being a source in the select, so it has no key, state or activity,
-    and ``defaults.pubsub`` doesn't apply to it."""
-
-    model_config = pydantic.ConfigDict(extra='forbid', frozen=True)
-
-    type: Literal['pubsub']
-
-    subscription: SubscriptionName
-    """The caller's own subscription, such as
-    ``projects/my-project/subscriptions/botwatch-me``."""
-
-    topic: TopicName | None = None
-    """The topic the publisher rings, to create the subscription on if it's
-    missing, which it must then be attached to, such as
-    ``projects/app-project/topics/slack-doorbells``; without it, a missing
-    subscription leaves the doorbell down for the run."""
-
-    rings: Literal['slack']
-    """What its messages ring: Slack sources, as Slack doorbells."""
-
-    safety_net: _duration.Duration = pydantic.Field(
-        default=_DEFAULT_SAFETY_NET,
-        gt=timedelta(0),
-    )
-    """How often a rung source polls while the ring source is up."""
-
-    def create(self, engine: pubsub.PubSubEngine) -> pubsub.RingSource:
-        """Its ring source, on ``engine``."""
-        return pubsub.RingSource(
-            engine,
-            self.subscription,
-            topic=self.topic,
-            poll_interval=self.safety_net,
-        )
-
-
-class PubSubDoorbellConfig(pydantic.BaseModel):
-    """Where a doorbell hears its rings."""
-
-    model_config = pydantic.ConfigDict(extra='forbid', frozen=True)
-
-    topic: TopicName
-    """The topic the publisher rings, such as
-    ``projects/app-project/topics/slack-doorbells``."""
-
-    subscription: SubscriptionName
-    """The caller's own subscription to it, created if missing, such as
-    ``projects/my-project/subscriptions/botwatch-me``."""
-
-
-class DoorbellConfig(pydantic.BaseModel):
-    """A doorbell, which wakes a Slack source as soon as its conversation
-    changes."""
-
-    model_config = pydantic.ConfigDict(extra='forbid', frozen=True)
-
-    poll_interval: _duration.Duration = pydantic.Field(
-        default=_DEFAULT_SAFETY_NET,
-        gt=timedelta(0),
-    )
-    """The safety net while the doorbell is up."""
-
-    pubsub: PubSubDoorbellConfig
-
-    def to_ring(self) -> PubSubRingConfig:
-        """The ring source it stands for."""
-        return PubSubRingConfig(
-            type='pubsub',
-            subscription=self.pubsub.subscription,
-            topic=self.pubsub.topic,
-            rings='slack',
-            safety_net=self.poll_interval,
-        )
 
 
 class SlackSourceConfig(pydantic.BaseModel):
@@ -587,11 +491,11 @@ class PubSubSourceConfig(pydantic.BaseModel):
 
     type: Literal['pubsub']
 
-    subscription: SubscriptionName
+    subscription: _pubsub_config.SubscriptionName
     """The caller's own subscription, such as
     ``projects/my-project/subscriptions/alerts``."""
 
-    topic: TopicName | None = None
+    topic: _pubsub_config.TopicName | None = None
     """The topic to create the subscription on if it's missing, which it must
     then be attached to; without it, a missing subscription fails the
     source."""
@@ -768,7 +672,7 @@ def _tag_entry(entry: object) -> str | None:
     kind, is_ring = (
         (entry.get('type'), 'rings' in entry or 'safety_net' in entry)
         if isinstance(entry, dict)
-        else (getattr(entry, 'type', None), isinstance(entry, PubSubRingConfig))
+        else (getattr(entry, 'type', None), isinstance(entry, _pubsub_config.PubSubRingConfig))
     )
     return (
         'ring' if kind == 'pubsub' and is_ring else None if kind is None else str(kind)
@@ -782,7 +686,7 @@ type SourceEntry = Annotated[
     | Annotated[GitSourceConfig, pydantic.Tag('git')]
     | Annotated[PubSubSourceConfig, pydantic.Tag('pubsub')]
     | Annotated[GcpIamSourceConfig, pydantic.Tag('gcp_iam')]
-    | Annotated[PubSubRingConfig, pydantic.Tag('ring')],
+    | Annotated[_pubsub_config.PubSubRingConfig, pydantic.Tag('ring')],
     pydantic.Discriminator(_tag_entry),
 ]
 """An entry in a config's ``sources``: a source, or the ring source."""
@@ -811,7 +715,7 @@ class Config(pydantic.BaseModel):
 
     defaults: _defaults.Defaults = _defaults.Defaults()
 
-    doorbell: DoorbellConfig | None = None
+    doorbell: _pubsub_config.DoorbellConfig | None = None
     """Wakes Slack sources as soon as their conversations change, if set:
     shorthand for a ring source in ``sources``."""
 
@@ -825,7 +729,7 @@ class Config(pydantic.BaseModel):
         sources: Sequence[SourceEntry],
     ) -> Sequence[SourceEntry]:
         keys = [
-            source.key for source in sources if not isinstance(source, PubSubRingConfig)
+            source.key for source in sources if not isinstance(source, _pubsub_config.PubSubRingConfig)
         ]
         duplicates = sorted({key for key in keys if keys.count(key) > 1})
         if duplicates:
@@ -839,7 +743,7 @@ class Config(pydantic.BaseModel):
         ring source, counting the ``doorbell`` key. A ring source and a
         source sharing a subscription would split its messages."""
         rings = [
-            *(entry for entry in self.sources if isinstance(entry, PubSubRingConfig)),
+            *(entry for entry in self.sources if isinstance(entry, _pubsub_config.PubSubRingConfig)),
             *([self.doorbell.to_ring()] if self.doorbell is not None else []),
         ]
         if len(rings) > 1:
@@ -859,15 +763,15 @@ class Config(pydantic.BaseModel):
         """The sources in the select: every entry in ``sources`` but the ring
         source."""
         return tuple(
-            entry for entry in self.sources if not isinstance(entry, PubSubRingConfig)
+            entry for entry in self.sources if not isinstance(entry, _pubsub_config.PubSubRingConfig)
         )
 
     @property
-    def ring(self) -> PubSubRingConfig | None:
+    def ring(self) -> _pubsub_config.PubSubRingConfig | None:
         """The ring source, the doorbell: the entry in ``sources`` that rings,
         or the one the ``doorbell`` key stands for, if either."""
         return next(
-            (entry for entry in self.sources if isinstance(entry, PubSubRingConfig)),
+            (entry for entry in self.sources if isinstance(entry, _pubsub_config.PubSubRingConfig)),
             self.doorbell.to_ring() if self.doorbell is not None else None,
         )
 
@@ -936,7 +840,7 @@ class Config(pydantic.BaseModel):
         sources = [
             (
                 source
-                if not isinstance(existing, PubSubRingConfig)
+                if not isinstance(existing, _pubsub_config.PubSubRingConfig)
                 and existing.key == source.key
                 else existing
             )
@@ -954,7 +858,7 @@ class Config(pydantic.BaseModel):
                 'sources': tuple(
                     entry
                     for entry in self.sources
-                    if isinstance(entry, PubSubRingConfig) or entry.key not in keys
+                    if isinstance(entry, _pubsub_config.PubSubRingConfig) or entry.key not in keys
                 ),
             },
         )

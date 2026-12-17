@@ -1134,7 +1134,8 @@ rule matches.
 | `_source.py` | `Event`, `Update`, `Source` |
 | `_select.py` | `select`, and the private `_linger` timing combinator |
 | `_exclude.py` | `exclude_events` |
-| `_config.py` | The config models: source keys, each type's source config, the ring source's and the `doorbell` key's, the state and event unions, `Clients`, and the edits the commands make |
+| `_config.py` | The config models: source keys, each type's source config, the state and event unions, `Clients`, and the edits the commands make |
+| `_pubsub_config.py` | Pub/Sub topic and subscription names, and the ring source's and the `doorbell` key's config models |
 | `_duration.py` | Durations as a config writes them |
 | `_defaults.py` | Per-type `Defaults` |
 | `_state.py` | `StateFile`, with each source's activity and the buffer, `StateStore`, which saves it with the generation check, and its lock, for a run and for a peek |
