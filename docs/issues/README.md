@@ -7,7 +7,7 @@ Conventions and how to write a good issue: **[the shared issue tracker guide](ht
 
 | # | Title | Kind | Status |
 |---|---|---|---|
-| [0025](0025.md) | (reserved) Watch a command's output as a source | RFC | Open |
+| [0025](0025.md) | Watch a command's output as a source | RFC | Open |
 | [0024](0024.md) | Watch a Google Cloud resource's IAM policy as a source | Enhancement | Resolved |
 | [0023](0023.md) | Peek at what a run would report, without consuming it | Enhancement | Resolved |
 | [0022](0022.md) | Watch a Pub/Sub subscription as a source, and make the doorbell one | RFC | Resolved |
