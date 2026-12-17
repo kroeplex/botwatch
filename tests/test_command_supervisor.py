@@ -54,8 +54,9 @@ def _is_alive(pid: int) -> bool:
             is_alive = (
                 stat.read_text(encoding='ascii').rpartition(')')[2].split()[0] != 'Z'
             )
-        except FileNotFoundError:
-            is_alive = True
+        except FileNotFoundError, ProcessLookupError:
+            # Gone since, or, without /proc, as on macOS, alive.
+            is_alive = not Path('/proc').is_dir()
     return is_alive
 
 
