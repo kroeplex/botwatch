@@ -9,6 +9,15 @@
 
 ## [Unreleased]
 
+## <span id="0-16-0" /> [0.16.0](https://github.com/kroeplex/botwatch/compare/0.15.0...0.16.0) - 2026-12-17
+
+### Changes
+
+* Reserve RFC 0025 - Watch a command's output as a source
+* Propose watching a command's output as a source (RFC 0025) ([#66](https://github.com/kroeplex/botwatch/pull/66))
+* Make the run spec's crash cases hold on a slow machine ([#67](https://github.com/kroeplex/botwatch/pull/67))
+* Watch a command's output as a source ([#68](https://github.com/kroeplex/botwatch/pull/68))
+
 ### Upgrade notes
 
 - **A `command` source** runs a command of your own, every `poll_interval`,
