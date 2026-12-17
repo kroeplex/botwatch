@@ -4,6 +4,7 @@
 # pylint: disable=protected-access
 
 import asyncio
+import contextlib
 import dataclasses
 import io
 import json
@@ -44,6 +45,7 @@ from botwatch import pubsub
 from botwatch import slack
 from botwatch.file import _watch as _file_watch
 from collections.abc import Callable
+from collections.abc import Coroutine
 from datetime import datetime
 from datetime import timedelta
 from pathlib import Path
@@ -521,12 +523,35 @@ def _choose_ack(ack: _Ack, lines: list[dict[str, Any]], previous: int) -> int:
     return handled[-1]['seq'] if handled else previous
 
 
+async def _run_until_killed(
+    running: Coroutine[object, object, _state.StateFile],
+    crash_after: timedelta,
+    out: io.StringIO,
+) -> bool:
+    """Runs ``running`` and kills it ``crash_after`` after it starts, or
+    later, once ``out`` holds output, unless it ends first, so that a killed
+    run has always written something, however long a loaded machine takes to
+    start one. Returns whether it was killed."""
+    run = asyncio.create_task(running)
+
+    await asyncio.wait({run}, timeout=crash_after.total_seconds())
+    while not (run.done() or out.getvalue()):
+        await asyncio.wait({run}, timeout=0.001)
+
+    is_killed = not run.done()
+    run.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await run
+    return is_killed
+
+
 @dataclasses.dataclass
 class _Caller:
     """Runs botwatch as a caller does, carrying the state from run to run as
     each saves it, and acknowledging as :attr:`ack` says. With
     :attr:`crash_after`, every other run is killed that long after it starts,
-    leaving the state of its last save."""
+    or later, once it has written something, leaving the state of its last
+    save."""
 
     clients: _config.Clients
 
@@ -587,10 +612,7 @@ class _Caller:
                 save=save,
             )
             if self.crash_after is not None and self.crashes:
-                try:
-                    await asyncio.wait_for(running, self.crash_after.total_seconds())
-                except TimeoutError:
-                    is_killed = True
+                is_killed = await _run_until_killed(running, self.crash_after, out)
             else:
                 await running
         lines = [json.loads(line) for line in out.getvalue().splitlines()]
