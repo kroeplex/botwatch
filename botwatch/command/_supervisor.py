@@ -9,8 +9,6 @@ import os
 import signal
 import sys
 from . import _lines
-from asyncio.subprocess import Process
-from asyncio.subprocess import SubprocessStreamProtocol
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -63,7 +61,10 @@ def _create_preexec() -> Callable[[], None] | None:
     return preexec
 
 
-class _Protocol(SubprocessStreamProtocol):
+# pylint reads `asyncio.subprocess` as the standard library's `subprocess`.
+class _Protocol(  # pylint: disable=too-few-public-methods
+    asyncio.subprocess.SubprocessStreamProtocol,  # pylint: disable=no-member
+):
     """Reads a command's pipes, as :func:`asyncio.create_subprocess_exec`
     does, and notes when it exits: :meth:`asyncio.subprocess.Process.wait`
     returns only once its pipes have closed too, which something it started
@@ -83,12 +84,9 @@ class Running:
     """A command the supervisor started, with its stderr forwarded to
     botwatch's, each line prefixed with :attr:`label`."""
 
-    process: asyncio.subprocess.Process
-
     transport: asyncio.SubprocessTransport
 
-    exited: asyncio.Event
-    """Set once it exits, whether or not its pipes have closed."""
+    protocol: _Protocol
 
     label: str
     """Its source's key, such as ``command:app-log``."""
@@ -102,14 +100,24 @@ class Running:
     async def wait(self) -> int:
         """Waits for it to exit, and returns its exit status, negative for a
         signal's number, whether or not its pipes have closed."""
-        await self.exited.wait()
+        await self.protocol.exited.wait()
         status = self.transport.get_returncode()
         assert status is not None
         return status
 
     @property
+    def pid(self) -> int:
+        return self.transport.get_pid()
+
+    @property
+    def returncode(self) -> int | None:
+        """Its exit status once it has exited, negative for a signal's
+        number."""
+        return self.transport.get_returncode()
+
+    @property
     def stdout(self) -> asyncio.StreamReader:
-        stdout = self.process.stdout
+        stdout = self.protocol.stdout
         assert stdout is not None
         return stdout
 
@@ -125,7 +133,7 @@ class Running:
 
     async def forward_errors(self) -> None:
         """Forwards each line of its stderr, until that closes."""
-        stderr = self.process.stderr
+        stderr = self.protocol.stderr
         assert stderr is not None
         splitter = _lines.LineSplitter(max_line=_MAX_ERROR_LINE)
         while data := await stderr.read(_READ_SIZE):
@@ -140,7 +148,7 @@ def _signal(running: Running, signal_number: int) -> None:
     """Sends ``signal_number`` to the command's process group, which outlives
     the command itself while anything it started is still in it."""
     with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(running.process.pid, signal_number)
+        os.killpg(running.pid, signal_number)
 
 
 async def _wait_for_errors(running: Running, timeout: float) -> None:
@@ -231,12 +239,7 @@ class Supervisor:
             process_group=0,
             preexec_fn=self._preexec,
         )
-        running = Running(
-            Process(transport, protocol, loop),
-            transport,
-            protocol.exited,
-            label,
-        )
+        running = Running(transport, protocol, label)
         running.forwarding = asyncio.create_task(running.forward_errors())
         self._running.add(running)
         return running
@@ -264,7 +267,7 @@ class Supervisor:
         """Lets go of a command whose source has stopped reading it, without
         waiting: one still running is sent SIGTERM, and :meth:`aclose` reaps
         it."""
-        if running in self._running and running.process.returncode is None:
+        if running in self._running and running.returncode is None:
             _signal(running, signal.SIGTERM)
 
     async def aclose(self) -> None:

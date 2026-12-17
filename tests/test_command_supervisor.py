@@ -123,7 +123,7 @@ class Test_Supervisor:
             assert await supervisor.finish(running) == 0
 
         group, cwd = output.decode().split()
-        assert int(group) == running.process.pid
+        assert int(group) == running.pid
         assert os.path.realpath(cwd) == os.path.realpath(tmp_path)
         assert int(group) != os.getpgid(0)
 
@@ -202,7 +202,7 @@ class Test_Supervisor:
             await supervisor.stop(running)
 
             assert time.monotonic() - started >= _GRACE.total_seconds()
-            assert running.process.returncode == -signal.SIGKILL
+            assert running.returncode == -signal.SIGKILL
             assert not supervisor._running
 
     async def test_aclose__stops_every_group_and_what_each_started(
@@ -230,7 +230,7 @@ class Test_Supervisor:
 
         # Every group was sent SIGTERM at once, so none waited out a grace.
         assert time.monotonic() - started < grace.total_seconds()
-        assert [running.process.returncode for running in runnings] == [
+        assert [running.returncode for running in runnings] == [
             -signal.SIGTERM,
         ] * 3
         for child in children:
@@ -262,7 +262,7 @@ class Test_Supervisor:
         # One grace for all three, not one each.
         elapsed = time.monotonic() - started
         assert grace.total_seconds() <= elapsed < grace.total_seconds() * 3
-        assert [running.process.returncode for running in runnings] == [
+        assert [running.returncode for running in runnings] == [
             -signal.SIGKILL,
         ] * 3
 
@@ -280,7 +280,7 @@ class Test_Supervisor:
 
             supervisor.release(running)
 
-            assert await running.process.wait() == -signal.SIGTERM
+            assert await running.wait() == -signal.SIGTERM
 
     async def test_finish__kills_what_a_command_left_in_its_group(
         self,
@@ -339,7 +339,7 @@ async def main():
     running = await supervisor.spawn(
         ['sleep', '600'], label='command:test', cwd=None, env=dict(os.environ),
     )
-    open({str(ready)!r}, 'w').write(str(running.process.pid))
+    open({str(ready)!r}, 'w').write(str(running.pid))
     await asyncio.sleep(600)
 
 asyncio.run(main())
