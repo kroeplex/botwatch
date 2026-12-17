@@ -1,7 +1,21 @@
 import os
+import pydantic
 import shutil
 import tempfile
 from pathlib import Path
+from typing import Annotated
+
+
+def _normalize_path(path: str) -> str:
+    """An absolute path, normalized without resolving symlinks."""
+    if not os.path.isabs(path):
+        raise ValueError(f'not an absolute path: {path}')
+    return os.path.normpath(path)
+
+
+type LocalPath = Annotated[str, pydantic.AfterValidator(_normalize_path)]
+"""A local path, absolute and normalized, without resolving symlinks, such as
+``/home/me/log.jsonl``."""
 
 
 def write_atomically(

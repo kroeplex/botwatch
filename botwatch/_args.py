@@ -13,11 +13,12 @@ from pathlib import Path
 _TOKEN_EPILOG = (
     'Slack sources read their token from $SLACK_TOKEN, and GitHub sources from'
     ' $GITHUB_TOKEN. Pub/Sub and gcp_iam sources and the doorbell use'
-    " Application Default Credentials, through botwatch's gcp extra. File and"
-    ' git sources need none.'
+    " Application Default Credentials, through botwatch's gcp extra. File, git"
+    ' and command sources need none; a command runs with botwatch\'s'
+    ' environment.'
 )
 
-_SOURCE_TYPES = ['slack', 'github', 'file', 'git', 'pubsub', 'gcp_iam']
+_SOURCE_TYPES = ['slack', 'github', 'file', 'git', 'pubsub', 'gcp_iam', 'command']
 
 
 _DURATION: pydantic.TypeAdapter[timedelta] = pydantic.TypeAdapter(
@@ -69,17 +70,26 @@ def _add_setting_arguments(parser: argparse.ArgumentParser) -> None:
         metavar='DURATION',
         help=(
             'how often to poll, e.g. 15s; for slack, while quiet; not for pubsub'
-            ' (built in: 30s for slack, 1m for github, 1s for file, 5s for git,'
-            ' 1m for gcp_iam)'
+            ' or a command stream (built in: 30s for slack, 1m for github, 1s'
+            ' for file, 5s for git, 1m for gcp_iam and command)'
         ),
     )
     parser.add_argument(
         '--delay',
         metavar='DURATION',
         help=(
-            'file, git and pubsub only: hold what a source finds, and report it'
+            'file, git, pubsub and command only: hold what a source finds, and'
+            ' report it'
             ' this long after the first, with whatever it finds meanwhile, e.g.'
             ' 60s; 0s reports at once (built in: 0s)'
+        ),
+    )
+    parser.add_argument(
+        '--timeout',
+        metavar='DURATION',
+        help=(
+            "command polls only: how long the command may run before it's"
+            ' stopped, failing the poll (built in: 30s)'
         ),
     )
     parser.add_argument(
@@ -254,8 +264,9 @@ def _build_parser() -> argparse.ArgumentParser:
             'Watch a Slack conversation or one of its threads, a GitHub pull'
             " request's comments and reviews, the records appended to a"
             ' JSON-lines file, the commits that land on a ref of a local git'
-            ' repository, the messages on a Pub/Sub subscription, or the'
-            " bindings in a Google Cloud project's or bucket's IAM policy. For a"
+            ' repository, the messages on a Pub/Sub subscription, the'
+            " bindings in a Google Cloud project's or bucket's IAM policy, or"
+            ' the output of a command of your own, given after --. For a'
             ' source already watched, the'
             ' options given replace its settings, and the rest are kept;'
             ' `--exclude`, `--include` and `--field` each replace the whole'
@@ -272,7 +283,18 @@ def _build_parser() -> argparse.ArgumentParser:
             ' pull request as OWNER/REPO#NUMBER or its URL; for file, its path;'
             " for git, the repository's path; for pubsub, the subscription's"
             ' full name, projects/PROJECT/subscriptions/NAME; for gcp_iam, the'
-            ' resource, projects/PROJECT or buckets/BUCKET'
+            ' resource, projects/PROJECT or buckets/BUCKET; for command, a name'
+            ' for it, such as app-log'
+        ),
+    )
+    add.add_argument(
+        'argv',
+        nargs='*',
+        metavar='-- COMMAND [ARG ...]',
+        help=(
+            'command only, and required for a new source: the command to run'
+            ' and its arguments, after --, run without a shell; for a source'
+            ' already watched, replaces its command and its directory'
         ),
     )
     add.add_argument(
@@ -315,7 +337,10 @@ def _build_parser() -> argparse.ArgumentParser:
             ' SHA of a commit (git); a time, to report the messages'
             ' published since that the subscription still holds (pubsub); or'
             " the bindings already known of, as YAML, such as '[]' to report"
-            ' every binding the first poll finds (gcp_iam)'
+            ' every binding the first poll finds (gcp_iam); for command, the'
+            ' output already known of, such as \'\' to report the first poll\'s,'
+            ' the ids as YAML for a json poll, such as \'[]\', or the first'
+            ' cursor for a stream'
             ' (default: the run that first watches it)'
         ),
     )
@@ -325,7 +350,8 @@ def _build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar='FIELD=PATTERN',
         help=(
-            'file and pubsub only: report only records whose FIELD, a dotted'
+            'file, pubsub and command (json) only: report only records whose'
+            ' FIELD, a dotted'
             ' path, matches PATTERN, a regex, in full, e.g. type=assistant, or'
             ' for pubsub, attributes.type=alert or data.incident.state=open;'
             ' repeatable, each narrowing one rule (more rules need the config)'
@@ -338,7 +364,8 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar='PATH',
         dest='fields',
         help=(
-            'file and pubsub only: keep just this field of each record'
+            'file, pubsub and command (json) only: keep just this field of each'
+            ' record'
             ' reported, a dotted path, e.g. message.role, or for pubsub,'
             ' data.incident.summary; repeatable (default: the whole record)'
         ),
@@ -347,7 +374,60 @@ def _build_parser() -> argparse.ArgumentParser:
         '--max-line',
         type=int,
         metavar='BYTES',
-        help='file only: the longest line read (built in: 1048576)',
+        help=(
+            'file and command streams only: the longest line read (built in:'
+            ' 1048576)'
+        ),
+    )
+    add.add_argument(
+        '--mode',
+        choices=['poll', 'stream'],
+        help=(
+            'command only: run the command every --poll-interval and report'
+            ' when its output changes, or run it as one long-running process'
+            ' printing JSON lines (default: poll)'
+        ),
+    )
+    add.add_argument(
+        '--format',
+        choices=['text', 'json'],
+        help=(
+            'command polls only: report the whole output when it changes, or'
+            ' read it as JSON lines and report each record whose id is new'
+            ' (default: text)'
+        ),
+    )
+    add.add_argument(
+        '--id-field',
+        metavar='PATH',
+        help=("command (json) only: the dotted path of a record's id (default:" ' id)'),
+    )
+    add.add_argument(
+        '--cwd',
+        metavar='DIR',
+        help=(
+            'command only: where the command runs, made absolute (default: the'
+            ' directory add runs in, when the command is given)'
+        ),
+    )
+    add.add_argument(
+        '--env',
+        action='append',
+        default=[],
+        metavar='NAME=VALUE',
+        help=(
+            "command only: a variable merged over botwatch's environment;"
+            ' repeatable, together replacing the whole set'
+        ),
+    )
+    add.add_argument(
+        '--max-output',
+        type=int,
+        metavar='BYTES',
+        help=(
+            'command polls only: the most the command may print; more fails'
+            ' the poll (built in: 65536)'
+        ),
     )
     _add_setting_arguments(add)
 
@@ -357,7 +437,8 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             'Set the defaults for every source of a type: its poll intervals,'
             ' active and edit windows, thread discovery for Slack top levels,'
-            ' delay, largest Pub/Sub payload, and quiet time, for Slack threads'
+            ' delay, command timeout, largest Pub/Sub payload, and quiet time,'
+            ' for Slack threads'
             ' only, unless a source sets its own, and exclude rules applied'
             " ahead of each Slack or GitHub source's own. The"
             ' options given replace those settings, and the rest are kept;'

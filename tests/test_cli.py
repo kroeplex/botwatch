@@ -41,6 +41,7 @@ def test_main(
     assert credentials.tokens['slack'] == 'xoxb-test'
     assert credentials.get_pubsub_headers is None  # no doorbell configured
     assert credentials.get_iam_headers is None
+    assert watch.call_args.kwargs['commands_cwd'] is None
     assert watch.call_args.kwargs['save'] is None  # no state file
 
 

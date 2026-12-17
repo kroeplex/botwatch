@@ -23,6 +23,7 @@ from . import _pubsub
 from . import _run
 from . import _show
 from . import _state
+from . import command
 from . import gcp_iam
 from . import git
 from . import github
@@ -147,9 +148,12 @@ class _Credentials:
 async def _open_clients(
     stack: contextlib.AsyncExitStack,
     credentials: _Credentials,
+    *,
+    commands_cwd: str | None,
 ) -> _config.Clients:
     """The clients, closed with ``stack``, with a Pub/Sub engine and an IAM
-    client where ``credentials`` have headers for them, and without a
+    client where ``credentials`` have headers for them, a process supervisor
+    running commands in ``commands_cwd``, if given, and without a
     doorbell."""
     slack_client = await stack.enter_async_context(
         slack.SlackClient(credentials.tokens['slack']),
@@ -178,6 +182,9 @@ async def _open_clients(
             pubsub.PubSubEngine(pubsub_client) if pubsub_client is not None else None
         ),
         gcp_iam=iam_client,
+        commands=(
+            command.Supervisor(cwd=commands_cwd) if commands_cwd is not None else None
+        ),
     )
 
 
@@ -188,6 +195,7 @@ async def _watch(
     *,
     save: _run.Save | None,
     out: TextIO,
+    commands_cwd: str | None = None,
 ) -> None:
     # SIGTERM, like SIGINT, cancels the run, so that its sources and doorbell
     # close. Everything it has written is already saved.
@@ -195,7 +203,11 @@ async def _watch(
     loop.add_signal_handler(signal.SIGTERM, _cancel, asyncio.current_task())
     try:
         async with contextlib.AsyncExitStack() as stack:
-            clients = await _open_clients(stack, credentials)
+            clients = await _open_clients(
+                stack,
+                credentials,
+                commands_cwd=commands_cwd,
+            )
             engine = clients.pubsub
             await _run.run_once(
                 config,
@@ -222,6 +234,7 @@ async def _run_peek(
     *,
     timeout: timedelta,
     out: TextIO,
+    commands_cwd: str | None = None,
 ) -> _peek.Outcome:
     # SIGTERM, from a newer run, stops the look, and only the look, so that
     # the Pub/Sub engine still hands back everything it leased.
@@ -233,7 +246,11 @@ async def _run_peek(
             outcome = await _peek.peek_once(
                 config,
                 state,
-                clients=await _open_clients(stack, credentials),
+                clients=await _open_clients(
+                    stack,
+                    credentials,
+                    commands_cwd=commands_cwd,
+                ),
                 out=out,
                 timeout=timeout,
                 stop=stop,
@@ -252,11 +269,25 @@ def _cancel(task: asyncio.Task[None] | None) -> None:
 
 def _has_sources(
     config: _config.Config,
-    kind: type[_config.PubSubSourceConfig | _config.GcpIamSourceConfig],
+    kind: type[
+        _config.PubSubSourceConfig
+        | _config.GcpIamSourceConfig
+        | _config.CommandSourceConfig
+    ],
 ) -> bool:
     """Whether the config has a source of ``kind``; the ring source isn't
     one."""
     return any(isinstance(source, kind) for source in config.watched)
+
+
+def _find_commands_cwd(config: _config.Config, path: Path) -> str | None:
+    """Where the commands of the config at ``path`` run unless they set their
+    own directory, its file's, if it has a command source."""
+    return (
+        os.path.dirname(os.path.abspath(path))
+        if _has_sources(config, _config.CommandSourceConfig)
+        else None
+    )
 
 
 def _get_adc_headers_getter(scope: str, *, needed_by: str) -> _gcp.GetHeaders:
@@ -433,6 +464,7 @@ def _peek_at_watch_set(args: argparse.Namespace) -> _peek.Outcome:
                     credentials,
                     timeout=args.timeout,
                     out=out,
+                    commands_cwd=_find_commands_cwd(config, args.config),
                 ),
             )
         except _run.OutputError as error:
@@ -478,7 +510,16 @@ def _run_command(args: argparse.Namespace) -> None:
         save = store.save if store is not None else None
         out = _open_output()
         try:
-            asyncio.run(_watch(config, state, credentials, save=save, out=out))
+            asyncio.run(
+                _watch(
+                    config,
+                    state,
+                    credentials,
+                    save=save,
+                    out=out,
+                    commands_cwd=_find_commands_cwd(config, args.config),
+                ),
+            )
         except _state.SaveError as error:
             _fail(str(error))
         except _run.OutputError as error:
@@ -510,6 +551,34 @@ def _check_target_options(args: argparse.Namespace) -> None:
         _fail('--topic is only for pubsub sources')
     if args.member is not None and args.type != 'gcp_iam':
         _fail('--member is only for gcp_iam sources')
+    if args.type != 'command' and (args.argv or args.cwd is not None or args.env):
+        _fail('a command, --cwd and --env are only for command sources')
+
+
+def _parse_env(options: Sequence[str]) -> dict[str, str]:
+    """The variables ``--env NAME=VALUE`` options give, each split on its
+    first ``=``."""
+    env: dict[str, str] = {}
+    for option in options:
+        name, is_split, value = option.partition('=')
+        if not is_split:
+            _fail(f'bad source: not NAME=VALUE: {option}')
+        env[name] = value
+    return env
+
+
+def _describe_command(args: argparse.Namespace) -> dict[str, object]:
+    """The command ``add``'s arguments give: its name, and its ``argv``,
+    ``cwd`` and ``env``, if given. A command given runs in ``--cwd``, or else
+    the directory ``add`` runs in, made absolute."""
+    target: dict[str, object] = {'type': 'command', 'name': args.target}
+    if args.argv:
+        target['argv'] = args.argv
+    if args.cwd is not None or args.argv:
+        target['cwd'] = os.path.abspath(args.cwd if args.cwd is not None else '.')
+    if args.env:
+        target['env'] = _parse_env(args.env)
+    return target
 
 
 def _describe_target(args: argparse.Namespace) -> dict[str, object]:
@@ -529,6 +598,8 @@ def _describe_target(args: argparse.Namespace) -> dict[str, object]:
         target = {'type': 'gcp_iam', 'resource': args.target}
         if args.member is not None:
             target['member'] = args.member
+    elif args.type == 'command':
+        target = _describe_command(args)
     elif args.type == 'file':
         target = {'type': 'file', 'path': os.path.abspath(args.target)}
     elif args.type == 'git':
@@ -560,15 +631,17 @@ def _written(model: pydantic.BaseModel) -> dict[str, object]:
 
 
 def _parse_settings(args: argparse.Namespace) -> dict[str, object]:
-    """The settings ``--poll-interval``, ``--delay``, ``--max-message``,
-    ``--active-poll-interval``, ``--active-window``, ``--edit-window``,
-    ``--[no-]discover-threads``, ``--quiet-after`` and ``--exclude`` give.
-    Raises :class:`yaml.YAMLError` for a rule that isn't YAML."""
+    """The settings ``--poll-interval``, ``--delay``, ``--timeout``,
+    ``--max-message``, ``--active-poll-interval``, ``--active-window``,
+    ``--edit-window``, ``--[no-]discover-threads``, ``--quiet-after`` and
+    ``--exclude`` give. Raises :class:`yaml.YAMLError` for a rule that isn't
+    YAML."""
     settings: dict[str, object] = {
         name: value
         for name in [
             'poll_interval',
             'delay',
+            'timeout',
             'max_message',
             'active_poll_interval',
             'active_window',
@@ -583,6 +656,28 @@ def _parse_settings(args: argparse.Namespace) -> dict[str, object]:
     return settings
 
 
+def _find_key(given: Mapping[str, object]) -> _config.SourceKey:
+    """The key of the source ``given`` describes. A command source's comes
+    from its name alone, since an update can leave out its command. Raises
+    :class:`ValueError` for a source that isn't valid."""
+    return (
+        _config.get_command_key(str(given['name']))
+        if given['type'] == 'command'
+        else _SOURCE_CONFIG.validate_python(given).key
+    )
+
+
+def _is_listed(args: argparse.Namespace, kept: Mapping[str, object]) -> bool:
+    """Whether ``--start-after`` is a YAML list: for a gcp_iam source, its
+    bindings, and for a command source polling ``json``, its ids, by the
+    mode and format given, or else kept."""
+    mode = args.mode if args.mode is not None else kept.get('mode', 'poll')
+    format_ = args.format if args.format is not None else kept.get('format', 'text')
+    return args.type == 'gcp_iam' or (
+        args.type == 'command' and mode == 'poll' and format_ == 'json'
+    )
+
+
 def _parse_source(
     args: argparse.Namespace,
     config: _config.Config,
@@ -591,25 +686,29 @@ def _parse_source(
     the values of the source already watched, if there is one."""
     try:
         given = {**_describe_target(args), **_parse_settings(args)}
-        if args.start_after is not None:
-            # A gcp_iam source starts after a list of bindings.
-            given['start_after'] = (
-                yaml.safe_load(args.start_after)
-                if args.type == 'gcp_iam'
-                else args.start_after
-            )
+        given.update(
+            {
+                name: value
+                for name in ['mode', 'format', 'id_field', 'max_output', 'max_line']
+                if (value := getattr(args, name)) is not None
+            },
+        )
         if args.include:
             given['include'] = [_parse_include(args.include)]
         if args.fields:
             given['fields'] = args.fields
-        if args.max_line is not None:
-            given['max_line'] = args.max_line
-        existing = config.find(_SOURCE_CONFIG.validate_python(given).key)
+        existing = config.find(_find_key(given))
         kept = (
             existing.model_dump(mode='json', exclude_unset=True)
             if existing is not None
             else {}
         )
+        if args.start_after is not None:
+            given['start_after'] = (
+                yaml.safe_load(args.start_after)
+                if _is_listed(args, kept)
+                else args.start_after
+            )
         source = _SOURCE_CONFIG.validate_python({**kept, **given})
     except (ValueError, yaml.YAMLError) as error:
         _fail(f'bad source: {error}')

@@ -1,5 +1,5 @@
 """Selecting records by their fields, and cutting them down to the fields
-kept, for the file and Pub/Sub sources."""
+kept, for the file, Pub/Sub and command sources."""
 
 import json
 import pydantic
@@ -57,7 +57,7 @@ type IncludeRule = Annotated[
 matches when every path exists and matches."""
 
 
-def _look_up(record: Mapping[str, Any], path: str) -> tuple[bool, Any]:
+def look_up(record: Mapping[str, Any], path: str) -> tuple[bool, Any]:
     """Whether ``path`` exists in ``record``, through objects only, and its
     value if so."""
     value: Any = record
@@ -82,7 +82,7 @@ def matches(record: Mapping[str, Any], rule: Mapping[str, re.Pattern[str]]) -> b
     return all(
         is_found and _matches_value(value, pattern)
         for path, pattern in rule.items()
-        for is_found, value in [_look_up(record, path)]
+        for is_found, value in [look_up(record, path)]
     )
 
 
@@ -107,7 +107,7 @@ def keep_fields(
     else:
         kept = {}
         for path in fields:
-            is_found, value = _look_up(record, path)
+            is_found, value = look_up(record, path)
             if is_found:
                 *parents, last = path.split('.')
                 target = kept

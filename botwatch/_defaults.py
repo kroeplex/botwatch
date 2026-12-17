@@ -120,8 +120,34 @@ class GcpIamDefaults(PollDefaults):
     """The ``quiet_after`` of each source that doesn't set its own."""
 
 
+class CommandDefaults(PollDefaults):
+    """Settings for every command source. Like file sources', they have no
+    defaults for which records to report."""
+
+    timeout: _duration.Duration | None = pydantic.Field(
+        default=None,
+        gt=timedelta(0),
+    )
+    """The timeout of each poll source that doesn't set its own."""
+
+    delay: _duration.Duration | None = pydantic.Field(default=None, ge=timedelta(0))
+    """The delay of each source that doesn't set its own."""
+
+    quiet_after: _duration.Duration | None = pydantic.Field(
+        default=None,
+        gt=timedelta(0),
+        le=_duration.MAX_QUIET_AFTER,
+    )
+    """The ``quiet_after`` of each source that doesn't set its own."""
+
+
 type AnyDefaults = (
-    SlackDefaults | GitHubDefaults | LocalDefaults | PubSubDefaults | GcpIamDefaults
+    SlackDefaults
+    | GitHubDefaults
+    | LocalDefaults
+    | PubSubDefaults
+    | GcpIamDefaults
+    | CommandDefaults
 )
 """One type's defaults."""
 
@@ -142,3 +168,5 @@ class Defaults(pydantic.BaseModel):
     pubsub: PubSubDefaults = PubSubDefaults()
 
     gcp_iam: GcpIamDefaults = GcpIamDefaults()
+
+    command: CommandDefaults = CommandDefaults()

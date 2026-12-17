@@ -1,7 +1,6 @@
 """The config: the sources to watch, and the run's two clocks."""
 
 import json
-import os
 import pydantic
 import re
 import yaml
@@ -12,6 +11,7 @@ from . import _include
 from . import _pubsub_config
 from . import _source
 from . import _utils
+from . import command
 from . import file
 from . import gcp_iam
 from . import git
@@ -46,25 +46,14 @@ def parse_thread_key(key: SourceKey) -> tuple[str, slack.SlackTs] | None:
     return (match['conversation'], match['ts']) if match is not None else None
 
 
-def _normalize_path(path: str) -> str:
-    """An absolute path, normalized without resolving symlinks."""
-    if not os.path.isabs(path):
-        raise ValueError(f'not an absolute path: {path}')
-    return os.path.normpath(path)
-
-
-type LocalPath = Annotated[str, pydantic.AfterValidator(_normalize_path)]
-"""A local path, absolute and normalized, without resolving symlinks, such as
-``/home/me/log.jsonl``."""
-
-
 type SourceState = Annotated[
     slack.SlackState
     | github.GitHubState
     | file.FileState
     | git.GitState
     | pubsub.PubSubState
-    | gcp_iam.IamState,
+    | gcp_iam.IamState
+    | command.CommandState,
     pydantic.Field(discriminator='type'),
 ]
 """Any source's state."""
@@ -87,6 +76,8 @@ type SourceEvent = (
     | pubsub.MessageReceived
     | gcp_iam.BindingAdded
     | gcp_iam.BindingRemoved
+    | command.OutputChanged
+    | command.RecordPrinted
 )
 """Every event a source can emit."""
 
@@ -100,8 +91,9 @@ handled as it starts its next run (``explicit``), or the run's own normal end
 @dataclass(frozen=True)
 class Clients:
     """One API client per source type, shared by every source of that type, the
-    Pub/Sub engine, if the config has a Pub/Sub source or a ring source, and
-    the ring source, the doorbell, on that engine, if it has one."""
+    Pub/Sub engine, if the config has a Pub/Sub source or a ring source, the
+    ring source, the doorbell, on that engine, if it has one, and the process
+    supervisor, if it has a command source."""
 
     slack: slack.SlackClient
 
@@ -114,6 +106,9 @@ class Clients:
     gcp_iam: gcp_iam.IamClient | None = None
     """The IAM client, if the config has a ``gcp_iam`` source."""
 
+    commands: command.Supervisor | None = None
+    """The process supervisor, if the config has a command source."""
+
     def __post_init__(self) -> None:
         if self.doorbell is not None and self.doorbell.engine is not self.pubsub:
             raise ValueError('the doorbell rings through the Pub/Sub engine')
@@ -122,6 +117,11 @@ class Clients:
 def get_pubsub_key(subscription: str) -> SourceKey:
     """The key of the Pub/Sub source on ``subscription``."""
     return SourceKey(f'pubsub:{subscription}')
+
+
+def get_command_key(name: str) -> SourceKey:
+    """The key of the command source named ``name``."""
+    return SourceKey(f'command:{name}')
 
 
 class SlackSourceConfig(pydantic.BaseModel):
@@ -340,7 +340,7 @@ class FileSourceConfig(pydantic.BaseModel):
 
     type: Literal['file']
 
-    path: LocalPath
+    path: _utils.files.LocalPath
 
     include: tuple[file.IncludeRule, ...] = ()
     """The records to report: those matching any of these rules, or every
@@ -421,7 +421,7 @@ class GitSourceConfig(pydantic.BaseModel):
 
     type: Literal['git']
 
-    repo: LocalPath
+    repo: _utils.files.LocalPath
     """The repository's working tree or git directory."""
 
     ref: git.Ref
@@ -649,7 +649,43 @@ class GcpIamSourceConfig(pydantic.BaseModel):
         )
 
 
-DELAYED_SOURCE_CONFIGS = (FileSourceConfig, GitSourceConfig, PubSubSourceConfig)
+class CommandSourceConfig(command.CommandSettings):
+    """Watches a command's output, as :class:`botwatch.command.CommandSettings`
+    has it."""
+
+    @property
+    def key(self) -> SourceKey:
+        return get_command_key(self.name)
+
+    def watch(
+        self,
+        clients: Clients,
+        *,
+        state: SourceState | None,
+        once: bool = False,
+    ) -> _source.Source[command.CommandState, command.CommandEvent]:
+        """Its source, from ``state``, or else its start state; a state of
+        another type, which its key rules out, counts as none. With ``once``,
+        it makes one poll, or reads its stream once. Raises
+        :class:`ValueError` without a process supervisor in ``clients``."""
+        if clients.commands is None:
+            raise ValueError('a command source needs a process supervisor')
+        return command.watch(
+            clients.commands,
+            self.to_spec(),
+            state=(
+                state if isinstance(state, command.CommandState) else self.start_state
+            ),
+            once=once,
+        )
+
+
+DELAYED_SOURCE_CONFIGS = (
+    FileSourceConfig,
+    GitSourceConfig,
+    PubSubSourceConfig,
+    CommandSourceConfig,
+)
 """The source types that take a ``delay``."""
 
 
@@ -659,7 +695,8 @@ type SourceConfig = Annotated[
     | FileSourceConfig
     | GitSourceConfig
     | PubSubSourceConfig
-    | GcpIamSourceConfig,
+    | GcpIamSourceConfig
+    | CommandSourceConfig,
     pydantic.Field(discriminator='type'),
 ]
 """A source in the select."""
@@ -672,7 +709,10 @@ def _tag_entry(entry: object) -> str | None:
     kind, is_ring = (
         (entry.get('type'), 'rings' in entry or 'safety_net' in entry)
         if isinstance(entry, dict)
-        else (getattr(entry, 'type', None), isinstance(entry, _pubsub_config.PubSubRingConfig))
+        else (
+            getattr(entry, 'type', None),
+            isinstance(entry, _pubsub_config.PubSubRingConfig),
+        )
     )
     return (
         'ring' if kind == 'pubsub' and is_ring else None if kind is None else str(kind)
@@ -686,6 +726,7 @@ type SourceEntry = Annotated[
     | Annotated[GitSourceConfig, pydantic.Tag('git')]
     | Annotated[PubSubSourceConfig, pydantic.Tag('pubsub')]
     | Annotated[GcpIamSourceConfig, pydantic.Tag('gcp_iam')]
+    | Annotated[CommandSourceConfig, pydantic.Tag('command')]
     | Annotated[_pubsub_config.PubSubRingConfig, pydantic.Tag('ring')],
     pydantic.Discriminator(_tag_entry),
 ]
@@ -729,7 +770,9 @@ class Config(pydantic.BaseModel):
         sources: Sequence[SourceEntry],
     ) -> Sequence[SourceEntry]:
         keys = [
-            source.key for source in sources if not isinstance(source, _pubsub_config.PubSubRingConfig)
+            source.key
+            for source in sources
+            if not isinstance(source, _pubsub_config.PubSubRingConfig)
         ]
         duplicates = sorted({key for key in keys if keys.count(key) > 1})
         if duplicates:
@@ -743,7 +786,11 @@ class Config(pydantic.BaseModel):
         ring source, counting the ``doorbell`` key. A ring source and a
         source sharing a subscription would split its messages."""
         rings = [
-            *(entry for entry in self.sources if isinstance(entry, _pubsub_config.PubSubRingConfig)),
+            *(
+                entry
+                for entry in self.sources
+                if isinstance(entry, _pubsub_config.PubSubRingConfig)
+            ),
             *([self.doorbell.to_ring()] if self.doorbell is not None else []),
         ]
         if len(rings) > 1:
@@ -763,7 +810,9 @@ class Config(pydantic.BaseModel):
         """The sources in the select: every entry in ``sources`` but the ring
         source."""
         return tuple(
-            entry for entry in self.sources if not isinstance(entry, _pubsub_config.PubSubRingConfig)
+            entry
+            for entry in self.sources
+            if not isinstance(entry, _pubsub_config.PubSubRingConfig)
         )
 
     @property
@@ -771,7 +820,11 @@ class Config(pydantic.BaseModel):
         """The ring source, the doorbell: the entry in ``sources`` that rings,
         or the one the ``doorbell`` key stands for, if either."""
         return next(
-            (entry for entry in self.sources if isinstance(entry, _pubsub_config.PubSubRingConfig)),
+            (
+                entry
+                for entry in self.sources
+                if isinstance(entry, _pubsub_config.PubSubRingConfig)
+            ),
             self.doorbell.to_ring() if self.doorbell is not None else None,
         )
 
@@ -780,7 +833,8 @@ class Config(pydantic.BaseModel):
         applied, their exclude rules, for a type that has them, ahead of its
         own and each of their other settings unless it sets its own. Slack's
         ``discover_threads`` applies to top levels only, and its
-        ``quiet_after`` to threads only."""
+        ``quiet_after`` to threads only, and a command's ``poll_interval`` and
+        ``timeout`` to polls only."""
         defaults: _defaults.AnyDefaults
         match source:
             case SlackSourceConfig() if source.thread_ts is not None:
@@ -801,6 +855,12 @@ class Config(pydantic.BaseModel):
                 defaults = self.defaults.pubsub
             case GcpIamSourceConfig():
                 defaults = self.defaults.gcp_iam
+            case CommandSourceConfig() if source.mode == 'stream':
+                defaults = self.defaults.command.model_copy(
+                    update={'poll_interval': None, 'timeout': None},
+                )
+            case CommandSourceConfig():
+                defaults = self.defaults.command
             case _:
                 assert_never(source)
         inherited = {
@@ -858,7 +918,8 @@ class Config(pydantic.BaseModel):
                 'sources': tuple(
                     entry
                     for entry in self.sources
-                    if isinstance(entry, _pubsub_config.PubSubRingConfig) or entry.key not in keys
+                    if isinstance(entry, _pubsub_config.PubSubRingConfig)
+                    or entry.key not in keys
                 ),
             },
         )

@@ -55,8 +55,9 @@ class DoorbellFailed(_source.Event):
 
 
 class SourceDown(_source.Event):
-    """A source's Pub/Sub subscription went down. It reopens, with backoff,
-    and recovers within the run."""
+    """A source went down: its Pub/Sub subscription, which reopens with
+    backoff, or its command, which failed three runs in a row and is tried
+    again. It recovers within the run."""
 
     type: Literal['botwatch.source_down'] = 'botwatch.source_down'
 
@@ -119,6 +120,10 @@ def wakes(event: OutputEvent) -> bool:
     """Whether ``event``, new or replayed for the first time, wakes the
     caller: all but failures and reports that a source has gone quiet."""
     return not isinstance(event, (*_FAILURES, _quiet.SourceQuiet))
+
+
+def create_source_down(error: str) -> SourceDown:
+    return SourceDown(id=uuid.uuid4().hex, time=datetime.now(timezone.utc), error=error)
 
 
 def create_failure(error: BaseException) -> SourceFailed:
@@ -447,7 +452,10 @@ async def run_once(
     once they are, and each time a source's subscription goes down a
     :class:`SourceDown` is written under its key. So is the doorbell, the
     ring source on that engine, and each time it goes down a
-    :class:`DoorbellFailed` is written.
+    :class:`DoorbellFailed` is written. A process supervisor in ``clients`` is
+    started likewise, and closed before the engine, stopping whatever
+    commands are left, and each time a command source goes down a
+    :class:`SourceDown` is written under its key.
     """
     writer = _utils.lines.LineWriter(out)
     ledger = _Ledger(config=config, loaded=state, save=save, writer=writer)
@@ -467,14 +475,12 @@ async def run_once(
 
     def report_source_down(subscription: str, error: str) -> None:
         failures.put_nowait(
-            (
-                _config.get_pubsub_key(subscription),
-                SourceDown(
-                    id=uuid.uuid4().hex,
-                    time=datetime.now(timezone.utc),
-                    error=error,
-                ),
-            ),
+            (_config.get_pubsub_key(subscription), create_source_down(error)),
+        )
+
+    def report_command_down(name: str, error: str) -> None:
+        failures.put_nowait(
+            (_config.get_command_key(name), create_source_down(error)),
         )
 
     try:
@@ -483,6 +489,9 @@ async def run_once(
             if clients.pubsub is not None:
                 clients.pubsub.start(report_source_down)
                 stack.push_async_callback(clients.pubsub.aclose)
+            if clients.commands is not None:
+                clients.commands.start(report_command_down)
+                stack.push_async_callback(clients.commands.aclose)
             if clients.doorbell is not None:
                 await clients.doorbell.start(report_doorbell_failure)
             await _select_sources(

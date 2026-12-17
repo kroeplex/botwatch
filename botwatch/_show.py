@@ -90,6 +90,7 @@ def _describe_pace(
         | _config.FileSourceConfig
         | _config.GitSourceConfig
         | _config.GcpIamSourceConfig
+        | _config.CommandSourceConfig
     ),
 ) -> str:
     """How often ``source`` polls, such as ``every 30s, 10s while active``,
@@ -119,18 +120,27 @@ def _describe_pace(
     return pace + edits
 
 
-def _describe_settings(source: _config.SourceConfig) -> str:
-    """How ``source`` reads, such as ``every 30s, 10s while active``, or for
+def _describe_reads(source: _config.SourceConfig) -> str:
+    """How ``source`` reads, such as ``every 30s, 10s while active``; for
     Pub/Sub, ``pulled`` and the topic it's created on, such as ``, on
-    projects/app/topics/alerts``; for how long it reports edits, such as
+    projects/app/topics/alerts``; or for a command stream, ``streamed``."""
+    reads: str
+    if isinstance(source, _config.PubSubSourceConfig):
+        reads = 'pulled' + (f', on {source.topic}' if source.topic is not None else '')
+    elif isinstance(source, _config.CommandSourceConfig) and source.mode == 'stream':
+        reads = 'streamed'
+    else:
+        reads = _describe_pace(source)
+    return reads
+
+
+def _describe_settings(source: _config.SourceConfig) -> str:
+    """How ``source`` reads, as :func:`_describe_reads` has it; for how long
+    it reports edits, such as
     ``, edits within 15m``; whether it discovers threads; how long it holds
     what it finds, such as ``, delay 60s``; and after how long it's reported
     quiet."""
-    reads = (
-        'pulled' + (f', on {source.topic}' if source.topic is not None else '')
-        if isinstance(source, _config.PubSubSourceConfig)
-        else _describe_pace(source)
-    )
+    reads = _describe_reads(source)
     discovers = (
         ', discovers threads'
         if isinstance(source, _config.SlackSourceConfig) and source.discover_threads
