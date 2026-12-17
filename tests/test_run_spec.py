@@ -523,34 +523,24 @@ def _choose_ack(ack: _Ack, lines: list[dict[str, Any]], previous: int) -> int:
     return handled[-1]['seq'] if handled else previous
 
 
-async def _await_kill(crash_after: timedelta, out: io.StringIO) -> None:
-    """Returns ``crash_after`` from now, or later, once ``out`` holds output,
-    so that a killed run has always written something, however long a loaded
-    machine takes to start one."""
-    await asyncio.sleep(crash_after.total_seconds())
-    while not out.getvalue():
-        await asyncio.sleep(0.001)
-
-
 async def _run_until_killed(
-    running: Coroutine[Any, Any, _state.StateFile],
+    running: Coroutine[object, object, _state.StateFile],
     crash_after: timedelta,
     out: io.StringIO,
 ) -> bool:
-    """Runs ``running`` and kills it as :func:`_await_kill` says, unless it
-    ends first. Returns whether it was killed."""
-    run = asyncio.ensure_future(running)
-    kill = asyncio.ensure_future(_await_kill(crash_after, out))
-    await asyncio.wait({run, kill}, return_when=asyncio.FIRST_COMPLETED)
+    """Runs ``running`` and kills it ``crash_after`` after it starts, or
+    later, once ``out`` holds output, unless it ends first, so that a killed
+    run has always written something, however long a loaded machine takes to
+    start one. Returns whether it was killed."""
+    run = asyncio.create_task(running)
+
+    await asyncio.wait({run}, timeout=crash_after.total_seconds())
+    while not (run.done() or out.getvalue()):
+        await asyncio.wait({run}, timeout=0.001)
+
     is_killed = not run.done()
-    kill.cancel()
     run.cancel()
     with contextlib.suppress(asyncio.CancelledError):
-        await kill
-    if is_killed:
-        with contextlib.suppress(asyncio.CancelledError):
-            await run
-    else:
         await run
     return is_killed
 
