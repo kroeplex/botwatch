@@ -5,6 +5,7 @@ import contextlib
 import dataclasses
 import io
 import pytest
+import sys
 import time
 from . import _fake_github
 from . import _fake_iam
@@ -646,3 +647,83 @@ async def test_peek_once__reports_a_denied_iam_policy_as_failed() -> None:
     assert summarize(records) == [
         (None, False, False, _IAM.key, 'botwatch.source_failed'),
     ]
+
+
+async def test_peek_once__runs_a_poll_once(tmp_path: Path) -> None:
+    (tmp_path / 'status').write_text('write\n')
+    source = _config.CommandSourceConfig(
+        type='command',
+        name='status',
+        argv=('cat', 'status'),
+        poll_interval=_HOUR,
+        start_after='read',
+    )
+
+    outcome, records = await peek(
+        _config_of(source),
+        _state.StateFile(),
+        commands_cwd=tmp_path,
+    )
+
+    assert outcome == 'woken'
+    assert [record['event'] for record in records] == [
+        {
+            'type': 'command.changed',
+            'id': 'changed:1',
+            'time': records[0]['event']['time'],
+            'output': 'write',
+        },
+    ]
+
+
+_STREAM_ONCE = '''
+import json, os, sys
+if os.environ.get('BOTWATCH_ONCE') != '1':
+    sys.exit('not a peek')
+print(json.dumps({'id': os.environ['BOTWATCH_CURSOR']}))
+print(json.dumps({'id': 'next'}))
+'''
+
+
+async def test_peek_once__starts_a_stream_once(tmp_path: Path) -> None:
+    source = _config.CommandSourceConfig(
+        type='command',
+        name='log',
+        mode='stream',
+        argv=(sys.executable, '-c', _STREAM_ONCE),
+        delay=_HOUR,
+        start_after='first',
+    )
+
+    outcome, records = await peek(
+        _config_of(source),
+        _state.StateFile(),
+        commands_cwd=tmp_path,
+    )
+
+    assert outcome == 'woken'
+    assert [record['event']['id'] for record in records] == ['next']
+
+
+async def test_peek_once__reports_a_stream_still_running_unchecked(
+    tmp_path: Path,
+) -> None:
+    source = _config.CommandSourceConfig(
+        type='command',
+        name='log',
+        mode='stream',
+        argv=('sleep', '60'),
+    )
+
+    outcome, records = await peek(
+        _config_of(source),
+        _state.StateFile(),
+        commands_cwd=tmp_path,
+        timeout=timedelta(seconds=0.1),
+    )
+
+    assert outcome == 'incomplete'
+    assert summarize(records) == [
+        (None, False, False, source.key, 'botwatch.source_unchecked'),
+    ]
+    assert records[0]['event']['reason'] == 'timeout'

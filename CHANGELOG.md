@@ -9,6 +9,23 @@
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **A `command` source** runs a command of your own, every `poll_interval`,
+  reporting when its output changes, as `command.changed`, or each new
+  record of a `json` poll, as `command.record`; or as one long-running
+  process printing JSON records, resumed from a cursor through
+  `BOTWATCH_CURSOR` ([0025](docs/issues/0025.md)). Readers that validate
+  event types against a closed set need the two new ones. A command runs as
+  the caller, with botwatch's environment, so a config others can write is
+  now code execution as the caller.
+- **`botwatch.source_down`** is also written for a command source whose
+  third run in a row has failed.
+- **Downgrading.** An older botwatch rejects a config with a `command` source
+  or default, and a state file holding a `command` state or event. To
+  downgrade, remove those sources and defaults, run once so their states are
+  dropped, and acknowledge their buffered events, first.
+
 ## <span id="0-15-0" /> [0.15.0](https://github.com/kroeplex/botwatch/compare/0.14.0...0.15.0) - 2026-12-15
 
 ### Changes

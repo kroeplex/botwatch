@@ -26,9 +26,9 @@ Three properties shape everything below:
 
 A **source** watches one thing, such as one Slack conversation's top level,
 one Slack thread, one GitHub pull request, one JSON-lines file, one ref of a
-local git repository, one Pub/Sub subscription, or one Google Cloud
-resource's IAM policy. In code, a source is an
-async generator of **updates** (`botwatch.Source`):
+local git repository, one Pub/Sub subscription, one Google Cloud
+resource's IAM policy, or the output of one command of the caller's own. In
+code, a source is an async generator of **updates** (`botwatch.Source`):
 
 ```python
 @dataclass(frozen=True)
@@ -64,8 +64,9 @@ event types is closed: the output is validated against their union.
 A source's **key** is derived from what it watches: `slack:C0123456789`, or
 `slack:C0123456789/1785600000.000200` for a thread, `github:octo-org/octo-repo#26`,
 `file:/home/me/session.jsonl`, `git:/home/me/repo#refs/heads/main`,
-`pubsub:projects/my-project/subscriptions/alerts`, or
-`gcp_iam:buckets/my-bucket#user:alice@example.com`. A source can therefore
+`pubsub:projects/my-project/subscriptions/alerts`,
+`gcp_iam:buckets/my-bucket#user:alice@example.com`, or `command:app-log`,
+from the name a command source is given. A source can therefore
 never inherit another source's state, and the state file needs no migration
 when sources are added or removed.
 
@@ -82,11 +83,13 @@ when sources are added or removed.
    to its `seq` ([acknowledgement](#acknowledgement)).
 2. **Replay.** It writes the buffer, in order, before anything new.
 3. **Start.** It starts the [Pub/Sub engine](#the-pubsub-engine), if the
-   config has a Pub/Sub source or a doorbell, and the doorbell, if it has
-   one, and then creates every configured source from its stored state. A
-   Slack top level that discovers threads is also told which of its
-   conversation's threads have sources of their own, and given the positions
-   of those just removed ([thread discovery](#thread-discovery)).
+   config has a Pub/Sub source or a doorbell, the
+   [process supervisor](#the-process-supervisor), if it has a command
+   source, and the doorbell, if it has one, and then creates every
+   configured source from its stored state. A Slack top level that
+   discovers threads is also told which of its conversation's threads have
+   sources of their own, and given the positions of those just removed
+   ([thread discovery](#thread-discovery)).
 4. **Select.** It waits on all of them at once, using turbopipes' `aselect`,
    through `botwatch.select` (`_select.py`). For each update, it adds the
    events to the buffer and saves the state file, then hands them to the
@@ -95,7 +98,8 @@ when sources are added or removed.
    knows that update is saved.
 5. **Depart.** `select` waits up to `quiet_timeout` for an update with events,
    then exactly `linger` more, counted from that update, and then closes every
-   source, and then the Pub/Sub engine, with the doorbell on it, which drains
+   source, then the process supervisor, which stops whatever commands are
+   left, and then the Pub/Sub engine, with the doorbell on it, which drains
    its acknowledgements.
    - If the buffer holds an event that still wakes the caller, the linger
      starts with the select instead. Replays riding along, and quiet reports,
@@ -143,8 +147,8 @@ whose writer fails, because its reader has gone, doesn't end normally: it
 skips the final save, and exits 2.
 
 **Signals.** SIGINT and SIGTERM cancel the run, which closes its sources,
-doorbell and Pub/Sub engine, and exit 130 and 143. Everything the run wrote is
-already saved, so it doesn't save again. A newer run on the same state file
+process supervisor, doorbell and Pub/Sub engine, and exit 130 and 143.
+Everything the run wrote is already saved, so it doesn't save again. A newer run on the same state file
 ends one this way ([the lock](#the-lock)).
 
 **Failures.** A source that raises is reported as a `botwatch.source_failed`
@@ -152,7 +156,8 @@ event with a fresh id, and stays down for the rest of the run. It keeps the
 state from its last update before the failure. Errors that are only transient
 never get this far: the API client retries them, or for a Pub/Sub source, the
 engine, which reports a subscription that's down as `botwatch.source_down`
-and recovers within the run. A failure, like a `botwatch.doorbell_failed` or
+and recovers within the run, or for a command source, the source itself,
+which counts failed runs and reports the third in a row likewise. A failure, like a `botwatch.doorbell_failed` or
 a `botwatch.source_down`, carries a `seq`, saved before it's written, but is
 never buffered or replayed: it describes the run it happened in, and the next
 run retries.
@@ -347,6 +352,12 @@ the caller's credentials, and its lock has to be the caller's.
     deadline of 0, so the next run gets it at once. A pull request still in
     flight as it closes is abandoned (`Feed.is_cut_off`), and its messages
     come back only after the subscription's own deadline.
+- **A one-pass command source** runs a poll's command once, within the
+  peek's `--timeout`, which cuts a longer `timeout` short. A stream's command
+  is started with `BOTWATCH_ONCE=1`; one that honours it prints what's
+  pending and exits, a complete look, and one that doesn't is reported
+  `timeout`, unless it printed a record first. A command that fails, exiting
+  non-zero, is reported failed at once, rather than counted.
 - **Never saving.** Nothing a source carries in its state, such as
   positions, `seen`, `reported` or thread records, outlives a peek. Only a
   Pub/Sub subscription changes, as above.
@@ -367,8 +378,9 @@ the caller's credentials, and its lock has to be the caller's.
   a Slack conversation, one `conversations.history` call, plus one
   `conversations.replies` call per thread off the shared page; for a GitHub
   pull request, about seven calls, against the caller's own token; for a file
-  or git source, a local read; and for a Pub/Sub source, one pull, or more
-  past drops.
+  or git source, a local read; for a Pub/Sub source, one pull, or more
+  past drops; and for a command source, one run of its command, which a
+  peek runs as a run does, so a watched command is best read-only.
 
 ## Editing the watch set
 
@@ -759,10 +771,9 @@ channel rings both views, edited or new. botwatch itself never publishes.
 ## The capped delay
 
 A busy source, such as an agent's transcript, changes many times a minute,
-and reporting each change would wake the caller as often. File, git and
-Pub/Sub sources take `delay`, a duration, `0s` by default, which turns it
-off. A
-source with a delay holds the events it finds, and reports them `delay` after
+and reporting each change would wake the caller as often. File, git,
+Pub/Sub and command sources take `delay`, a duration, `0s` by default, which
+turns it off. A source with a delay holds the events it finds, and reports them `delay` after
 it found the first, including whatever it finds meanwhile. [RFC
 0021](issues/0021.md) has the reasoning; the timing is in `_delay.py`.
 
@@ -789,7 +800,8 @@ it found the first, including whatever it finds meanwhile. [RFC
   to have kept what it held, since only the reported position is saved. A
   Pub/Sub source has no position to read again from: the previous run handed
   back what it held, and Pub/Sub delivers it again
-  ([the Pub/Sub source](#the-pubsub-source)).
+  ([the Pub/Sub source](#the-pubsub-source)). A command poll holds a
+  baseline, not a position, and compares its next poll with it.
 
 ## The file source
 
@@ -1109,6 +1121,109 @@ later being removed. [0024](issues/0024.md) has the reasoning.
   row, the third of which fails the source. Any other error status fails it, 403 and 404 included;
   Resource Manager answers 403 for a project that doesn't exist.
 
+## The command source
+
+`command.watch(supervisor, spec, state=…)` runs a command of the caller's own,
+either every `poll_interval`, reporting when its output changes, or as one
+long-running process printing JSON records, resumed from a cursor. It covers
+whatever a command can check, such as a user's permission on a repository, a
+CI run's state or a service's log, without a source type of its own.
+[0025](issues/0025.md) has the reasoning.
+
+- **The command.** `argv` runs without a shell, so an argument built from
+  untrusted text stays one argument; `[sh, -c, '…']` opts into one. It runs
+  in `cwd`, or else the config file's directory, with botwatch's own
+  environment and `env` merged over it, and stdin from `/dev/null`. stdout
+  is read as UTF-8 with replacement. stderr is forwarded to botwatch's, line
+  by line, prefixed with the source's key.
+- **The key** is `command:<name>`, from the source's `name`, so editing its
+  command keeps its key. The state's `command` is a digest of what decides
+  how its output reads: `mode`, `format`, `argv`, the directory it runs in,
+  and `id_field`; not `env`, `include` or `fields`. A source whose saved
+  digest differs starts afresh, with a silent baseline or no cursor, keeping
+  `changes`, so its ids never repeat ones already issued under its key.
+- **Records.** A `json` poll and a stream read each line as a JSON object
+  with an id at `id_field` (`id` by default), a non-empty string or an
+  integer, which is kept as its JSON text. `include` and `fields` work as
+  for the file source. A line that isn't an object, has no id or can't be
+  written back as UTF-8 JSON is skipped with a warning.
+- **Security.** `argv`, `cwd` and `env` come only from the config, never
+  from the state file or a command's output. Output reaches a command only
+  as `BOTWATCH_CURSOR`, an id it printed, which a `sh -c` command quotes. A
+  config others can write is code execution as the caller.
+
+**Poll mode.** Every `poll_interval` (1m by default), counted from the end
+of the last, the source runs its command to completion, never two at once,
+and at once as it starts. A run that exits 0 within `timeout` (30s), printing
+at most `max_output` bytes (64 KiB), is a poll.
+- `text`, the default, keeps a digest of the output, with trailing newlines
+  removed, and reports a poll whose output differs as `command.changed`,
+  with the whole `output`, under `changed:<n>`.
+- `json` keeps the sorted ids of the records `include` matched, the first of
+  each id in one poll, and reports each matching record whose id wasn't in
+  the last poll's as `command.record`, with `record`, under `<n>:<id>`. A
+  record that leaves and comes back gets a new id. Ids that leave alone are
+  saved as a checkpoint.
+- `n` is `changes`, the number of polls that have reported a change. The
+  `time` is when the poll finished. A fresh source's first poll is a silent
+  baseline, unless `start_after` gives the output or ids the caller knows
+  of, so `''` or `[]` reports what the first poll finds.
+- With a `delay`, the first poll that finds a change starts a hold, and the
+  first poll after the delay reports what differs from the saved baseline
+  then, nothing if the change was undone.
+
+**Stream mode.** The source starts its command as it starts, and reads each
+line once it ends in a newline, up to `max_line` (1 MiB); a longer one is
+skipped with a warning, as is a last line with no newline. Lines read
+together go out in one update.
+- **The cursor** is the id of the last record read and saved past. It moves
+  past records `include` doesn't match by the file source's checkpoint rule,
+  at most once a minute, never past a held record. The command is started
+  with `BOTWATCH_CURSOR` set to it, and its first line is dropped if it's at
+  the cursor, for a command that resumes inclusively. `start_after` sets the
+  first cursor; without one, the command starts wherever it does.
+- **Events.** Each record as `command.record`, under its own id, at the time
+  it was read.
+- **Restarts.** A command that exits is started again, from the cursor, after
+  1s, doubling with each start up to 1m, and back to 1s once a start has
+  stayed up for 1m.
+
+**Failures.** A failed run is a poll that exits non-zero, outlasts `timeout`
+or prints more than `max_output`, or a stream start that exits non-zero
+before staying up for 1m. Exiting 0 isn't one, and neither is a command the
+supervisor stops. Each is logged, and tried again at the next poll or start;
+the third in a row is reported to the supervisor, which the run writes as
+`botwatch.source_down` under the source's key, with the status and stderr's
+last line. It's reported once per run of failures, which a success ends. A
+command that can't be started, such as a missing `argv[0]`, raises, failing
+the source.
+
+### The process supervisor
+
+`command.Supervisor` (`command/_supervisor.py`) owns every command a run's
+sources start. The run starts it as it starts the Pub/Sub engine, and closes
+it once the sources are closed, before the engine.
+- **Process groups.** Each command runs in a process group of its own, so
+  stopping it stops what it started too. A command that exits on its own has
+  what it left in its group sent SIGKILL.
+- **Stopping one.** A poll past its `timeout` is sent SIGTERM, then SIGKILL
+  to what's left of its group after a grace of 3s (`GRACE`), and reaped. A
+  source that closes sends its command's group SIGTERM at once, without
+  waiting, so that every group is signalled as the sources close.
+- **Closing.** The supervisor refuses new starts, sends every group left
+  SIGTERM, gives them one 3s grace together, sends what's left SIGKILL, and
+  reaps them, waiting for their stderr only until that grace is up. So a
+  closing run's commands take at most 3s, before the Pub/Sub
+  engine's 5s drain, within a newer run's 10s wait for the lock.
+- **A botwatch that dies.** On Linux, each command's parent-death signal is
+  SIGTERM, set on the thread that starts it, the event loop's. It reaches
+  only that process, not what it starts, which runs on until it exits or
+  next writes to a closed pipe. Elsewhere, a command botwatch can't stop runs
+  on likewise.
+- **stderr.** A command's stderr is read until it closes, up to 3s after the
+  command exits, as something it started outside its group may hold it
+  open.
+
 ## Stages
 
 A stage wraps a source and is itself a source. It pulls its inner source only
@@ -1134,13 +1249,14 @@ rule matches.
 | `_source.py` | `Event`, `Update`, `Source` |
 | `_select.py` | `select`, and the private `_linger` timing combinator |
 | `_exclude.py` | `exclude_events` |
-| `_config.py` | The config models: source keys, each type's source config, the ring source's and the `doorbell` key's, the state and event unions, `Clients`, and the edits the commands make |
+| `_config.py` | The config models: source keys, each type's source config, the state and event unions, `Clients`, and the edits the commands make |
+| `_pubsub_config.py` | Pub/Sub topic and subscription names, and the ring source's and the `doorbell` key's config models |
 | `_duration.py` | Durations as a config writes them |
 | `_defaults.py` | Per-type `Defaults` |
 | `_state.py` | `StateFile`, with each source's activity and the buffer, `StateStore`, which saves it with the generation check, and its lock, for a run and for a peek |
 | `_quiet.py` | `Activity`, when a source was last active and reported, and `SourceQuiet`, the report |
-| `_delay.py` | The capped delay's timing, shared by the file, git and Pub/Sub sources |
-| `_include.py` | Include rules and fields, for the file and Pub/Sub sources |
+| `_delay.py` | The capped delay's timing, shared by the file, git, Pub/Sub and command sources |
+| `_include.py` | Include rules and fields, for the file, Pub/Sub and command sources |
 | `_run.py` | `run_once`, the output `Record`, `SourceFailed`, `DoorbellFailed` and `SourceDown` |
 | `_peek.py` | `peek_once`, its `PeekRecord`, and `SourceUnchecked` |
 | `_pubsub.py` | The Pub/Sub REST client, its errors, and `Outage` |
@@ -1149,13 +1265,14 @@ rule matches.
 | `_args.py` | The `botwatch` command's command line |
 | `_cli.py` | The `botwatch` command: `run` and `peek`, with the state file's lock, `add`, `defaults`, `remove` and `show` |
 | `_show.py` | What `botwatch show` prints |
-| `_utils/` | Datetime formatting, the atomic file write, the output's writer thread, and retrying HTTP calls |
+| `_utils/` | Datetime formatting, local paths, the atomic file write, the output's writer thread, and retrying HTTP calls |
 | `slack/` | The Slack client, timestamps, the events, the source, its pacing and its thread discovery, `ExcludeRule`, and the doorbell contract (`doorbells`, `Ring`, `Doorbell`) |
 | `github/` | The GitHub client, the source and `ExcludeRule` |
 | `file/` | The file source |
 | `git/` | Running git, and the git source |
 | `pubsub/` | The Pub/Sub source and engine, and the ring source, `RingSource`, with each Slack source's `Listener` |
 | `gcp_iam/` | The IAM policy client and the `gcp_iam` source |
+| `command/` | The command source, in poll and stream mode, its settings, and the process supervisor |
 
 Adding a source type means adding:
 - a generator that yields updates;
@@ -1167,7 +1284,9 @@ Adding a source type means adding:
 - its field in `Defaults`, in `_defaults.py`, and its branch in
   `Config.resolve`;
 - if it needs one, its client, to `Clients`, created in `_cli.py` with its
-  token, read through `_TOKEN_VARIABLES`, or with its credentials;
+  token, read through `_TOKEN_VARIABLES`, or with its credentials; one that
+  serves a single run, as the Pub/Sub engine and the process supervisor do,
+  is started and closed by `run_once` and `peek_once`;
 - for a Google Cloud API, its scope, its headers from
   `_adc.get_headers_getter`, read only when a source of the type is
   configured, and its client mapping the credentials' errors, from
@@ -1239,6 +1358,12 @@ a watched triple that's still in place at a poll is reported once, wherever
 runs end. A binding granted and revoked between two polls is never seen, as
 with a slower poll.
 
+A command source in poll mode is held to it in the form a `gcp_iam` source
+is: each change still in place at a poll is reported once, wherever runs
+end, and one undone between two polls is never seen. A stream is held to one
+sequence of `command.record` events, given a command that, started with a
+cursor, prints the same records after it.
+
 Without either, a new source's state is first saved as soon as the source
 delivers its first update. Until then, each run starts it from that run's own
 now. The gap between runs observes nothing, so
@@ -1256,6 +1381,10 @@ across runs that end and runs that are killed, and its git history has a
 merge. Its subscription holds a message published before the source started,
 which is never reported, and delivers what's leased again twice along the
 way. Its IAM source watches one member on a bucket whose bindings are
-granted, revoked, retitled and changed for that member and another. Its Slack sources have a doorbell, rung for each post and edit, on the
+granted, revoked, retitled and changed for that member and another. Its
+command sources poll a status file's text, with a delay, and a file of jobs
+as JSON lines, which come and go, one of them coming back, and stream a
+JSON-lines file through `tail`, with a delay, from a cursor it resumes
+inclusively. Its Slack sources have a doorbell, rung for each post and edit, on the
 engine the Pub/Sub source uses, set through the `doorbell` key in some cases
 and as a ring source in the others.

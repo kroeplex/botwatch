@@ -4,8 +4,8 @@
 
 An agent that reacts to the outside world, such as Slack channels and threads,
 GitHub pull requests, another agent's transcript, commits landing on a branch,
-alerts arriving on a Pub/Sub subscription or access landing on a Google Cloud
-resource, usually polls: it wakes every
+alerts arriving on a Pub/Sub subscription, access landing on a Google Cloud
+resource or anything else a command can check, usually polls: it wakes every
 few minutes, checks every source, finds nothing, and goes back to sleep. For an LLM agent each wake
 is a full turn over its whole context. Most of the tokens you pay for go on
 re-reading that context only to confirm nothing happened, and every real event
@@ -48,7 +48,8 @@ it left off.
   local activity: records appended to a JSON-lines file, such as another
   agent's transcript or a log, or commits landing on a git ref; or to Google
   Cloud: messages on a Pub/Sub subscription, or IAM grants landing on a
-  project or bucket;
+  project or bucket; or to anything a command of your own can check or
+  follow, such as a CI run's state or a service's log;
 - you want it idle and cheap between events, rather than polling on a timer;
 - you'd rather not stand up infrastructure to make that happen.
 
@@ -100,7 +101,8 @@ For GitHub, set `GITHUB_TOKEN` to a token that can read the repositories'
 pull requests and their checks: a fine-grained token or GitHub App needs read
 access to pull requests, checks and commit statuses.
 
-File and git sources need no token. A git source needs `git` on the `PATH`.
+File, git and command sources need no token. A git source needs `git` on the
+`PATH`, and a command source runs with botwatch's own environment.
 
 Pub/Sub and `gcp_iam` sources, and the Slack doorbell, need the `gcp` extra,
 `botwatch[gcp]`, and Application Default Credentials, such as from
@@ -464,6 +466,79 @@ added gcp_iam:buckets/my-bucket#user:alice@example.com
   permissions limit what it reads. Resource Manager answers a project that
   doesn't exist as permission denied.
 
+### Commands: anything else a command can check
+
+Anything a command of your own can check, such as a user's permission on a
+repository, a CI run's state or a deploy's health, botwatch can watch with a
+`command` source. In `poll` mode, the default, it runs the command every
+`poll_interval` and reports when its output changes:
+
+```console
+$ botwatch add --config watch.yaml command repo-permission --poll-interval 1m -- \
+    gh api repos/OWNER/REPO/collaborators/USER/permission --jq .permission
+added command:repo-permission
+```
+
+```json
+{"type": "command.changed", "id": "changed:1", "time": "2026-12-17T16:02:05Z", "output": "write"}
+```
+
+In `stream` mode, it runs one long-running command printing JSON lines, each
+a record with an id, and resumes it from the last one, as for a service's
+log:
+
+```yaml
+sources:
+  - type: command
+    name: app-log                 # the key: command:app-log
+    mode: stream                  # or poll, the default
+    argv:
+      - sh
+      - -c
+      - |
+        if [ -n "$BOTWATCH_CURSOR" ]; then set -- --after-cursor="$BOTWATCH_CURSOR"
+        else set -- -n 0; fi                       # no cursor: start from now
+        [ -n "$BOTWATCH_ONCE" ] || set -- "$@" -f  # peek: print what is new, exit
+        exec journalctl -o json -u app "$@"
+    id_field: __CURSOR            # the records' id; `id` by default
+    fields: [__CURSOR, MESSAGE, PRIORITY]
+    include: [{PRIORITY: '[0-3]'}]
+    cwd: /srv/app                 # optional: else the config file's directory
+    env: {SYSTEMD_COLORS: '0'}    # optional: merged over botwatch's own
+```
+
+- **The command** runs without a shell, so an argument stays one argument;
+  `[sh, -c, '…']` opts into one. Its stdin is `/dev/null`, and its stderr is
+  forwarded to botwatch's, prefixed with the source's key. `name` makes the
+  key, so editing the command keeps it, but a changed `argv`, `mode`,
+  `format`, `cwd` or `id_field` starts the source afresh.
+- **Polls.** `format: text`, the default, reports the whole output, trailing
+  newlines removed, as `command.changed`. `format: json` reads JSON lines,
+  and reports each record `include` matches whose id wasn't in the last
+  poll's, as `command.record`, which suits lists whose items come and go,
+  such as recent CI runs. The first poll is a silent baseline, unless
+  `start_after` gives the output, or for `json` the ids, you already know of:
+  `''` or `[]` reports what the first poll finds. A poll may take `timeout`
+  (30s) and print `max_output` (64 KiB).
+- **Streams.** botwatch keeps the last record's id as a cursor, and starts
+  the command with `BOTWATCH_CURSOR` set to it; a first line at the cursor is
+  dropped, for a command that resumes inclusively. A command that exits is
+  started again, after 1s, doubling up to 1m. `start_after` sets the first
+  cursor.
+- **Failures.** A poll that exits non-zero, outlasts its `timeout` or prints
+  too much, or a stream that exits non-zero within a minute, is logged and
+  tried again; the third in a row is reported as `botwatch.source_down`. A
+  command whose other exit statuses carry meaning can print them instead,
+  such as `curl -s -o /dev/null -w '%{http_code}'` for a health check. A
+  command that can't be started fails the source.
+- **Ending.** As a run ends, each command still running is sent SIGTERM, and
+  SIGKILL 3s later, along with whatever it started.
+- **Security.** A command source runs a program as you. Whoever can write
+  the config can already choose what botwatch reads with your credentials,
+  and can now run anything: guard the config as you would a script you run.
+  `botwatch peek` runs the commands too, so watched commands are best
+  read-only.
+
 ### Growing and pruning the watch set
 
 Long-running agents keep joining new threads, and eventually stop caring about
@@ -527,9 +602,9 @@ Each record is one JSON line:
 | `replay` | Whether it repeats an event an earlier run printed that you haven't acknowledged. A replay keeps its `seq` and its event's `id`. |
 | `wake` | Whether it can end the wait: true for a new event, and for a replay that hasn't woken you before; false for a replay riding along, for a failure or outage, and for a quiet report. |
 | `source` | Which source it came from, or `botwatch:doorbell` for the doorbell. |
-| `event.type` | What happened: `slack.message_posted`, `slack.message_edited` or `slack.thread_active`; `github.comment_posted`, `github.review_submitted`, `github.head_changed`, `github.state_changed` or `github.checks_concluded`; `file.record_appended` or `file.rewound`; `git.commit_landed`, `git.ref_forced` or `git.commits_skipped`; `pubsub.message_received`; `gcp_iam.binding_added` or `gcp_iam.binding_removed`; or `botwatch.source_failed`, `botwatch.source_down`, `botwatch.doorbell_failed` or `botwatch.source_quiet`. |
+| `event.type` | What happened: `slack.message_posted`, `slack.message_edited` or `slack.thread_active`; `github.comment_posted`, `github.review_submitted`, `github.head_changed`, `github.state_changed` or `github.checks_concluded`; `file.record_appended` or `file.rewound`; `git.commit_landed`, `git.ref_forced` or `git.commits_skipped`; `pubsub.message_received`; `gcp_iam.binding_added` or `gcp_iam.binding_removed`; `command.changed` or `command.record`; or `botwatch.source_failed`, `botwatch.source_down`, `botwatch.doorbell_failed` or `botwatch.source_quiet`. |
 | `event.id` | Unique within its source and stable across runs. Dedupe on `(source, id)`. A file record's `id` is unique only while the source's state lasts: a file source removed and added again, or run without `--state`, numbers its rewinds from 0 again. |
-| `event.time` | When it happened at the source; for a Pub/Sub message, when it was published; for an IAM binding, when the poll that found it was answered. |
+| `event.time` | When it happened at the source; for a Pub/Sub message, when it was published; for an IAM binding, when the poll that found it was answered; for a command, when the poll that found it finished, or when a stream's record was read. |
 
 Replays come first, in their original order, then new events, then quiet
 reports. A failure or outage is never printed again; a quiet report is, until
@@ -556,7 +631,10 @@ and a skip's `count`, `before` and `after`; for Pub/Sub, a message's
 be reported, with the message ID as its `id`; for an IAM binding, `resource`,
 `role`, `member`, `condition`, with its `title` and `expression`, or `null`,
 and the policy's `etag`, with an `id` of `<added|removed>:<n>:<digest>`, `n`
-counting the polls that found a change; for
+counting the polls that found a change; for a command, a changed poll's
+`output`, with an `id` of `changed:<n>`, or a record's `record`, kept to
+`fields`, with an `id` of `<n>:<id>` from a poll, `n` counting the polls that
+reported a change, or the record's own id from a stream; for
 `botwatch.source_failed`, `error`, what the source raised; for
 `botwatch.source_down` and `botwatch.doorbell_failed`, `error`, why it went
 down; and for

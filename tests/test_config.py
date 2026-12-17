@@ -5,6 +5,7 @@ import yaml
 from botwatch import _config
 from botwatch import _defaults
 from botwatch import _duration
+from botwatch import _pubsub_config
 from botwatch import file
 from botwatch import gcp_iam
 from botwatch import git
@@ -716,7 +717,7 @@ def test_Config__ring__is_the_entry_that_rings(tmp_path: Path) -> None:
     config.save(path)
 
     assert _config.Config.load(path) == config
-    assert config.ring == _config.PubSubRingConfig(
+    assert config.ring == _pubsub_config.PubSubRingConfig(
         type='pubsub',
         subscription='projects/me/subscriptions/botwatch-me',
         topic='projects/app/topics/slack-doorbells',
@@ -746,7 +747,7 @@ def test_Config__ring__defaults_its_safety_net_as_the_doorbell_key_does() -> Non
     assert config.ring.safety_net == timedelta(minutes=5)
     assert (
         config.ring.safety_net
-        == _config.DoorbellConfig.model_validate(
+        == _pubsub_config.DoorbellConfig.model_validate(
             _DOORBELL,
         ).poll_interval
     )
@@ -835,7 +836,7 @@ def test_Config__ring__takes_no_pubsub_defaults() -> None:
         },
     )
 
-    assert config.ring == _config.PubSubRingConfig.model_validate(_RING)
+    assert config.ring == _pubsub_config.PubSubRingConfig.model_validate(_RING)
     assert not config.watched
 
 

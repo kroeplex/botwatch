@@ -9,7 +9,8 @@ $ botwatch add --config CONFIG file PATH [--include FIELD=PATTERN]… [--field P
 $ botwatch add --config CONFIG git REPO --ref REF [--start-after SHA] [--poll-interval DURATION] [--delay DURATION] [--quiet-after DURATION]
 $ botwatch add --config CONFIG pubsub SUBSCRIPTION [--topic TOPIC] [--include FIELD=PATTERN]… [--field PATH]… [--max-message BYTES] [--start-after TIME] [--delay DURATION] [--quiet-after DURATION]
 $ botwatch add --config CONFIG gcp_iam RESOURCE [--member PRINCIPAL] [--start-after BINDINGS] [--poll-interval DURATION] [--quiet-after DURATION]
-$ botwatch defaults --config CONFIG TYPE [--reset] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--[no-]discover-threads] [--delay DURATION] [--max-message BYTES] [--quiet-after DURATION] [--exclude RULE]…
+$ botwatch add --config CONFIG command NAME [--mode poll|stream] [--format text|json] [--id-field PATH] [--include FIELD=PATTERN]… [--field PATH]… [--cwd DIR] [--env NAME=VALUE]… [--start-after POSITION] [--poll-interval DURATION] [--timeout DURATION] [--max-output BYTES] [--max-line BYTES] [--delay DURATION] [--quiet-after DURATION] -- COMMAND [ARG…]
+$ botwatch defaults --config CONFIG TYPE [--reset] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--[no-]discover-threads] [--delay DURATION] [--timeout DURATION] [--max-message BYTES] [--quiet-after DURATION] [--exclude RULE]…
 $ botwatch remove --config CONFIG KEY…
 $ botwatch show --config CONFIG [--state STATE] [--json]
 ```
@@ -50,10 +51,16 @@ It saves the state as it goes.
 | `SLACK_TOKEN` | The Slack token Slack sources read with. Required when any are configured. |
 | `GITHUB_TOKEN` | The GitHub token GitHub sources read with. Required when any are configured. |
 
-File and git sources need no token. Pub/Sub and `gcp_iam` sources, like the
+File, git and command sources need no token; a command runs with botwatch's
+environment, tokens included. Pub/Sub and `gcp_iam` sources, like the
 doorbell, use Application Default Credentials, and need botwatch's `gcp`
 extra, or the `pubsub` extra, which names the same dependencies: without
 either, a run exits 2.
+
+A command source's command runs in its `cwd`, or else the config file's
+directory. stderr is forwarded to botwatch's, each line prefixed with the
+source's key. As the run ends, every command still running is sent SIGTERM,
+and SIGKILL 3s later.
 
 The config is read once, as the run starts, so a source added during a run is
 first watched by the next one. Without a `start_after`, it starts from that
@@ -133,7 +140,8 @@ it, and one it couldn't fully look at as `botwatch.source_unchecked`, with a
 - `cut_off`: a Pub/Sub pull request was in flight at the timeout, which is
   rare, since a peek's pulls are answered at once. Its messages come back to
   the caller after the subscription's acknowledgement deadline.
-- `timeout`: it hadn't finished its look by then.
+- `timeout`: it hadn't finished its look by then, such as a command stream
+  that ignores `BOTWATCH_ONCE` and printed no record.
 
 Neither wakes the caller, and neither has a `seq`.
 
@@ -172,8 +180,11 @@ second.
 `conversations.history` call per Slack conversation, plus one
 `conversations.replies` call per thread off its newest 200 messages; about
 seven calls per GitHub pull request, against the caller's own token; a local
-read for a file or git source; a pull per Pub/Sub source; and one
-getIamPolicy call per `gcp_iam` source. Peek only
+read for a file or git source; a pull per Pub/Sub source; one
+getIamPolicy call per `gcp_iam` source; and one run of each command source's
+command, a stream's started with `BOTWATCH_ONCE=1` so that it can print what's
+pending and exit. A peek runs the caller's commands as a run does, so a
+watched command is best read-only. Peek only
 callers that are idle, with `--idle`, and at intervals of minutes: a caller
 watching 30 pull requests, peeked every 5 minutes while idle, spends about
 half its GitHub budget.
@@ -193,14 +204,17 @@ $ botwatch add --config CONFIG pubsub SUBSCRIPTION [--topic TOPIC] [--include FI
 added pubsub:projects/my-project/subscriptions/alerts
 $ botwatch add --config CONFIG gcp_iam RESOURCE [--member PRINCIPAL] [--start-after BINDINGS] [--poll-interval DURATION] [--quiet-after DURATION]
 added gcp_iam:buckets/my-bucket#user:alice@example.com
+$ botwatch add --config CONFIG command NAME [--mode poll|stream] [--format text|json] [--id-field PATH] [--include FIELD=PATTERN]… [--field PATH]… [--cwd DIR] [--env NAME=VALUE]… [--start-after POSITION] [--poll-interval DURATION] [--timeout DURATION] [--max-output BYTES] [--max-line BYTES] [--delay DURATION] [--quiet-after DURATION] -- COMMAND [ARG…]
+added command:repo-permission
 ```
 
 Watches a Slack conversation's top level, or with `--thread` one thread in it,
 a GitHub pull request's comments, reviews, pushes and state changes, the
 records appended to a JSON-lines file, the commits that land on a ref of a
-local git repository, the messages on a Pub/Sub subscription, or the bindings
-in a Google Cloud project's or bucket's IAM policy. Prints `added`, `updated`
-or `unchanged`, and the source's key.
+local git repository, the messages on a Pub/Sub subscription, the bindings
+in a Google Cloud project's or bucket's IAM policy, or the output of a command
+of the caller's own. Prints `added`, `updated` or `unchanged`, and the
+source's key.
 
 | Option | Meaning |
 | --- | --- |
@@ -210,18 +224,27 @@ or `unchanged`, and the source's key.
 | `REPO` | The local repository, made absolute and normalized. |
 | `SUBSCRIPTION` | The Pub/Sub subscription's full name, such as `projects/my-project/subscriptions/alerts`. Use one of your own: callers sharing one split its messages. |
 | `RESOURCE` | The Google Cloud resource whose IAM policy to watch: `projects/PROJECT_ID` or `buckets/BUCKET`. |
+| `NAME` | Command only: the source's name, such as `repo-permission`, letters, digits, `.`, `_` and `-`, which makes its key, `command:NAME`, so editing its command keeps its key. |
+| `-- COMMAND [ARG…]` | Command only, and required for a new source: the command and its arguments, after `--`, run without a shell; `sh -c '…'` opts into one. Given for a source already watched, it replaces the command, and its directory, as `--cwd` has it. |
+| `--mode poll\|stream` | Command only: `poll`, the default, runs the command every `--poll-interval` to completion and reports when its output changes; `stream` runs it as one long-running process printing JSON lines, each a record with an id, started with `BOTWATCH_CURSOR` set to the last record's id, if any, and started again, after a backoff, whenever it exits. |
+| `--format text\|json` | Command polls only: `text`, the default, reports the whole output when it differs from the last poll's, as `command.changed`; `json` reads it as JSON lines, each a record with an id, and reports each record whose id wasn't in the last poll's, as `command.record`. |
+| `--id-field PATH` | Command (`json` or stream) only: the dotted path of a record's id, a non-empty string or an integer. Unset, it's `id`. |
+| `--cwd DIR` | Command only: where the command runs, made absolute. When the command is given without it, the directory `add` runs in. A source with neither runs in the config file's directory. |
+| `--env NAME=VALUE` | Command only: a variable merged over botwatch's environment, split on the first `=`. Repeat it for more; together they replace the whole set. |
+| `--timeout DURATION` | Command polls only: how long the command may run before it's stopped, failing the poll. Unset, it falls back to the type's default, or else `30s`. |
+| `--max-output BYTES` | Command polls only: the most the command may print; more fails the poll. Unset, it's `65536`. |
 | `--member PRINCIPAL` | `gcp_iam` only: watch only this principal's bindings, as the policy writes it, such as `user:alice@example.com`, `group:…`, `serviceAccount:…` or `allUsers`, matched exactly. It's part of the key, so two sources can watch one resource for different principals. |
 | `--topic TOPIC` | Pub/Sub only: the topic's full name, such as `projects/app-project/topics/alerts`, to create a missing subscription on, which an existing one must then be attached to. Without it, a missing subscription fails the source. |
 | `--thread TS` | Slack only: the `ts` of the thread's first message, such as `1785600000.000200`. |
 | `--ref REF` | Git only, and required: the ref to watch, such as `main`, which is resolved to its full name, `refs/heads/main`, with `git rev-parse --symbolic-full-name`. A name starting `refs/` is kept as it is, so it can name a ref that doesn't exist yet. |
-| `--start-after POSITION` | Where the source starts until a run has saved its state: the newest `ts` (Slack) or time such as `2026-08-01T16:00:00Z` (GitHub) the caller has read there, not that of its own reply, which can land after messages it hasn't seen; a byte offset in the file, where one inside a line moves to the next line (file); the full SHA of the commit last read (git); a time (Pub/Sub), to report the messages published from then on that the subscription still holds; or the bindings the caller already knows of (`gcp_iam`), as a YAML list of `{role, member, condition}`, the condition `{title, expression}` or `null`, so the first poll reports the rest, and `'[]'` reports every binding it finds. With `--member`, entries for other principals are ignored. GitHub events in that second are reported again, and pushes are reported from the source's first run on. Without it, the source starts from the run that first watches it: at the end of the file, or at the beginning of one that appears, at the ref's commit, or at the policy as it finds it. |
-| `--include FIELD=PATTERN` | File and Pub/Sub only: report only the records whose `FIELD`, a dotted path such as `message.stop_reason`, matches `PATTERN`, a regular expression, in full. For Pub/Sub, a record is the message's view, `{"attributes": …, "data": …}`, so a path starts `attributes.` or `data.`. Repeat it to narrow one rule: every `FIELD` must match. It's split on the first `=`. More than one rule, of which a record must match any, needs the config. A Pub/Sub message that matches no rule is acknowledged and dropped, and one whose payload can't be reported is reported whatever the rules say. |
-| `--field PATH` | File and Pub/Sub only: keep just this field of each record reported, a dotted path, nested as it was. Repeat it for more. Without it, the whole record is kept. |
-| `--max-line BYTES` | File only: the longest line read; longer ones are skipped with a warning. Unset, it's `1048576`. |
+| `--start-after POSITION` | Where the source starts until a run has saved its state: the newest `ts` (Slack) or time such as `2026-08-01T16:00:00Z` (GitHub) the caller has read there, not that of its own reply, which can land after messages it hasn't seen; a byte offset in the file, where one inside a line moves to the next line (file); the full SHA of the commit last read (git); a time (Pub/Sub), to report the messages published from then on that the subscription still holds; the bindings the caller already knows of (`gcp_iam`), as a YAML list of `{role, member, condition}`, the condition `{title, expression}` or `null`, so the first poll reports the rest, and `'[]'` reports every binding it finds, with entries for other principals than `--member` ignored; or for a command, the output the caller knows of, as given, so `''` reports the first poll's output, the ids it knows of for a `json` poll, as a YAML list, so `'[]'` reports every record the first poll finds, or a stream's first cursor. GitHub events in that second are reported again, and pushes are reported from the source's first run on. Without it, the source starts from the run that first watches it: at the end of the file, or at the beginning of one that appears, at the ref's commit, or at the policy or the command's output as it finds it, or for a stream, wherever its command starts. |
+| `--include FIELD=PATTERN` | File, Pub/Sub and command (`json` or stream) only: report only the records whose `FIELD`, a dotted path such as `message.stop_reason`, matches `PATTERN`, a regular expression, in full. For Pub/Sub, a record is the message's view, `{"attributes": …, "data": …}`, so a path starts `attributes.` or `data.`. Repeat it to narrow one rule: every `FIELD` must match. It's split on the first `=`. More than one rule, of which a record must match any, needs the config. A Pub/Sub message that matches no rule is acknowledged and dropped, and one whose payload can't be reported is reported whatever the rules say. |
+| `--field PATH` | File, Pub/Sub and command (`json` or stream) only: keep just this field of each record reported, a dotted path, nested as it was. Repeat it for more. Without it, the whole record is kept. |
+| `--max-line BYTES` | File and command streams only: the longest line read; longer ones are skipped with a warning. Unset, it's `1048576`. |
 | `--max-message BYTES` | Pub/Sub only: the largest payload decoded; a larger one is reported with `data: null` and an `error`. Unset, it falls back to the type's default, or else `1048576`. |
 | `--discover-threads`, `--no-discover-threads` | Slack only, for a conversation's top level: also announce a reply in any of its threads that no source watches, as `slack.thread_active`, or stop. Its `since` is the `--start-after` for a thread source that reads the reply. Unset, it falls back to the type's default (see `defaults`), or else off. |
-| `--poll-interval DURATION` | Not for Pub/Sub, which pulls: how often to poll, such as `15s`; for Slack, while the conversation is quiet. Unset, it falls back to the type's default (see `defaults`), or else `30s` for Slack, `1m` for GitHub, `1s` for a file, `5s` for git, `1m` for `gcp_iam`. |
-| `--delay DURATION` | File, git and Pub/Sub only: hold what the source finds, and report it this long after the first, with whatever it finds meanwhile, such as `60s`, so a busy source wakes the caller at most once per `DURATION`. New events never move the deadline, which outlives the run. Unset, it falls back to the type's default, or else `0s`, which reports at once. |
+| `--poll-interval DURATION` | Not for Pub/Sub, which pulls, or a command stream: how often to poll, such as `15s`; for Slack, while the conversation is quiet; for a command, counted from the end of the last poll. Unset, it falls back to the type's default (see `defaults`), or else `30s` for Slack, `1m` for GitHub, `1s` for a file, `5s` for git, `1m` for `gcp_iam` and a command. |
+| `--delay DURATION` | File, git, Pub/Sub and command only: hold what the source finds, and report it this long after the first, with whatever it finds meanwhile, such as `60s`, so a busy source wakes the caller at most once per `DURATION`. New events never move the deadline, which outlives the run. Unset, it falls back to the type's default, or else `0s`, which reports at once. |
 | `--active-poll-interval DURATION` | Slack only: how often to poll while the conversation is active, if more often. Unset, it falls back likewise, or else `10s`. |
 | `--active-window DURATION` | Slack only: how long a message keeps its conversation active, such as `5m`; `0s` keeps it quiet. Unset, it falls back likewise, or else `10m`. |
 | `--edit-window DURATION` | Slack only: how long after a message's posting an edit to it is reported, as `slack.message_edited`, such as `5m`; `0s` reports none. Unset, it falls back likewise, or else `15m`. |
@@ -242,18 +265,20 @@ updated defaults for slack
 ```
 
 Sets the defaults for every source of a type, `slack`, `github`, `file`,
-`git`, `pubsub` or `gcp_iam`, and prints `updated` or `unchanged`. A default poll
-interval, active poll interval, active window, edit window, delay or largest
-Pub/Sub payload applies to each source that doesn't set its own,
+`git`, `pubsub`, `gcp_iam` or `command`, and prints `updated` or `unchanged`.
+A default poll interval, active poll interval, active window, edit window,
+delay, command timeout or largest Pub/Sub payload applies to each source that
+doesn't set its own, a command's poll interval and timeout to polls only,
 `--discover-threads` (or `--no-discover-threads`) applies to each Slack top
 level that doesn't set its own, `--quiet-after` applies to each GitHub, file,
-git, Pub/Sub and `gcp_iam` source, and each Slack thread, that doesn't set its
+git, Pub/Sub, `gcp_iam` and command source, and each Slack thread, that doesn't set its
 own, so a top
 level that discovers threads is never reported quiet unless it sets its own,
 and default exclude rules apply ahead of each Slack or GitHub source's own.
 File and git defaults take only `--poll-interval`, `--delay` and
 `--quiet-after`, `gcp_iam` defaults only `--poll-interval` and
-`--quiet-after`, and Pub/Sub defaults only `--delay`, `--max-message` and
+`--quiet-after`, command defaults only `--poll-interval`, `--timeout`,
+`--delay` and `--quiet-after`, and Pub/Sub defaults only `--delay`, `--max-message` and
 `--quiet-after`: a default include rule would widen each source, since its
 rules are OR'd. As with `add`, the
 options given replace those settings and the rest are kept, and the config is
@@ -297,12 +322,15 @@ Validates the config, and the state file if given, and lists the defaults set
 and the doorbell, if any, set through the `doorbell` key or as a ring source,
 with its subscription, its topic, if any, and its safety net, then each
 source with the poll interval it runs at, or for a Pub/Sub source `pulled`
-and the topic it's created on, if any, how long it reports edits, whether
+and the topic it's created on, if any, or for a command stream `streamed`, how long it reports edits, whether
 it discovers threads, its delay, and after how long it's reported quiet, its
 type's defaults applied, and, given the state, how far it has got, such as
 `at byte 1234, 1 rewind` for a file, `at
 1a2b3c4d5e6f` for a git ref, or `from 2026-08-01 16:00:00 UTC, 3 seen lately`
-for a subscription, or `knowing 2 bindings` for an IAM policy, with when it
+for a subscription, `knowing 2 bindings` for an IAM policy, or `knowing 3
+ids` for a command's `json` poll, `after s=1a2b` for its stream, or `knowing
+its output 0123456789ab` for its text poll, with `, 2 changes` once a poll
+has reported a change, with when it
 started holding events, if it is,
 and a discovering source's count of recorded threads, since
 when it has been quiet and when it was last reported quiet, and how many
@@ -323,7 +351,8 @@ With `--json` it prints one JSON object instead:
     "file": {"poll_interval": null, "delay": null, "quiet_after": null},
     "git": {"poll_interval": null, "delay": null, "quiet_after": null},
     "pubsub": {"delay": null, "max_message": null, "quiet_after": null},
-    "gcp_iam": {"poll_interval": null, "quiet_after": null}
+    "gcp_iam": {"poll_interval": null, "quiet_after": null},
+    "command": {"poll_interval": null, "timeout": null, "delay": null, "quiet_after": null}
   },
   "doorbell": null,
   "ring": null,
@@ -354,12 +383,15 @@ check is pending; each is left out when empty. A file state's `offset`,
 `device`, `inode`, hashes, `rewinds`, `pending_rewind` and `held_since`, and a
 git state's `cursor`, `moves` and `held_since`, and a Pub/Sub state's
 `started`, `held_since` and `seen`, the messages it reported lately by ID,
-with when, and a `gcp_iam` state's `bindings` and `changes`, are as the design
-describes for [files](design.md#the-file-source),
-[git](design.md#the-git-source), [Pub/Sub](design.md#the-pubsub-source) and
-[IAM policies](design.md#the-gcp_iam-source); `seen` is left out while empty, and
-`held_since`, and a file's `device`, `inode`, hashes and `pending_rewind`, are
-left out while unset. `active` is when the source
+with when, a `gcp_iam` state's `bindings` and `changes`, and a command
+state's `command`, `output`, `ids`, `cursor`, `changes` and `held_since`, are
+as the design describes for [files](design.md#the-file-source),
+[git](design.md#the-git-source), [Pub/Sub](design.md#the-pubsub-source),
+[IAM policies](design.md#the-gcp_iam-source) and
+[commands](design.md#the-command-source); `seen` is left out while empty, and
+`held_since`, a file's `device`, `inode`, hashes and `pending_rewind`, and a
+command's `command`, `output`, `ids` and `cursor`, are left out while
+unset. `active` is when the source
 was last active, `at`, and when it was last reported quiet, `reported`, left
 out until it is, or `null` until a run has saved the source's activity.
 `buffered` counts the events awaiting acknowledgement, and `oldest_buffered`

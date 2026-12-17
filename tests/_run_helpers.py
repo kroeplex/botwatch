@@ -9,6 +9,7 @@ from . import _fake_pubsub
 from . import _fake_slack
 from botwatch import _config
 from botwatch import _pubsub
+from botwatch import _pubsub_config
 from botwatch import _run
 from botwatch import _state
 from botwatch import github
@@ -136,10 +137,10 @@ def create_posted(ts: str, *, text: str = 'hello') -> slack.MessagePosted:
     )
 
 
-def create_doorbell_config(poll_interval: timedelta) -> _config.DoorbellConfig:
-    return _config.DoorbellConfig(
+def create_doorbell_config(poll_interval: timedelta) -> _pubsub_config.DoorbellConfig:
+    return _pubsub_config.DoorbellConfig(
         poll_interval=poll_interval,
-        pubsub=_config.PubSubDoorbellConfig(
+        pubsub=_pubsub_config.PubSubDoorbellConfig(
             topic=_fake_pubsub.TOPIC,
             subscription=_fake_pubsub.SUBSCRIPTION,
         ),
@@ -150,10 +151,10 @@ def create_ring_config(
     safety_net: timedelta,
     *,
     subscription: str = _fake_pubsub.SUBSCRIPTION,
-) -> _config.PubSubRingConfig:
+) -> _pubsub_config.PubSubRingConfig:
     """A ``rings: slack`` entry on ``subscription``, attached to
     :data:`_fake_pubsub.TOPIC`."""
-    return _config.PubSubRingConfig(
+    return _pubsub_config.PubSubRingConfig(
         type='pubsub',
         subscription=subscription,
         topic=_fake_pubsub.TOPIC,

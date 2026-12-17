@@ -14,6 +14,7 @@ from ._run_helpers import create_clients
 from botwatch import _config
 from botwatch import _peek
 from botwatch import _state
+from botwatch import command
 from botwatch import pubsub
 from botwatch import slack
 from datetime import timedelta
@@ -43,9 +44,11 @@ async def peek(
     fake_github: _fake_github.FakeGitHub | None = None,
     fake_pubsub: _fake_pubsub.FakePubSub | None = None,
     fake_iam: _fake_iam.FakeIam | None = None,
+    commands_cwd: Path | None = None,
     timeout: timedelta = _peek.TIMEOUT,
 ) -> tuple[_peek.Outcome, list[dict[str, Any]]]:
-    """One peek, on fakes, returning how it ended and its records, each
+    """One peek, on fakes, and with a process supervisor running commands in
+    ``commands_cwd``, if given, returning how it ended and its records, each
     checked against :class:`botwatch._peek.PeekRecord`."""
     out = io.StringIO()
     async with contextlib.AsyncExitStack() as stack:
@@ -72,6 +75,11 @@ async def peek(
             clients = dataclasses.replace(
                 clients,
                 gcp_iam=await stack.enter_async_context(fake_iam.create_client()),
+            )
+        if commands_cwd is not None:
+            clients = dataclasses.replace(
+                clients,
+                commands=command.Supervisor(cwd=str(commands_cwd)),
             )
         outcome = await _peek.peek_once(
             config,

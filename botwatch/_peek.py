@@ -158,12 +158,12 @@ class _Look:
         """Writes that a source's subscription went down, as a run does."""
         self.report(
             _config.get_pubsub_key(subscription),
-            _run.SourceDown(
-                id=uuid.uuid4().hex,
-                time=datetime.now(timezone.utc),
-                error=error,
-            ),
+            _run.create_source_down(error),
         )
+
+    def report_command_down(self, name: str, error: str) -> None:
+        """Writes that a command source went down, as a run does."""
+        self.report(_config.get_command_key(name), _run.create_source_down(error))
 
 
 def _start_now(source: _config.SourceConfig) -> _config.SourceConfig:
@@ -333,7 +333,9 @@ async def peek_once(
 
     A Pub/Sub engine in ``clients`` is started before any source and closed
     once they are, which hands back every message pulled and not dropped. A
-    doorbell in ``clients`` is never started. Raises
+    doorbell in ``clients`` is never started. A process supervisor in
+    ``clients`` is started likewise, and closed before the engine, stopping
+    whatever commands are left. Raises
     :class:`botwatch._run.OutputError` if writing to ``out`` failed.
     """
     stop = stop if stop is not None else asyncio.Event()
@@ -346,6 +348,9 @@ async def peek_once(
                 if clients.pubsub is not None:
                     clients.pubsub.start(look.report_down)
                     stack.push_async_callback(clients.pubsub.aclose)
+                if clients.commands is not None:
+                    clients.commands.start(look.report_command_down)
+                    stack.push_async_callback(clients.commands.aclose)
                 await _look_until_stopped(
                     config,
                     state,
