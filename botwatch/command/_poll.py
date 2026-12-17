@@ -135,7 +135,7 @@ def _list_included(spec: _spec.CommandSpec, output: str) -> list[_spec.Parsed]:
     first of each id. A line that can't be read is skipped with a warning,
     and a blank one silently."""
     included: dict[str, _spec.Parsed] = {}
-    for line in output.splitlines():
+    for line in output.split('\n'):
         parsed = _spec.read_record(spec, line.encode()) if line.strip() else None
         if parsed is not None and parsed.record is not None:
             included.setdefault(parsed.id, parsed)

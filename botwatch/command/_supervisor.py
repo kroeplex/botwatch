@@ -9,6 +9,8 @@ import os
 import signal
 import sys
 from . import _lines
+from asyncio.subprocess import Process
+from asyncio.subprocess import SubprocessStreamProtocol
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -25,6 +27,10 @@ _MAX_ERROR_LINE = 64 << 10
 
 _READ_SIZE = 1 << 16
 """The most read from a pipe at a time, in bytes."""
+
+_STREAM_LIMIT = 1 << 16
+"""The buffer limit of a command's stdout and stderr readers, in bytes, as
+:func:`asyncio.create_subprocess_exec` has it."""
 
 _PR_SET_PDEATHSIG = 1
 """Linux's ``prctl`` option that sets the signal a process gets when the
@@ -57,12 +63,32 @@ def _create_preexec() -> Callable[[], None] | None:
     return preexec
 
 
+class _Protocol(SubprocessStreamProtocol):
+    """Reads a command's pipes, as :func:`asyncio.create_subprocess_exec`
+    does, and notes when it exits: :meth:`asyncio.subprocess.Process.wait`
+    returns only once its pipes have closed too, which something it started
+    outside its process group may put off indefinitely."""
+
+    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
+        super().__init__(limit=_STREAM_LIMIT, loop=loop)
+        self.exited = asyncio.Event()
+
+    def process_exited(self) -> None:
+        super().process_exited()
+        self.exited.set()
+
+
 @dataclass(eq=False)
 class Running:
     """A command the supervisor started, with its stderr forwarded to
     botwatch's, each line prefixed with :attr:`label`."""
 
     process: asyncio.subprocess.Process
+
+    transport: asyncio.SubprocessTransport
+
+    exited: asyncio.Event
+    """Set once it exits, whether or not its pipes have closed."""
 
     label: str
     """Its source's key, such as ``command:app-log``."""
@@ -72,6 +98,14 @@ class Running:
 
     forwarding: asyncio.Task[None] | None = None
     """Forwards its stderr, until that closes."""
+
+    async def wait(self) -> int:
+        """Waits for it to exit, and returns its exit status, negative for a
+        signal's number, whether or not its pipes have closed."""
+        await self.exited.wait()
+        status = self.transport.get_returncode()
+        assert status is not None
+        return status
 
     @property
     def stdout(self) -> asyncio.StreamReader:
@@ -109,13 +143,13 @@ def _signal(running: Running, signal_number: int) -> None:
         os.killpg(running.process.pid, signal_number)
 
 
-async def _wait_for_errors(running: Running) -> None:
-    """Waits up to :data:`GRACE` for the command's stderr to close, once it
-    has exited, then stops forwarding it: something it started may hold it
-    open."""
+async def _wait_for_errors(running: Running, timeout: float) -> None:
+    """Waits up to ``timeout`` seconds for the command's stderr to close, once
+    it has exited, then stops forwarding it: something it started outside its
+    process group may hold it open."""
     forwarding = running.forwarding
     if forwarding is not None:
-        _done, pending = await asyncio.wait({forwarding}, timeout=GRACE.total_seconds())
+        _done, pending = await asyncio.wait({forwarding}, timeout=timeout)
         for task in pending:
             task.cancel()
         await asyncio.gather(forwarding, return_exceptions=True)
@@ -123,8 +157,11 @@ async def _wait_for_errors(running: Running) -> None:
 
 async def _settle(runnings: Sequence[Running]) -> None:
     """Gives every command, already sent SIGTERM, up to :data:`GRACE` to
-    exit, sends what's left of each process group SIGKILL, and reaps them."""
-    exiting = {asyncio.ensure_future(running.process.wait()) for running in runnings}
+    exit, sends what's left of each process group SIGKILL, reaps them, and
+    waits for their stderr to close until the same :data:`GRACE` is up."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + GRACE.total_seconds()
+    exiting = {asyncio.ensure_future(running.wait()) for running in runnings}
     if exiting:
         _done, pending = await asyncio.wait(exiting, timeout=GRACE.total_seconds())
         for task in pending:
@@ -132,8 +169,13 @@ async def _settle(runnings: Sequence[Running]) -> None:
         await asyncio.gather(*pending, return_exceptions=True)
     for running in runnings:
         _signal(running, signal.SIGKILL)
-    await asyncio.gather(*(running.process.wait() for running in runnings))
-    await asyncio.gather(*(_wait_for_errors(running) for running in runnings))
+    await asyncio.gather(*(running.wait() for running in runnings))
+    remaining = max(0.0, deadline - loop.time())
+    await asyncio.gather(
+        *(_wait_for_errors(running, remaining) for running in runnings),
+    )
+    for running in runnings:
+        running.transport.close()
 
 
 @dataclass(eq=False)
@@ -176,7 +218,10 @@ class Supervisor:
         :class:`SupervisorClosedError` once closing has begun."""
         if self._is_closing:
             raise SupervisorClosedError(f'{label}: the run is ending')
-        process = await asyncio.create_subprocess_exec(
+        loop = asyncio.get_running_loop()
+        protocol = _Protocol(loop)
+        transport, _protocol = await loop.subprocess_exec(
+            lambda: protocol,
             *argv,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
@@ -186,17 +231,25 @@ class Supervisor:
             process_group=0,
             preexec_fn=self._preexec,
         )
-        running = Running(process, label)
+        running = Running(
+            Process(transport, protocol, loop),
+            transport,
+            protocol.exited,
+            label,
+        )
         running.forwarding = asyncio.create_task(running.forward_errors())
         self._running.add(running)
         return running
 
     async def finish(self, running: Running) -> int:
-        """Waits for a command to exit, and for its stderr to close, up to
-        :data:`GRACE` after, and returns its exit status, negative for a
-        signal's number."""
-        status = await running.process.wait()
-        await _wait_for_errors(running)
+        """Waits for a command to exit, sends whatever it left in its process
+        group SIGKILL, waits for its stderr to close, up to :data:`GRACE`
+        after, and returns its exit status, negative for a signal's
+        number."""
+        status = await running.wait()
+        _signal(running, signal.SIGKILL)
+        await _wait_for_errors(running, GRACE.total_seconds())
+        running.transport.close()
         self._running.discard(running)
         return status
 
@@ -227,5 +280,6 @@ class Supervisor:
         except asyncio.CancelledError:
             for running in runnings:
                 _signal(running, signal.SIGKILL)
+                running.transport.close()
             raise
         self._running.clear()

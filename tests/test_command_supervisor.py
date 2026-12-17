@@ -30,6 +30,33 @@ time.sleep(600)
 ``argv[1]``, and waits."""
 
 
+_FORK_AND_EXIT = '''
+import subprocess, sys
+child = subprocess.Popen(
+    [sys.executable, '-c', 'import time; time.sleep(600)'],
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+)
+open(sys.argv[1], 'w').write(str(child.pid))
+'''
+"""Leaves a child in its process group, writing the child's pid to the file
+``argv[1]``, and exits."""
+
+_ESCAPE_AND_IGNORE_SIGTERM = '''
+import signal, subprocess, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+child = subprocess.Popen(
+    [sys.executable, '-c', 'import time; time.sleep(600)'],
+    start_new_session=True,
+)
+open(sys.argv[1], 'w').write(str(child.pid))
+while True:
+    time.sleep(60)
+'''
+"""Starts a child in a session of its own, holding its stderr open, writing
+the child's pid to the file ``argv[1]``, and waits, ignoring SIGTERM."""
+
+
 @pytest.fixture(autouse=True)
 def _short_grace(mocker: MockerFixture) -> None:
     mocker.patch.object(_supervisor, 'GRACE', _GRACE)
@@ -255,13 +282,55 @@ class Test_Supervisor:
 
             assert await running.process.wait() == -signal.SIGTERM
 
+    async def test_finish__kills_what_a_command_left_in_its_group(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        ready = tmp_path / 'ready'
+        async with open_supervisor(tmp_path) as supervisor:
+            running = await supervisor.spawn(
+                [PYTHON, '-c', _FORK_AND_EXIT, str(ready)],
+                label='command:test',
+                cwd=None,
+                env=dict(os.environ),
+            )
+            assert await supervisor.finish(running) == 0
+            child = int(ready.read_text())
 
-@pytest.mark.skipif(sys.platform != 'linux', reason='a Linux parent-death signal')
-async def test_spawn__ends_a_command_when_botwatch_dies(tmp_path: Path) -> None:
-    """A botwatch killed with SIGKILL can't stop its commands, so each gets
-    SIGTERM from the kernel as botwatch goes."""
-    ready = tmp_path / 'ready'
-    script = f'''
+            await _wait_until_gone(child)
+
+    @pytest.mark.timeout(10)
+    async def test_aclose__waits_for_stderr_only_within_its_grace(
+        self,
+        tmp_path: Path,
+        mocker: MockerFixture,
+    ) -> None:
+        grace = timedelta(seconds=1)
+        mocker.patch.object(_supervisor, 'GRACE', grace)
+        ready = tmp_path / 'ready'
+        async with open_supervisor(tmp_path) as supervisor:
+            await supervisor.spawn(
+                [PYTHON, '-c', _ESCAPE_AND_IGNORE_SIGTERM, str(ready)],
+                label='command:test',
+                cwd=None,
+                env=dict(os.environ),
+            )
+            escaped = int(await _wait_for_file(ready))
+            started = time.monotonic()
+        elapsed = time.monotonic() - started
+        os.kill(escaped, signal.SIGKILL)
+
+        assert grace.total_seconds() <= elapsed < grace.total_seconds() * 1.5
+
+    @pytest.mark.skipif(sys.platform != 'linux', reason='a Linux parent-death signal')
+    async def test_spawn__ends_a_command_when_botwatch_dies(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        """A botwatch killed with SIGKILL can't stop its commands, so each gets
+        SIGTERM from the kernel as botwatch goes."""
+        ready = tmp_path / 'ready'
+        script = f'''
 import asyncio, os, sys
 from botwatch import command
 
@@ -275,10 +344,10 @@ async def main():
 
 asyncio.run(main())
 '''
-    botwatch_process = await asyncio.create_subprocess_exec(PYTHON, '-c', script)
-    pid = int(await _wait_for_file(ready))
+        botwatch_process = await asyncio.create_subprocess_exec(PYTHON, '-c', script)
+        pid = int(await _wait_for_file(ready))
 
-    botwatch_process.kill()
-    await botwatch_process.wait()
+        botwatch_process.kill()
+        await botwatch_process.wait()
 
-    await _wait_until_gone(pid)
+        await _wait_until_gone(pid)

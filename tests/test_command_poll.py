@@ -4,6 +4,7 @@
 
 import asyncio
 import contextlib
+import json
 import pytest
 from ._command_helpers import PYTHON
 from ._command_helpers import Downs
@@ -213,6 +214,24 @@ class Test_watch__json:
         assert baseline.state.ids == ('1',)
         assert summarize(update.events) == [('1:3', {'id': '3'})]
         assert update.state.ids == ('1', '3')
+
+    async def test__reads_a_record_holding_a_unicode_line_separator(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        (tmp_path / 'output').write_text(
+            json.dumps({'id': 'a', 'title': 'one\u2028two'}, ensure_ascii=False)
+            + '\r\n',
+            encoding='utf-8',
+        )
+        spec = create_spec(_CAT, format='json')
+        start = command.CommandState(ids=())
+        async with open_started(tmp_path, spec, state=start) as source:
+            update = await take_events(source)
+
+        assert summarize(update.events) == [
+            ('1:a', {'id': 'a', 'title': 'one\u2028two'}),
+        ]
 
     async def test__gives_a_record_that_comes_back_a_new_id(
         self,

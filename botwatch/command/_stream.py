@@ -182,10 +182,15 @@ class _Stream:
 
     def _find_due(self, now: datetime) -> float | None:
         """Seconds until what it holds falls due, or while it holds nothing,
-        until it may save progress it hasn't; ``None`` if neither."""
+        until it may save progress it hasn't; ``None`` if neither, or while
+        a resumed hold waits for its records to be read again."""
         due: float | None
         if self.saved.held_since is not None:
-            due = (self.saved.held_since + self.spec.delay - now).total_seconds()
+            due = (
+                (self.saved.held_since + self.spec.delay - now).total_seconds()
+                if self.held
+                else None
+            )
         elif self.read != self.saved:
             due = (
                 self.checkpointed_at
@@ -234,7 +239,11 @@ class _Stream:
         """What it yields: the report of what it holds, once due or without a
         delay; the checkpoint that starts holding; a checkpoint of progress
         past records that don't match, at most every
-        :data:`CHECKPOINT_INTERVAL`, when it isn't holding; or nothing."""
+        :data:`CHECKPOINT_INTERVAL`, when it isn't holding; or nothing.
+
+        A hold saved by an earlier run holds nothing yet, as its command
+        prints the held records again after the saved cursor, so it reports
+        once they're read, at once if it's due by then."""
         may_checkpoint = (
             time.monotonic() - self.checkpointed_at
             >= CHECKPOINT_INTERVAL.total_seconds()
@@ -243,7 +252,8 @@ class _Stream:
         if self.saved.held_since is not None:
             update = (
                 self._report()
-                if _delay.is_due(self.saved.held_since, self.spec.delay, now)
+                if self.held
+                and _delay.is_due(self.saved.held_since, self.spec.delay, now)
                 else None
             )
         elif self.held:

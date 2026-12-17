@@ -20,7 +20,9 @@ from botwatch import _config
 from botwatch import command
 from botwatch.command import _stream
 from botwatch.command import _supervisor
+from datetime import datetime
 from datetime import timedelta
+from datetime import timezone
 from pathlib import Path
 from pytest_mock import MockerFixture
 
@@ -162,6 +164,39 @@ class Test_watch__stream:
         assert holding.state.cursor == '0'
         assert holding.state.held_since is not None
         assert update.state.held_since is None
+
+    async def test__reports_a_resumed_hold_past_due_once_its_records_are_read(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        write_lines(tmp_path / 'records.jsonl', {'id': 1}, {'id': 2})
+        spec = _stream_spec(tmp_path, delay=timedelta(hours=1))
+        start = command.CommandState(
+            cursor='1',
+            held_since=datetime.now(timezone.utc) - timedelta(hours=2),
+        )
+        async with open_started(tmp_path, spec, state=start) as source:
+            update = await anext(source)
+
+        assert summarize(update.events) == [('2', {'id': 2})]
+        assert update.state.cursor == '2'
+        assert update.state.held_since is None
+
+    async def test__reports_a_resumed_hold_at_its_saved_deadline(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        write_lines(tmp_path / 'records.jsonl', {'id': 1}, {'id': 2})
+        delay = timedelta(seconds=0.3)
+        held_since = datetime.now(timezone.utc) - timedelta(seconds=0.1)
+        spec = _stream_spec(tmp_path, delay=delay)
+        start = command.CommandState(cursor='1', held_since=held_since)
+        async with open_started(tmp_path, spec, state=start) as source:
+            update = await anext(source)
+
+        assert summarize(update.events) == [('2', {'id': 2})]
+        assert update.state.held_since is None
+        assert datetime.now(timezone.utc) >= held_since + delay
 
     async def test__skips_lines_it_cant_read(
         self,

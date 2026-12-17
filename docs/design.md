@@ -1204,14 +1204,16 @@ the source.
 sources start. The run starts it as it starts the Pub/Sub engine, and closes
 it once the sources are closed, before the engine.
 - **Process groups.** Each command runs in a process group of its own, so
-  stopping it stops what it started too.
+  stopping it stops what it started too. A command that exits on its own has
+  what it left in its group sent SIGKILL.
 - **Stopping one.** A poll past its `timeout` is sent SIGTERM, then SIGKILL
   to what's left of its group after a grace of 3s (`GRACE`), and reaped. A
   source that closes sends its command's group SIGTERM at once, without
   waiting, so that every group is signalled as the sources close.
 - **Closing.** The supervisor refuses new starts, sends every group left
   SIGTERM, gives them one 3s grace together, sends what's left SIGKILL, and
-  reaps them. So a closing run's commands take at most 3s, before the Pub/Sub
+  reaps them, waiting for their stderr only until that grace is up. So a
+  closing run's commands take at most 3s, before the Pub/Sub
   engine's 5s drain, within a newer run's 10s wait for the lock.
 - **A botwatch that dies.** On Linux, each command's parent-death signal is
   SIGTERM, set on the thread that starts it, the event loop's. It reaches
@@ -1219,7 +1221,8 @@ it once the sources are closed, before the engine.
   next writes to a closed pipe. Elsewhere, a command botwatch can't stop runs
   on likewise.
 - **stderr.** A command's stderr is read until it closes, up to 3s after the
-  command exits, as something it started may hold it open.
+  command exits, as something it started outside its group may hold it
+  open.
 
 ## Stages
 
