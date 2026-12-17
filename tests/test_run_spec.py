@@ -790,12 +790,14 @@ def _check_pubsub(watched: _Watched) -> None:
         for line in run.lines
         if line['source'].startswith('pubsub:')
     ]
-    # One saved by a run killed before it wrote it first appears as a replay.
+    # One saved by a run killed before it wrote it first appears as a replay,
+    # as all of them may, delivered together, so only with no run killed is
+    # each one sure to appear new.
     new = [id_ for id_, is_replay in reported if not is_replay]
     assert len(watched.published) == 12
     assert {id_ for id_, _is_replay in reported} == set(watched.published)
     assert len(new) == len(set(new))
-    assert new
+    assert any(run.is_killed for run in watched.runs) or len(new) == 12
     assert {
         type_ for source, type_, _ in watched.records if source.startswith('pubsub:')
     } == {'pubsub.message_received'}
