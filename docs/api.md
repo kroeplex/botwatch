@@ -111,6 +111,22 @@ takes any `botwatch.pubsub.GetHeaders`, for `SCOPE`, `cloud-platform`.
 | `IamError` | Raised by the client and the source; `status` is the HTTP status of an error response. HTTP 403, 404 and other error statuses, and a third 401, missing credentials or rejected refresh in a row, fail a source. |
 | `Resource`, `Member` | Validated string types. |
 
+## `botwatch.command`
+
+| Name | What it is |
+| --- | --- |
+| `Supervisor(cwd)` | Owns every command a run's command sources start, each in a process group of its own, running in `cwd` unless its source sets its own directory. `start(report_down)` it before the sources, with a callback taking a source's name and why it went down, and `aclose()` it once they're closed, which refuses new starts, sends every command left SIGTERM, then after `GRACE`, 3s, SIGKILL to what's left of each group, and reaps them. On Linux, each command's parent-death signal is SIGTERM. |
+| `CommandSpec(name, argv, *, mode='poll', format='text', id_field='id', include=(), fields=None, cwd=None, env={}, poll_interval=DEFAULT_POLL_INTERVAL, timeout=DEFAULT_TIMEOUT, max_output=DEFAULT_MAX_OUTPUT, max_line=DEFAULT_MAX_LINE, delay=timedelta(0))` | What a source runs, without a shell, with `env` merged over botwatch's environment, and how it reads its output. |
+| `CommandSettings` | A command source's settings, as a config holds them, validated against its mode and format, with its `start_state` and its `to_spec()`. |
+| `watch(supervisor, spec, *, state, once=False)` | A source for a command's output. In `poll` mode, it runs the command every `poll_interval` to completion, and reports a changed output, or with `format='json'`, each record `include` matches whose id is new since the last poll; without a baseline, its first poll is a silent baseline. In `stream` mode, it starts the command with `BOTWATCH_CURSOR` set to its cursor, reports each record that `include` matches, dropping a first line at the cursor, and starts it again after a backoff whenever it exits. The third failed run in a row goes to the supervisor's `report_down`. A state saved by a command whose digest differs starts afresh, keeping `changes`. With `once`, it polls once, or starts the stream with `BOTWATCH_ONCE=1` and reads until it exits, and a failed run raises `CommandFailedError`. A command that can't be started raises `OSError`. |
+| `CommandState` | A command source's state: `command`, the digest of what it runs; a text poll's `output`, a digest; a `json` poll's `ids`; a stream's `cursor`; `changes`, the number of polls that have reported a change; and `held_since`. |
+| `OutputChanged`, `RecordPrinted` | The `command.changed` event, with the whole `output`, and the `command.record` event, with `record`. |
+| `CommandEvent` | The union of the command events. |
+| `compute_output_digest(output)` | The digest a text poll keeps of an output, as `start_after` gives it. |
+| `CommandFailedError` | Raised by a one-pass source for a failed run: a poll that exits non-zero, outlasts its timeout or prints too much, or a stream that exits non-zero. |
+| `SupervisorClosedError` | Raised for a command started once the supervisor is closing. |
+| `Name`, `Argument`, `VariableName`, `Id`, `Text` | Validated string types. |
+
 ## Example
 
 ```python
