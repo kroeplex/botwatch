@@ -6,7 +6,9 @@
 //! before any field reads it, as 0.x does: `discover_threads: yes` is a bool, `max_line:
 //! 1_048_576` an int, `0755` octal and `1:30` sexagesimal. serde_norway resolves them by YAML
 //! 1.2's rules, so those read as text, or are refused, today. The state file is read the
-//! same way.
+//! same way. Writing needs the converse: serde_norway leaves a string such as `yes`, `on`,
+//! `1:30`, `1_000` or an RFC 3339 time unquoted, which YAML 1.1 reads as another type, so a
+//! file event id like `1:30` saved by 1.0 would read back in 0.x as the integer 90.
 
 use std::collections::BTreeSet;
 use std::path::Path;
