@@ -311,3 +311,27 @@ fn file_delay_holds_what_it_finds_to_report_it_with_what_follows() {
         assert!(harness.source_state(&key)["held_since"].is_null());
     });
 }
+
+#[test]
+fn file_follows_a_symlinked_path_keeping_it_in_its_key() {
+    Harness::test(|harness| {
+        let target = harness.write("target.jsonl", &transcript::turns(1..=2));
+        let link = harness.path("link.jsonl");
+        std::os::unix::fs::symlink(&target, &link).expect("linking the log");
+
+        let records = report(harness, config::file_from_start(&link));
+
+        assert_eq!(
+            reported(&records),
+            [
+                serde_json::json!({"turn": 1}),
+                serde_json::json!({"turn": 2})
+            ],
+        );
+        assert!(
+            records
+                .iter()
+                .all(|record| record.source == harness.file_key("link.jsonl"))
+        );
+    });
+}

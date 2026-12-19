@@ -97,6 +97,25 @@ fn add_updates_a_source_already_watched_keeping_the_settings_not_given() {
 }
 
 #[test]
+fn add_keeps_a_json_config_json() {
+    Harness::test(|harness| {
+        harness.write("watch.json", r#"{"sources": []}"#);
+
+        let finished = harness.run(&["add", "--config", "watch.json", "file", "log.jsonl"]);
+
+        let key = harness.file_key("log.jsonl");
+        assert_eq!(outcomes(&finished), [("added", key.as_str())]);
+        let text = std::fs::read_to_string(harness.path("watch.json")).expect("reading the config");
+        let edited: serde_json::Value =
+            serde_json::from_str(&text).expect("a .json config stays JSON");
+        assert_eq!(
+            edited,
+            serde_json::json!({"sources": [{"type": "file", "path": harness.path("log.jsonl")}]}),
+        );
+    });
+}
+
+#[test]
 fn add_command_writes_its_argv_and_the_directory_it_runs_in() {
     Harness::test(|harness| {
         let finished = add(

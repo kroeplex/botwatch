@@ -151,24 +151,26 @@ fn command_json_reports_each_record_whose_id_is_new() {
         let mut source = printing(harness, "runs.jsonl");
         source["format"] = serde_json::json!("json");
         source["start_after"] = serde_json::json!([]);
-        let reported = run_alone(harness, source.clone(), config::AWAKE).records();
+
+        let reported = run_alone(harness, source, config::AWAKE).records();
+
+        assert_eq!(
+            record::kinds_and_ids(&reported),
+            [("command.record", "1:a"), ("command.record", "1:7")],
+        );
+        assert_eq!(reported[0].event["record"], first[0]);
+        assert_eq!(reported[1].event["record"], first[1]);
+
         let acknowledged = reported[1].seq().to_string();
         let second = [
             serde_json::json!({"id": 7, "v": 2}),
             serde_json::json!({"id": "b", "v": 3}),
         ];
         harness.write("runs.jsonl", &transcript::lines(&second));
-
         let finished = harness.watch(&["--ack", &acknowledged]);
 
         finished.assert_code(0);
         let records = finished.records();
-        assert_eq!(
-            record::kinds_and_ids(&reported),
-            [("command.record", "1:a"), ("command.record", "1:7"),],
-        );
-        assert_eq!(reported[0].event["record"], first[0]);
-        assert_eq!(reported[1].event["record"], first[1]);
         assert_eq!(record::kinds_and_ids(&records), [("command.record", "2:b")]);
         assert_eq!(records[0].event["record"], second[1]);
     });
@@ -222,13 +224,8 @@ fn command_reports_its_third_failed_run_in_a_row_once_as_source_down() {
         assert!(!records[0].replay);
         assert!(records[0].seq.is_some());
         assert!(records[0].event["error"].is_string());
-        assert_eq!(
-            harness.state()["buffer"]
-                .as_array()
-                .map(Vec::len)
-                .unwrap_or_default(),
-            0
-        );
+        let buffer = harness.state()["buffer"].clone();
+        assert!(buffer.as_array().is_none_or(Vec::is_empty));
     });
 }
 
@@ -280,5 +277,20 @@ fn command_whose_argv_changes_starts_afresh_keeping_its_count_of_changes() {
             [("command.changed", "changed:2")]
         );
         assert_eq!(records[0].event["output"], "merged");
+    });
+}
+
+#[test]
+fn command_counts_a_poll_past_its_timeout_as_a_failed_run() {
+    Harness::test(|harness| {
+        let mut source = config::command("status", &["sleep", "30"]);
+        source["timeout"] = serde_json::json!("200ms");
+
+        let finished = run_alone(harness, source, "5s");
+
+        let records = finished.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].kind(), "botwatch.source_down");
+        assert_eq!(records[0].source, KEY);
     });
 }
