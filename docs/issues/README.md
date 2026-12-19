@@ -7,7 +7,7 @@ Conventions and how to write a good issue: **[the shared issue tracker guide](ht
 
 | # | Title | Kind | Status |
 |---|---|---|---|
-| [0026](0026.md) | (reserved) Rewrite botwatch in Rust | RFC | Open |
+| [0026](0026.md) | Rewrite botwatch in Rust | RFC | Open |
 | [0025](0025.md) | Watch a command's output as a source | RFC | Resolved |
 | [0024](0024.md) | Watch a Google Cloud resource's IAM policy as a source | Enhancement | Resolved |
 | [0023](0023.md) | Peek at what a run would report, without consuming it | Enhancement | Resolved |
