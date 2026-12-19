@@ -260,3 +260,31 @@ fn command_fails_its_source_when_its_program_is_missing() {
         assert!(records[0].event["error"].is_string());
     });
 }
+
+#[test]
+fn command_whose_argv_changes_starts_afresh_keeping_its_count_of_changes() {
+    Harness::test(|harness| {
+        let path = harness.write("status.txt", "pending\n");
+        let path = path.to_str().expect("the path is UTF-8");
+        let mut source = printing(harness, "status.txt");
+        source["start_after"] = json!("");
+        let reported = run_alone(harness, source, config::AWAKE).records();
+        let acknowledged = reported[0].seq().to_string();
+        harness.write("status.txt", "approved\n");
+        let edited = config::command("status", &["cat", "--", path]);
+        harness.configure(&config::watching(&[edited.clone()], config::ASLEEP));
+        let afresh = harness.watch(&["--ack", &acknowledged]);
+        harness.write("status.txt", "merged\n");
+
+        let finished = run_alone(harness, edited, config::AWAKE);
+
+        afresh.assert_code(0);
+        assert_eq!(afresh.records(), []);
+        let records = finished.records();
+        assert_eq!(
+            kinds_and_ids(&records),
+            [("command.changed".to_owned(), "changed:2".to_owned())]
+        );
+        assert_eq!(records[0].event["output"], "merged");
+    });
+}

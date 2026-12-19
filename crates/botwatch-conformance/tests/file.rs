@@ -1,6 +1,8 @@
 //! The file source: the records appended to a JSON-lines file, cut by `include` and
 //! `fields`, and the rewinds it reports.
 
+use std::time::Duration;
+
 use botwatch_conformance::config;
 use botwatch_conformance::harness::Harness;
 use botwatch_conformance::process;
@@ -277,5 +279,30 @@ fn file_fails_on_a_directory_reporting_it_once() {
             .filter(|record| record.replay)
             .collect();
         assert_eq!(replayed, []);
+    });
+}
+
+#[test]
+fn file_delay_holds_what_it_finds_to_report_it_with_what_follows() {
+    Harness::test(|harness| {
+        let log = harness.write("log.jsonl", "{\"turn\": 1}\n");
+        let key = harness.file_key("log.jsonl");
+        let mut source = config::file_from_start(&log);
+        source["delay"] = json!("3s");
+        harness.configure(&config::watching(&[source], config::AWAKE));
+        let running = harness.start_watch(&[]);
+        process::eventually("the source to hold its record", || {
+            harness.source_state(&key)["held_since"].is_string()
+        });
+
+        harness.append("log.jsonl", "{\"turn\": 2}\n");
+
+        let finished = running.wait();
+        finished.assert_code(0);
+        let records = finished.records();
+        assert_eq!(reported(&records), [json!({"turn": 1}), json!({"turn": 2})]);
+        assert!(records.iter().all(|record| record.wake));
+        assert!(finished.elapsed >= Duration::from_secs(3));
+        assert!(harness.source_state(&key)["held_since"].is_null());
     });
 }

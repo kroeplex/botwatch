@@ -211,3 +211,19 @@ fn run_exits_130_on_sigint() {
         running.wait().assert_code(130);
     });
 }
+
+#[test]
+fn run_exits_2_acknowledging_nothing_when_its_reader_has_gone() {
+    Harness::test(|harness| {
+        let log = harness.write("log.jsonl", TWO_RECORDS);
+        let mut config = config::watching(&[config::file_from_start(&log)], config::AWAKE);
+        config["ack"] = json!("exit");
+        harness.configure(&config);
+
+        let finished = harness.watch_unread();
+
+        finished.assert_code(2);
+        let buffer = harness.state()["buffer"].clone();
+        assert_eq!(buffer.as_array().map(Vec::len), Some(2));
+    });
+}

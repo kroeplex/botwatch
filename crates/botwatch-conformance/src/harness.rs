@@ -118,13 +118,19 @@ impl Harness {
         self.yaml(STATE)
     }
 
-    /// Whether the state file holds a state for the source with `key`, as it does once the
-    /// source's starting checkpoint is saved.
-    pub fn has_state_for(&self, key: &str) -> bool {
+    /// The state the state file holds for the source with `key`, or null while there's no
+    /// state file, or none for it.
+    pub fn source_state(&self, key: &str) -> serde_json::Value {
         let text = std::fs::read_to_string(self.path(STATE)).unwrap_or_default();
         let state: serde_json::Value = serde_norway::from_str(&text).unwrap_or_default();
 
-        !state["sources"][key].is_null()
+        state["sources"][key].clone()
+    }
+
+    /// Whether the state file holds a state for the source with `key`, as it does once the
+    /// source's starting checkpoint is saved.
+    pub fn has_state_for(&self, key: &str) -> bool {
+        !self.source_state(key).is_null()
     }
 
     /// Replaces the state file with `state`, written as JSON, which is YAML.
@@ -149,11 +155,20 @@ impl Harness {
         self.start(arguments).wait()
     }
 
+    /// The arguments of a run on the config and the state file, with `extra` ones.
+    fn watching<'a>(extra: &[&'a str]) -> Vec<&'a str> {
+        [&["run", "--config", CONFIG, "--state", STATE], extra].concat()
+    }
+
     /// Starts a run on the config and the state file, with `extra` arguments.
     pub fn start_watch(&self, extra: &[&str]) -> Running {
-        let arguments = [&["run", "--config", CONFIG, "--state", STATE], extra].concat();
+        self.start(&Self::watching(extra))
+    }
 
-        self.start(&arguments)
+    /// Runs a run on the config and the state file to its end, with nothing reading its
+    /// stdout.
+    pub fn watch_unread(&self) -> Finished {
+        Running::start_unread(self.command(&Self::watching(&[]))).wait()
     }
 
     /// Runs a run on the config and the state file, with `extra` arguments, to its end.

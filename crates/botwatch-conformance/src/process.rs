@@ -110,13 +110,26 @@ pub struct Running {
     started: Instant,
     lines: Receiver<String>,
     received: Vec<String>,
+
+    /// The thread reading stdout, unless nothing reads it.
     stdout: Option<JoinHandle<()>>,
+
     stderr: Option<JoinHandle<String>>,
 }
 
 impl Running {
     /// Starts `command` with stdin closed and stdout and stderr captured.
-    pub fn start(mut command: Command) -> Self {
+    pub fn start(command: Command) -> Self {
+        Self::spawn(command, true)
+    }
+
+    /// Starts `command` like [`Running::start`], but with nothing reading its stdout, as
+    /// when a caller has gone.
+    pub fn start_unread(command: Command) -> Self {
+        Self::spawn(command, false)
+    }
+
+    fn spawn(mut command: Command, read: bool) -> Self {
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -127,14 +140,16 @@ impl Running {
         let stderr = child.stderr.take().expect("stderr is piped");
         let (sender, lines) = std::sync::mpsc::channel();
 
-        let stdout = std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let line = line.expect("stdout is UTF-8");
+        let stdout = read.then(|| {
+            std::thread::spawn(move || {
+                for line in BufReader::new(stdout).lines() {
+                    let line = line.expect("stdout is UTF-8");
 
-                if sender.send(line).is_err() {
-                    break;
+                    if sender.send(line).is_err() {
+                        break;
+                    }
                 }
-            }
+            })
         });
 
         let stderr = std::thread::spawn(move || {
@@ -150,7 +165,7 @@ impl Running {
             started: Instant::now(),
             lines,
             received: Vec::new(),
-            stdout: Some(stdout),
+            stdout,
             stderr: Some(stderr),
         }
     }
@@ -191,11 +206,10 @@ impl Running {
             stop(&mut self.child);
         }
 
-        let stdout = self
-            .stdout
-            .take()
-            .expect("stdout is read until it's waited for");
-        stdout.join().expect("reading stdout");
+        if let Some(stdout) = self.stdout.take() {
+            stdout.join().expect("reading stdout");
+        }
+
         let mut lines: Vec<String> = std::mem::take(&mut self.received);
         lines.extend(self.lines.try_iter());
 
