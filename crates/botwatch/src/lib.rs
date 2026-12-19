@@ -1,1 +1,11 @@
 //! botwatch: a one-shot select over many event sources, for agents.
+//!
+//! A run loads a config of sources and a state file, blocks until events arrive or a timeout
+//! elapses, writes the new events as JSON lines, saves how far each source got, and returns.
+
+pub mod time;
+pub mod duration;
+pub mod filter;
+pub mod source;
+pub mod delay;
+pub mod driver;
