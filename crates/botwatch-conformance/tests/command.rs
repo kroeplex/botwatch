@@ -4,50 +4,32 @@
 use botwatch_conformance::config;
 use botwatch_conformance::harness::Harness;
 use botwatch_conformance::process::Finished;
-use botwatch_conformance::record::Record;
-use serde_json::Value;
-use serde_json::json;
+use botwatch_conformance::record;
+use botwatch_conformance::transcript;
 
 /// The key of the command source each test watches.
 const KEY: &str = "command:status";
 
 /// Configures `source` alone, waiting up to `quiet_timeout` for it, and runs it to its end,
 /// expecting it to end normally.
-fn run_alone(harness: &Harness, source: Value, quiet_timeout: &str) -> Finished {
+fn run_alone(harness: &Harness, source: serde_json::Value, quiet_timeout: &str) -> Finished {
     harness.configure(&config::watching(&[source], quiet_timeout));
 
     let finished = harness.watch(&[]);
 
     finished.assert_code(0);
+
     finished
 }
 
 /// A source named `status` printing the file `name` in the scratch directory.
-fn printing(harness: &Harness, name: &str) -> Value {
+fn printing(harness: &Harness, name: &str) -> serde_json::Value {
     let path = harness.path(name);
 
     config::command(
         "status",
         &["cat", path.to_str().expect("the path is UTF-8")],
     )
-}
-
-/// Each record's event type and id.
-fn kinds_and_ids(records: &[Record]) -> Vec<(String, String)> {
-    records
-        .iter()
-        .map(|record| (record.kind().to_owned(), record.id().to_owned()))
-        .collect()
-}
-
-/// The source's saved state.
-fn saved(harness: &Harness) -> Value {
-    harness.state()["sources"][KEY].clone()
-}
-
-/// The JSON lines of `records`.
-fn lines(records: &[Value]) -> String {
-    records.iter().map(|record| format!("{record}\n")).collect()
 }
 
 #[test]
@@ -58,9 +40,9 @@ fn command_text_makes_its_first_poll_a_silent_baseline() {
         let finished = run_alone(harness, printing(harness, "status.txt"), config::ASLEEP);
 
         assert_eq!(finished.records(), []);
-        assert_eq!(saved(harness)["type"], "command");
-        assert_eq!(saved(harness)["changes"], 0);
-        assert!(saved(harness)["output"].is_string());
+        assert_eq!(harness.source_state(KEY)["type"], "command");
+        assert_eq!(harness.source_state(KEY)["changes"], 0);
+        assert!(harness.source_state(KEY)["output"].is_string());
     });
 }
 
@@ -75,14 +57,14 @@ fn command_text_reports_a_changed_output_with_trailing_newlines_removed() {
 
         let records = finished.records();
         assert_eq!(
-            kinds_and_ids(&records),
-            [("command.changed".to_owned(), "changed:1".to_owned())]
+            record::kinds_and_ids(&records),
+            [("command.changed", "changed:1")]
         );
         assert_eq!(records[0].source, KEY);
         assert!(records[0].wake);
         assert_eq!(records[0].event["output"], "approved");
         assert!(records[0].event["time"].is_string());
-        assert_eq!(saved(harness)["changes"], 1);
+        assert_eq!(harness.source_state(KEY)["changes"], 1);
     });
 }
 
@@ -91,14 +73,14 @@ fn command_text_start_after_of_nothing_reports_the_first_poll() {
     Harness::test(|harness| {
         harness.write("status.txt", "pending\n");
         let mut source = printing(harness, "status.txt");
-        source["start_after"] = json!("");
+        source["start_after"] = serde_json::json!("");
 
         let finished = run_alone(harness, source, config::AWAKE);
 
         let records = finished.records();
         assert_eq!(
-            kinds_and_ids(&records),
-            [("command.changed".to_owned(), "changed:1".to_owned())]
+            record::kinds_and_ids(&records),
+            [("command.changed", "changed:1")]
         );
         assert_eq!(records[0].event["output"], "pending");
     });
@@ -109,7 +91,7 @@ fn command_text_start_after_of_the_output_known_reports_nothing() {
     Harness::test(|harness| {
         harness.write("status.txt", "pending\n");
         let mut source = printing(harness, "status.txt");
-        source["start_after"] = json!("pending");
+        source["start_after"] = serde_json::json!("pending");
 
         let finished = run_alone(harness, source, config::ASLEEP);
 
@@ -124,8 +106,8 @@ fn command_runs_with_its_env_merged_over_botwatchs() {
             "status",
             &["sh", "-c", "echo \"$GREETING\"; test -n \"$PATH\""],
         );
-        source["env"] = json!({"GREETING": "hello"});
-        source["start_after"] = json!("");
+        source["env"] = serde_json::json!({"GREETING": "hello"});
+        source["start_after"] = serde_json::json!("");
 
         let finished = run_alone(harness, source, config::AWAKE);
 
@@ -140,48 +122,54 @@ fn command_json_makes_its_first_poll_a_silent_baseline_of_ids() {
     Harness::test(|harness| {
         harness.write(
             "runs.jsonl",
-            &lines(&[json!({"id": "a", "v": 1}), json!({"id": 7, "v": 2})]),
+            &transcript::lines(&[
+                serde_json::json!({"id": "a", "v": 1}),
+                serde_json::json!({"id": 7, "v": 2}),
+            ]),
         );
         let mut source = printing(harness, "runs.jsonl");
-        source["format"] = json!("json");
+        source["format"] = serde_json::json!("json");
 
         let finished = run_alone(harness, source, config::ASLEEP);
 
         assert_eq!(finished.records(), []);
-        assert_eq!(saved(harness)["ids"], json!(["7", "a"]));
+        assert_eq!(
+            harness.source_state(KEY)["ids"],
+            serde_json::json!(["7", "a"])
+        );
     });
 }
 
 #[test]
 fn command_json_reports_each_record_whose_id_is_new() {
     Harness::test(|harness| {
-        let first = [json!({"id": "a", "v": 1}), json!({"id": 7, "v": 2})];
-        harness.write("runs.jsonl", &lines(&first));
+        let first = [
+            serde_json::json!({"id": "a", "v": 1}),
+            serde_json::json!({"id": 7, "v": 2}),
+        ];
+        harness.write("runs.jsonl", &transcript::lines(&first));
         let mut source = printing(harness, "runs.jsonl");
-        source["format"] = json!("json");
-        source["start_after"] = json!([]);
+        source["format"] = serde_json::json!("json");
+        source["start_after"] = serde_json::json!([]);
         let reported = run_alone(harness, source.clone(), config::AWAKE).records();
         let acknowledged = reported[1].seq().to_string();
-        let second = [json!({"id": 7, "v": 2}), json!({"id": "b", "v": 3})];
-        harness.write("runs.jsonl", &lines(&second));
+        let second = [
+            serde_json::json!({"id": 7, "v": 2}),
+            serde_json::json!({"id": "b", "v": 3}),
+        ];
+        harness.write("runs.jsonl", &transcript::lines(&second));
 
         let finished = harness.watch(&["--ack", &acknowledged]);
 
         finished.assert_code(0);
         let records = finished.records();
         assert_eq!(
-            kinds_and_ids(&reported),
-            [
-                ("command.record".to_owned(), "1:a".to_owned()),
-                ("command.record".to_owned(), "1:7".to_owned()),
-            ],
+            record::kinds_and_ids(&reported),
+            [("command.record", "1:a"), ("command.record", "1:7"),],
         );
         assert_eq!(reported[0].event["record"], first[0]);
         assert_eq!(reported[1].event["record"], first[1]);
-        assert_eq!(
-            kinds_and_ids(&records),
-            [("command.record".to_owned(), "2:b".to_owned())]
-        );
+        assert_eq!(record::kinds_and_ids(&records), [("command.record", "2:b")]);
         assert_eq!(records[0].event["record"], second[1]);
     });
 }
@@ -190,26 +178,29 @@ fn command_json_reports_each_record_whose_id_is_new() {
 fn command_json_reads_ids_at_id_field_and_cuts_records_to_include_and_fields() {
     Harness::test(|harness| {
         let runs = [
-            json!({"run": {"id": 42, "attempt": 1}, "status": "failed"}),
-            json!({"run": {"id": 43, "attempt": 1}, "status": "passed"}),
-            json!({"status": "failed"}),
+            serde_json::json!({"run": {"id": 42, "attempt": 1}, "status": "failed"}),
+            serde_json::json!({"run": {"id": 43, "attempt": 1}, "status": "passed"}),
+            serde_json::json!({"status": "failed"}),
         ];
-        harness.write("runs.jsonl", &lines(&runs));
+        harness.write("runs.jsonl", &transcript::lines(&runs));
         let mut source = printing(harness, "runs.jsonl");
-        source["format"] = json!("json");
-        source["start_after"] = json!([]);
-        source["id_field"] = json!("run.id");
-        source["include"] = json!([{"status": "failed"}]);
-        source["fields"] = json!(["run.id"]);
+        source["format"] = serde_json::json!("json");
+        source["start_after"] = serde_json::json!([]);
+        source["id_field"] = serde_json::json!("run.id");
+        source["include"] = serde_json::json!([{"status": "failed"}]);
+        source["fields"] = serde_json::json!(["run.id"]);
 
         let finished = run_alone(harness, source, config::AWAKE);
 
         let records = finished.records();
         assert_eq!(
-            kinds_and_ids(&records),
-            [("command.record".to_owned(), "1:42".to_owned())]
+            record::kinds_and_ids(&records),
+            [("command.record", "1:42")]
         );
-        assert_eq!(records[0].event["record"], json!({"run": {"id": 42}}));
+        assert_eq!(
+            records[0].event["record"],
+            serde_json::json!({"run": {"id": 42}})
+        );
     });
 }
 
@@ -267,23 +258,26 @@ fn command_whose_argv_changes_starts_afresh_keeping_its_count_of_changes() {
         let path = harness.write("status.txt", "pending\n");
         let path = path.to_str().expect("the path is UTF-8");
         let mut source = printing(harness, "status.txt");
-        source["start_after"] = json!("");
+        source["start_after"] = serde_json::json!("");
         let reported = run_alone(harness, source, config::AWAKE).records();
         let acknowledged = reported[0].seq().to_string();
-        harness.write("status.txt", "approved\n");
         let edited = config::command("status", &["cat", "--", path]);
-        harness.configure(&config::watching(&[edited.clone()], config::ASLEEP));
-        let afresh = harness.watch(&["--ack", &acknowledged]);
-        harness.write("status.txt", "merged\n");
+        let watching = config::watching(std::slice::from_ref(&edited), config::ASLEEP);
+        harness.configure(&watching);
+        harness.write("status.txt", "approved\n");
 
-        let finished = run_alone(harness, edited, config::AWAKE);
+        let afresh = harness.watch(&["--ack", &acknowledged]);
 
         afresh.assert_code(0);
         assert_eq!(afresh.records(), []);
+
+        harness.write("status.txt", "merged\n");
+        let finished = run_alone(harness, edited, config::AWAKE);
+
         let records = finished.records();
         assert_eq!(
-            kinds_and_ids(&records),
-            [("command.changed".to_owned(), "changed:2".to_owned())]
+            record::kinds_and_ids(&records),
+            [("command.changed", "changed:2")]
         );
         assert_eq!(records[0].event["output"], "merged");
     });

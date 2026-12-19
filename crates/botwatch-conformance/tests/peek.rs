@@ -6,6 +6,7 @@ use botwatch_conformance::harness::Harness;
 use botwatch_conformance::harness::STATE;
 use botwatch_conformance::process;
 use botwatch_conformance::process::Finished;
+use botwatch_conformance::transcript;
 
 /// Peeks at the config and the state file, with `extra` arguments.
 fn peek(harness: &Harness, extra: &[&str]) -> Finished {
@@ -20,9 +21,9 @@ fn saved(harness: &Harness) -> Vec<u8> {
 /// Configures a file source on a log holding one record, starting at its end, and runs it
 /// once, so that the state file has it there.
 fn run_once_on_a_quiet_log(harness: &Harness) {
-    let log = harness.write("log.jsonl", "{\"turn\": 1}\n");
-    harness.configure(&config::watching(&[config::file(&log)], config::ASLEEP));
+    let log = harness.write("log.jsonl", &transcript::turn(1));
 
+    harness.configure(&config::watching(&[config::file(&log)], config::ASLEEP));
     harness.watch(&[]).assert_code(0);
 }
 
@@ -44,7 +45,7 @@ fn peek_exits_1_when_every_source_finds_nothing_new() {
 fn peek_prints_what_a_run_would_report_without_a_seq_or_saving() {
     Harness::test(|harness| {
         run_once_on_a_quiet_log(harness);
-        harness.append("log.jsonl", "{\"turn\": 2}\n");
+        harness.append("log.jsonl", &transcript::turn(2));
         let before = saved(harness);
 
         let finished = peek(harness, &[]);
@@ -64,11 +65,9 @@ fn peek_prints_what_a_run_would_report_without_a_seq_or_saving() {
 #[test]
 fn peek_prints_unacknowledged_events_as_replays_marking_none_replayed() {
     Harness::test(|harness| {
-        let log = harness.write("log.jsonl", "{\"turn\": 1}\n");
-        harness.configure(&config::watching(
-            &[config::file_from_start(&log)],
-            config::AWAKE,
-        ));
+        let log = harness.write("log.jsonl", &transcript::turn(1));
+        let source = config::file_from_start(&log);
+        harness.configure(&config::watching(&[source], config::AWAKE));
         let written = harness.watch(&[]).records();
         let before = saved(harness);
 
@@ -81,7 +80,9 @@ fn peek_prints_unacknowledged_events_as_replays_marking_none_replayed() {
         assert!(records[0].replay);
         assert!(records[0].wake);
         assert_eq!(records[0].seq, written[0].seq);
+
         let replayed = harness.watch(&[]).records();
+
         assert!(replayed[0].wake);
     });
 }
@@ -93,13 +94,15 @@ fn peek_exits_3_while_a_run_holds_the_state_file_leaving_it_running() {
         let key = harness.file_key("log.jsonl");
         harness.configure(&config::watching(&[config::file(&log)], config::AWAKE));
         let running = harness.start_watch(&[]);
-        process::eventually("the run to start", || harness.has_state_for(&key));
+        process::wait_for("the run to start", || harness.has_state_for(&key));
 
         let finished = peek(harness, &[]);
 
         finished.assert_code(3);
         assert_eq!(finished.records(), []);
-        harness.append("log.jsonl", "{\"turn\": 1}\n");
+
+        harness.append("log.jsonl", &transcript::turn(1));
+
         let run = running.wait();
         run.assert_code(0);
         assert_eq!(run.records().len(), 1);
@@ -110,7 +113,7 @@ fn peek_exits_3_while_a_run_holds_the_state_file_leaving_it_running() {
 fn peek_exits_3_when_the_state_file_was_saved_within_its_idle() {
     Harness::test(|harness| {
         run_once_on_a_quiet_log(harness);
-        harness.append("log.jsonl", "{\"turn\": 2}\n");
+        harness.append("log.jsonl", &transcript::turn(2));
 
         let finished = peek(harness, &["--idle", "1h"]);
 

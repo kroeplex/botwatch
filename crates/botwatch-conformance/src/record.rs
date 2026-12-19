@@ -37,6 +37,22 @@ impl Record {
     }
 }
 
+/// Each record's event type and id.
+pub fn kinds_and_ids(records: &[Record]) -> Vec<(&str, &str)> {
+    records
+        .iter()
+        .map(|record| (record.kind(), record.id()))
+        .collect()
+}
+
+/// Each record's `seq`, `replay` and `wake`, which say whether it woke the caller.
+pub fn wakes(records: &[Record]) -> Vec<(u64, bool, bool)> {
+    records
+        .iter()
+        .map(|record| (record.seq(), record.replay, record.wake))
+        .collect()
+}
+
 /// Every record in `stdout`, which holds nothing but JSON lines.
 pub fn parse(stdout: &str) -> Vec<Record> {
     stdout

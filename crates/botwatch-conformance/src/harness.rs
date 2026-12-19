@@ -1,6 +1,7 @@
 //! The fixture every test runs in: the binary under test, and a scratch directory for its
 //! config, its state file and what it watches.
 
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
@@ -32,6 +33,7 @@ fn binary() -> Option<PathBuf> {
 /// it never sees it half-written.
 fn replace(path: &Path, contents: &str) {
     let temporary = path.with_extension("tmp");
+
     std::fs::write(&temporary, contents).expect("writing a file");
     std::fs::rename(&temporary, path).expect("renaming a file into place");
 }
@@ -44,15 +46,6 @@ pub struct Harness {
 }
 
 impl Harness {
-    /// Runs `body` on the binary under test in a fresh scratch directory, or skips it, saying
-    /// why, when `BOTWATCH_BIN` is unset.
-    pub fn test(body: impl FnOnce(&Self)) {
-        match binary() {
-            Some(binary) => body(&Self::new(binary)),
-            None => println!("skipped: {BINARY} names no botwatch binary to test"),
-        }
-    }
-
     fn new(binary: PathBuf) -> Self {
         let scratch = tempfile::tempdir().expect("creating a scratch directory");
 
@@ -64,6 +57,15 @@ impl Harness {
             binary,
             root,
             _scratch: scratch,
+        }
+    }
+
+    /// Runs `body` on the binary under test in a fresh scratch directory, or skips it, saying
+    /// why, when `BOTWATCH_BIN` is unset.
+    pub fn test(body: impl FnOnce(&Self)) {
+        match binary() {
+            Some(binary) => body(&Self::new(binary)),
+            None => println!("skipped: {BINARY} names no botwatch binary to test"),
         }
     }
 
@@ -85,13 +87,15 @@ impl Harness {
     /// Writes `contents` to `name` in the scratch directory, returning its path.
     pub fn write(&self, name: &str, contents: &str) -> PathBuf {
         let path = self.path(name);
+
         std::fs::write(&path, contents).expect("writing a scratch file");
+
         path
     }
 
     /// Appends `contents` to `name` in the scratch directory, as a writer would.
     pub fn append(&self, name: &str, contents: &str) {
-        let mut file = std::fs::OpenOptions::new()
+        let mut file = OpenOptions::new()
             .append(true)
             .create(true)
             .open(self.path(name))

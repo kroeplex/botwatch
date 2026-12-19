@@ -3,6 +3,7 @@
 //! records, exit statuses and state files with the contract every implementation keeps.
 //! Without `BOTWATCH_BIN`, each test passes at once, saying why.
 
+pub mod transcript;
 pub mod record;
 pub mod process;
 pub mod config;

@@ -1,31 +1,29 @@
 //! The buffer and its acknowledgement: `--ack`, `ack: exit`, replays that wake once, and
 //! `seq`s that are never issued twice.
 
-use std::time::Duration;
 use std::time::SystemTime;
 
 use botwatch_conformance::config;
 use botwatch_conformance::harness::CONFIG;
 use botwatch_conformance::harness::Harness;
+use botwatch_conformance::harness::STATE;
+use botwatch_conformance::record;
 use botwatch_conformance::record::Record;
+use botwatch_conformance::transcript;
 use nix::sys::signal::Signal;
-use serde_json::Value;
-use serde_json::json;
 
-const THREE_RECORDS: &str = "{\"turn\": 1}\n{\"turn\": 2}\n{\"turn\": 3}\n";
-
-/// Configures a file source on a log holding [`THREE_RECORDS`], read from its start, and
-/// returns the records of a first run on it.
+/// Configures a file source on a log of three turns, read from its start, and returns the
+/// records of a first run on it.
 fn report_three(harness: &Harness, quiet_timeout: &str) -> Vec<Record> {
-    let log = harness.write("log.jsonl", THREE_RECORDS);
-    harness.configure(&config::watching(
-        &[config::file_from_start(&log)],
-        quiet_timeout,
-    ));
+    let log = harness.write("log.jsonl", &transcript::turns(1..=3));
+    let source = config::file_from_start(&log);
+
+    harness.configure(&config::watching(&[source], quiet_timeout));
 
     let finished = harness.watch(&[]);
 
     finished.assert_code(0);
+
     finished.records()
 }
 
@@ -34,33 +32,44 @@ fn seqs(records: &[Record]) -> Vec<u64> {
     records.iter().map(Record::seq).collect()
 }
 
+/// The entries of the state file's buffer.
+fn buffer(harness: &Harness) -> Vec<serde_json::Value> {
+    harness.state()["buffer"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
 /// The `seq`s in the state file's buffer.
 fn buffered_seqs(harness: &Harness) -> Vec<u64> {
-    let state = harness.state();
-    let buffer = state["buffer"].as_array().cloned().unwrap_or_default();
-
-    buffer
+    buffer(harness)
         .iter()
         .map(|entry| entry["seq"].as_u64().expect("a buffered seq is an integer"))
         .collect()
 }
 
-/// Whether each event in the state file's buffer is marked `replayed`.
+/// Each buffered event's `replayed` mark.
 fn replayed_marks(harness: &Harness) -> Vec<bool> {
-    let state = harness.state();
-    let buffer = state["buffer"].as_array().cloned().unwrap_or_default();
-
-    buffer
+    buffer(harness)
         .iter()
-        .map(|entry| entry["replayed"] == Value::Bool(true))
+        .map(|entry| entry["replayed"] == serde_json::Value::Bool(true))
         .collect()
 }
 
-/// Rewrites the config's quiet timeout, keeping the rest.
-fn set_quiet_timeout(harness: &Harness, quiet_timeout: &str) {
-    let mut config = harness.yaml(CONFIG);
-    config["quiet_timeout"] = json!(quiet_timeout);
-    harness.configure(&config);
+/// Rewrites the config's `key` as `value`, keeping the rest.
+fn set(harness: &Harness, key: &str, value: &str) {
+    let mut edited = harness.yaml(CONFIG);
+
+    edited[key] = serde_json::json!(value);
+    harness.configure(&edited);
+}
+
+/// What [`record::wakes`] should be for replays of `first` with `wake`.
+fn replays_of(first: &[Record], wake: bool) -> Vec<(u64, bool, bool)> {
+    seqs(first)
+        .into_iter()
+        .map(|seq| (seq, true, wake))
+        .collect()
 }
 
 #[test]
@@ -95,7 +104,7 @@ fn ack_of_the_last_seq_leaves_nothing_to_replay() {
     Harness::test(|harness| {
         let first = report_three(harness, config::AWAKE);
         let acknowledged = first[2].seq().to_string();
-        set_quiet_timeout(harness, config::ASLEEP);
+        set(harness, "quiet_timeout", config::ASLEEP);
 
         let finished = harness.watch(&["--ack", &acknowledged]);
 
@@ -112,7 +121,7 @@ fn ack_of_a_stale_seq_drops_nothing_more() {
         let later = first[1].seq().to_string();
         let earlier = first[0].seq().to_string();
         harness.watch(&["--ack", &later]).assert_code(0);
-        set_quiet_timeout(harness, config::ASLEEP);
+        set(harness, "quiet_timeout", config::ASLEEP);
 
         let finished = harness.watch(&["--ack", &earlier]);
 
@@ -138,11 +147,9 @@ fn ack_of_a_seq_never_issued_acknowledges_nothing_with_a_warning() {
 #[test]
 fn ack_needs_a_state_file() {
     Harness::test(|harness| {
-        let log = harness.write("log.jsonl", THREE_RECORDS);
-        harness.configure(&config::watching(
-            &[config::file_from_start(&log)],
-            config::AWAKE,
-        ));
+        let log = harness.write("log.jsonl", &transcript::turns(1..=3));
+        let source = config::file_from_start(&log);
+        harness.configure(&config::watching(&[source], config::AWAKE));
 
         let finished = harness.run(&["run", "--config", CONFIG, "--ack", "1"]);
 
@@ -154,12 +161,12 @@ fn ack_needs_a_state_file() {
 #[test]
 fn ack_exit_acknowledges_everything_a_normal_run_wrote() {
     Harness::test(|harness| {
-        let log = harness.write("log.jsonl", THREE_RECORDS);
-        let mut config = config::watching(&[config::file_from_start(&log)], config::AWAKE);
-        config["ack"] = json!("exit");
-        harness.configure(&config);
+        let log = harness.write("log.jsonl", &transcript::turns(1..=3));
+        let mut edited = config::watching(&[config::file_from_start(&log)], config::AWAKE);
+        edited["ack"] = serde_json::json!("exit");
+        harness.configure(&edited);
         harness.watch(&[]).assert_code(0);
-        set_quiet_timeout(harness, config::ASLEEP);
+        set(harness, "quiet_timeout", config::ASLEEP);
 
         let finished = harness.watch(&[]);
 
@@ -172,19 +179,19 @@ fn ack_exit_acknowledges_everything_a_normal_run_wrote() {
 #[test]
 fn ack_exit_leaves_what_a_stopped_run_wrote_to_be_replayed() {
     Harness::test(|harness| {
-        let log = harness.write("log.jsonl", "{\"turn\": 1}\n");
-        let mut config = config::watching(&[config::file_from_start(&log)], config::AWAKE);
-        config["ack"] = json!("exit");
-        config["linger"] = json!("10m");
-        harness.configure(&config);
+        let log = harness.write("log.jsonl", &transcript::turn(1));
+        let mut edited = config::watching(&[config::file_from_start(&log)], config::AWAKE);
+        edited["ack"] = serde_json::json!("exit");
+        edited["linger"] = serde_json::json!("10m");
+        harness.configure(&edited);
         let mut running = harness.start_watch(&[]);
         let written = running.next_record();
-        running.signal(Signal::SIGTERM);
-        running.wait().assert_code(143);
-        let mut config = harness.yaml(CONFIG);
-        config["linger"] = json!(config::LINGER);
-        harness.configure(&config);
 
+        running.signal(Signal::SIGTERM);
+
+        running.wait().assert_code(143);
+
+        set(harness, "linger", config::LINGER);
         let finished = harness.watch(&[]);
 
         finished.assert_code(0);
@@ -205,33 +212,15 @@ fn replays_wake_once_then_ride_along() {
         let waking = harness.watch(&[]);
 
         waking.assert_code(0);
-        let wakes: Vec<_> = waking
-            .records()
-            .iter()
-            .map(|record| (record.seq(), record.replay, record.wake))
-            .collect();
-        let expected: Vec<_> = seqs(&first)
-            .into_iter()
-            .map(|seq| (seq, true, true))
-            .collect();
-        assert_eq!(wakes, expected);
+        assert_eq!(record::wakes(&waking.records()), replays_of(&first, true));
         assert_eq!(replayed_marks(harness), [true, true, true]);
-        set_quiet_timeout(harness, "1500ms");
 
+        set(harness, "quiet_timeout", config::ASLEEP);
         let riding = harness.watch(&[]);
 
         riding.assert_code(0);
-        let wakes: Vec<_> = riding
-            .records()
-            .iter()
-            .map(|record| (record.seq(), record.replay, record.wake))
-            .collect();
-        let expected: Vec<_> = seqs(&first)
-            .into_iter()
-            .map(|seq| (seq, true, false))
-            .collect();
-        assert_eq!(wakes, expected);
-        assert!(riding.elapsed >= Duration::from_millis(1500));
+        assert_eq!(record::wakes(&riding.records()), replays_of(&first, false));
+        assert!(riding.elapsed >= config::ASLEEP_FOR);
     });
 }
 
@@ -240,21 +229,21 @@ fn replays_riding_along_precede_a_new_event_that_wakes() {
     Harness::test(|harness| {
         let first = report_three(harness, config::AWAKE);
         harness.watch(&[]).assert_code(0);
-        harness.append("log.jsonl", "{\"turn\": 4}\n");
+        harness.append("log.jsonl", &transcript::turn(4));
 
         let finished = harness.watch(&[]);
 
         finished.assert_code(0);
-        let wakes: Vec<_> = finished
-            .records()
-            .iter()
-            .map(|record| (record.replay, record.wake))
+        let records = finished.records();
+        let wakes: Vec<_> = record::wakes(&records)
+            .into_iter()
+            .map(|(_, replay, wake)| (replay, wake))
             .collect();
         assert_eq!(
             wakes,
             [(true, false), (true, false), (true, false), (false, true)]
         );
-        assert!(finished.records()[3].seq() > first[2].seq());
+        assert!(records[3].seq() > first[2].seq());
     });
 }
 
@@ -277,7 +266,7 @@ fn seq_is_never_issued_again_after_its_acknowledgement() {
     Harness::test(|harness| {
         let first = report_three(harness, config::AWAKE);
         let acknowledged = first[2].seq().to_string();
-        harness.append("log.jsonl", "{\"turn\": 4}\n");
+        harness.append("log.jsonl", &transcript::turn(4));
 
         let finished = harness.watch(&["--ack", &acknowledged]);
 
@@ -293,7 +282,7 @@ fn seq_is_never_issued_again_after_its_acknowledgement() {
 fn seq_is_never_issued_again_after_the_state_file_is_deleted() {
     Harness::test(|harness| {
         let first = report_three(harness, config::AWAKE);
-        std::fs::remove_file(harness.path("state.yaml")).expect("deleting the state file");
+        std::fs::remove_file(harness.path(STATE)).expect("deleting the state file");
 
         let finished = harness.watch(&[]);
 

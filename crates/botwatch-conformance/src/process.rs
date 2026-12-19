@@ -39,7 +39,7 @@ fn code(status: ExitStatus) -> i32 {
 }
 
 /// Waits until `condition` holds, panicking with `what` if it doesn't within [`TIMEOUT`].
-pub fn eventually(what: &str, mut condition: impl FnMut() -> bool) {
+pub fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + TIMEOUT;
 
     while !condition() {
@@ -48,7 +48,7 @@ pub fn eventually(what: &str, mut condition: impl FnMut() -> bool) {
     }
 }
 
-/// The child's exit status, if it exits before `deadline`.
+/// Waits until `deadline` for `child` to exit, returning its status if it does.
 fn wait_until(child: &mut Child, deadline: Instant) -> Option<ExitStatus> {
     let mut status = child.try_wait().expect("checking on a process");
 
@@ -60,6 +60,13 @@ fn wait_until(child: &mut Child, deadline: Instant) -> Option<ExitStatus> {
     status
 }
 
+/// Sends `signal` to `child`, returning whether it was still there to get it.
+fn send(child: &Child, signal: Signal) -> bool {
+    let pid = Pid::from_raw(i32::try_from(child.id()).expect("a PID fits an i32"));
+
+    nix::sys::signal::kill(pid, signal).is_ok()
+}
+
 /// Stops `child` with SIGTERM, so that it stops its own commands, and with SIGKILL if it's
 /// still running after [`GRACE`].
 fn stop(child: &mut Child) {
@@ -69,13 +76,6 @@ fn stop(child: &mut Child) {
         child.kill().expect("killing a process");
         child.wait().expect("reaping a process");
     }
-}
-
-/// Sends `signal` to `child`, returning whether it was still there to get it.
-fn send(child: &Child, signal: Signal) -> bool {
-    let pid = Pid::from_raw(i32::try_from(child.id()).expect("a PID fits an i32"));
-
-    nix::sys::signal::kill(pid, signal).is_ok()
 }
 
 /// A finished process: its exit status, as a shell reports it, and its output.
@@ -94,13 +94,12 @@ impl Finished {
     }
 
     /// Asserts that it exited with `code`, showing its stderr if it didn't.
-    pub fn assert_code(&self, code: i32) -> &Self {
+    pub fn assert_code(&self, code: i32) {
         assert_eq!(
             self.code, code,
             "exit status {}, stderr:\n{}",
             self.code, self.stderr
         );
-        self
     }
 }
 
@@ -118,17 +117,6 @@ pub struct Running {
 }
 
 impl Running {
-    /// Starts `command` with stdin closed and stdout and stderr captured.
-    pub fn start(command: Command) -> Self {
-        Self::spawn(command, true)
-    }
-
-    /// Starts `command` like [`Running::start`], but with nothing reading its stdout, as
-    /// when a caller has gone.
-    pub fn start_unread(command: Command) -> Self {
-        Self::spawn(command, false)
-    }
-
     fn spawn(mut command: Command, read: bool) -> Self {
         command
             .stdin(Stdio::null())
@@ -168,6 +156,17 @@ impl Running {
             stdout,
             stderr: Some(stderr),
         }
+    }
+
+    /// Starts `command` with stdin closed and stdout and stderr captured.
+    pub fn start(command: Command) -> Self {
+        Self::spawn(command, true)
+    }
+
+    /// Starts `command` like [`Running::start`], but with nothing reading its stdout, as
+    /// when a caller has gone.
+    pub fn start_unread(command: Command) -> Self {
+        Self::spawn(command, false)
     }
 
     /// The process's PID.

@@ -1,7 +1,9 @@
 //! The state file: what a run saves in it, the generation check, and the lock that lets the
 //! newest run on it end an older one.
 
+use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 
 use botwatch_conformance::config;
 use botwatch_conformance::harness::CONFIG;
@@ -9,38 +11,32 @@ use botwatch_conformance::harness::Harness;
 use botwatch_conformance::harness::STATE;
 use botwatch_conformance::process;
 use botwatch_conformance::record::Record;
+use botwatch_conformance::transcript;
 use nix::sys::signal::Signal;
-use serde_json::json;
-
-const TWO_RECORDS: &str = "{\"turn\": 1}\n{\"turn\": 2}\n";
-
-/// Where [`TWO_RECORDS`] ends.
-const END: u64 = 24;
 
 /// Configures a file source on an empty log, starting at its end, and waiting up to
 /// `quiet_timeout`, returning the source's key.
-fn watch_an_empty_log(harness: &Harness, quiet_timeout: &str) -> String {
+fn configure_an_empty_log(harness: &Harness, quiet_timeout: &str) -> String {
     let log = harness.write("log.jsonl", "");
+
     harness.configure(&config::watching(&[config::file(&log)], quiet_timeout));
 
     harness.file_key("log.jsonl")
 }
 
 /// Sets the directory at `path`'s permission bits to `mode`.
-fn set_mode(path: &std::path::Path, mode: u32) {
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+fn set_mode(path: &Path, mode: u32) {
+    std::fs::set_permissions(path, Permissions::from_mode(mode))
         .expect("setting a directory's permissions");
 }
 
 #[test]
 fn state_records_each_sources_state_and_the_buffer() {
     Harness::test(|harness| {
-        let log = harness.write("log.jsonl", TWO_RECORDS);
+        let log = harness.write("log.jsonl", &transcript::turns(1..=2));
         let key = harness.file_key("log.jsonl");
-        harness.configure(&config::watching(
-            &[config::file_from_start(&log)],
-            config::AWAKE,
-        ));
+        let source = config::file_from_start(&log);
+        harness.configure(&config::watching(&[source], config::AWAKE));
 
         let finished = harness.watch(&[]);
 
@@ -51,15 +47,15 @@ fn state_records_each_sources_state_and_the_buffer() {
             .as_array()
             .expect("the buffer is a list")
             .iter()
-            .map(|entry| json!([entry["seq"], entry["source"], entry["event"]]))
+            .map(|entry| serde_json::json!([entry["seq"], entry["source"], entry["event"]]))
             .collect();
         let written: Vec<_> = records
             .iter()
-            .map(|record| json!([record.seq, record.source, record.event]))
+            .map(|record| serde_json::json!([record.seq, record.source, record.event]))
             .collect();
         assert_eq!(buffer, written);
         assert_eq!(state["sources"][&key]["type"], "file");
-        assert_eq!(state["sources"][&key]["offset"], END);
+        assert_eq!(state["sources"][&key]["offset"], transcript::END);
         assert!(state["active"][&key]["at"].is_string());
         assert!(state["next_seq"].as_u64() > Some(records[1].seq()));
         assert!(!state["generation"].is_null());
@@ -69,36 +65,32 @@ fn state_records_each_sources_state_and_the_buffer() {
 #[test]
 fn state_lets_the_next_run_resume_where_the_last_left_off() {
     Harness::test(|harness| {
-        let log = harness.write("log.jsonl", TWO_RECORDS);
-        harness.configure(&config::watching(
-            &[config::file_from_start(&log)],
-            config::AWAKE,
-        ));
+        let log = harness.write("log.jsonl", &transcript::turns(1..=2));
+        let source = config::file_from_start(&log);
+        harness.configure(&config::watching(&[source], config::AWAKE));
         let first = harness.watch(&[]).records();
         let acknowledged = first[1].seq().to_string();
-        harness.append("log.jsonl", "{\"turn\": 3}\n");
+        harness.append("log.jsonl", &transcript::turn(3));
 
         let finished = harness.watch(&["--ack", &acknowledged]);
 
         finished.assert_code(0);
         let records = finished.records();
         assert_eq!(records.len(), 1);
-        assert_eq!(records[0].event["offset"], END);
-        assert_eq!(records[0].event["record"], json!({"turn": 3}));
+        assert_eq!(records[0].event["offset"], transcript::END);
+        assert_eq!(records[0].event["record"], serde_json::json!({"turn": 3}));
     });
 }
 
 #[test]
 fn run_without_a_state_file_starts_afresh_and_replays_nothing() {
     Harness::test(|harness| {
-        let log = harness.write("log.jsonl", TWO_RECORDS);
-        harness.configure(&config::watching(
-            &[config::file_from_start(&log)],
-            config::AWAKE,
-        ));
+        let log = harness.write("log.jsonl", &transcript::turns(1..=2));
+        let source = config::file_from_start(&log);
+        harness.configure(&config::watching(&[source], config::AWAKE));
         let arguments = ["run", "--config", CONFIG];
-        let first = harness.run(&arguments);
 
+        let first = harness.run(&arguments);
         let second = harness.run(&arguments);
 
         first.assert_code(0);
@@ -109,7 +101,10 @@ fn run_without_a_state_file_starts_afresh_and_replays_nothing() {
                 .map(|record| (record.replay, record.wake, record.event["id"].clone()))
                 .collect()
         };
-        let expected = [(false, true, json!("0:0")), (false, true, json!("0:12"))];
+        let expected = [
+            (false, true, serde_json::json!("0:0")),
+            (false, true, serde_json::json!("0:12")),
+        ];
         assert_eq!(events(first.records()), expected);
         assert_eq!(events(second.records()), expected);
         assert!(!harness.path(STATE).exists());
@@ -119,14 +114,14 @@ fn run_without_a_state_file_starts_afresh_and_replays_nothing() {
 #[test]
 fn run_exits_2_when_another_run_has_saved_the_state_file_since() {
     Harness::test(|harness| {
-        let key = watch_an_empty_log(harness, config::AWAKE);
+        let key = configure_an_empty_log(harness, config::AWAKE);
         let running = harness.start_watch(&[]);
-        process::eventually("the run to start", || harness.has_state_for(&key));
+        process::wait_for("the run to start", || harness.has_state_for(&key));
         let mut state = harness.state();
-        state["generation"] = json!("0123456789abcdef");
+        state["generation"] = serde_json::json!("0123456789abcdef");
         harness.replace_state(&state);
 
-        harness.append("log.jsonl", "{\"turn\": 1}\n");
+        harness.append("log.jsonl", &transcript::turn(1));
 
         let finished = running.wait();
         finished.assert_code(2);
@@ -137,7 +132,7 @@ fn run_exits_2_when_another_run_has_saved_the_state_file_since() {
 #[test]
 fn run_exits_2_on_a_state_file_that_does_not_parse() {
     Harness::test(|harness| {
-        watch_an_empty_log(harness, config::ASLEEP);
+        configure_an_empty_log(harness, config::ASLEEP);
         harness.write(STATE, "sources: [\n");
 
         let finished = harness.watch(&[]);
@@ -150,7 +145,7 @@ fn run_exits_2_on_a_state_file_that_does_not_parse() {
 #[test]
 fn run_exits_2_on_a_state_file_in_a_directory_it_cannot_write() {
     Harness::test(|harness| {
-        watch_an_empty_log(harness, config::ASLEEP);
+        configure_an_empty_log(harness, config::ASLEEP);
         let locked = harness.path("locked");
         std::fs::create_dir(&locked).expect("creating a directory");
         set_mode(&locked, 0o555);
@@ -172,10 +167,10 @@ fn run_exits_2_on_a_state_file_in_a_directory_it_cannot_write() {
 #[test]
 fn newer_run_on_the_state_file_ends_an_older_one_which_exits_143() {
     Harness::test(|harness| {
-        let key = watch_an_empty_log(harness, config::AWAKE);
+        let key = configure_an_empty_log(harness, config::AWAKE);
         let older = harness.start_watch(&[]);
-        process::eventually("the older run to start", || harness.has_state_for(&key));
-        watch_an_empty_log(harness, config::ASLEEP);
+        process::wait_for("the older run to start", || harness.has_state_for(&key));
+        configure_an_empty_log(harness, config::ASLEEP);
 
         let newer = harness.watch(&[]);
 
@@ -187,10 +182,10 @@ fn newer_run_on_the_state_file_ends_an_older_one_which_exits_143() {
 #[test]
 fn lock_sidecar_names_its_holder_and_is_emptied_as_it_is_released() {
     Harness::test(|harness| {
-        let key = watch_an_empty_log(harness, config::AWAKE);
-        let sidecar = harness.path("state.yaml.lock");
+        let key = configure_an_empty_log(harness, config::AWAKE);
+        let sidecar = harness.path(&format!("{STATE}.lock"));
         let running = harness.start_watch(&[]);
-        process::eventually("the run to start", || harness.has_state_for(&key));
+        process::wait_for("the run to start", || harness.has_state_for(&key));
 
         let holder = std::fs::read_to_string(&sidecar).expect("reading the lock's sidecar");
 
@@ -202,7 +197,9 @@ fn lock_sidecar_names_its_holder_and_is_emptied_as_it_is_released() {
             .collect();
         assert_eq!(fields.len(), 2);
         assert_eq!(fields[1], running.pid().to_string());
+
         running.signal(Signal::SIGTERM);
+
         running.wait().assert_code(143);
         let released = std::fs::read_to_string(&sidecar).expect("the sidecar is never removed");
         assert_eq!(released, "");
