@@ -11,3 +11,4 @@ pub mod source;
 pub mod delay;
 pub mod driver;
 pub mod file;
+pub mod command;
