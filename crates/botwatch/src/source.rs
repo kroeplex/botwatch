@@ -36,14 +36,24 @@ impl<S, E> Update<S, E> {
 
 /// What a source's `next` resolves to, short of failing.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Delivery<S, E> {
-    /// An update, which the run saves before it calls `next` again.
+pub enum Step<S, E> {
+    /// An update, which the run saves, then tells the source of with `saved`, before it calls
+    /// `next` again.
     Update(Update<S, E>),
 
     /// The source has gone down, such as after three failed polls in a row, and keeps trying.
     /// The run reports it as `botwatch.source_down`.
     Down(String),
+
+    /// The source has come back up after going down.
+    Recovered,
+
+    /// A one-pass source has made its look.
+    Done,
 }
+
+/// What a source's `next` resolves to.
+pub type Next<S, E> = Result<Step<S, E>, SourceError>;
 
 /// Why a source failed. It stays down for the rest of the run.
 #[derive(Debug, thiserror::Error)]
@@ -59,8 +69,10 @@ pub enum SourceError {
 
 /// A source: one thing being watched.
 ///
-/// The run calls `next` again only once it has saved the last update, so a source resumed
-/// after an update knows it was saved. A source can be dropped at any `.await`.
+/// The run calls `saved` right after it saves an update, before writing its records, and
+/// calls `next` again only after that, so a source resumed after an update knows it was
+/// saved. Anything a source acknowledges to where its events come from, it acknowledges in
+/// `saved`, never in `next`. A source can be dropped at any `.await`.
 pub trait Source: Send {
     /// Its state, which only it interprets.
     type State: Serialize + DeserializeOwned + Send;
@@ -68,20 +80,24 @@ pub trait Source: Send {
     /// Its events.
     type Event: Serialize + Send;
 
-    /// The next delivery, or `None` once a one-pass source has made its look.
-    fn next(
-        &mut self,
-    ) -> impl Future<Output = Result<Option<Delivery<Self::State, Self::Event>>, SourceError>> + Send;
+    /// The next step: an update, a change in whether it's up, or the end of a one-pass look.
+    fn next(&mut self) -> impl Future<Output = Next<Self::State, Self::Event>> + Send;
+
+    /// Tells the source that the run has saved the update it last delivered.
+    fn saved(&mut self);
 }
 
-/// A delivery with its state and events as JSON values, as the engine handles them.
-pub type ErasedDelivery = Delivery<Value, Value>;
+/// A step with its state and events as JSON values, as the engine handles them.
+pub type ErasedStep = Step<Value, Value>;
 
 /// A source whose state and events are JSON values, so that the engine works over any source
 /// type, keyed by its config's `type`.
 pub trait ErasedSource: Send {
     /// As [`Source::next`].
-    fn next(&mut self) -> BoxFuture<'_, Result<Option<ErasedDelivery>, SourceError>>;
+    fn next(&mut self) -> BoxFuture<'_, Result<ErasedStep, SourceError>>;
+
+    /// As [`Source::saved`].
+    fn saved(&mut self);
 }
 
 /// A source the engine selects over.
@@ -105,36 +121,40 @@ fn tag_state(kind: &str, state: Value) -> Value {
     Value::Object(tagged)
 }
 
-/// `delivery` with its state and events as JSON values.
-fn erase_delivery<S: Serialize, E: Serialize>(
+/// `step` with its state and events as JSON values.
+fn erase_step<S: Serialize, E: Serialize>(
     kind: &str,
-    delivery: Delivery<S, E>,
-) -> Result<ErasedDelivery, SourceError> {
-    let erased = match delivery {
-        Delivery::Update(update) => {
+    step: Step<S, E>,
+) -> Result<ErasedStep, SourceError> {
+    let erased = match step {
+        Step::Update(update) => {
             let events: Result<Vec<Value>, serde_json::Error> =
                 update.events.iter().map(serde_json::to_value).collect();
 
-            Delivery::Update(Update {
+            Step::Update(Update {
                 events: events?,
                 state: tag_state(kind, serde_json::to_value(&update.state)?),
             })
         }
-        Delivery::Down(error) => Delivery::Down(error),
+        Step::Down(error) => Step::Down(error),
+        Step::Recovered => Step::Recovered,
+        Step::Done => Step::Done,
     };
 
     Ok(erased)
 }
 
 impl<S: Source> ErasedSource for Erased<S> {
-    fn next(&mut self) -> BoxFuture<'_, Result<Option<ErasedDelivery>, SourceError>> {
+    fn next(&mut self) -> BoxFuture<'_, Result<ErasedStep, SourceError>> {
         Box::pin(async move {
-            let delivery = self.source.next().await?;
+            let step = self.source.next().await?;
 
-            delivery
-                .map(|delivery| erase_delivery(self.kind, delivery))
-                .transpose()
+            erase_step(self.kind, step)
         })
+    }
+
+    fn saved(&mut self) {
+        self.source.saved();
     }
 }
 
@@ -182,27 +202,29 @@ mod tests {
 
         type Event = Value;
 
-        async fn next(&mut self) -> Result<Option<Delivery<Position, Value>>, SourceError> {
+        async fn next(&mut self) -> Next<Position, Value> {
             self.0 += 1;
 
-            Ok(Some(Delivery::Update(Update {
+            Ok(Step::Update(Update {
                 events: vec![serde_json::json!({"type": "test.counted", "n": self.0})],
                 state: Position { offset: self.0 },
-            })))
+            }))
         }
+
+        fn saved(&mut self) {}
     }
 
     #[tokio::test]
     async fn erase_tags_the_state_with_its_type() {
         let mut source = erase("counter", Counter(0));
 
-        let delivery = source.next().await.unwrap();
+        let step = source.next().await.unwrap();
 
-        let expected = Delivery::Update(Update {
+        let expected = Step::Update(Update {
             events: vec![serde_json::json!({"type": "test.counted", "n": 1})],
             state: serde_json::json!({"type": "counter", "offset": 1}),
         });
-        assert_eq!(delivery, Some(expected));
+        assert_eq!(step, expected);
     }
 
     #[test]

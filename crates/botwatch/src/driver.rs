@@ -12,9 +12,10 @@ use tokio::time::Instant;
 use crate::delay::Delay;
 use crate::delay::Held;
 use crate::source::BoxError;
-use crate::source::Delivery;
+use crate::source::Next;
 use crate::source::Source;
 use crate::source::SourceError;
+use crate::source::Step;
 use crate::source::Update;
 use crate::time::Time;
 
@@ -65,9 +66,9 @@ pub trait Poller: Send {
         saved: &Self::State,
     ) -> impl Future<Output = Result<Polled<Self::State, Self::Event>, PollError>> + Send;
 
-    /// Tells the poller that what its last poll found was delivered, so a poller that keeps
-    /// what it has read since the last delivery can let it go.
-    fn delivered(&mut self) {}
+    /// Tells the poller that the run has saved what its last poll found, so a poller that keeps
+    /// what it has read since its last update can let it go.
+    fn saved(&mut self) {}
 }
 
 /// How a driver paces its poller.
@@ -90,13 +91,28 @@ enum Phase {
     Ended,
 }
 
+/// What one poll of `P` comes to.
+type PollResult<P> = Result<Polled<<P as Poller>::State, <P as Poller>::Event>, PollError>;
+
 /// A poller driven as a source.
 pub struct Driver<P: Poller> {
     poller: P,
     pacing: Pacing,
+
+    /// The state last delivered, which the run saves before it calls `next` again.
     saved: P::State,
+
     phase: Phase,
     failures: u32,
+    is_down: bool,
+
+    /// An update found by the poll that brought the source back up, delivered after
+    /// [`Step::Recovered`].
+    pending: Option<Update<P::State, P::Event>>,
+
+    /// Whether the poller is owed a `saved` once the run saves the last update.
+    is_owed_saved: bool,
+
     checkpointed_at: Instant,
 }
 
@@ -109,6 +125,9 @@ impl<P: Poller> Driver<P> {
             saved: start,
             phase: Phase::Starting,
             failures: 0,
+            is_down: false,
+            pending: None,
+            is_owed_saved: false,
             checkpointed_at: Instant::now(),
         }
     }
@@ -148,19 +167,56 @@ impl<P: Poller> Driver<P> {
         }
     }
 
-    /// Counts a transient failure, and whether it's the one that reports the source down.
-    fn count_failure(&mut self, error: &BoxError) -> bool {
-        self.failures += 1;
-        tracing::warn!("{error}");
+    /// Records `update` as delivered, and wraps it.
+    fn deliver(&mut self, update: Update<P::State, P::Event>) -> Step<P::State, P::Event> {
+        self.saved = update.state.clone();
+        self.checkpointed_at = Instant::now();
+        self.is_owed_saved = self.saved.held_since().is_none();
 
-        self.failures == DOWN_AFTER
+        Step::Update(update)
     }
 
-    /// Polls until there's something to deliver, or a one-pass source has made its poll.
-    async fn poll_until_delivery(
+    /// The step a poll's outcome makes, if any: a report, a checkpoint, the third transient
+    /// failure in a row, or coming back up. In one-pass mode any failure fails the source.
+    fn step_after(
         &mut self,
-        mut is_first: bool,
-    ) -> Result<Option<Delivery<P::State, P::Event>>, SourceError> {
+        polled: PollResult<P>,
+    ) -> Result<Option<Step<P::State, P::Event>>, SourceError> {
+        let step = match polled {
+            Err(PollError::Transient(error)) if !self.pacing.once => {
+                self.failures += 1;
+                tracing::warn!("{error}");
+
+                let is_down = self.failures == DOWN_AFTER;
+                self.is_down = self.is_down || is_down;
+
+                is_down.then(|| Step::Down(error.to_string()))
+            }
+            Err(PollError::Transient(error) | PollError::Fatal(error)) => {
+                return Err(SourceError::Failed(error));
+            }
+            Ok(polled) => {
+                self.failures = 0;
+
+                let update = self.choose(polled, Time::now());
+
+                if self.is_down {
+                    self.is_down = false;
+                    self.pending = update;
+
+                    Some(Step::Recovered)
+                } else {
+                    update.map(|update| self.deliver(update))
+                }
+            }
+        };
+
+        Ok(step)
+    }
+
+    /// Polls at its pace until there's a step to take, or a one-pass source has made its
+    /// poll.
+    async fn poll_until_step(&mut self, mut is_first: bool) -> Next<P::State, P::Event> {
         loop {
             if !is_first {
                 let wait = self.pacing.delay.wait(
@@ -175,48 +231,20 @@ impl<P: Poller> Driver<P> {
             is_first = false;
 
             let polled = self.poller.poll(&self.saved).await;
+            let step = self.step_after(polled);
 
-            if self.pacing.once {
-                self.phase = Phase::Ended;
-            }
-
-            let delivery = match polled {
-                Err(PollError::Transient(error)) if !self.pacing.once => self
-                    .count_failure(&error)
-                    .then(|| Delivery::Down(error.to_string())),
-                Err(PollError::Transient(error) | PollError::Fatal(error)) => {
-                    return Err(SourceError::Failed(error));
-                }
-                Ok(polled) => {
-                    self.failures = 0;
-
-                    self.choose(polled, Time::now())
-                        .map(|update| self.deliver(update))
-                }
+            self.phase = if self.pacing.once {
+                Phase::Ended
+            } else {
+                Phase::Polling { is_first: false }
             };
 
-            if delivery.is_some() || self.pacing.once {
-                self.phase = if self.pacing.once {
-                    Phase::Ended
-                } else {
-                    Phase::Polling { is_first: false }
-                };
-
-                break Ok(delivery);
+            match step {
+                Ok(None) if !self.pacing.once => {}
+                Ok(step) => break Ok(step.unwrap_or(Step::Done)),
+                Err(error) => break Err(error),
             }
         }
-    }
-
-    /// Records `update` as delivered, and wraps it.
-    fn deliver(&mut self, update: Update<P::State, P::Event>) -> Delivery<P::State, P::Event> {
-        self.saved = update.state.clone();
-        self.checkpointed_at = Instant::now();
-
-        if self.saved.held_since().is_none() {
-            self.poller.delivered();
-        }
-
-        Delivery::Update(update)
     }
 }
 
@@ -225,17 +253,23 @@ impl<P: Poller> Source for Driver<P> {
 
     type Event = P::Event;
 
-    async fn next(&mut self) -> Result<Option<Delivery<P::State, P::Event>>, SourceError> {
-        match self.phase {
-            Phase::Starting => {
+    async fn next(&mut self) -> Next<P::State, P::Event> {
+        match (self.phase, self.pending.take()) {
+            (_, Some(update)) => Ok(self.deliver(update)),
+            (Phase::Starting, None) => {
                 self.phase = Phase::Polling { is_first: true };
 
-                Ok(Some(Delivery::Update(Update::checkpoint(
-                    self.saved.clone(),
-                ))))
+                Ok(Step::Update(Update::checkpoint(self.saved.clone())))
             }
-            Phase::Polling { is_first } => self.poll_until_delivery(is_first).await,
-            Phase::Ended => Ok(None),
+            (Phase::Polling { is_first }, None) => self.poll_until_step(is_first).await,
+            (Phase::Ended, None) => Ok(Step::Done),
+        }
+    }
+
+    fn saved(&mut self) {
+        if self.is_owed_saved {
+            self.is_owed_saved = false;
+            self.poller.saved();
         }
     }
 }
@@ -317,9 +351,14 @@ mod tests {
         )
     }
 
+    /// The driver's next step, which must be an update, saved as the run saves it.
     async fn next_update(driver: &mut Driver<Script>) -> Update<Count, u64> {
         match driver.next().await.unwrap() {
-            Some(Delivery::Update(update)) => update,
+            Step::Update(update) => {
+                driver.saved();
+
+                update
+            }
             other => panic!("not an update: {other:?}"),
         }
     }
@@ -372,10 +411,12 @@ mod tests {
         next_update(&mut driver).await;
 
         let down = driver.next().await.unwrap();
-        let recovered = next_update(&mut driver).await;
+        let recovered = driver.next().await.unwrap();
+        let update = next_update(&mut driver).await;
 
-        assert_eq!(down, Some(Delivery::Down("exit status 1".to_owned())));
-        assert_eq!(recovered.events, vec![0]);
+        assert_eq!(down, Step::Down("exit status 1".to_owned()));
+        assert_eq!(recovered, Step::Recovered);
+        assert_eq!(update.events, vec![0]);
     }
 
     #[tokio::test]
@@ -394,7 +435,7 @@ mod tests {
         let polled = driver.next().await.unwrap();
         let ended = driver.next().await.unwrap();
 
-        assert_eq!(polled, None);
-        assert_eq!(ended, None);
+        assert_eq!(polled, Step::Done);
+        assert_eq!(ended, Step::Done);
     }
 }

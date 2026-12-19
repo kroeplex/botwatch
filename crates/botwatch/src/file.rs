@@ -36,9 +36,10 @@ use crate::settings::InvalidSetting;
 use crate::settings::LocalPath;
 use crate::source;
 use crate::source::BoxSource;
-use crate::source::Delivery;
+use crate::source::Next;
 use crate::source::Source;
 use crate::source::SourceError;
+use crate::source::Step;
 use crate::time::Time;
 
 /// The source type, as a config's `type` and a state's.
@@ -729,7 +730,7 @@ impl Poller for FilePoller {
         Ok(self.report())
     }
 
-    fn delivered(&mut self) {
+    fn saved(&mut self) {
         if !self.held.is_empty() {
             self.read.pending_rewind = None;
         }
@@ -782,14 +783,20 @@ impl Source for FileSource {
 
     type Event = FileEvent;
 
-    async fn next(&mut self) -> Result<Option<Delivery<FileState, FileEvent>>, SourceError> {
+    async fn next(&mut self) -> Next<FileState, FileEvent> {
         if self.driver.is_none() {
             self.driver = Some(self.start_driver().await?);
         }
 
         match self.driver.as_mut() {
             Some(driver) => driver.next().await,
-            None => Ok(None),
+            None => Ok(Step::Done),
+        }
+    }
+
+    fn saved(&mut self) {
+        if let Some(driver) = self.driver.as_mut() {
+            driver.saved();
         }
     }
 }
@@ -871,7 +878,7 @@ mod tests {
     use std::io::Write;
     use std::path::Path;
 
-    use crate::source::ErasedDelivery;
+    use crate::source::ErasedStep;
 
     const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -910,18 +917,24 @@ mod tests {
         serde_json::from_value(json).unwrap()
     }
 
-    async fn next(source: &mut BoxSource) -> ErasedDelivery {
-        tokio::time::timeout(TIMEOUT, source.next())
+    /// The source's next step, saved as the run saves it.
+    async fn next(source: &mut BoxSource) -> ErasedStep {
+        let step = tokio::time::timeout(TIMEOUT, source.next())
             .await
             .unwrap()
-            .unwrap()
-            .unwrap()
+            .unwrap();
+
+        if matches!(step, Step::Update(_)) {
+            source.saved();
+        }
+
+        step
     }
 
-    fn events(delivery: &ErasedDelivery) -> Vec<serde_json::Value> {
-        match delivery {
-            Delivery::Update(update) => update.events.clone(),
-            Delivery::Down(error) => panic!("down: {error}"),
+    fn events(step: &ErasedStep) -> Vec<serde_json::Value> {
+        match step {
+            Step::Update(update) => update.events.clone(),
+            other => panic!("not an update: {other:?}"),
         }
     }
 
@@ -1133,7 +1146,7 @@ mod tests {
         let update = next(&mut source).await;
 
         assert!(events(&checkpoint).is_empty());
-        assert!(matches!(&checkpoint, Delivery::Update(update) if update.state["offset"] == 15));
+        assert!(matches!(&checkpoint, Step::Update(update) if update.state["offset"] == 15));
         assert_eq!(events(&update)[0]["type"], "file.record_appended");
         assert_eq!(events(&update)[0]["id"], "0:15");
         assert_eq!(
@@ -1182,12 +1195,10 @@ mod tests {
         let report = next(&mut source).await;
 
         assert!(events(&hold).is_empty());
-        assert!(
-            matches!(&hold, Delivery::Update(update) if update.state.get("held_since").is_some())
-        );
+        assert!(matches!(&hold, Step::Update(update) if update.state.get("held_since").is_some()));
         assert_eq!(events(&report).len(), 2);
         assert!(
-            matches!(&report, Delivery::Update(update) if update.state.get("held_since").is_none())
+            matches!(&report, Step::Update(update) if update.state.get("held_since").is_none())
         );
     }
 
@@ -1208,7 +1219,7 @@ mod tests {
         let failed = failing.next().await;
 
         assert_eq!(events(&update)[0]["id"], "0:0");
-        assert!(ended.is_none());
+        assert_eq!(ended, Step::Done);
         assert!(matches!(failed, Err(SourceError::Failed(_))));
     }
 }

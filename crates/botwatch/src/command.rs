@@ -1255,7 +1255,7 @@ impl Poller for CommandPoller {
 mod tests {
     use super::*;
 
-    use crate::source::Delivery;
+    use crate::source::Step;
 
     fn config(yaml: &str) -> CommandConfig {
         serde_norway::from_str(yaml).unwrap()
@@ -1608,12 +1608,13 @@ mod tests {
         let mut source = config.watch(None, false, &std::env::temp_dir()).unwrap();
 
         let start = source.next().await.unwrap();
+        source.saved();
         let first = source.next().await.unwrap();
 
-        let Some(Delivery::Update(start)) = start else {
+        let Step::Update(start) = start else {
             panic!("not a checkpoint: {start:?}");
         };
-        let Some(Delivery::Update(first)) = first else {
+        let Step::Update(first) = first else {
             panic!("not an update: {first:?}");
         };
         assert_eq!(start.state["type"], "command");

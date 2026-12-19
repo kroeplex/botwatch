@@ -100,7 +100,7 @@ impl fmt::Display for Span {
 
         let (unit, size) = WRITTEN_UNITS
             .into_iter()
-            .find(|(_unit, size)| millis % size == 0)
+            .find(|(_unit, size)| millis.is_multiple_of(*size))
             .unwrap_or(("ms", 1));
 
         if millis == 0 {
