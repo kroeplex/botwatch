@@ -1,0 +1,236 @@
+//! The source contract: a value whose pending `next` yields its next update, and the
+//! type-erased form the engine selects over.
+
+use std::error::Error;
+use std::future::Future;
+
+use futures::future::BoxFuture;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Map;
+use serde_json::Value;
+
+/// Any error, boxed, as a source or a poller fails with.
+pub type BoxError = Box<dyn Error + Send + Sync>;
+
+/// What a source delivers: zero or more events, and its full state after them. An update
+/// without events is a checkpoint.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Update<S, E> {
+    /// Zero or more events, in source order.
+    pub events: Vec<E>,
+
+    /// The source's full state after these events.
+    pub state: S,
+}
+
+impl<S, E> Update<S, E> {
+    /// An update without events.
+    pub fn checkpoint(state: S) -> Self {
+        Self {
+            events: Vec::new(),
+            state,
+        }
+    }
+}
+
+/// What a source's `next` resolves to, short of failing.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step<S, E> {
+    /// An update, which the run saves, then tells the source of with `saved`, before it calls
+    /// `next` again.
+    Update(Update<S, E>),
+
+    /// The source has gone down, such as after three failed polls in a row, and keeps trying.
+    /// The run reports it as `botwatch.source_down`. Coming back up writes nothing.
+    Down(String),
+
+    /// A one-pass source has made its look.
+    Done,
+}
+
+/// What a source's `next` resolves to.
+pub type Next<S, E> = Result<Step<S, E>, SourceError>;
+
+/// Why a source failed. It stays down for the rest of the run.
+#[derive(Debug, thiserror::Error)]
+pub enum SourceError {
+    /// Its stored state isn't one it can read.
+    #[error("reading its stored state: {0}")]
+    State(#[from] serde_json::Error),
+
+    /// It failed, as its own error says.
+    #[error(transparent)]
+    Failed(BoxError),
+}
+
+/// A source: one thing being watched.
+///
+/// The run calls `saved` right after it saves an update, before writing its records, and
+/// calls `next` again only after that, so a source resumed after an update knows it was
+/// saved. A source acknowledges what it reported to where its events come from in `saved`,
+/// and what it drops unreported in `next`. A source can be dropped at any `.await`.
+pub trait Source: Send {
+    /// Its state, which only it interprets.
+    type State: Serialize + DeserializeOwned + Send;
+
+    /// Its events.
+    type Event: Serialize + Send;
+
+    /// The next step: an update, a change in whether it's up, or the end of a one-pass look.
+    fn next(&mut self) -> impl Future<Output = Next<Self::State, Self::Event>> + Send;
+
+    /// Tells the source that the run has saved the update it last delivered.
+    fn saved(&mut self);
+}
+
+/// A step with its state and events as JSON values, as the engine handles them.
+pub type ErasedStep = Step<Value, Value>;
+
+/// A source whose state and events are JSON values, so that the engine works over any source
+/// type, keyed by its config's `type`.
+pub trait ErasedSource: Send {
+    /// As [`Source::next`].
+    fn next(&mut self) -> BoxFuture<'_, Result<ErasedStep, SourceError>>;
+
+    /// As [`Source::saved`].
+    fn saved(&mut self);
+}
+
+/// A source the engine selects over.
+pub type BoxSource = Box<dyn ErasedSource>;
+
+/// A typed source, its state tagged with its type.
+struct Erased<S> {
+    kind: &'static str,
+    source: S,
+}
+
+/// `state` as an object with its `type` first, as a state file keeps it.
+fn tag_state(kind: &str, state: Value) -> Value {
+    let mut tagged = Map::new();
+    tagged.insert("type".to_owned(), Value::String(kind.to_owned()));
+
+    if let Value::Object(fields) = state {
+        tagged.extend(fields);
+    }
+
+    Value::Object(tagged)
+}
+
+/// `step` with its state and events as JSON values.
+fn erase_step<S: Serialize, E: Serialize>(
+    kind: &str,
+    step: Step<S, E>,
+) -> Result<ErasedStep, SourceError> {
+    let erased = match step {
+        Step::Update(update) => {
+            let events: Result<Vec<Value>, serde_json::Error> =
+                update.events.iter().map(serde_json::to_value).collect();
+
+            Step::Update(Update {
+                events: events?,
+                state: tag_state(kind, serde_json::to_value(&update.state)?),
+            })
+        }
+        Step::Down(error) => Step::Down(error),
+        Step::Done => Step::Done,
+    };
+
+    Ok(erased)
+}
+
+impl<S: Source> ErasedSource for Erased<S> {
+    fn next(&mut self) -> BoxFuture<'_, Result<ErasedStep, SourceError>> {
+        Box::pin(async move {
+            let step = self.source.next().await?;
+
+            erase_step(self.kind, step)
+        })
+    }
+
+    fn saved(&mut self) {
+        self.source.saved();
+    }
+}
+
+/// `source`, type-erased, with its states tagged as `kind`.
+pub fn erase<S: Source + 'static>(kind: &'static str, source: S) -> BoxSource {
+    Box::new(Erased { kind, source })
+}
+
+/// A stored state as `kind`'s typed state, or `None` without one, or for a state of another
+/// type, which its key rules out.
+pub fn untag_state<S: DeserializeOwned>(
+    kind: &str,
+    stored: Option<&Value>,
+) -> Result<Option<S>, serde_json::Error> {
+    let fields = stored
+        .and_then(Value::as_object)
+        .filter(|fields| fields.get("type").and_then(Value::as_str) == Some(kind));
+
+    fields
+        .map(|fields| {
+            let mut untagged = fields.clone();
+            untagged.remove("type");
+
+            serde_json::from_value(Value::Object(untagged))
+        })
+        .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use serde::Deserialize;
+
+    #[derive(Debug, Deserialize, PartialEq, Serialize)]
+    #[serde(deny_unknown_fields)]
+    struct Position {
+        offset: u64,
+    }
+
+    struct Counter(u64);
+
+    impl Source for Counter {
+        type State = Position;
+
+        type Event = Value;
+
+        async fn next(&mut self) -> Next<Position, Value> {
+            self.0 += 1;
+
+            Ok(Step::Update(Update {
+                events: vec![serde_json::json!({"type": "test.counted", "n": self.0})],
+                state: Position { offset: self.0 },
+            }))
+        }
+
+        fn saved(&mut self) {}
+    }
+
+    #[tokio::test]
+    async fn erase_tags_the_state_with_its_type() {
+        let mut source = erase("counter", Counter(0));
+
+        let step = source.next().await.unwrap();
+
+        let expected = Step::Update(Update {
+            events: vec![serde_json::json!({"type": "test.counted", "n": 1})],
+            state: serde_json::json!({"type": "counter", "offset": 1}),
+        });
+        assert_eq!(step, expected);
+    }
+
+    #[test]
+    fn untag_state_reads_its_own_type_only() {
+        let stored = serde_json::json!({"type": "counter", "offset": 7});
+
+        let own: Option<Position> = untag_state("counter", Some(&stored)).unwrap();
+        let other: Option<Position> = untag_state("file", Some(&stored)).unwrap();
+
+        assert_eq!(own, Some(Position { offset: 7 }));
+        assert_eq!(other, None);
+    }
+}
