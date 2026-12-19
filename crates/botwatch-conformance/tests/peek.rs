@@ -28,6 +28,23 @@ fn run_once_on_a_quiet_log(harness: &Harness) {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn peek_exits_1_without_a_state_file_when_a_fresh_source_finds_nothing() {
+    Harness::test(|harness| {
+        let log = harness.write("log.jsonl", &transcript::turn(1));
+
+        harness.configure(&config::watching(&[config::file(&log)], config::ASLEEP));
+
+        let finished = peek(harness, &[]);
+
+        finished.assert_code(1);
+        assert_eq!(finished.records(), []);
+        assert!(!harness.path(STATE).exists());
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn peek_exits_1_when_every_source_finds_nothing_new() {
     Harness::test(|harness| {
         run_once_on_a_quiet_log(harness);
@@ -42,6 +59,7 @@ fn peek_exits_1_when_every_source_finds_nothing_new() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn peek_prints_what_a_run_would_report_without_a_seq_or_saving() {
     Harness::test(|harness| {
         run_once_on_a_quiet_log(harness);
@@ -53,6 +71,7 @@ fn peek_prints_what_a_run_would_report_without_a_seq_or_saving() {
         finished.assert_code(0);
         assert_eq!(saved(harness), before);
         let records = finished.records();
+
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].seq, None);
         assert!(!records[0].replay);
@@ -63,10 +82,12 @@ fn peek_prints_what_a_run_would_report_without_a_seq_or_saving() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn peek_prints_unacknowledged_events_as_replays_marking_none_replayed() {
     Harness::test(|harness| {
         let log = harness.write("log.jsonl", &transcript::turn(1));
         let source = config::file_from_start(&log);
+
         harness.configure(&config::watching(&[source], config::AWAKE));
         let written = harness.watch(&[]).records();
         let before = saved(harness);
@@ -76,6 +97,7 @@ fn peek_prints_unacknowledged_events_as_replays_marking_none_replayed() {
         finished.assert_code(0);
         assert_eq!(saved(harness), before);
         let records = finished.records();
+
         assert_eq!(records.len(), 1);
         assert!(records[0].replay);
         assert!(records[0].wake);
@@ -88,12 +110,15 @@ fn peek_prints_unacknowledged_events_as_replays_marking_none_replayed() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn peek_exits_3_while_a_run_holds_the_state_file_leaving_it_running() {
     Harness::test(|harness| {
         let log = harness.write("log.jsonl", "");
         let key = harness.file_key("log.jsonl");
+
         harness.configure(&config::watching(&[config::file(&log)], config::AWAKE));
         let running = harness.start_watch(&[]);
+
         process::wait_for("the run to start", || harness.has_state_for(&key));
 
         let finished = peek(harness, &[]);
@@ -104,12 +129,14 @@ fn peek_exits_3_while_a_run_holds_the_state_file_leaving_it_running() {
         harness.append("log.jsonl", &transcript::turn(1));
 
         let run = running.wait();
+
         run.assert_code(0);
         assert_eq!(run.records().len(), 1);
     });
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn peek_exits_3_when_the_state_file_was_saved_within_its_idle() {
     Harness::test(|harness| {
         run_once_on_a_quiet_log(harness);
@@ -123,17 +150,21 @@ fn peek_exits_3_when_the_state_file_was_saved_within_its_idle() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn peek_exits_4_when_a_source_fails() {
     Harness::test(|harness| {
         let directory = harness.path("directory");
+
         std::fs::create_dir(&directory).expect("creating a directory");
         let source = config::file_from_start(&directory);
+
         harness.configure(&config::watching(&[source], config::ASLEEP));
 
         let finished = peek(harness, &[]);
 
         finished.assert_code(4);
         let records = finished.records();
+
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].kind(), "botwatch.source_failed");
         assert_eq!(records[0].seq, None);

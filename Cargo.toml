@@ -10,3 +10,11 @@ edition = "2024"
 rust-version = "1.96"
 license = "Apache-2.0"
 repository = "https://github.com/kroeplex/botwatch"
+
+# The lints that enforce the Rust style guide; CI denies warnings.
+[workspace.lints.clippy]
+mod_module_files = "warn"
+panic = "warn"
+str_to_string = "warn"
+todo = "warn"
+unreachable = "warn"

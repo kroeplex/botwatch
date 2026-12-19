@@ -12,8 +12,8 @@ use std::process::Command;
 use std::process::ExitStatus;
 use std::process::Stdio;
 use std::sync::mpsc::Receiver;
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
-use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -127,17 +127,38 @@ impl Finished {
     }
 }
 
+/// The time left until `deadline`, or none once it has passed.
+fn remaining(deadline: Instant) -> Duration {
+    deadline.saturating_duration_since(Instant::now())
+}
+
+/// The lines still to come on `lines`, waiting until `deadline` for its sender to close, as it
+/// does once nothing holds the stdout it reads.
+fn drain(lines: &Receiver<String>, deadline: Instant) -> Vec<String> {
+    let mut drained = Vec::new();
+    let mut next = lines.recv_timeout(remaining(deadline));
+
+    while let Ok(line) = next {
+        drained.push(line);
+        next = lines.recv_timeout(remaining(deadline));
+    }
+
+    assert_eq!(
+        next,
+        Err(RecvTimeoutError::Disconnected),
+        "stdout closes as the binary exits, so none of its commands outlived it holding it",
+    );
+
+    drained
+}
+
 /// A running process, whose stdout lines arrive as it prints them.
 pub struct Running {
     child: Child,
     started: Instant,
     lines: Receiver<String>,
     received: Vec<String>,
-
-    /// The thread reading stdout, unless nothing reads it.
-    stdout: Option<JoinHandle<()>>,
-
-    stderr: Option<JoinHandle<String>>,
+    stderr: Receiver<String>,
 }
 
 impl Running {
@@ -151,17 +172,23 @@ impl Running {
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
         let (sender, lines) = std::sync::mpsc::channel();
+        let (stderr_sender, stderr_text) = std::sync::mpsc::channel();
 
-        let stdout = read.then(|| std::thread::spawn(move || forward_lines(stdout, &sender)));
-        let stderr = std::thread::spawn(move || read_all(stderr));
+        if read {
+            std::thread::spawn(move || forward_lines(stdout, &sender));
+        } else {
+            drop(stdout);
+            drop(sender);
+        }
+
+        std::thread::spawn(move || stderr_sender.send(read_all(stderr)));
 
         Self {
             child,
             started: Instant::now(),
             lines,
             received: Vec::new(),
-            stdout,
-            stderr: Some(stderr),
+            stderr: stderr_text,
         }
     }
 
@@ -170,9 +197,9 @@ impl Running {
         Self::spawn(command, true)
     }
 
-    /// Starts `command` like [`Running::start`], but with nothing reading its stdout, as
-    /// when a caller has gone.
-    pub fn start_unread(command: Command) -> Self {
+    /// Starts `command` like [`Running::start`], but with its stdout closed, as when the
+    /// caller reading it has gone.
+    pub fn start_with_stdout_closed(command: Command) -> Self {
         Self::spawn(command, false)
     }
 
@@ -202,7 +229,8 @@ impl Running {
         assert!(send(&self.child, signal), "the process has gone");
     }
 
-    /// Waits up to [`TIMEOUT`] for it to exit, stopping it and failing the test if it doesn't.
+    /// Waits up to [`TIMEOUT`] for it to exit, stopping it and failing the test if it doesn't,
+    /// and then up to [`GRACE`] for its stdout and stderr to close.
     pub fn wait(mut self) -> Finished {
         let status = wait_until(&mut self.child, self.started + TIMEOUT);
         let elapsed = self.started.elapsed();
@@ -211,18 +239,14 @@ impl Running {
             stop(&mut self.child);
         }
 
-        if let Some(stdout) = self.stdout.take() {
-            stdout.join().expect("reading stdout");
-        }
-
+        let closing = Instant::now() + GRACE;
         let mut lines: Vec<String> = std::mem::take(&mut self.received);
-        lines.extend(self.lines.try_iter());
+        lines.extend(drain(&self.lines, closing));
 
         let stderr = self
             .stderr
-            .take()
-            .expect("stderr is read until it's waited for");
-        let stderr = stderr.join().expect("reading stderr");
+            .recv_timeout(remaining(closing))
+            .expect("stderr closes as the binary exits, so none of its commands outlived it");
 
         assert!(
             status.is_some(),

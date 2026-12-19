@@ -8,6 +8,9 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 nix = { version = "0.32.0", features = ["signal"] }
 serde = { version = "1.0.230", features = ["derive"] }

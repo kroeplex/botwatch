@@ -34,4 +34,4 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run the conformance suite against the Python implementation
-        run: BOTWATCH_BIN=.venv/bin/botwatch cargo test -p botwatch-conformance
+        run: BOTWATCH_BIN=.venv/bin/botwatch cargo test -p botwatch-conformance -- --include-ignored

@@ -2,6 +2,12 @@
 
 use std::ops::RangeInclusive;
 
+/// Where the second of [`turns`]`(1..=2)` starts.
+pub const SECOND: u64 = 12;
+
+/// Where [`turns`]`(1..=2)` ends.
+pub const END: u64 = 24;
+
 /// The line of a transcript's turn `number`, such as `{"turn": 1}`, 12 bytes for one digit.
 pub fn turn(number: u64) -> String {
     format!(r#"{{"turn": {number}}}"#) + "\n"
@@ -11,12 +17,6 @@ pub fn turn(number: u64) -> String {
 pub fn turns(numbers: RangeInclusive<u64>) -> String {
     numbers.map(turn).collect()
 }
-
-/// Where the second of [`turns`]`(1..=2)` starts.
-pub const SECOND: u64 = 12;
-
-/// Where [`turns`]`(1..=2)` ends.
-pub const END: u64 = 24;
 
 /// `records` as JSON lines.
 pub fn lines(records: &[serde_json::Value]) -> String {

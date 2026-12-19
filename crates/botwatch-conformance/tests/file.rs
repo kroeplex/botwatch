@@ -19,13 +19,7 @@ const DELAY_FOR: Duration = Duration::from_secs(3);
 /// Configures `source` alone, run on a log, waiting up to [`config::AWAKE`] for it, and runs
 /// it to its end, returning its records.
 fn report(harness: &Harness, source: serde_json::Value) -> Vec<Record> {
-    harness.configure(&config::watching(&[source], config::AWAKE));
-
-    let finished = harness.watch(&[]);
-
-    finished.assert_code(0);
-
-    finished.records()
+    harness.watch_alone(&source, config::AWAKE).records()
 }
 
 /// Each record's `record`.
@@ -46,19 +40,24 @@ fn report_and_acknowledge_two(harness: &Harness) -> String {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn file_starts_at_the_end_of_an_existing_file() {
     Harness::test(|harness| {
         let log = harness.write("log.jsonl", &transcript::turn(1));
         let key = harness.file_key("log.jsonl");
+
         harness.configure(&config::watching(&[config::file(&log)], config::AWAKE));
         let running = harness.start_watch(&[]);
+
         process::wait_for("the source to start", || harness.has_state_for(&key));
 
         harness.append("log.jsonl", &transcript::turn(2));
 
         let finished = running.wait();
+
         finished.assert_code(0);
         let records = finished.records();
+
         assert_eq!(
             record::kinds_and_ids(&records),
             [("file.record_appended", "0:12")]
@@ -69,25 +68,31 @@ fn file_starts_at_the_end_of_an_existing_file() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn file_starts_at_the_beginning_of_a_file_that_appears() {
     Harness::test(|harness| {
         let log = harness.path("log.jsonl");
         let key = harness.file_key("log.jsonl");
+
         harness.configure(&config::watching(&[config::file(&log)], config::AWAKE));
         let running = harness.start_watch(&[]);
+
         process::wait_for("the source to start", || harness.has_state_for(&key));
 
         harness.write("log.jsonl", &transcript::turn(1));
 
         let finished = running.wait();
+
         finished.assert_code(0);
         let records = finished.records();
+
         assert_eq!(records[0].event["offset"], 0);
         assert_eq!(reported(&records), [serde_json::json!({"turn": 1})]);
     });
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn file_reads_a_line_only_once_it_ends() {
     Harness::test(|harness| {
         let log = harness.write("log.jsonl", &(transcript::turn(1) + r#"{"turn": 2"#));
@@ -97,17 +102,20 @@ fn file_reads_a_line_only_once_it_ends() {
         assert_eq!(reported(&first), [serde_json::json!({"turn": 1})]);
 
         let acknowledged = first[0].seq().to_string();
+
         harness.append("log.jsonl", "}\n");
         let finished = harness.watch(&["--ack", &acknowledged]);
 
         finished.assert_code(0);
         let second = finished.records();
+
         assert_eq!(reported(&second), [serde_json::json!({"turn": 2})]);
         assert_eq!(second[0].event["offset"], transcript::SECOND);
     });
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn file_moves_a_start_after_inside_a_line_to_the_next_line() {
     Harness::test(|harness| {
         let log = harness.write("log.jsonl", &transcript::turns(1..=2));
@@ -122,6 +130,7 @@ fn file_moves_a_start_after_inside_a_line_to_the_next_line() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn file_skips_a_line_that_is_not_a_json_object() {
     Harness::test(|harness| {
         let lines = ["[1, 2]", "not json", r#""text""#, r#"{"turn": 3}"#];
@@ -135,6 +144,7 @@ fn file_skips_a_line_that_is_not_a_json_object() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn file_include_reports_a_record_matching_any_rule_in_full() {
     Harness::test(|harness| {
         let lines = [
@@ -159,6 +169,7 @@ fn file_include_reports_a_record_matching_any_rule_in_full() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn file_include_matches_a_non_string_value_as_its_json_text() {
     Harness::test(|harness| {
         let lines = [
@@ -179,6 +190,7 @@ fn file_include_matches_a_non_string_value_as_its_json_text() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn file_fields_keep_just_the_paths_given_nested_as_they_were() {
     Harness::test(|harness| {
         let line = serde_json::json!({
@@ -204,15 +216,18 @@ fn file_fields_keep_just_the_paths_given_nested_as_they_were() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn file_reports_a_truncation_before_the_next_record() {
     Harness::test(|harness| {
         let acknowledged = report_and_acknowledge_two(harness);
+
         harness.write("log.jsonl", &transcript::turn(9));
 
         let finished = harness.watch(&["--ack", &acknowledged]);
 
         finished.assert_code(0);
         let records = finished.records();
+
         assert_eq!(
             record::kinds_and_ids(&records),
             [
@@ -227,16 +242,19 @@ fn file_reports_a_truncation_before_the_next_record() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn file_reports_a_replacement_before_the_next_record() {
     Harness::test(|harness| {
         let acknowledged = report_and_acknowledge_two(harness);
         let replacement = harness.write("replacement.jsonl", &transcript::turns(1..=3));
+
         std::fs::rename(replacement, harness.path("log.jsonl")).expect("replacing the log");
 
         let finished = harness.watch(&["--ack", &acknowledged]);
 
         finished.assert_code(0);
         let records = finished.records();
+
         assert_eq!(records[0].kind(), "file.rewound");
         assert_eq!(records[0].event["reason"], "replaced");
         assert_eq!(
@@ -252,11 +270,14 @@ fn file_reports_a_replacement_before_the_next_record() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn file_fails_on_a_directory_reporting_it_once() {
     Harness::test(|harness| {
         let directory = harness.path("directory");
+
         std::fs::create_dir(&directory).expect("creating a directory");
         let source = config::file_from_start(&directory);
+
         harness.configure(&config::watching(&[source], config::ASLEEP));
 
         let first = harness.watch(&[]);
@@ -264,6 +285,7 @@ fn file_fails_on_a_directory_reporting_it_once() {
 
         first.assert_code(0);
         let records = first.records();
+
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].kind(), "botwatch.source_failed");
         assert_eq!(records[0].source, harness.file_key("directory"));
@@ -277,11 +299,13 @@ fn file_fails_on_a_directory_reporting_it_once() {
             .into_iter()
             .filter(|record| record.replay)
             .collect();
+
         assert_eq!(replayed, []);
     });
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn file_delay_holds_what_it_finds_to_report_it_with_what_follows() {
     Harness::test(|harness| {
         let log = harness.write("log.jsonl", &transcript::turn(1));
@@ -290,6 +314,7 @@ fn file_delay_holds_what_it_finds_to_report_it_with_what_follows() {
         source["delay"] = serde_json::json!(DELAY);
         harness.configure(&config::watching(&[source], config::AWAKE));
         let running = harness.start_watch(&[]);
+
         process::wait_for("the source to hold its record", || {
             harness.source_state(&key)["held_since"].is_string()
         });
@@ -297,8 +322,10 @@ fn file_delay_holds_what_it_finds_to_report_it_with_what_follows() {
         harness.append("log.jsonl", &transcript::turn(2));
 
         let finished = running.wait();
+
         finished.assert_code(0);
         let records = finished.records();
+
         assert_eq!(
             reported(&records),
             [
@@ -313,10 +340,12 @@ fn file_delay_holds_what_it_finds_to_report_it_with_what_follows() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn file_follows_a_symlinked_path_keeping_it_in_its_key() {
     Harness::test(|harness| {
         let target = harness.write("target.jsonl", &transcript::turns(1..=2));
         let link = harness.path("link.jsonl");
+
         std::os::unix::fs::symlink(&target, &link).expect("linking the log");
 
         let records = report(harness, config::file_from_start(&link));

@@ -12,19 +12,17 @@ use botwatch_conformance::record::Record;
 use botwatch_conformance::transcript;
 use nix::sys::signal::Signal;
 
+/// A seq below any a new state file issues, as its `next_seq` starts from the clock: one
+/// that can't be told from a seq issued and since acknowledged.
+const STALE: &str = "4242";
+
 /// Configures a file source on a log of three turns, read from its start, and returns the
 /// records of a first run on it.
 fn report_three(harness: &Harness, quiet_timeout: &str) -> Vec<Record> {
     let log = harness.write("log.jsonl", &transcript::turns(1..=3));
     let source = config::file_from_start(&log);
 
-    harness.configure(&config::watching(&[source], quiet_timeout));
-
-    let finished = harness.watch(&[]);
-
-    finished.assert_code(0);
-
-    finished.records()
+    harness.watch_alone(&source, quiet_timeout).records()
 }
 
 /// The `seq`s of `records`.
@@ -32,17 +30,10 @@ fn seqs(records: &[Record]) -> Vec<u64> {
     records.iter().map(Record::seq).collect()
 }
 
-/// The entries of the state file's buffer.
-fn buffer(harness: &Harness) -> Vec<serde_json::Value> {
-    harness.state()["buffer"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-}
-
 /// The `seq`s in the state file's buffer.
 fn buffered_seqs(harness: &Harness) -> Vec<u64> {
-    buffer(harness)
+    harness
+        .buffer()
         .iter()
         .map(|entry| entry["seq"].as_u64().expect("a buffered seq is an integer"))
         .collect()
@@ -50,7 +41,8 @@ fn buffered_seqs(harness: &Harness) -> Vec<u64> {
 
 /// Each buffered event's `replayed` mark.
 fn replayed_marks(harness: &Harness) -> Vec<bool> {
-    buffer(harness)
+    harness
+        .buffer()
         .iter()
         .map(|entry| entry["replayed"] == serde_json::Value::Bool(true))
         .collect()
@@ -72,7 +64,16 @@ fn replays_of(first: &[Record], wake: bool) -> Vec<(u64, bool, bool)> {
         .collect()
 }
 
+/// Each record's `replay` and `wake`.
+fn replays_and_wakes(records: &[Record]) -> Vec<(bool, bool)> {
+    records
+        .iter()
+        .map(|record| (record.replay, record.wake))
+        .collect()
+}
+
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn ack_zero_acknowledges_nothing() {
     Harness::test(|harness| {
         let first = report_three(harness, config::AWAKE);
@@ -86,6 +87,7 @@ fn ack_zero_acknowledges_nothing() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn ack_drops_the_buffer_up_to_and_including_its_seq() {
     Harness::test(|harness| {
         let first = report_three(harness, config::AWAKE);
@@ -100,10 +102,12 @@ fn ack_drops_the_buffer_up_to_and_including_its_seq() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn ack_of_the_last_seq_leaves_nothing_to_replay() {
     Harness::test(|harness| {
         let first = report_three(harness, config::AWAKE);
         let acknowledged = first[2].seq().to_string();
+
         set(harness, "quiet_timeout", config::ASLEEP);
 
         let finished = harness.watch(&["--ack", &acknowledged]);
@@ -115,11 +119,13 @@ fn ack_of_the_last_seq_leaves_nothing_to_replay() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn ack_of_a_stale_seq_drops_nothing_more() {
     Harness::test(|harness| {
         let first = report_three(harness, config::AWAKE);
         let later = first[1].seq().to_string();
         let earlier = first[0].seq().to_string();
+
         harness.watch(&["--ack", &later]).assert_code(0);
         set(harness, "quiet_timeout", config::ASLEEP);
 
@@ -131,24 +137,49 @@ fn ack_of_a_stale_seq_drops_nothing_more() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn ack_of_a_seq_never_issued_acknowledges_nothing_with_a_warning() {
     Harness::test(|harness| {
         let first = report_three(harness, config::AWAKE);
-        let never_issued = (first[2].seq() + 1_000_000).to_string();
+        let next_seq = harness.state()["next_seq"]
+            .as_u64()
+            .expect("next_seq is an integer");
+        let never_issued = next_seq.to_string();
 
         let finished = harness.watch(&["--ack", &never_issued]);
 
         finished.assert_code(0);
         assert_eq!(seqs(&finished.records()), seqs(&first));
-        assert!(!finished.stderr.trim().is_empty());
+        assert!(
+            finished.stderr.contains(&never_issued),
+            "{}",
+            finished.stderr
+        );
     });
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn ack_below_next_seq_is_stale_dropping_nothing_without_a_warning() {
+    Harness::test(|harness| {
+        let first = report_three(harness, config::AWAKE);
+
+        let finished = harness.watch(&["--ack", STALE]);
+
+        finished.assert_code(0);
+        assert_eq!(seqs(&finished.records()), seqs(&first));
+        assert_eq!(buffered_seqs(harness), seqs(&first));
+        assert!(!finished.stderr.contains(STALE), "{}", finished.stderr);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn ack_needs_a_state_file() {
     Harness::test(|harness| {
         let log = harness.write("log.jsonl", &transcript::turns(1..=3));
         let source = config::file_from_start(&log);
+
         harness.configure(&config::watching(&[source], config::AWAKE));
 
         let finished = harness.run(&["run", "--config", CONFIG, "--ack", "1"]);
@@ -159,6 +190,7 @@ fn ack_needs_a_state_file() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn ack_exit_acknowledges_everything_a_normal_run_wrote() {
     Harness::test(|harness| {
         let log = harness.write("log.jsonl", &transcript::turns(1..=3));
@@ -177,6 +209,7 @@ fn ack_exit_acknowledges_everything_a_normal_run_wrote() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn ack_exit_leaves_what_a_stopped_run_wrote_to_be_replayed() {
     Harness::test(|harness| {
         let log = harness.write("log.jsonl", &transcript::turn(1));
@@ -196,6 +229,7 @@ fn ack_exit_leaves_what_a_stopped_run_wrote_to_be_replayed() {
 
         finished.assert_code(0);
         let records = finished.records();
+
         assert_eq!(records.len(), 1);
         assert!(records[0].replay);
         assert!(records[0].wake);
@@ -205,6 +239,7 @@ fn ack_exit_leaves_what_a_stopped_run_wrote_to_be_replayed() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn replays_wake_once_then_ride_along() {
     Harness::test(|harness| {
         let first = report_three(harness, config::AWAKE);
@@ -225,9 +260,11 @@ fn replays_wake_once_then_ride_along() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn replays_riding_along_precede_a_new_event_that_wakes() {
     Harness::test(|harness| {
         let first = report_three(harness, config::AWAKE);
+
         harness.watch(&[]).assert_code(0);
         harness.append("log.jsonl", &transcript::turn(4));
 
@@ -235,12 +272,8 @@ fn replays_riding_along_precede_a_new_event_that_wakes() {
 
         finished.assert_code(0);
         let records = finished.records();
-        let wakes: Vec<_> = record::wakes(&records)
-            .into_iter()
-            .map(|(_, replay, wake)| (replay, wake))
-            .collect();
         assert_eq!(
-            wakes,
+            replays_and_wakes(&records),
             [(true, false), (true, false), (true, false), (false, true)]
         );
         assert!(records[3].seq() > first[2].seq());
@@ -248,6 +281,7 @@ fn replays_riding_along_precede_a_new_event_that_wakes() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn seq_of_a_new_state_file_starts_from_the_clock() {
     Harness::test(|harness| {
         let before = SystemTime::now()
@@ -257,21 +291,25 @@ fn seq_of_a_new_state_file_starts_from_the_clock() {
         let first = report_three(harness, config::AWAKE);
 
         let before = u64::try_from(before.as_millis()).expect("milliseconds fit a u64");
+
         assert!(first[0].seq() >= before);
     });
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn seq_is_never_issued_again_after_its_acknowledgement() {
     Harness::test(|harness| {
         let first = report_three(harness, config::AWAKE);
         let acknowledged = first[2].seq().to_string();
+
         harness.append("log.jsonl", &transcript::turn(4));
 
         let finished = harness.watch(&["--ack", &acknowledged]);
 
         finished.assert_code(0);
         let records = finished.records();
+
         assert_eq!(records.len(), 1);
         assert!(records[0].seq() > first[2].seq());
         assert!(harness.state()["next_seq"].as_u64() > Some(records[0].seq()));
@@ -279,15 +317,18 @@ fn seq_is_never_issued_again_after_its_acknowledgement() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn seq_is_never_issued_again_after_the_state_file_is_deleted() {
     Harness::test(|harness| {
         let first = report_three(harness, config::AWAKE);
+
         std::fs::remove_file(harness.path(STATE)).expect("deleting the state file");
 
         let finished = harness.watch(&[]);
 
         finished.assert_code(0);
         let records = finished.records();
+
         assert_eq!(records.len(), 3);
         assert!(records[0].seq() > first[2].seq());
     });

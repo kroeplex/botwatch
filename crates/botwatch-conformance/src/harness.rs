@@ -9,6 +9,7 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
+use crate::config;
 use crate::process::Finished;
 use crate::process::Running;
 
@@ -60,13 +61,12 @@ impl Harness {
         }
     }
 
-    /// Runs `body` on the binary under test in a fresh scratch directory, or skips it, saying
-    /// why, when `BOTWATCH_BIN` is unset.
+    /// Runs `body` on the binary under test in a fresh scratch directory. Each test that
+    /// calls it is ignored unless asked for, as it needs `BOTWATCH_BIN`.
     pub fn test(body: impl FnOnce(&Self)) {
-        match binary() {
-            Some(binary) => body(&Self::new(binary)),
-            None => println!("skipped: {BINARY} names no botwatch binary to test"),
-        }
+        let binary = binary().expect("BOTWATCH_BIN names the botwatch binary to test");
+
+        body(&Self::new(binary));
     }
 
     /// The scratch directory, where the binary runs.
@@ -122,6 +122,14 @@ impl Harness {
         self.yaml(STATE)
     }
 
+    /// The entries of the state file's buffer, none while it has none.
+    pub fn buffer(&self) -> Vec<serde_json::Value> {
+        self.state()["buffer"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// The state the state file holds for the source with `key`, or null while there's no
     /// state file, or none for it.
     pub fn source_state(&self, key: &str) -> serde_json::Value {
@@ -169,14 +177,28 @@ impl Harness {
         self.start(&Self::watching(extra))
     }
 
-    /// Runs a run on the config and the state file to its end, with nothing reading its
-    /// stdout.
-    pub fn watch_unread(&self) -> Finished {
-        Running::start_unread(self.command(&Self::watching(&[]))).wait()
+    /// Runs a run on the config and the state file to its end, with its stdout closed.
+    pub fn watch_with_stdout_closed(&self) -> Finished {
+        Running::start_with_stdout_closed(self.command(&Self::watching(&[]))).wait()
     }
 
     /// Runs a run on the config and the state file, with `extra` arguments, to its end.
     pub fn watch(&self, extra: &[&str]) -> Finished {
         self.start_watch(extra).wait()
+    }
+
+    /// Configures `source` alone, waiting up to `quiet_timeout` for it, and runs it on the
+    /// state file to its end, expecting it to end normally.
+    pub fn watch_alone(&self, source: &serde_json::Value, quiet_timeout: &str) -> Finished {
+        self.configure(&config::watching(
+            std::slice::from_ref(source),
+            quiet_timeout,
+        ));
+
+        let finished = self.watch(&[]);
+
+        finished.assert_code(0);
+
+        finished
     }
 }

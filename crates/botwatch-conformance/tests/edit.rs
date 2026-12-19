@@ -37,7 +37,18 @@ fn show(harness: &Harness, with_state: bool) -> serde_json::Value {
     serde_json::from_str(&finished.stdout).expect("show --json prints one JSON object")
 }
 
+/// The `field` of each source that `shown`, the output of `show --json`, lists.
+fn source_fields(shown: &serde_json::Value, field: &str) -> Vec<serde_json::Value> {
+    shown["sources"]
+        .as_array()
+        .expect("sources is a list")
+        .iter()
+        .map(|source| source[field].clone())
+        .collect()
+}
+
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn add_file_writes_its_path_absolute_with_its_settings() {
     Harness::test(|harness| {
         let finished = add(
@@ -72,9 +83,11 @@ fn add_file_writes_its_path_absolute_with_its_settings() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn add_updates_a_source_already_watched_keeping_the_settings_not_given() {
     Harness::test(|harness| {
         let key = harness.file_key("log.jsonl");
+
         add(harness, "file log.jsonl --field uuid").assert_code(0);
 
         let updated = add(harness, "file log.jsonl --poll-interval 5s");
@@ -97,6 +110,7 @@ fn add_updates_a_source_already_watched_keeping_the_settings_not_given() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn add_keeps_a_json_config_json() {
     Harness::test(|harness| {
         harness.write("watch.json", r#"{"sources": []}"#);
@@ -104,10 +118,12 @@ fn add_keeps_a_json_config_json() {
         let finished = harness.run(&["add", "--config", "watch.json", "file", "log.jsonl"]);
 
         let key = harness.file_key("log.jsonl");
+
         assert_eq!(outcomes(&finished), [("added", key.as_str())]);
         let text = std::fs::read_to_string(harness.path("watch.json")).expect("reading the config");
         let edited: serde_json::Value =
             serde_json::from_str(&text).expect("a .json config stays JSON");
+
         assert_eq!(
             edited,
             serde_json::json!({"sources": [{"type": "file", "path": harness.path("log.jsonl")}]}),
@@ -116,6 +132,7 @@ fn add_keeps_a_json_config_json() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn add_command_writes_its_argv_and_the_directory_it_runs_in() {
     Harness::test(|harness| {
         let finished = add(
@@ -152,6 +169,7 @@ fn add_command_writes_its_argv_and_the_directory_it_runs_in() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn add_command_needs_a_command_for_a_new_source() {
     Harness::test(|harness| {
         let finished = add(harness, "command repo-permission");
@@ -162,10 +180,12 @@ fn add_command_needs_a_command_for_a_new_source() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn remove_stops_watching_a_source_and_reports_a_key_not_watched_on_stderr() {
     Harness::test(|harness| {
         let kept = harness.file_key("kept.jsonl");
         let removed = harness.file_key("removed.jsonl");
+
         add(harness, "file kept.jsonl").assert_code(0);
         add(harness, "file removed.jsonl").assert_code(0);
 
@@ -178,26 +198,29 @@ fn remove_stops_watching_a_source_and_reports_a_key_not_watched_on_stderr() {
         ]);
 
         assert_eq!(outcomes(&finished), [("removed", removed.as_str())]);
-        assert!(!finished.stderr.trim().is_empty());
-        let keys: Vec<_> = show(harness, false)["sources"]
-            .as_array()
-            .expect("sources is a list")
-            .iter()
-            .map(|source| source["key"].clone())
-            .collect();
+        assert!(
+            finished.stderr.contains("command:no-such-source"),
+            "{}",
+            finished.stderr
+        );
+        let keys = source_fields(&show(harness, false), "key");
+
         assert_eq!(keys, [serde_json::json!(kept)]);
     });
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn remove_keeps_a_sources_events_until_they_are_acknowledged() {
     Harness::test(|harness| {
         let log = harness.write("log.jsonl", &transcript::turn(1));
         let key = harness.file_key("log.jsonl");
         let other = harness.write("other.jsonl", "");
         let sources = [config::file_from_start(&log), config::file(&other)];
+
         harness.configure(&config::watching(&sources, config::AWAKE));
         let written = harness.watch(&[]).records();
+
         harness
             .run(&["remove", "--config", CONFIG, &key])
             .assert_code(0);
@@ -206,6 +229,7 @@ fn remove_keeps_a_sources_events_until_they_are_acknowledged() {
 
         finished.assert_code(0);
         let records = finished.records();
+
         assert_eq!(records.len(), 1);
         assert!(records[0].replay);
         assert_eq!(records[0].seq, written[0].seq);
@@ -216,11 +240,13 @@ fn remove_keeps_a_sources_events_until_they_are_acknowledged() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn show_json_lists_each_source_with_its_config_as_it_runs_and_its_state() {
     Harness::test(|harness| {
         harness.write("log.jsonl", &transcript::turn(1));
         harness.write("status.txt", "pending\n");
         let command = "command status --poll-interval 100ms -- cat status.txt";
+
         add(harness, "file log.jsonl").assert_code(0);
         add(harness, command).assert_code(0);
         let mut edited = harness.yaml(CONFIG);
@@ -243,6 +269,7 @@ fn show_json_lists_each_source_with_its_config_as_it_runs_and_its_state() {
             .expect("sources is a list")
             .try_into()
             .expect("two sources are shown");
+
         assert_eq!(file["key"], harness.file_key("log.jsonl"));
         assert_eq!(file["config"]["poll_interval"], "1s");
         assert_eq!(file["config"]["delay"], "0s");
@@ -261,12 +288,8 @@ fn show_json_lists_each_source_with_its_config_as_it_runs_and_its_state() {
         assert_eq!(command["state"]["changes"], 0);
         assert!(command["state"]["output"].is_string());
 
-        let states: Vec<_> = unsaved["sources"]
-            .as_array()
-            .expect("sources is a list")
-            .iter()
-            .map(|source| source["state"].clone())
-            .collect();
+        let states = source_fields(&unsaved, "state");
+
         assert_eq!(states, [serde_json::Value::Null, serde_json::Value::Null]);
     });
 }
