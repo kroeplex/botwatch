@@ -6,6 +6,7 @@
 pub mod time;
 pub mod duration;
 pub mod filter;
+pub mod settings;
 pub mod source;
 pub mod delay;
 pub mod driver;
