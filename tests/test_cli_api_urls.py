@@ -3,8 +3,19 @@
 import json
 import pytest
 from . import _fake_github
+from . import _fake_iam
 from . import _fake_slack
+from ._cli_helpers import invoke
+from ._fake_iam import BUCKET
+from ._fake_iam import MEMBER
+from ._fake_iam import VIEWER
+from ._pubsub_helpers import SUBSCRIPTION
+from ._pubsub_helpers import TOPIC
+from ._pubsub_helpers import create_fake
+from ._pubsub_helpers import encode
 from botwatch import _cli
+from botwatch import _pubsub
+from botwatch import gcp_iam
 from botwatch import github
 from botwatch import slack
 from pathlib import Path
@@ -83,3 +94,82 @@ def test_main__calls_github_at_botwatch_github_api_url(
     assert {
         str(request.url.copy_with(path='/', query=None)) for request in fake.requests
     } == {f'{api_url or 'https://api.github.com'}/'}
+
+
+@pytest.mark.parametrize('api_url', [None, '', 'http://127.0.0.1:8004/v1'])
+def test_main__calls_pubsub_at_botwatch_pubsub_api_url(
+    api_url: str | None,
+    tmp_path: Path,
+    mocker: MockerFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake = create_fake()
+    fake.publish_message(encode({'state': 'open'}), {'type': 'alert'})
+    create_client = mocker.patch.object(
+        _pubsub,
+        'PubSubClient',
+        return_value=fake.create_client(),
+    )
+    config = tmp_path / 'watch.yaml'
+    config.write_text(
+        'quiet_timeout: 3s\n'
+        'linger: 0s\n'
+        f'sources: [{{type: pubsub, subscription: {SUBSCRIPTION}, topic: {TOPIC},'
+        ' start_after: "2026-08-01T16:00:00Z"}]\n',
+    )
+    _set_api_url(monkeypatch, 'BOTWATCH_PUBSUB_API_URL', api_url)
+
+    out, _ = invoke(capsys, '--config', config, '--state', tmp_path / 'state.yaml')
+
+    [record] = [json.loads(line) for line in out.splitlines()]
+    assert record['event']['type'] == 'pubsub.message_received'
+    create_client.assert_called_once_with(mocker.ANY, base_url=api_url or None)
+
+
+@pytest.mark.parametrize(
+    'api_urls',
+    [
+        (None, None),
+        ('', ''),
+        ('http://127.0.0.1:8002/v3', 'http://127.0.0.1:8003/storage/v1'),
+    ],
+)
+def test_main__calls_gcp_iam_at_botwatch_resource_manager_and_storage_api_urls(
+    api_urls: tuple[str | None, str | None],
+    tmp_path: Path,
+    mocker: MockerFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    resource_manager_url, storage_url = api_urls
+    fake = _fake_iam.FakeIam()
+    fake.grant(BUCKET, VIEWER)
+    create_client = mocker.patch.object(
+        gcp_iam,
+        'IamClient',
+        return_value=fake.create_client(),
+    )
+    config = tmp_path / 'watch.yaml'
+    config.write_text(
+        'quiet_timeout: 3s\n'
+        'linger: 0s\n'
+        f'sources: [{{type: gcp_iam, resource: {BUCKET}, member: "{MEMBER}",'
+        ' start_after: []}]\n',
+    )
+    _set_api_url(
+        monkeypatch,
+        'BOTWATCH_RESOURCE_MANAGER_API_URL',
+        resource_manager_url,
+    )
+    _set_api_url(monkeypatch, 'BOTWATCH_STORAGE_API_URL', storage_url)
+
+    out, _ = invoke(capsys, '--config', config)
+
+    [record] = [json.loads(line) for line in out.splitlines()]
+    assert record['event']['type'] == 'gcp_iam.binding_added'
+    create_client.assert_called_once_with(
+        mocker.ANY,
+        resource_manager_url=resource_manager_url or None,
+        storage_url=storage_url or None,
+    )

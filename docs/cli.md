@@ -425,7 +425,4 @@ endpoint. botwatch signs a JWT with the key and exchanges it there for the
 token it sends. An `authorized_user` file won't do, since google-auth sends
 its refresh to Google's token endpoint whatever the file's `token_uri` says.
 
-**Durations.** A config's durations take milliseconds, such as `50ms`, so a
-test can shorten `quiet_after`, `edit_window`, `active_window` or the
-doorbell's `poll_interval`, a ring source's `safety_net`, as far as it
-needs.
+**Durations.** Every duration takes milliseconds, such as `50ms`.
