@@ -25,3 +25,6 @@ yaml-rust2 = { version = "0.13", default-features = false }
 [dev-dependencies]
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
+
+[lints]
+workspace = true
