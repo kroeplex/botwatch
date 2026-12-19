@@ -145,6 +145,12 @@ class _Credentials:
     """For the IAM client, if the config has a ``gcp_iam`` source."""
 
 
+def _read_api_url(variable: str) -> str | None:
+    """The base URL the environment variable ``variable`` gives an API in
+    place of its own, a test setting, if it's set and not empty."""
+    return os.environ.get(variable) or None
+
+
 async def _open_clients(
     stack: contextlib.AsyncExitStack,
     credentials: _Credentials,
@@ -153,24 +159,40 @@ async def _open_clients(
 ) -> _config.Clients:
     """The clients, closed with ``stack``, with a Pub/Sub engine and an IAM
     client where ``credentials`` have headers for them, a process supervisor
-    running commands in ``commands_cwd``, if given, and without a
-    doorbell."""
+    running commands in ``commands_cwd``, if given, and without a doorbell.
+    Each calls its API at the base URL its ``BOTWATCH_*_API_URL`` variable
+    gives, if set."""
     slack_client = await stack.enter_async_context(
-        slack.SlackClient(credentials.tokens['slack']),
+        slack.SlackClient(
+            credentials.tokens['slack'],
+            base_url=_read_api_url('BOTWATCH_SLACK_API_URL'),
+        ),
     )
     github_client = await stack.enter_async_context(
-        github.GitHubClient(credentials.tokens['github']),
+        github.GitHubClient(
+            credentials.tokens['github'],
+            base_url=_read_api_url('BOTWATCH_GITHUB_API_URL'),
+        ),
     )
     pubsub_client = (
         await stack.enter_async_context(
-            _pubsub.PubSubClient(credentials.get_pubsub_headers),
+            _pubsub.PubSubClient(
+                credentials.get_pubsub_headers,
+                base_url=_read_api_url('BOTWATCH_PUBSUB_API_URL'),
+            ),
         )
         if credentials.get_pubsub_headers is not None
         else None
     )
     iam_client = (
         await stack.enter_async_context(
-            gcp_iam.IamClient(credentials.get_iam_headers),
+            gcp_iam.IamClient(
+                credentials.get_iam_headers,
+                resource_manager_url=_read_api_url(
+                    'BOTWATCH_RESOURCE_MANAGER_API_URL',
+                ),
+                storage_url=_read_api_url('BOTWATCH_STORAGE_API_URL'),
+            ),
         )
         if credentials.get_iam_headers is not None
         else None

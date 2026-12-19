@@ -22,6 +22,7 @@ botwatch = 'botwatch._cli:main'
 
 [tool.poetry.group.dev.dependencies]
 black = '*'
+cryptography = '*'
 google-auth = { extras = ['requests'], version = '*' }
 isort = { extras = ['colors'], version = '*' }
 mypy = '*'

@@ -26,6 +26,18 @@ async def test_PubSubClient__get_subscription() -> None:
     assert fake.requests[0].headers['Authorization'] == 'Bearer ya29.test'
 
 
+async def test_PubSubClient__calls_the_base_url_given() -> None:
+    fake = _fake_pubsub.FakePubSub(subscriptions={_SUBSCRIPTION: _fake_pubsub.TOPIC})
+
+    async with fake.create_client(base_url='http://127.0.0.1:8004/v1') as client:
+        found = await client.get_subscription(_SUBSCRIPTION)
+
+    assert found is not None
+    assert [str(request.url) for request in fake.requests] == [
+        f'http://127.0.0.1:8004/v1/{_SUBSCRIPTION}',
+    ]
+
+
 async def test_PubSubClient__create_subscription() -> None:
     fake = _fake_pubsub.FakePubSub()
 

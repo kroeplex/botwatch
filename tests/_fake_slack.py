@@ -142,8 +142,16 @@ class FakeSlack:
             )
         return response
 
-    def create_client(self) -> slack.SlackClient:
-        return slack.SlackClient(
-            'xoxb-test',
+    def create_client(
+        self,
+        token: str = 'xoxb-test',
+        *,
+        base_url: str | None = None,
+    ) -> slack.SlackClient:
+        """A client served by this fake. It's built through ``_api``, so that
+        it can stand in for ``slack.SlackClient`` while a test patches that."""
+        return _api.SlackClient(
+            token,
             transport=httpx.MockTransport(self._handle),
+            base_url=base_url,
         )
