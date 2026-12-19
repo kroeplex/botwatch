@@ -53,14 +53,14 @@ pub fn wakes(records: &[Record]) -> Vec<(u64, bool, bool)> {
         .collect()
 }
 
+/// The record on `line`, one line of a run's stdout.
+fn parse_line(line: &str) -> Record {
+    serde_json::from_str(line)
+        .map_err(|error| format!("{error}: {line}"))
+        .expect("stdout holds nothing but records")
+}
+
 /// Every record in `stdout`, which holds nothing but JSON lines.
 pub fn parse(stdout: &str) -> Vec<Record> {
-    stdout
-        .lines()
-        .map(|line| {
-            serde_json::from_str(line).unwrap_or_else(|error| {
-                panic!("stdout holds a line that isn't a record ({error}): {line}")
-            })
-        })
-        .collect()
+    stdout.lines().map(parse_line).collect()
 }

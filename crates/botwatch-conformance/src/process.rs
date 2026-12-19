@@ -6,11 +6,13 @@ use std::io::BufReader;
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
 use std::process::Child;
+use std::process::ChildStderr;
+use std::process::ChildStdout;
 use std::process::Command;
 use std::process::ExitStatus;
 use std::process::Stdio;
 use std::sync::mpsc::Receiver;
-use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::Instant;
@@ -78,6 +80,28 @@ fn stop(child: &mut Child) {
     }
 }
 
+/// Sends each line `stdout` prints to `sender`, until it closes or nothing receives them.
+fn forward_lines(stdout: ChildStdout, sender: &Sender<String>) {
+    for line in BufReader::new(stdout).lines() {
+        let line = line.expect("stdout is UTF-8");
+
+        if sender.send(line).is_err() {
+            break;
+        }
+    }
+}
+
+/// Everything `stderr` prints until it closes.
+fn read_all(stderr: ChildStderr) -> String {
+    let mut text = String::new();
+
+    BufReader::new(stderr)
+        .read_to_string(&mut text)
+        .expect("stderr is UTF-8");
+
+    text
+}
+
 /// A finished process: its exit status, as a shell reports it, and its output.
 #[derive(Debug)]
 pub struct Finished {
@@ -128,25 +152,8 @@ impl Running {
         let stderr = child.stderr.take().expect("stderr is piped");
         let (sender, lines) = std::sync::mpsc::channel();
 
-        let stdout = read.then(|| {
-            std::thread::spawn(move || {
-                for line in BufReader::new(stdout).lines() {
-                    let line = line.expect("stdout is UTF-8");
-
-                    if sender.send(line).is_err() {
-                        break;
-                    }
-                }
-            })
-        });
-
-        let stderr = std::thread::spawn(move || {
-            let mut text = String::new();
-            BufReader::new(stderr)
-                .read_to_string(&mut text)
-                .expect("stderr is UTF-8");
-            text
-        });
+        let stdout = read.then(|| std::thread::spawn(move || forward_lines(stdout, &sender)));
+        let stderr = std::thread::spawn(move || read_all(stderr));
 
         Self {
             child,
@@ -176,11 +183,10 @@ impl Running {
 
     /// The next record it prints, waiting up to [`TIMEOUT`] for it.
     pub fn next_record(&mut self) -> Record {
-        let line = match self.lines.recv_timeout(TIMEOUT) {
-            Ok(line) => line,
-            Err(RecvTimeoutError::Timeout) => panic!("timed out waiting for a record"),
-            Err(RecvTimeoutError::Disconnected) => panic!("stdout closed before a record"),
-        };
+        let line = self
+            .lines
+            .recv_timeout(TIMEOUT)
+            .expect("a record is printed within the timeout, before stdout closes");
 
         self.received.push(line.clone());
 
@@ -218,12 +224,13 @@ impl Running {
             .expect("stderr is read until it's waited for");
         let stderr = stderr.join().expect("reading stderr");
 
-        let Some(status) = status else {
-            panic!("timed out after {TIMEOUT:?}, stderr:\n{stderr}");
-        };
+        assert!(
+            status.is_some(),
+            "timed out after {TIMEOUT:?}, stderr:\n{stderr}"
+        );
 
         Finished {
-            code: code(status),
+            code: code(status.expect("the process exited")),
             stdout: lines.iter().map(|line| format!("{line}\n")).collect(),
             stderr,
             elapsed,
