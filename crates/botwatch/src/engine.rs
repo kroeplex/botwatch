@@ -18,6 +18,7 @@ use futures::stream::FuturesUnordered;
 use serde_json::Value;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument;
 
 use crate::config::Ack;
 use crate::files;
@@ -121,8 +122,12 @@ type Pending = BoxFuture<
 >;
 
 fn pend(key: String, mut source: BoxSource) -> Pending {
+    let span = tracing::warn_span!("source", key = %key);
+
     Box::pin(async move {
-        let step = AssertUnwindSafe(source.next()).catch_unwind().await;
+        let step = AssertUnwindSafe(source.next().instrument(span))
+            .catch_unwind()
+            .await;
 
         (key, source, step)
     })
@@ -481,11 +486,6 @@ async fn handle(
             };
 
             ledger.report(key, &down).await?;
-
-            Some(source)
-        }
-        Ok(Ok(Step::Recovered)) => {
-            tracing::info!("{key}: recovered");
 
             Some(source)
         }

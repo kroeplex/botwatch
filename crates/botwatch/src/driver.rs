@@ -107,11 +107,6 @@ pub struct Driver<P: Poller> {
 
     phase: Phase,
     failures: u32,
-    is_down: bool,
-
-    /// An update found by the poll that brought the source back up, delivered after
-    /// [`Step::Recovered`].
-    pending: Option<Update<P::State, P::Event>>,
 
     /// Whether the poller is owed a `saved` once the run saves the last update.
     is_owed_saved: bool,
@@ -128,8 +123,6 @@ impl<P: Poller> Driver<P> {
             saved: start,
             phase: Phase::Starting,
             failures: 0,
-            is_down: false,
-            pending: None,
             is_owed_saved: false,
             checkpointed_at: Instant::now(),
         }
@@ -179,18 +172,15 @@ impl<P: Poller> Driver<P> {
         Step::Update(update)
     }
 
-    /// The step a poll's outcome makes, if any: a report, a checkpoint, the third transient
-    /// failure in a row, or coming back up. In one-pass mode any failure fails the source.
+    /// The step a poll's outcome makes, if any: a report, a checkpoint, or the third transient
+    /// failure in a row. In one-pass mode any failure fails the source.
     fn step_after(&mut self, polled: PollResult<P>) -> Result<Option<DriverStep<P>>, SourceError> {
         let step = match polled {
             Err(PollError::Transient(error)) if !self.pacing.once => {
                 self.failures += 1;
                 tracing::warn!("{error}");
 
-                let is_down = self.failures == DOWN_AFTER;
-                self.is_down = self.is_down || is_down;
-
-                is_down.then(|| Step::Down(error.to_string()))
+                (self.failures == DOWN_AFTER).then(|| Step::Down(error.to_string()))
             }
             Err(PollError::Transient(error) | PollError::Fatal(error)) => {
                 return Err(SourceError::Failed(error));
@@ -198,16 +188,8 @@ impl<P: Poller> Driver<P> {
             Ok(polled) => {
                 self.failures = 0;
 
-                let update = self.choose(polled, Time::now());
-
-                if self.is_down {
-                    self.is_down = false;
-                    self.pending = update;
-
-                    Some(Step::Recovered)
-                } else {
-                    update.map(|update| self.deliver(update))
-                }
+                self.choose(polled, Time::now())
+                    .map(|update| self.deliver(update))
             }
         };
 
@@ -254,15 +236,14 @@ impl<P: Poller> Source for Driver<P> {
     type Event = P::Event;
 
     async fn next(&mut self) -> Next<P::State, P::Event> {
-        match (self.phase, self.pending.take()) {
-            (_, Some(update)) => Ok(self.deliver(update)),
-            (Phase::Starting, None) => {
+        match self.phase {
+            Phase::Starting => {
                 self.phase = Phase::Polling { is_first: true };
 
                 Ok(Step::Update(Update::checkpoint(self.saved.clone())))
             }
-            (Phase::Polling { is_first }, None) => self.poll_until_step(is_first).await,
-            (Phase::Ended, None) => Ok(Step::Done),
+            Phase::Polling { is_first } => self.poll_until_step(is_first).await,
+            Phase::Ended => Ok(Step::Done),
         }
     }
 
@@ -411,12 +392,10 @@ mod tests {
         next_update(&mut driver).await;
 
         let down = driver.next().await.unwrap();
-        let recovered = driver.next().await.unwrap();
-        let update = next_update(&mut driver).await;
+        let recovered = next_update(&mut driver).await;
 
         assert_eq!(down, Step::Down("exit status 1".to_owned()));
-        assert_eq!(recovered, Step::Recovered);
-        assert_eq!(update.events, vec![0]);
+        assert_eq!(recovered.events, vec![0]);
     }
 
     #[tokio::test]

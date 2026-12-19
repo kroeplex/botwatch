@@ -42,11 +42,8 @@ pub enum Step<S, E> {
     Update(Update<S, E>),
 
     /// The source has gone down, such as after three failed polls in a row, and keeps trying.
-    /// The run reports it as `botwatch.source_down`.
+    /// The run reports it as `botwatch.source_down`. Coming back up writes nothing.
     Down(String),
-
-    /// The source has come back up after going down.
-    Recovered,
 
     /// A one-pass source has made its look.
     Done,
@@ -71,8 +68,8 @@ pub enum SourceError {
 ///
 /// The run calls `saved` right after it saves an update, before writing its records, and
 /// calls `next` again only after that, so a source resumed after an update knows it was
-/// saved. Anything a source acknowledges to where its events come from, it acknowledges in
-/// `saved`, never in `next`. A source can be dropped at any `.await`.
+/// saved. A source acknowledges what it reported to where its events come from in `saved`,
+/// and what it drops unreported in `next`. A source can be dropped at any `.await`.
 pub trait Source: Send {
     /// Its state, which only it interprets.
     type State: Serialize + DeserializeOwned + Send;
@@ -137,7 +134,6 @@ fn erase_step<S: Serialize, E: Serialize>(
             })
         }
         Step::Down(error) => Step::Down(error),
-        Step::Recovered => Step::Recovered,
         Step::Done => Step::Done,
     };
 

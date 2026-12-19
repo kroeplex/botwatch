@@ -83,6 +83,10 @@ pub fn scalar_text(value: &Value) -> Option<String> {
 
 /// A regular expression a value must match in full. One written as a number, boolean or null
 /// is taken as its JSON text, such as `false`, and written back as a string.
+///
+/// TODO: a plain scalar here should resolve by YAML 1.1's rules, as 0.x read it, so that `no`
+/// and `off` mean `false` and `on` and `yes` mean `true`; serde_norway resolves it by YAML
+/// 1.2's, which keeps them as text.
 #[derive(Clone, Debug)]
 pub struct Pattern {
     text: String,

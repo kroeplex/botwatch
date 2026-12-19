@@ -92,6 +92,12 @@ pub struct Defaults {
 }
 
 /// A source in the select.
+///
+/// TODO: serde buffers an internally tagged enum's fields before it knows the `type`, which
+/// resolves each plain scalar by YAML 1.2's rules on the way, so a text field given `1e3` or
+/// `0755` unquoted in a source reads as a number and is refused. A typed field should read a
+/// plain scalar as its own type, as it does outside this enum; reading the `type` first, with
+/// a visitor of its own, would fix it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SourceConfig {
@@ -430,6 +436,21 @@ sources:
             panic!("not a file source");
         };
         assert_eq!(resolved.delay, Some(Span(Duration::from_secs(30))));
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct Named {
+        name: String,
+        argv: Vec<String>,
+    }
+
+    #[test]
+    fn serde_norway_reads_a_plain_scalar_as_text_for_a_text_field() {
+        let named: Named =
+            serde_norway::from_str("{name: no, argv: [echo, 1e3, on, 0755]}").unwrap();
+
+        assert_eq!(named.name, "no");
+        assert_eq!(named.argv, ["echo", "1e3", "on", "0755"]);
     }
 
     #[test]
