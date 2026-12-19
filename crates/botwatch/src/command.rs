@@ -28,6 +28,7 @@ use tokio::process::Command;
 
 use crate::delay::Delay;
 use crate::delay::Held;
+use crate::driver::DOWN_AFTER;
 use crate::driver::Driver;
 use crate::driver::Pacing;
 use crate::driver::PollError;
@@ -43,7 +44,10 @@ use crate::settings::InvalidSetting;
 use crate::settings::LocalPath;
 use crate::source;
 use crate::source::BoxSource;
+use crate::source::Source;
 use crate::source::SourceError;
+use crate::source::Step;
+use crate::source::Update;
 use crate::time::Time;
 
 /// The config's and the state's `type`.
@@ -60,6 +64,9 @@ pub const DEFAULT_MAX_OUTPUT: u64 = 64 << 10;
 
 /// The field path of a record's id, unless a source sets its own.
 pub const DEFAULT_ID_FIELD: &str = "id";
+
+/// The longest line of a stream read, in bytes, without its newline: 1 MiB.
+pub const DEFAULT_MAX_LINE: u64 = 1 << 20;
 
 /// How long a command sent SIGTERM has to exit before its group is sent SIGKILL.
 pub const GRACE: Duration = Duration::from_secs(3);
@@ -90,10 +97,6 @@ static VARIABLE_NAME: LazyLock<Regex> =
 /// Why a command source couldn't run, or a run of its command failed.
 #[derive(Debug, thiserror::Error)]
 pub enum CommandError {
-    /// A command stream, which needs the process supervisor.
-    #[error("command streams aren't supported yet")]
-    StreamUnsupported,
-
     /// The command couldn't be started, such as a missing `argv[0]`.
     #[error("cannot start {program}: {error}")]
     Spawn {
@@ -531,6 +534,7 @@ impl CommandConfig {
             env: self.env.clone().unwrap_or_default(),
             timeout: self.timeout.map_or(DEFAULT_TIMEOUT, |timeout| timeout.0),
             max_output: self.max_output.map_or(DEFAULT_MAX_OUTPUT, NonZeroU64::get),
+            max_line: self.max_line.map_or(DEFAULT_MAX_LINE, NonZeroU64::get),
         }
     }
 
@@ -543,12 +547,6 @@ impl CommandConfig {
         once: bool,
         config_directory: &Path,
     ) -> Result<BoxSource, SourceError> {
-        if self.mode() == Mode::Stream {
-            return Err(SourceError::Failed(Box::new(
-                CommandError::StreamUnsupported,
-            )));
-        }
-
         let cwd = self.cwd.as_ref().map_or_else(
             || config_directory.to_path_buf(),
             |cwd| cwd.as_path().to_path_buf(),
@@ -566,11 +564,17 @@ impl CommandConfig {
             once,
         };
 
-        let poller = CommandPoller {
-            spec: self.spec(cwd),
+        let source = if self.mode() == Mode::Stream {
+            source::erase(TYPE, StreamSource::new(self.spec(cwd), pacing, start))
+        } else {
+            let poller = CommandPoller {
+                spec: self.spec(cwd),
+            };
+
+            source::erase(TYPE, Driver::new(poller, pacing, start))
         };
 
-        Ok(source::erase(TYPE, Driver::new(poller, pacing, start)))
+        Ok(source)
     }
 
     /// Where the source whose state is `stored` is up to, for people, if it's a command
@@ -797,6 +801,7 @@ struct Spec {
     env: BTreeMap<String, String>,
     timeout: Duration,
     max_output: u64,
+    max_line: u64,
 }
 
 /// A line a command printed, as a record: its id, and the record cut to the source's
@@ -1152,6 +1157,12 @@ fn describe_outcome(outcome: &Outcome, spec: &Spec, last_error: Option<String>) 
 /// Starts the command, without a shell, in a process group of its own, with stdin from
 /// `/dev/null`, and botwatch's environment with `env` merged over it.
 fn spawn(spec: &Spec) -> Result<Child, CommandError> {
+    spawn_with(spec, &[])
+}
+
+/// Starts the command as [`spawn`] does, with `own` set among botwatch's own variables, such
+/// as `BOTWATCH_CURSOR`.
+fn spawn_with(spec: &Spec, own: &[(&str, String)]) -> Result<Child, CommandError> {
     let mut command = Command::new(&spec.argv[0]);
     command
         .args(&spec.argv[1..])
@@ -1165,6 +1176,10 @@ fn spawn(spec: &Spec) -> Result<Child, CommandError> {
 
     for variable in OWN_VARIABLES {
         command.env_remove(variable);
+    }
+
+    for (name, value) in own {
+        command.env(name, value);
     }
 
     command.spawn().map_err(|error| CommandError::Spawn {
@@ -1251,11 +1266,398 @@ impl Poller for CommandPoller {
     }
 }
 
+/// How long a stream's start has to stay up to count as a success, which resets its backoff.
+const STAYED_UP: Duration = Duration::from_secs(60);
+
+/// How long a stream waits before its first restart; it doubles with each.
+const FIRST_BACKOFF: Duration = Duration::from_secs(1);
+
+/// The longest a stream waits before a restart.
+const MAX_BACKOFF: Duration = Duration::from_secs(60);
+
+/// How often, at most, a stream saves its cursor past records that don't match.
+const CURSOR_CHECKPOINT: Duration = Duration::from_secs(60);
+
+/// How much a stream reads from its command at once.
+const READ_SIZE: usize = 1 << 16;
+
+/// A stream's command as it runs.
+struct Running {
+    child: Child,
+    stdout: tokio::process::ChildStdout,
+    group: Group,
+    started: tokio::time::Instant,
+
+    /// The cursor it was started from, which its first line is dropped at.
+    cursor: Option<String>,
+
+    is_first_line: bool,
+    line: Vec<u8>,
+    is_overlong: bool,
+}
+
+/// What reading a stream's command came to.
+enum Read {
+    /// Lines, each as text, read together.
+    Lines(Vec<String>),
+
+    /// The command closed its stdout.
+    Ended,
+}
+
+/// Starts a stream's command from `cursor`, forwarding its stderr from a task of its own.
+fn start_stream(spec: &Spec, cursor: Option<&String>, once: bool) -> Result<Running, CommandError> {
+    let mut own: Vec<(&str, String)> = Vec::new();
+
+    if let Some(cursor) = cursor {
+        own.push(("BOTWATCH_CURSOR", cursor.clone()));
+    }
+
+    if once {
+        own.push(("BOTWATCH_ONCE", "1".to_owned()));
+    }
+
+    let mut child = spawn_with(spec, &own)?;
+
+    // `process_group(0)` makes the command its group's leader, so its PID is the group's.
+    let group = Group(child.id().and_then(|pid| i32::try_from(pid).ok()));
+
+    let stderr = child.stderr.take();
+    let key = spec.key.clone();
+
+    tokio::spawn(async move {
+        let last = Mutex::new(None);
+        forward_stderr(stderr, &key, &last).await;
+    });
+
+    let stdout = child.stdout.take().ok_or_else(|| CommandError::Spawn {
+        program: spec.argv[0].clone(),
+        error: std::io::Error::other("no stdout"),
+    })?;
+
+    Ok(Running {
+        child,
+        stdout,
+        group,
+        started: tokio::time::Instant::now(),
+        cursor: cursor.cloned(),
+        is_first_line: true,
+        line: Vec::new(),
+        is_overlong: false,
+    })
+}
+
+/// Splits `data` into the lines it completes, keeping the rest of a line in `running`, and
+/// skipping, with a warning, a line longer than `max_line`.
+fn split_lines(running: &mut Running, data: &[u8], spec: &Spec) -> Vec<String> {
+    let mut lines = Vec::new();
+
+    for &byte in data {
+        if byte == b'\n' {
+            if running.is_overlong {
+                tracing::warn!(
+                    "{}: skipped a line longer than {} bytes",
+                    spec.key,
+                    spec.max_line
+                );
+            } else {
+                lines.push(String::from_utf8_lossy(&running.line).into_owned());
+            }
+
+            running.line.clear();
+            running.is_overlong = false;
+        } else if !running.is_overlong {
+            running.line.push(byte);
+
+            if running.line.len() as u64 > spec.max_line {
+                running.line.clear();
+                running.is_overlong = true;
+            }
+        }
+    }
+
+    lines
+}
+
+/// Reads what the command prints next: the lines a read completes, or its end.
+async fn read_lines(running: &mut Running, spec: &Spec) -> Read {
+    let mut buffer = vec![0u8; READ_SIZE];
+
+    loop {
+        match running.stdout.read(&mut buffer).await {
+            Ok(0) | Err(_) => break Read::Ended,
+            Ok(read) => {
+                let lines = split_lines(running, &buffer[..read], spec);
+
+                if !lines.is_empty() {
+                    break Read::Lines(lines);
+                }
+            }
+        }
+    }
+}
+
+/// A command source in stream mode: one long-running command printing JSON records, resumed
+/// from its cursor, and started again when it exits. It holds under its delay itself, as a
+/// push source does.
+struct StreamSource {
+    spec: Spec,
+    pacing: Pacing,
+
+    /// The state last delivered.
+    saved: CommandState,
+
+    is_started: bool,
+    is_done: bool,
+    running: Option<Running>,
+
+    /// The records read and not yet delivered, held under the delay.
+    held: Vec<CommandEvent>,
+
+    /// The id of the last record read, matched or not.
+    read_cursor: Option<String>,
+
+    failures: u32,
+    backoff: Duration,
+    restart_at: Option<tokio::time::Instant>,
+    checkpointed_at: tokio::time::Instant,
+}
+
+impl StreamSource {
+    /// A stream that delivers `start` as its first checkpoint, and then starts its command.
+    fn new(spec: Spec, pacing: Pacing, start: CommandState) -> Self {
+        Self {
+            spec,
+            pacing,
+            read_cursor: start.cursor.clone(),
+            saved: start,
+            is_started: false,
+            is_done: false,
+            running: None,
+            held: Vec::new(),
+            failures: 0,
+            backoff: FIRST_BACKOFF,
+            restart_at: None,
+            checkpointed_at: tokio::time::Instant::now(),
+        }
+    }
+
+    /// Takes in the records among `lines`, dropping a first line at the cursor it started
+    /// from.
+    fn take_lines(&mut self, lines: Vec<String>) {
+        let now = Time::now();
+
+        for line in lines {
+            let Some(running) = self.running.as_mut() else {
+                continue;
+            };
+
+            let is_first = std::mem::replace(&mut running.is_first_line, false);
+
+            match parse_record(&self.spec, &line) {
+                Ok((id, _record)) if is_first && running.cursor.as_ref() == Some(&id) => {}
+                Ok((id, record)) => {
+                    if let Some(record) = record {
+                        self.held.push(CommandEvent::Record {
+                            id: id.clone(),
+                            time: now,
+                            record,
+                        });
+                    }
+
+                    self.read_cursor = Some(id);
+                }
+                Err(error) => tracing::warn!("{}: skipped a line: {error}", self.spec.key),
+            }
+        }
+    }
+
+    /// The update that reports what's held, with the cursor past it.
+    fn report(&mut self) -> Update<CommandState, CommandEvent> {
+        Update {
+            events: std::mem::take(&mut self.held),
+            state: CommandState {
+                cursor: self.read_cursor.clone(),
+                held_since: None,
+                ..self.saved.clone()
+            },
+        }
+    }
+
+    /// What to deliver now, if anything: the report, once due or without a delay; the
+    /// checkpoint that starts holding; or a checkpoint of the cursor, at most once a minute.
+    fn choose(&mut self, is_final: bool) -> Option<Update<CommandState, CommandEvent>> {
+        let delay = self.pacing.delay;
+        let now = Time::now();
+        let held_since = self.saved.held_since;
+
+        if held_since.is_some() {
+            (is_final || delay.is_due(held_since, now)).then(|| self.report())
+        } else if !self.held.is_empty() && delay.is_on() && !is_final {
+            Some(Update::checkpoint(
+                self.saved.clone().with_held_since(Some(now)),
+            ))
+        } else {
+            let is_cursor_due = self.read_cursor != self.saved.cursor
+                && (is_final || self.checkpointed_at.elapsed() >= CURSOR_CHECKPOINT);
+
+            (!self.held.is_empty() || is_cursor_due).then(|| self.report())
+        }
+    }
+
+    /// Records `update` as delivered, and wraps it.
+    fn deliver(
+        &mut self,
+        update: Update<CommandState, CommandEvent>,
+    ) -> Step<CommandState, CommandEvent> {
+        self.saved = update.state.clone();
+        self.checkpointed_at = tokio::time::Instant::now();
+
+        Step::Update(update)
+    }
+
+    /// When the held records fall due, if any are held.
+    fn due(&self) -> Option<tokio::time::Instant> {
+        let held_since = self.saved.held_since?;
+        let wait = self
+            .pacing
+            .delay
+            .wait(Some(held_since), MAX_BACKOFF, Time::now());
+
+        Some(tokio::time::Instant::now() + wait)
+    }
+
+    /// Handles the command's end: in one-pass mode, the end of the look; otherwise a restart
+    /// after the backoff, counting a failed start. Returns the step to take, if any.
+    async fn end(&mut self) -> Result<Option<Step<CommandState, CommandEvent>>, SourceError> {
+        let Some(mut running) = self.running.take() else {
+            return Ok(None);
+        };
+
+        let status = running.child.wait().await.map_err(|error| {
+            SourceError::Failed(Box::new(CommandError::Wait {
+                program: self.spec.argv[0].clone(),
+                error,
+            }))
+        })?;
+
+        let stayed_up = running.started.elapsed() >= STAYED_UP;
+        drop(running.group);
+
+        let is_failure = !status.success() && !stayed_up;
+
+        if self.pacing.once && !status.success() {
+            return Err(SourceError::Failed(Box::new(CommandError::Failed(
+                describe_status(status),
+            ))));
+        }
+
+        if stayed_up {
+            self.backoff = FIRST_BACKOFF;
+        }
+
+        self.restart_at = Some(tokio::time::Instant::now() + self.backoff);
+        self.backoff = (self.backoff * 2).min(MAX_BACKOFF);
+
+        self.failures = if is_failure { self.failures + 1 } else { 0 };
+
+        if is_failure {
+            tracing::warn!("{}: {}", self.spec.key, describe_status(status));
+        }
+
+        let step = if self.pacing.once {
+            self.is_done = true;
+
+            Some(
+                self.choose(true)
+                    .map_or(Step::Done, |update| self.deliver(update)),
+            )
+        } else if is_failure && self.failures == DOWN_AFTER {
+            Some(Step::Down(describe_status(status)))
+        } else {
+            None
+        };
+
+        Ok(step)
+    }
+
+    /// Starts the command, after its backoff if it's been started before.
+    async fn start(&mut self) -> Result<(), SourceError> {
+        if let Some(restart_at) = self.restart_at.take() {
+            tokio::time::sleep_until(restart_at).await;
+        }
+
+        self.held.clear();
+        self.read_cursor = self.saved.cursor.clone();
+
+        let running = start_stream(&self.spec, self.saved.cursor.as_ref(), self.pacing.once)
+            .map_err(|error| SourceError::Failed(Box::new(error)))?;
+
+        self.running = Some(running);
+
+        Ok(())
+    }
+
+    /// Streams until there's a step to take.
+    async fn stream(&mut self) -> Result<Step<CommandState, CommandEvent>, SourceError> {
+        loop {
+            if self.running.is_none() {
+                self.start().await?;
+            }
+
+            let due = self.due();
+            let spec = self.spec.clone();
+
+            let read = match (self.running.as_mut(), due) {
+                (Some(running), Some(due)) => {
+                    tokio::time::timeout_at(due, read_lines(running, &spec))
+                        .await
+                        .ok()
+                }
+                (Some(running), None) => Some(read_lines(running, &spec).await),
+                (None, _) => Some(Read::Ended),
+            };
+
+            let step = match read {
+                Some(Read::Lines(lines)) => {
+                    self.take_lines(lines);
+
+                    self.choose(false).map(|update| self.deliver(update))
+                }
+                Some(Read::Ended) => self.end().await?,
+                None => self.choose(false).map(|update| self.deliver(update)),
+            };
+
+            if let Some(step) = step {
+                break Ok(step);
+            }
+        }
+    }
+}
+
+impl Source for StreamSource {
+    type State = CommandState;
+
+    type Event = CommandEvent;
+
+    async fn next(&mut self) -> Result<Step<CommandState, CommandEvent>, SourceError> {
+        if self.is_done {
+            Ok(Step::Done)
+        } else if !self.is_started {
+            self.is_started = true;
+
+            Ok(Step::Update(Update::checkpoint(self.saved.clone())))
+        } else {
+            self.stream().await
+        }
+    }
+
+    fn saved(&mut self) {}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    use crate::source::Step;
 
     fn config(yaml: &str) -> CommandConfig {
         crate::yaml::from_str(yaml).unwrap()
@@ -1603,6 +2005,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn watch_streams_records_dropping_a_first_line_at_its_cursor() {
+        let config = config(
+            r#"{name: log, mode: stream, start_after: a, argv: [sh, -c, 'printf "{\"id\": \"$BOTWATCH_CURSOR\"}\n{\"id\": \"b\"}\n"; sleep 5']}"#,
+        );
+        let mut source = config.watch(None, false, &std::env::temp_dir()).unwrap();
+
+        let start = source.next().await.unwrap();
+        source.saved();
+        let read = tokio::time::timeout(Duration::from_secs(5), source.next())
+            .await
+            .unwrap()
+            .unwrap();
+
+        let (Step::Update(start), Step::Update(read)) = (start, read) else {
+            panic!("not updates");
+        };
+        assert_eq!(start.state["cursor"], "a");
+        assert_eq!(read.events.len(), 1);
+        assert_eq!(read.events[0]["id"], "b");
+        assert_eq!(read.state["cursor"], "b");
+    }
+
+    #[tokio::test]
     async fn watch_reports_the_first_poll_after_an_empty_start_after() {
         let config = config("{name: greeting, argv: [printf, hello], start_after: ''}");
         let mut source = config.watch(None, false, &std::env::temp_dir()).unwrap();
@@ -1625,14 +2050,5 @@ mod tests {
         assert_eq!(first.events[0]["type"], "command.changed");
         assert_eq!(first.events[0]["output"], "hello");
         assert_eq!(first.state["changes"], 1);
-    }
-
-    #[test]
-    fn watch_refuses_a_stream() {
-        let config = config("{name: app-log, mode: stream, argv: [tail, -f, /var/log/app.log]}");
-
-        let watched = config.watch(None, false, Path::new("/srv"));
-
-        assert!(matches!(watched, Err(SourceError::Failed(_))));
     }
 }
