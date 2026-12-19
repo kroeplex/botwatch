@@ -159,13 +159,9 @@ pub fn open_output() -> anyhow::Result<File> {
     Ok(File::from(descriptor))
 }
 
-/// Takes the state file's lock, if there is one, off the event loop, unless a signal ends
-/// the wait first. Returns the lock, or the signal's exit status.
-async fn lock(path: Option<&Path>, stop: &CancellationToken) -> anyhow::Result<Option<Lock>> {
-    let Some(path) = path else {
-        return Ok(None);
-    };
-
+/// Takes the state file's lock at `path`, off the event loop, unless a signal ends the wait
+/// first, which leaves it untaken.
+async fn take_lock(path: &Path, stop: &CancellationToken) -> anyhow::Result<Option<Lock>> {
     let owned = path.to_path_buf();
     let taking = tokio::task::spawn_blocking(move || Lock::take(&owned));
 
@@ -174,15 +170,11 @@ async fn lock(path: Option<&Path>, stop: &CancellationToken) -> anyhow::Result<O
         taken = taking => Some(taken),
     };
 
-    match taken {
-        None => Ok(None),
-        Some(taken) => {
-            let lock =
-                taken?.with_context(|| format!("cannot lock the state file {}", path.display()))?;
-
-            Ok(Some(lock))
-        }
-    }
+    taken
+        .map(|taken| {
+            taken?.with_context(|| format!("cannot lock the state file {}", path.display()))
+        })
+        .transpose()
 }
 
 /// Loads the state, applies `--ack`, and runs the engine until it departs or `stop` ends
@@ -268,7 +260,10 @@ pub async fn run(args: RunArgs) -> anyhow::Result<i32> {
         }
     });
 
-    let lock = lock(args.state.as_deref(), &stop).await?;
+    let lock = match &args.state {
+        Some(path) => take_lock(path, &stop).await?,
+        None => None,
+    };
 
     let status = if stop.is_cancelled() {
         None

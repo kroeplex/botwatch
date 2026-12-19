@@ -843,6 +843,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn run_reports_a_quiet_source_only_with_a_wake() {
+        let quiet_since = Time::parse("2026-08-01T16:00:00Z").unwrap();
+        let idle_state = StateFile {
+            active: BTreeMap::from([(KEY.to_owned(), Activity::at(quiet_since))]),
+            ..StateFile::default()
+        };
+        let buffered = Buffered {
+            seq: 5,
+            source: KEY.to_owned(),
+            replayed: false,
+            event: appended(0),
+        };
+        let woken_state = StateFile {
+            buffer: vec![buffered],
+            next_seq: Some(6),
+            ..idle_state.clone()
+        };
+        let quiet_plan = || {
+            let (mut plan, _) = plan(vec![], false, Ack::Explicit);
+            plan.watched[0].quiet_after = Some(Duration::from_secs(86_400));
+
+            plan
+        };
+        let out = Shared::default();
+
+        let idle = run(
+            quiet_plan(),
+            idle_state,
+            None,
+            Writer::spawn(Shared::default()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let woken = run(
+            quiet_plan(),
+            woken_state,
+            None,
+            Writer::spawn(out.clone()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+        let (Outcome::Finished(idle), Outcome::Finished(woken)) = (idle, woken) else {
+            panic!("stopped");
+        };
+        let records = out.records();
+        assert!(idle.buffer.is_empty());
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[1].seq, 6);
+        assert_eq!(records[1].event["type"], record::SOURCE_QUIET);
+        assert_eq!(records[1].event["due"], "2026-08-02T16:00:00.000Z");
+        assert!(!records[1].wake);
+        assert!(woken.active[KEY].reported.is_some());
+        assert_eq!(woken.buffer.len(), 2);
+    }
+
+    #[tokio::test]
     async fn run_stops_on_its_token_without_a_final_save() {
         let (plan, _) = plan(vec![], false, Ack::Explicit);
         let stop = CancellationToken::new();
