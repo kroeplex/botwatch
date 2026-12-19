@@ -23,6 +23,9 @@ use crate::time::Time;
 pub const DOWN_AFTER: u32 = 3;
 
 /// What one poll found: the events to report, and the state to save with them.
+///
+/// FIXME: RFC 0026's `Polled` adds `checkpoint_now` and `active_at`, which arrive with the
+/// Slack poller, the first source paced by its activity.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Polled<S, E> {
     /// The state after these events, holding nothing.

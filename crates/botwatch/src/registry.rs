@@ -43,6 +43,10 @@ pub enum BuildError {
 }
 
 /// A source type: it builds its sources from their configs and stored states.
+///
+/// FIXME: RFC 0026's registry: `build` takes each type's raw config, so the closed
+/// `SourceConfig` enum moves to the CLI; `keep` becomes a rule; and a type declares the
+/// services it `needs`.
 pub trait SourceType: Send + Sync {
     /// The config's `type` it builds.
     fn kind(&self) -> &'static str;

@@ -299,6 +299,7 @@ fn is_plain(text: &str) -> bool {
     PLAIN.is_match(text)
         && resolve(text) == Value::String(text.to_owned())
         && !TIMESTAMP.is_match(text)
+        && !FLOAT.is_match(text)
         && !matches!(text, "y" | "Y" | "n" | "N" | "=" | "<<")
 }
 
@@ -418,6 +419,13 @@ mod tests {
             "0777"
         ]);
         assert_eq!(value, expected);
+    }
+
+    #[test]
+    fn is_plain_refuses_infinities_and_nans() {
+        for text in [".inf", "-.Inf", "+.INF", ".nan", ".NaN", ".NAN"] {
+            assert!(!is_plain(text), "{text}");
+        }
     }
 
     #[test]
