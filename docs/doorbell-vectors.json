@@ -1,0 +1,720 @@
+[
+  {
+    "name": "top-level",
+    "event": {
+      "type": "message",
+      "channel": "C0123456789",
+      "user": "U0123456789",
+      "text": "Hello",
+      "ts": "1785600002.000000",
+      "event_ts": "1785600002.000000",
+      "channel_type": "channel"
+    },
+    "rings": [
+      {
+        "botwatch": "1",
+        "type": "slack",
+        "conversation": "C0123456789",
+        "ts": "1785600002.000000"
+      }
+    ]
+  },
+  {
+    "name": "bot",
+    "event": {
+      "type": "message",
+      "channel": "C0123456789",
+      "text": "Hello",
+      "ts": "1785600002.000000",
+      "event_ts": "1785600002.000000",
+      "channel_type": "channel",
+      "subtype": "bot_message",
+      "bot_id": "B0123456789",
+      "username": "deploys"
+    },
+    "rings": [
+      {
+        "botwatch": "1",
+        "type": "slack",
+        "conversation": "C0123456789",
+        "ts": "1785600002.000000"
+      }
+    ]
+  },
+  {
+    "name": "join",
+    "event": {
+      "type": "message",
+      "channel": "C0123456789",
+      "user": "U0123456789",
+      "text": "<@U0123456789> has joined",
+      "ts": "1785600002.000000",
+      "event_ts": "1785600002.000000",
+      "channel_type": "channel",
+      "subtype": "channel_join"
+    },
+    "rings": [
+      {
+        "botwatch": "1",
+        "type": "slack",
+        "conversation": "C0123456789",
+        "ts": "1785600002.000000"
+      }
+    ]
+  },
+  {
+    "name": "direct-message",
+    "event": {
+      "type": "message",
+      "channel": "D0123456789",
+      "user": "U0123456789",
+      "text": "Hello",
+      "ts": "1785600002.000000",
+      "event_ts": "1785600002.000000",
+      "channel_type": "im"
+    },
+    "rings": [
+      {
+        "botwatch": "1",
+        "type": "slack",
+        "conversation": "D0123456789",
+        "ts": "1785600002.000000"
+      }
+    ]
+  },
+  {
+    "name": "parent",
+    "event": {
+      "type": "message",
+      "channel": "C0123456789",
+      "user": "U0123456789",
+      "text": "Hello",
+      "ts": "1785600002.000000",
+      "event_ts": "1785600002.000000",
+      "channel_type": "channel",
+      "thread_ts": "1785600002.000000"
+    },
+    "rings": [
+      {
+        "botwatch": "1",
+        "type": "slack",
+        "conversation": "C0123456789",
+        "ts": "1785600002.000000"
+      }
+    ]
+  },
+  {
+    "name": "null-thread",
+    "event": {
+      "type": "message",
+      "channel": "C0123456789",
+      "user": "U0123456789",
+      "text": "Hello",
+      "ts": "1785600002.000000",
+      "event_ts": "1785600002.000000",
+      "channel_type": "channel",
+      "thread_ts": null
+    },
+    "rings": [
+      {
+        "botwatch": "1",
+        "type": "slack",
+        "conversation": "C0123456789",
+        "ts": "1785600002.000000"
+      }
+    ]
+  },
+  {
+    "name": "reply",
+    "event": {
+      "type": "message",
+      "channel": "C0123456789",
+      "user": "U0123456789",
+      "text": "Hello",
+      "ts": "1785600002.000000",
+      "event_ts": "1785600002.000000",
+      "channel_type": "channel",
+      "thread_ts": "1785600001.000000"
+    },
+    "rings": [
+      {
+        "botwatch": "1",
+        "type": "slack",
+        "conversation": "C0123456789",
+        "thread_ts": "1785600001.000000",
+        "ts": "1785600002.000000"
+      }
+    ]
+  },
+  {
+    "name": "broadcast",
+    "event": {
+      "type": "message",
+      "channel": "C0123456789",
+      "user": "U0123456789",
+      "text": "Hello",
+      "ts": "1785600002.000000",
+      "event_ts": "1785600002.000000",
+      "channel_type": "channel",
+      "subtype": "thread_broadcast",
+      "thread_ts": "1785600001.000000"
+    },
+    "rings": [
+      {
+        "botwatch": "1",
+        "type": "slack",
+        "conversation": "C0123456789",
+        "ts": "1785600002.000000"
+      },
+      {
+        "botwatch": "1",
+        "type": "slack",
+        "conversation": "C0123456789",
+        "thread_ts": "1785600001.000000",
+        "ts": "1785600002.000000"
+      }
+    ]
+  },
+  {
+    "name": "broadcast-not-a-reply",
+    "event": {
+      "type": "message",
+      "channel": "C0123456789",
+      "user": "U0123456789",
+      "text": "Hello",
+      "ts": "1785600002.000000",
+      "event_ts": "1785600002.000000",
+      "channel_type": "channel",
+      "subtype": "thread_broadcast"
+    },
+    "rings": [
+      {
+        "botwatch": "1",
+        "type": "slack",
+        "conversation": "C0123456789",
+        "ts": "1785600002.000000"
+      }
+    ]
+  },
+  {
+    "name": "post-with-edited",
+    "event": {
+      "type": "message",
+      "channel": "C0123456789",
+      "user": "U0123456789",
+      "text": "Hello",
+      "ts": "1785600002.000000",
+      "event_ts": "1785600002.000000",
+      "channel_type": "channel",
+      "edited": {
+        "user": "U0123456789",
+        "ts": "1785600003.000000"
+      }
+    },
+    "rings": [
+      {
+        "botwatch": "1",
+        "type": "slack",
+        "conversation": "C0123456789",
+        "ts": "1785600002.000000"
+      }
+    ]
+  },
+  {
+    "name": "edit",
+    "event": {
+      "type": "message",
+      "subtype": "message_changed",
+      "channel": "C0123456789",
+      "hidden": true,
+      "message": {
+        "type": "message",
+        "user": "U0123456789",
+        "text": "Hello, world",
+        "edited": {
+          "user": "U0123456789",
+          "ts": "1785600003.000000"
+        },
+        "ts": "1785600002.000000"
+      },
+      "previous_message": {
+        "type": "message",
+        "user": "U0123456789",
+        "text": "Hello",
+        "ts": "1785600002.000000"
+      },
+      "ts": "1785600009.000000",
+      "event_ts": "1785600009.000000",
+      "channel_type": "channel"
+    },
+    "rings": [
+      {
+        "botwatch": "1",
+        "type": "slack",
+        "conversation": "C0123456789",
+        "ts": "1785600002.000000",
+        "edited": "1785600003.000000"
+      }
+    ]
+  },
+  {
+    "name": "edit-again",
+    "event": {
+      "type": "message",
+      "subtype": "message_changed",
+      "channel": "C0123456789",
+      "hidden": true,
+      "message": {
+        "type": "message",
+        "user": "U0123456789",
+        "text": "Hello, world",
+        "edited": {
+          "user": "U0123456789",
+          "ts": "1785600003.000000"
+        },
+        "ts": "1785600002.000000"
+      },
+      "previous_message": {
+        "type": "message",
+        "user": "U0123456789",
+        "text": "Hello",
+        "edited": {
+          "user": "U0123456789",
+          "ts": "1785600002.500000"
+        },
+        "ts": "1785600002.000000"
+      },
+      "ts": "1785600009.000000",
+      "event_ts": "1785600009.000000",
+      "channel_type": "channel"
+    },
+    "rings": [
+      {
+        "botwatch": "1",
+        "type": "slack",
+        "conversation": "C0123456789",
+        "ts": "1785600002.000000",
+        "edited": "1785600003.000000"
+      }
+    ]
+  },
+  {
+    "name": "edit-without-previous",
+    "event": {
+      "type": "message",
+      "subtype": "message_changed",
+      "channel": "C0123456789",
+      "hidden": true,
+      "message": {
+        "type": "message",
+        "user": "U0123456789",
+        "text": "Hello, world",
+        "edited": {
+          "user": "U0123456789",
+          "ts": "1785600003.000000"
+        },
+        "ts": "1785600002.000000"
+      },
+      "ts": "1785600009.000000",
+      "event_ts": "1785600009.000000",
+      "channel_type": "channel"
+    },
+    "rings": [
+      {
+        "botwatch": "1",
+        "type": "slack",
+        "conversation": "C0123456789",
+        "ts": "1785600002.000000",
+        "edited": "1785600003.000000"
+      }
+    ]
+  },
+  {
+    "name": "edit-previous-not-an-object",
+    "event": {
+      "type": "message",
+      "subtype": "message_changed",
+      "channel": "C0123456789",
+      "hidden": true,
+      "message": {
+        "type": "message",
+        "user": "U0123456789",
+        "text": "Hello, world",
+        "edited": {
+          "user": "U0123456789",
+          "ts": "1785600003.000000"
+        },
+        "ts": "1785600002.000000"
+      },
+      "previous_message": "Hello",
+      "ts": "1785600009.000000",
+      "event_ts": "1785600009.000000",
+      "channel_type": "channel"
+    },
+    "rings": [
+      {
+        "botwatch": "1",
+        "type": "slack",
+        "conversation": "C0123456789",
+        "ts": "1785600002.000000",
+        "edited": "1785600003.000000"
+      }
+    ]
+  },
+  {
+    "name": "edit-parent",
+    "event": {
+      "type": "message",
+      "subtype": "message_changed",
+      "channel": "C0123456789",
+      "hidden": true,
+      "message": {
+        "type": "message",
+        "user": "U0123456789",
+        "text": "Hello, world",
+        "edited": {
+          "user": "U0123456789",
+          "ts": "1785600003.000000"
+        },
+        "ts": "1785600002.000000",
+        "thread_ts": "1785600002.000000"
+      },
+      "previous_message": {
+        "type": "message",
+        "user": "U0123456789",
+        "text": "Hello",
+        "ts": "1785600002.000000",
+        "thread_ts": "1785600002.000000"
+      },
+      "ts": "1785600009.000000",
+      "event_ts": "1785600009.000000",
+      "channel_type": "channel"
+    },
+    "rings": [
+      {
+        "botwatch": "1",
+        "type": "slack",
+        "conversation": "C0123456789",
+        "ts": "1785600002.000000",
+        "edited": "1785600003.000000"
+      }
+    ]
+  },
+  {
+    "name": "edit-reply",
+    "event": {
+      "type": "message",
+      "subtype": "message_changed",
+      "channel": "C0123456789",
+      "hidden": true,
+      "message": {
+        "type": "message",
+        "user": "U0123456789",
+        "text": "Hello, world",
+        "edited": {
+          "user": "U0123456789",
+          "ts": "1785600003.000000"
+        },
+        "ts": "1785600002.000000",
+        "thread_ts": "1785600001.000000"
+      },
+      "previous_message": {
+        "type": "message",
+        "user": "U0123456789",
+        "text": "Hello",
+        "ts": "1785600002.000000",
+        "thread_ts": "1785600001.000000"
+      },
+      "ts": "1785600009.000000",
+      "event_ts": "1785600009.000000",
+      "channel_type": "channel"
+    },
+    "rings": [
+      {
+        "botwatch": "1",
+        "type": "slack",
+        "conversation": "C0123456789",
+        "thread_ts": "1785600001.000000",
+        "ts": "1785600002.000000",
+        "edited": "1785600003.000000"
+      }
+    ]
+  },
+  {
+    "name": "edit-broadcast",
+    "event": {
+      "type": "message",
+      "subtype": "message_changed",
+      "channel": "C0123456789",
+      "hidden": true,
+      "message": {
+        "type": "message",
+        "user": "U0123456789",
+        "text": "Hello, world",
+        "edited": {
+          "user": "U0123456789",
+          "ts": "1785600003.000000"
+        },
+        "ts": "1785600002.000000",
+        "thread_ts": "1785600001.000000",
+        "subtype": "thread_broadcast"
+      },
+      "previous_message": {
+        "type": "message",
+        "user": "U0123456789",
+        "text": "Hello",
+        "ts": "1785600002.000000",
+        "thread_ts": "1785600001.000000",
+        "subtype": "thread_broadcast"
+      },
+      "ts": "1785600009.000000",
+      "event_ts": "1785600009.000000",
+      "channel_type": "channel"
+    },
+    "rings": [
+      {
+        "botwatch": "1",
+        "type": "slack",
+        "conversation": "C0123456789",
+        "ts": "1785600002.000000",
+        "edited": "1785600003.000000"
+      },
+      {
+        "botwatch": "1",
+        "type": "slack",
+        "conversation": "C0123456789",
+        "thread_ts": "1785600001.000000",
+        "ts": "1785600002.000000",
+        "edited": "1785600003.000000"
+      }
+    ]
+  },
+  {
+    "name": "unfurl",
+    "event": {
+      "type": "message",
+      "subtype": "message_changed",
+      "channel": "C0123456789",
+      "hidden": true,
+      "message": {
+        "type": "message",
+        "user": "U0123456789",
+        "text": "Hello, world",
+        "edited": {
+          "user": "U0123456789",
+          "ts": "1785600003.000000"
+        },
+        "ts": "1785600002.000000"
+      },
+      "previous_message": {
+        "type": "message",
+        "user": "U0123456789",
+        "text": "Hello",
+        "edited": {
+          "user": "U0123456789",
+          "ts": "1785600003.000000"
+        },
+        "ts": "1785600002.000000"
+      },
+      "ts": "1785600009.000000",
+      "event_ts": "1785600009.000000",
+      "channel_type": "channel"
+    },
+    "rings": []
+  },
+  {
+    "name": "never-edited",
+    "event": {
+      "type": "message",
+      "subtype": "message_changed",
+      "channel": "C0123456789",
+      "hidden": true,
+      "message": {
+        "type": "message",
+        "user": "U0123456789",
+        "text": "Hello, world",
+        "ts": "1785600002.000000"
+      },
+      "previous_message": {
+        "type": "message",
+        "user": "U0123456789",
+        "text": "Hello",
+        "ts": "1785600002.000000"
+      },
+      "ts": "1785600009.000000",
+      "event_ts": "1785600009.000000",
+      "channel_type": "channel"
+    },
+    "rings": []
+  },
+  {
+    "name": "edit-malformed",
+    "event": {
+      "type": "message",
+      "subtype": "message_changed",
+      "channel": "C0123456789",
+      "hidden": true,
+      "message": {
+        "type": "message",
+        "user": "U0123456789",
+        "text": "Hello, world",
+        "edited": {
+          "user": "U0123456789",
+          "ts": "soon"
+        },
+        "ts": "1785600002.000000"
+      },
+      "previous_message": {
+        "type": "message",
+        "user": "U0123456789",
+        "text": "Hello",
+        "ts": "1785600002.000000"
+      },
+      "ts": "1785600009.000000",
+      "event_ts": "1785600009.000000",
+      "channel_type": "channel"
+    },
+    "rings": []
+  },
+  {
+    "name": "change-malformed",
+    "event": {
+      "type": "message",
+      "subtype": "message_changed",
+      "channel": "C0123456789",
+      "hidden": true,
+      "previous_message": {
+        "type": "message",
+        "user": "U0123456789",
+        "text": "Hello",
+        "ts": "1785600002.000000"
+      },
+      "ts": "1785600009.000000",
+      "event_ts": "1785600009.000000",
+      "channel_type": "channel"
+    },
+    "rings": []
+  },
+  {
+    "name": "deletion",
+    "event": {
+      "type": "message",
+      "subtype": "message_deleted",
+      "channel": "C0123456789",
+      "hidden": true,
+      "deleted_ts": "1785600002.000000",
+      "previous_message": {
+        "type": "message",
+        "user": "U0123456789",
+        "text": "Hello",
+        "ts": "1785600002.000000"
+      },
+      "ts": "1785600009.000000",
+      "event_ts": "1785600009.000000",
+      "channel_type": "channel"
+    },
+    "rings": []
+  },
+  {
+    "name": "replied",
+    "event": {
+      "type": "message",
+      "subtype": "message_replied",
+      "channel": "C0123456789",
+      "hidden": true,
+      "message": {
+        "type": "message",
+        "user": "U0123456789",
+        "text": "Hello",
+        "ts": "1785600001.000000",
+        "thread_ts": "1785600001.000000",
+        "reply_count": 1,
+        "latest_reply": "1785600002.000000"
+      },
+      "ts": "1785600009.000000",
+      "event_ts": "1785600009.000000",
+      "channel_type": "channel"
+    },
+    "rings": []
+  },
+  {
+    "name": "not-a-message",
+    "event": {
+      "type": "reaction_added",
+      "user": "U0123456789",
+      "reaction": "eyes",
+      "item": {
+        "type": "message",
+        "channel": "C0123456789",
+        "ts": "1785600002.000000"
+      },
+      "item_user": "U0123456789",
+      "event_ts": "1785600009.000000"
+    },
+    "rings": []
+  },
+  {
+    "name": "mention",
+    "event": {
+      "type": "app_mention",
+      "channel": "C0123456789",
+      "user": "U0123456789",
+      "text": "<@U0987654321> hello",
+      "ts": "1785600002.000000",
+      "event_ts": "1785600002.000000"
+    },
+    "rings": []
+  },
+  {
+    "name": "malformed",
+    "event": {
+      "type": "message",
+      "channel": "C0123456789",
+      "user": "U0123456789",
+      "text": "Hello",
+      "ts": "soon",
+      "event_ts": "1785600002.000000",
+      "channel_type": "channel"
+    },
+    "rings": []
+  },
+  {
+    "name": "malformed-thread",
+    "event": {
+      "type": "message",
+      "channel": "C0123456789",
+      "user": "U0123456789",
+      "text": "Hello",
+      "ts": "1785600002.000000",
+      "event_ts": "1785600002.000000",
+      "channel_type": "channel",
+      "thread_ts": "soon"
+    },
+    "rings": []
+  },
+  {
+    "name": "malformed-conversation",
+    "event": {
+      "type": "message",
+      "channel": "general",
+      "user": "U0123456789",
+      "text": "Hello",
+      "ts": "1785600002.000000",
+      "event_ts": "1785600002.000000",
+      "channel_type": "channel"
+    },
+    "rings": []
+  },
+  {
+    "name": "no-conversation",
+    "event": {
+      "type": "message",
+      "user": "U0123456789",
+      "text": "Hello",
+      "ts": "1785600002.000000",
+      "event_ts": "1785600002.000000",
+      "channel_type": "channel"
+    },
+    "rings": []
+  }
+]

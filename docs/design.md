@@ -605,6 +605,8 @@ attributes only: `botwatch`, `type`, `conversation`, `thread_ts` for a reply,
 `message_changed` rings only when its message's `edited.ts` differs from its
 previous message's, or it has no previous message. A reply also sent to the
 channel rings both views, edited or new. botwatch itself never publishes.
+[The doorbell contract](doorbell.md) specifies what a publisher sends, with
+test vectors.
 
 - **A ring source.** The doorbell is a Pub/Sub subscription that rings rather
   than reports: a `pubsub` entry in `sources` with `rings: slack`, which takes
