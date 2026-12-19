@@ -1,0 +1,2054 @@
+//! The command source: a caller's own command, run without a shell every `poll_interval`
+//! and reported when its output changes, as a whole (`text`) or as JSON-lines records whose
+//! ids are new (`json`). Streams aren't supported yet.
+
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::num::NonZeroU64;
+use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::ExitStatus;
+use std::process::Stdio;
+use std::sync::LazyLock;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use regex::Regex;
+use serde::Deserialize;
+use serde::Deserializer;
+use serde::Serialize;
+use serde_json::Value;
+use sha2::Digest;
+use sha2::Sha256;
+use tokio::io::AsyncRead;
+use tokio::io::AsyncReadExt;
+use tokio::process::Child;
+use tokio::process::Command;
+
+use crate::delay::Delay;
+use crate::delay::Held;
+use crate::driver::DOWN_AFTER;
+use crate::driver::Driver;
+use crate::driver::Pacing;
+use crate::driver::PollError;
+use crate::driver::Polled;
+use crate::driver::Poller;
+use crate::duration::Span;
+use crate::filter::FieldPath;
+use crate::filter::Filter;
+use crate::filter::IncludeRule;
+use crate::filter::Object;
+use crate::settings;
+use crate::settings::InvalidSetting;
+use crate::settings::LocalPath;
+use crate::source;
+use crate::source::BoxSource;
+use crate::source::Source;
+use crate::source::SourceError;
+use crate::source::Step;
+use crate::source::Update;
+use crate::time::Time;
+
+/// The config's and the state's `type`.
+pub const TYPE: &str = "command";
+
+/// How long after a poll ends the next starts, unless a source sets its own.
+pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How long a poll's command may run before it's stopped, failing the poll.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The most a poll's command may print to stdout, in bytes: 64 KiB.
+pub const DEFAULT_MAX_OUTPUT: u64 = 64 << 10;
+
+/// The field path of a record's id, unless a source sets its own.
+pub const DEFAULT_ID_FIELD: &str = "id";
+
+/// The longest line of a stream read, in bytes, without its newline: 1 MiB.
+pub const DEFAULT_MAX_LINE: u64 = 1 << 20;
+
+/// How long a command sent SIGTERM has to exit before its group is sent SIGKILL.
+pub const GRACE: Duration = Duration::from_secs(3);
+
+/// The variables only botwatch sets in a command's environment.
+const OWN_VARIABLES: [&str; 2] = ["BOTWATCH_CURSOR", "BOTWATCH_ONCE"];
+
+/// The hex digits of a command's digest.
+const DIGEST_LENGTH: usize = 16;
+
+/// The longest line of stderr forwarded, in bytes.
+const MAX_ERROR_LINE: usize = 64 << 10;
+
+/// How much of a cursor `botwatch show` prints.
+const CURSOR_SHOWN: usize = 40;
+
+/// How much of an output digest `botwatch show` prints.
+const OUTPUT_SHOWN: usize = 12;
+
+/// A command source's name, such as `app-log`.
+static NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9][A-Za-z0-9._-]*\z").unwrap());
+
+/// An environment variable's name, such as `SYSTEMD_COLORS`.
+static VARIABLE_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\A[A-Za-z_][A-Za-z0-9_]*\z").unwrap());
+
+/// Why a command source couldn't run, or a run of its command failed.
+#[derive(Debug, thiserror::Error)]
+pub enum CommandError {
+    /// The command couldn't be started, such as a missing `argv[0]`.
+    #[error("cannot start {program}: {error}")]
+    Spawn {
+        program: String,
+        error: std::io::Error,
+    },
+
+    /// A run that exited non-zero, outlasted its timeout or printed too much, with the last
+    /// line it printed to stderr.
+    #[error("{0}")]
+    Failed(String),
+
+    /// Waiting on the command failed.
+    #[error("waiting on {program}: {error}")]
+    Wait {
+        program: String,
+        error: std::io::Error,
+    },
+}
+
+/// How a command source runs its command.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// To completion every `poll_interval`.
+    #[default]
+    Poll,
+
+    /// As one long-running process printing JSON records.
+    Stream,
+}
+
+/// How a poll reads its command's output.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Format {
+    /// As a whole, reported when it changes.
+    #[default]
+    Text,
+
+    /// As JSON lines, each record whose id is new reported.
+    Json,
+}
+
+impl Mode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Poll => "poll",
+            Self::Stream => "stream",
+        }
+    }
+}
+
+impl Format {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Json => "json",
+        }
+    }
+}
+
+/// `text` refused if it holds a NUL, which no argument or variable can.
+fn check_no_nul(text: &str) -> Result<(), InvalidSetting> {
+    if text.contains('\0') {
+        Err(InvalidSetting(format!(
+            "contains a NUL character: {text:?}"
+        )))
+    } else {
+        Ok(())
+    }
+}
+
+/// An integer, but not a boolean, as its JSON text, and a string as it is.
+fn integer_or_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) if number.is_i64() || number.is_u64() => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+/// Where a source starts while it has no saved state: for a text poll, the output the caller
+/// knows of; for a `json` poll, the ids it knows of; and for a stream, the first cursor.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum StartAfter {
+    /// Text, which may be written as an integer.
+    Text(String),
+
+    /// Ids, each non-empty, any written as an integer.
+    Ids(Vec<String>),
+}
+
+/// An id from `start_after`: non-empty text without NUL, or an integer.
+fn to_start_id(value: &Value) -> Result<String, InvalidSetting> {
+    let id = integer_or_text(value)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| InvalidSetting(format!("not an id: {value}")))?;
+
+    check_no_nul(&id)?;
+
+    Ok(id)
+}
+
+impl<'de> Deserialize<'de> for StartAfter {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+
+        let start_after = match &value {
+            Value::Array(ids) => {
+                let ids: Result<Vec<String>, InvalidSetting> =
+                    ids.iter().map(to_start_id).collect();
+
+                Self::Ids(ids.map_err(serde::de::Error::custom)?)
+            }
+            _ => {
+                let text = integer_or_text(&value).ok_or_else(|| {
+                    serde::de::Error::custom(format!("not text or a list of ids: {value}"))
+                })?;
+
+                check_no_nul(&text).map_err(serde::de::Error::custom)?;
+
+                Self::Text(text)
+            }
+        };
+
+        Ok(start_after)
+    }
+}
+
+fn deserialize_name<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let name = String::deserialize(deserializer)?;
+
+    if NAME.is_match(&name) {
+        Ok(name)
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "not a name such as app-log: {name:?}"
+        )))
+    }
+}
+
+fn deserialize_argv<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let argv: Vec<String> = Vec::deserialize(deserializer)?;
+
+    if argv.is_empty() {
+        return Err(serde::de::Error::custom("argv needs the command to run"));
+    }
+
+    for argument in &argv {
+        check_no_nul(argument).map_err(serde::de::Error::custom)?;
+    }
+
+    Ok(argv)
+}
+
+fn deserialize_env<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<String, String>>, D::Error> {
+    let env: BTreeMap<String, String> = BTreeMap::deserialize(deserializer)?;
+
+    for (name, value) in &env {
+        if !VARIABLE_NAME.is_match(name) {
+            return Err(serde::de::Error::custom(format!(
+                "not a variable name such as SYSTEMD_COLORS: {name:?}"
+            )));
+        }
+
+        check_no_nul(value).map_err(serde::de::Error::custom)?;
+    }
+
+    Ok(Some(env))
+}
+
+/// Settings for every command source. Like a file source's, they have no defaults for which
+/// records to report.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandDefaults {
+    /// The poll interval of each poll source that doesn't set its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll_interval: Option<Span>,
+
+    /// The timeout of each poll source that doesn't set its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<Span>,
+
+    /// The delay of each source that doesn't set its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay: Option<Span>,
+
+    /// The `quiet_after` of each source that doesn't set its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_after: Option<Span>,
+}
+
+/// A command source's settings, as a config holds them, each `None` unless given, so that a
+/// config writes back just what was given.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandConfig {
+    /// What its key, `command:<name>`, is made from, so that editing the command keeps it.
+    #[serde(deserialize_with = "deserialize_name")]
+    pub name: String,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+
+    /// A poll's; a stream always reads JSON lines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<Format>,
+
+    /// The command and its arguments, run without a shell; `[sh, -c, '…']` opts into one.
+    #[serde(deserialize_with = "deserialize_argv")]
+    pub argv: Vec<String>,
+
+    /// The field path of a record's id, for `json` or a stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_field: Option<FieldPath>,
+
+    /// The records to report, for `json` or a stream, as for a file source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include: Option<Vec<IncludeRule>>,
+
+    /// The field paths kept in each record reported, for `json` or a stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fields: Option<Vec<FieldPath>>,
+
+    /// Where the command runs; `None` runs it in the config file's directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<LocalPath>,
+
+    /// Variables merged over botwatch's own environment.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_env",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub env: Option<BTreeMap<String, String>>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll_interval: Option<Span>,
+
+    /// How long a poll's command may run before it's stopped, failing the poll.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<Span>,
+
+    /// How long after it finds something it reports, with whatever it finds meanwhile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay: Option<Span>,
+
+    /// The most a poll's command may print, in bytes; more fails the poll.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output: Option<NonZeroU64>,
+
+    /// The longest line of a stream read, in bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_line: Option<NonZeroU64>,
+
+    /// How long it can go without events before it's reported as `botwatch.source_quiet`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_after: Option<Span>,
+
+    /// Where it starts while it has no saved state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_after: Option<StartAfter>,
+}
+
+/// The names of the settings given in `given`, a list of each setting's name and whether
+/// it's set.
+fn given_names(given: &[(&'static str, bool)]) -> Vec<&'static str> {
+    given
+        .iter()
+        .filter(|(_name, is_given)| *is_given)
+        .map(|(name, _is_given)| *name)
+        .collect()
+}
+
+impl CommandConfig {
+    /// The source's key, `command:<name>`, which also prefixes what its command prints to
+    /// stderr.
+    pub fn key(&self) -> String {
+        format!("command:{}", self.name)
+    }
+
+    fn mode(&self) -> Mode {
+        self.mode.unwrap_or_default()
+    }
+
+    fn format(&self) -> Format {
+        self.format.unwrap_or_default()
+    }
+
+    /// Whether it reads records: a `json` poll's, or a stream's.
+    fn is_json(&self) -> bool {
+        self.mode() == Mode::Stream || self.format() == Format::Json
+    }
+
+    /// The settings given that its mode and format don't take.
+    fn misplaced(&self) -> Vec<&'static str> {
+        if self.mode() == Mode::Stream {
+            given_names(&[
+                ("format", self.format.is_some()),
+                ("poll_interval", self.poll_interval.is_some()),
+                ("timeout", self.timeout.is_some()),
+                ("max_output", self.max_output.is_some()),
+            ])
+        } else {
+            let is_text = self.format() == Format::Text;
+
+            given_names(&[
+                ("max_line", self.max_line.is_some()),
+                ("id_field", is_text && self.id_field.is_some()),
+                ("include", is_text && self.include.is_some()),
+                ("fields", is_text && self.fields.is_some()),
+            ])
+        }
+    }
+
+    /// Checks what serde can't: each setting given is one its mode and format take,
+    /// `start_after` is a list for a `json` poll and text otherwise, and the durations are in
+    /// range.
+    pub fn check(&self) -> Result<(), InvalidSetting> {
+        let misplaced = self.misplaced();
+
+        if !misplaced.is_empty() {
+            let kind = match self.mode() {
+                Mode::Stream => "stream".to_owned(),
+                Mode::Poll => format!("{} poll", self.format().as_str()),
+            };
+
+            return Err(InvalidSetting(format!(
+                "not for a {kind}: {}",
+                misplaced.join(", ")
+            )));
+        }
+
+        let is_listed = self.mode() == Mode::Poll && self.format() == Format::Json;
+
+        match &self.start_after {
+            Some(StartAfter::Ids(_)) if !is_listed => Err(InvalidSetting(
+                "start_after is a list of ids for a json poll, and text otherwise".to_owned(),
+            )),
+            Some(StartAfter::Text(_)) if is_listed => Err(InvalidSetting(
+                "start_after is a list of ids for a json poll, and text otherwise".to_owned(),
+            )),
+            Some(StartAfter::Text(text)) if text.is_empty() && self.mode() == Mode::Stream => Err(
+                InvalidSetting("a stream's start_after is a cursor, not empty".to_owned()),
+            ),
+            _ => Ok(()),
+        }?;
+
+        settings::check_positive("poll_interval", self.poll_interval)?;
+        settings::check_positive("timeout", self.timeout)?;
+        settings::check_quiet_after(self.quiet_after)
+    }
+
+    /// This source as it runs: each setting it leaves unset from `defaults`, if given there,
+    /// and `poll_interval` and `timeout` only for a poll.
+    pub fn resolve(&self, defaults: &CommandDefaults) -> CommandConfig {
+        let is_poll = self.mode() == Mode::Poll;
+
+        CommandConfig {
+            poll_interval: self
+                .poll_interval
+                .or(defaults.poll_interval.filter(|_| is_poll)),
+            timeout: self.timeout.or(defaults.timeout.filter(|_| is_poll)),
+            delay: self.delay.or(defaults.delay),
+            quiet_after: self.quiet_after.or(defaults.quiet_after),
+            ..self.clone()
+        }
+    }
+
+    /// The state it starts from while it has no saved state, if not now.
+    fn start_state(&self) -> Option<CommandState> {
+        let start_after = self.start_after.as_ref()?;
+
+        let state = match start_after {
+            StartAfter::Ids(ids) => {
+                let mut sorted = ids.clone();
+                sorted.sort();
+
+                CommandState {
+                    ids: Some(sorted),
+                    ..CommandState::default()
+                }
+            }
+            StartAfter::Text(cursor) if self.mode() == Mode::Stream => CommandState {
+                cursor: Some(cursor.clone()),
+                ..CommandState::default()
+            },
+            StartAfter::Text(output) => CommandState {
+                output: Some(output_digest(output)),
+                ..CommandState::default()
+            },
+        };
+
+        Some(state)
+    }
+
+    /// The digest of what decides how its records are read, run in `cwd`.
+    fn digest(&self, cwd: &str) -> String {
+        let id_field = self
+            .id_field
+            .as_ref()
+            .map_or(DEFAULT_ID_FIELD, FieldPath::as_str);
+        let format = (self.mode() == Mode::Poll).then(|| self.format().as_str());
+
+        command_digest(
+            self.mode().as_str(),
+            format,
+            &self.argv,
+            cwd,
+            self.is_json().then_some(id_field),
+        )
+    }
+
+    /// What its poller runs, in `cwd`.
+    fn spec(&self, cwd: PathBuf) -> Spec {
+        // `DEFAULT_ID_FIELD` is one non-empty key, which always parses.
+        let default_id_field = || FieldPath::parse(DEFAULT_ID_FIELD).expect("`id` is a field path");
+        let id_field = self.id_field.clone().unwrap_or_else(default_id_field);
+
+        Spec {
+            key: self.key(),
+            argv: self.argv.clone(),
+            format: self.format(),
+            id_field,
+            filter: Filter {
+                include: self.include.clone().unwrap_or_default(),
+                fields: self.fields.clone(),
+            },
+            cwd,
+            env: self.env.clone().unwrap_or_default(),
+            timeout: self.timeout.map_or(DEFAULT_TIMEOUT, |timeout| timeout.0),
+            max_output: self.max_output.map_or(DEFAULT_MAX_OUTPUT, NonZeroU64::get),
+            max_line: self.max_line.map_or(DEFAULT_MAX_LINE, NonZeroU64::get),
+        }
+    }
+
+    /// Its source, from `stored`, its saved state, or else its start state, running its
+    /// command in `cwd` or else `config_directory`. A state saved by a command whose digest
+    /// differs starts afresh, keeping `changes`. With `once`, it makes one poll.
+    pub fn watch(
+        &self,
+        stored: Option<&Value>,
+        once: bool,
+        config_directory: &Path,
+    ) -> Result<BoxSource, SourceError> {
+        let cwd = self.cwd.as_ref().map_or_else(
+            || config_directory.to_path_buf(),
+            |cwd| cwd.as_path().to_path_buf(),
+        );
+
+        let saved: Option<CommandState> = source::untag_state(TYPE, stored)?;
+        let digest = self.digest(&cwd.to_string_lossy());
+        let start = stamp(saved.or_else(|| self.start_state()), &digest);
+
+        let pacing = Pacing {
+            poll_interval: self
+                .poll_interval
+                .map_or(DEFAULT_POLL_INTERVAL, |interval| interval.0),
+            delay: Delay(self.delay.map_or(Duration::ZERO, |delay| delay.0)),
+            once,
+        };
+
+        let source = if self.mode() == Mode::Stream {
+            source::erase(TYPE, StreamSource::new(self.spec(cwd), pacing, start))
+        } else {
+            let poller = CommandPoller {
+                spec: self.spec(cwd),
+            };
+
+            source::erase(TYPE, Driver::new(poller, pacing, start))
+        };
+
+        Ok(source)
+    }
+
+    /// Where the source whose state is `stored` is up to, for people, if it's a command
+    /// source's.
+    pub fn describe(stored: &Value) -> Option<String> {
+        let state: Option<CommandState> = source::untag_state(TYPE, Some(stored)).ok()?;
+
+        state.map(|state| state.describe())
+    }
+}
+
+/// The state `start` becomes for a command whose digest is `digest`: itself, if saved by that
+/// command, or a start state, which takes it; or else afresh, keeping `changes`, so that its
+/// ids never repeat.
+fn stamp(start: Option<CommandState>, digest: &str) -> CommandState {
+    let command = Some(digest.to_owned());
+
+    match start {
+        None => CommandState {
+            command,
+            ..CommandState::default()
+        },
+        Some(state) if state.command.is_none() => CommandState { command, ..state },
+        Some(state) if state.command != command => CommandState {
+            command,
+            changes: state.changes,
+            ..CommandState::default()
+        },
+        Some(state) => state,
+    }
+}
+
+/// `text` as a JSON string as Python's `json.dumps` writes it, escaping everything outside
+/// printable ASCII.
+fn python_json_string(text: &str) -> String {
+    let mut written = String::from("\"");
+
+    for character in text.chars() {
+        match character {
+            '"' => written.push_str("\\\""),
+            '\\' => written.push_str("\\\\"),
+            '\n' => written.push_str("\\n"),
+            '\r' => written.push_str("\\r"),
+            '\t' => written.push_str("\\t"),
+            '\u{8}' => written.push_str("\\b"),
+            '\u{c}' => written.push_str("\\f"),
+            ' '..='~' => written.push(character),
+            _ => {
+                let mut units = [0u16; 2];
+
+                for unit in character.encode_utf16(&mut units) {
+                    written.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+        }
+    }
+
+    written.push('"');
+
+    written
+}
+
+/// The digest of what decides how a command's records read: the first [`DIGEST_LENGTH`] hex
+/// digits of the SHA-256 of `[mode, format, argv, cwd, id_field]` as compact JSON, as Python's
+/// `json.dumps` writes it, so that a state saved by 0.x matches.
+fn command_digest(
+    mode: &str,
+    format: Option<&str>,
+    argv: &[String],
+    cwd: &str,
+    id_field: Option<&str>,
+) -> String {
+    let optional = |text: Option<&str>| text.map_or_else(|| "null".to_owned(), python_json_string);
+    let arguments: Vec<String> = argv
+        .iter()
+        .map(|argument| python_json_string(argument))
+        .collect();
+
+    let text = format!(
+        "[{},{},[{}],{},{}]",
+        python_json_string(mode),
+        optional(format),
+        arguments.join(","),
+        python_json_string(cwd),
+        optional(id_field),
+    );
+
+    let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
+
+    digest[..DIGEST_LENGTH].to_owned()
+}
+
+/// The digest a text poll keeps of `output`: the SHA-256 of it with trailing newlines
+/// removed, as hex.
+pub fn output_digest(output: &str) -> String {
+    format!(
+        "{:x}",
+        Sha256::digest(output.trim_end_matches('\n').as_bytes())
+    )
+}
+
+/// How far a command source has got: for a text poll, a digest of the last output; for a
+/// `json` poll, its ids; for a stream, its cursor.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandState {
+    /// A digest of the command, as it ran when this state was saved; `None` in a start
+    /// state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+
+    /// A text poll's digest of the output last reported or baselined.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+
+    /// A `json` poll's ids of the records `include` matched at the poll last reported or
+    /// baselined, sorted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ids: Option<Vec<String>>,
+
+    /// A stream's id of the last record read and saved past.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+
+    /// How many polls have reported a change, which numbers each one's events.
+    #[serde(default)]
+    pub changes: u64,
+
+    /// When the source first found what it's holding back, under its `delay`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_since: Option<Time>,
+}
+
+impl Held for CommandState {
+    fn held_since(&self) -> Option<Time> {
+        self.held_since
+    }
+
+    fn with_held_since(self, held_since: Option<Time>) -> Self {
+        Self { held_since, ..self }
+    }
+}
+
+/// `count` of a noun, such as `1 id` or `3 ids`.
+fn counted(count: usize, singular: &str, plural: &str) -> String {
+    format!("{count} {}", if count == 1 { singular } else { plural })
+}
+
+impl CommandState {
+    /// Where the source is up to, for people.
+    pub fn describe(&self) -> String {
+        let position = if let Some(cursor) = &self.cursor {
+            let shown: String = cursor.chars().take(CURSOR_SHOWN).collect();
+            let ellipsis = if cursor.chars().count() > CURSOR_SHOWN {
+                "…"
+            } else {
+                ""
+            };
+
+            format!("after {shown}{ellipsis}")
+        } else if let Some(ids) = &self.ids {
+            format!("knowing {}", counted(ids.len(), "id", "ids"))
+        } else if let Some(output) = &self.output {
+            let shown: String = output.chars().take(OUTPUT_SHOWN).collect();
+
+            format!("knowing its output {shown}")
+        } else {
+            "not yet started".to_owned()
+        };
+
+        let changes = if self.changes == 0 {
+            String::new()
+        } else {
+            let count = usize::try_from(self.changes).unwrap_or(usize::MAX);
+
+            format!(", {}", counted(count, "change", "changes"))
+        };
+
+        let held = self.held_since.map_or_else(String::new, |since| {
+            format!(", holding since {} UTC", since.to_seconds_text())
+        });
+
+        format!("{position}{changes}{held}")
+    }
+}
+
+/// A command source's events.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "type")]
+pub enum CommandEvent {
+    /// A text poll's output differed from the last poll's. Its `id` is `changed:<n>`, `n`
+    /// numbering the polls that have reported a change, and its `time` is when the poll
+    /// finished.
+    #[serde(rename = "command.changed")]
+    Changed {
+        id: String,
+        time: Time,
+
+        /// The whole output, decoded as UTF-8 with replacement, with trailing newlines
+        /// removed.
+        output: String,
+    },
+
+    /// A `json` poll found a record with a new id. Its `id` is `<n>:<id>`.
+    #[serde(rename = "command.record")]
+    Record {
+        id: String,
+        time: Time,
+
+        /// The parsed object, cut to the source's `fields`, if it has any.
+        record: Object,
+    },
+}
+
+/// What a poll runs, and how it reads it.
+#[derive(Clone, Debug)]
+struct Spec {
+    key: String,
+    argv: Vec<String>,
+    format: Format,
+    id_field: FieldPath,
+    filter: Filter,
+    cwd: PathBuf,
+    env: BTreeMap<String, String>,
+    timeout: Duration,
+    max_output: u64,
+    max_line: u64,
+}
+
+/// A line a command printed, as a record: its id, and the record cut to the source's
+/// `fields`, or `None` if `include` doesn't match it.
+type Parsed = (String, Option<Object>);
+
+/// A line of JSON as a record. Fails for a line that isn't a JSON object, or has no id at
+/// `id_field`: a non-empty string without NUL, or an integer, kept as its JSON text.
+fn parse_record(spec: &Spec, line: &str) -> Result<Parsed, String> {
+    let value: Value = serde_json::from_str(line).map_err(|error| error.to_string())?;
+    let record = value.as_object().ok_or("not a JSON object")?;
+
+    let id = spec
+        .id_field
+        .look_up(record)
+        .and_then(integer_or_text)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| format!("no id at {}", spec.id_field))?;
+
+    check_no_nul(&id).map_err(|error| error.to_string())?;
+
+    Ok((id, spec.filter.select(record)))
+}
+
+/// The records in a `json` poll's output that `include` matches, the first of each id, in the
+/// order printed. A line that can't be read is skipped with a warning, and a blank one
+/// silently.
+fn list_included(spec: &Spec, output: &str) -> Vec<(String, Object)> {
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut included = Vec::new();
+
+    for line in output.split('\n').filter(|line| !line.trim().is_empty()) {
+        match parse_record(spec, line) {
+            Ok((id, Some(record))) if seen.insert(id.clone()) => included.push((id, record)),
+            Ok(_) => {}
+            Err(error) => tracing::warn!("{}: skipped a line: {error}", spec.key),
+        }
+    }
+
+    included
+}
+
+/// What a text poll found against `saved`: a change, unless it's the first poll, which only
+/// sets the baseline.
+fn find_text(saved: &CommandState, output: &str, time: Time) -> Polled<CommandState, CommandEvent> {
+    let digest = output_digest(output);
+    let is_new = saved.output.as_ref().is_some_and(|known| *known != digest);
+    let number = saved.changes + 1;
+
+    let events = if is_new {
+        vec![CommandEvent::Changed {
+            id: format!("changed:{number}"),
+            time,
+            output: output.trim_end_matches('\n').to_owned(),
+        }]
+    } else {
+        Vec::new()
+    };
+
+    let state = CommandState {
+        output: Some(digest),
+        changes: if is_new { number } else { saved.changes },
+        held_since: None,
+        ..saved.clone()
+    };
+
+    Polled { state, events }
+}
+
+/// What a `json` poll found against `saved`: each matching record whose id wasn't the saved
+/// poll's, unless it's the first poll, which only sets the baseline.
+fn find_json(
+    spec: &Spec,
+    saved: &CommandState,
+    output: &str,
+    time: Time,
+) -> Polled<CommandState, CommandEvent> {
+    let included = list_included(spec, output);
+    let known: Option<BTreeSet<&str>> = saved
+        .ids
+        .as_ref()
+        .map(|ids| ids.iter().map(String::as_str).collect());
+    let number = saved.changes + 1;
+
+    let events: Vec<CommandEvent> = included
+        .iter()
+        .filter(|(id, _record)| {
+            known
+                .as_ref()
+                .is_some_and(|known| !known.contains(id.as_str()))
+        })
+        .map(|(id, record)| CommandEvent::Record {
+            id: format!("{number}:{id}"),
+            time,
+            record: record.clone(),
+        })
+        .collect();
+
+    let mut ids: Vec<String> = included.into_iter().map(|(id, _record)| id).collect();
+    ids.sort();
+
+    let state = CommandState {
+        ids: Some(ids),
+        changes: if events.is_empty() {
+            saved.changes
+        } else {
+            number
+        },
+        held_since: None,
+        ..saved.clone()
+    };
+
+    Polled { state, events }
+}
+
+/// Sends `signal` to the process group `group`, ignoring one that has already gone.
+fn signal_group(group: i32, signal: i32) {
+    // SAFETY: `killpg` takes plain integers and touches no memory; at worst it fails with
+    // `ESRCH` for a group that has gone, which is ignored.
+    unsafe {
+        libc::killpg(group, signal);
+    }
+}
+
+/// A command's process group, sent SIGKILL when dropped, so that whatever is left of it,
+/// once the command has exited or its poll has been dropped, is stopped.
+struct Group(Option<i32>);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Some(group) = self.0 {
+            signal_group(group, libc::SIGKILL);
+        }
+    }
+}
+
+/// Splits stderr into lines, keeping at most [`MAX_ERROR_LINE`] bytes of one.
+#[derive(Default)]
+struct LineSplitter {
+    data: Vec<u8>,
+    length: usize,
+}
+
+impl LineSplitter {
+    fn add(&mut self, data: &[u8]) {
+        self.length += data.len();
+
+        if self.length <= MAX_ERROR_LINE {
+            self.data.extend_from_slice(data);
+        } else {
+            self.data.clear();
+        }
+    }
+
+    /// The current line, which has ended, as text, and starts the next.
+    fn take(&mut self) -> String {
+        let line = if self.length <= MAX_ERROR_LINE {
+            String::from_utf8_lossy(&self.data)
+                .trim_end_matches('\r')
+                .to_owned()
+        } else {
+            format!("(a line of {} bytes, too long to forward)", self.length)
+        };
+
+        self.data.clear();
+        self.length = 0;
+
+        line
+    }
+
+    /// The lines `data` completes.
+    fn feed(&mut self, data: &[u8]) -> Vec<String> {
+        let mut lines = Vec::new();
+        let mut rest = data;
+
+        while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
+            self.add(&rest[..end]);
+            lines.push(self.take());
+            rest = &rest[end + 1..];
+        }
+
+        self.add(rest);
+
+        lines
+    }
+
+    /// The last line, which has no newline, if anything arrived of it.
+    fn finish(&mut self) -> Option<String> {
+        (self.length > 0).then(|| self.take())
+    }
+}
+
+/// Forwards each line of `stderr` to the log, prefixed with `key`, until it closes, keeping
+/// in `last` the last one that isn't blank.
+async fn forward_stderr(
+    stderr: Option<impl AsyncRead + Unpin>,
+    key: &str,
+    last: &Mutex<Option<String>>,
+) {
+    let forward = |line: String| {
+        tracing::warn!("{key}: {line}");
+
+        if !line.trim().is_empty()
+            && let Ok(mut last) = last.lock()
+        {
+            *last = Some(line);
+        }
+    };
+
+    if let Some(mut stderr) = stderr {
+        let mut splitter = LineSplitter::default();
+        let mut buffer = vec![0u8; 1 << 16];
+
+        while let Ok(read) = stderr.read(&mut buffer).await
+            && read > 0
+        {
+            splitter
+                .feed(&buffer[..read])
+                .into_iter()
+                .for_each(&forward);
+        }
+
+        splitter.finish().into_iter().for_each(&forward);
+    }
+}
+
+/// Why one run of a command didn't succeed.
+enum Outcome {
+    Exited(ExitStatus),
+    TimedOut,
+    TooMuchOutput,
+}
+
+/// Everything on `stdout`, until it closes, or `None` past `max_output` bytes.
+async fn read_output(
+    stdout: Option<impl AsyncRead + Unpin>,
+    max_output: u64,
+) -> std::io::Result<Option<Vec<u8>>> {
+    let mut output = Vec::new();
+
+    if let Some(stdout) = stdout {
+        stdout.take(max_output + 1).read_to_end(&mut output).await?;
+    }
+
+    let fits = u64::try_from(output.len()).is_ok_and(|length| length <= max_output);
+
+    Ok(fits.then_some(output))
+}
+
+/// Stops a command that's still going: SIGTERM to its group, SIGKILL to what's left after
+/// [`GRACE`], and reaps it.
+async fn stop(child: &mut Child, group: Option<i32>) -> std::io::Result<()> {
+    if let Some(group) = group {
+        signal_group(group, libc::SIGTERM);
+
+        if tokio::time::timeout(GRACE, child.wait()).await.is_err() {
+            signal_group(group, libc::SIGKILL);
+        }
+    }
+
+    child.wait().await.map(|_status| ())
+}
+
+/// Runs `child` to completion within `spec.timeout`, reading at most `spec.max_output` bytes of
+/// its stdout, and stops it if it outlasts the timeout or prints too much.
+async fn complete(
+    child: &mut Child,
+    spec: &Spec,
+    group: Option<i32>,
+) -> std::io::Result<(Outcome, Vec<u8>)> {
+    let stdout = child.stdout.take();
+
+    let running = async {
+        let output = read_output(stdout, spec.max_output).await?;
+
+        let completed = match output {
+            Some(output) => Some((child.wait().await?, output)),
+            None => None,
+        };
+
+        Ok::<_, std::io::Error>(completed)
+    };
+
+    let finished = tokio::time::timeout(spec.timeout, running).await;
+
+    let completed = match finished {
+        Ok(Ok(Some((status, output)))) => (Outcome::Exited(status), output),
+        Ok(Ok(None)) => (Outcome::TooMuchOutput, Vec::new()),
+        Ok(Err(error)) => return Err(error),
+        Err(_elapsed) => (Outcome::TimedOut, Vec::new()),
+    };
+
+    if !matches!(completed.0, Outcome::Exited(_)) {
+        stop(child, group).await?;
+    }
+
+    Ok(completed)
+}
+
+/// The name of a signal, such as `SIGKILL`, or its number.
+fn signal_name(signal: i32) -> String {
+    let name = match signal {
+        libc::SIGHUP => "SIGHUP",
+        libc::SIGINT => "SIGINT",
+        libc::SIGQUIT => "SIGQUIT",
+        libc::SIGILL => "SIGILL",
+        libc::SIGTRAP => "SIGTRAP",
+        libc::SIGABRT => "SIGABRT",
+        libc::SIGBUS => "SIGBUS",
+        libc::SIGFPE => "SIGFPE",
+        libc::SIGKILL => "SIGKILL",
+        libc::SIGUSR1 => "SIGUSR1",
+        libc::SIGSEGV => "SIGSEGV",
+        libc::SIGUSR2 => "SIGUSR2",
+        libc::SIGPIPE => "SIGPIPE",
+        libc::SIGALRM => "SIGALRM",
+        libc::SIGTERM => "SIGTERM",
+        _ => "",
+    };
+
+    if name.is_empty() {
+        signal.to_string()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// An exit status as `exit status 1`, or for a signal, `signal SIGKILL`.
+fn describe_status(status: ExitStatus) -> String {
+    match (status.code(), status.signal()) {
+        (Some(code), _) => format!("exit status {code}"),
+        (None, Some(signal)) => format!("signal {}", signal_name(signal)),
+        (None, None) => "an unknown status".to_owned(),
+    }
+}
+
+/// Why a run failed, with the last line it printed to stderr, if any; or `None` for one that
+/// succeeded.
+fn describe_outcome(outcome: &Outcome, spec: &Spec, last_error: Option<String>) -> Option<String> {
+    let reason = match outcome {
+        Outcome::Exited(status) if status.success() => None,
+        Outcome::Exited(status) => Some(describe_status(*status)),
+        Outcome::TimedOut => Some(format!("still running after {}", Span(spec.timeout))),
+        Outcome::TooMuchOutput => Some(format!("printed more than {} bytes", spec.max_output)),
+    };
+
+    reason.map(|reason| match last_error {
+        Some(error) => format!("{reason}: {error}"),
+        None => reason,
+    })
+}
+
+/// Starts the command, without a shell, in a process group of its own, with stdin from
+/// `/dev/null`, and botwatch's environment with `env` merged over it.
+fn spawn(spec: &Spec) -> Result<Child, CommandError> {
+    spawn_with(spec, &[])
+}
+
+/// Starts the command as [`spawn`] does, with `own` set among botwatch's own variables, such
+/// as `BOTWATCH_CURSOR`.
+fn spawn_with(spec: &Spec, own: &[(&str, String)]) -> Result<Child, CommandError> {
+    let mut command = Command::new(&spec.argv[0]);
+    command
+        .args(&spec.argv[1..])
+        .current_dir(&spec.cwd)
+        .envs(&spec.env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true);
+
+    for variable in OWN_VARIABLES {
+        command.env_remove(variable);
+    }
+
+    for (name, value) in own {
+        command.env(name, value);
+    }
+
+    command.spawn().map_err(|error| CommandError::Spawn {
+        program: spec.argv[0].clone(),
+        error,
+    })
+}
+
+/// Runs the command to completion, returning its output, decoded as UTF-8 with replacement.
+/// Fails with [`CommandError::Failed`] for a run that exits non-zero, outlasts its timeout or
+/// prints more than `max_output`, stopping it if it's still going.
+async fn run_command(spec: &Spec) -> Result<String, CommandError> {
+    let mut child = spawn(spec)?;
+
+    // `process_group(0)` makes the command its group's leader, so its PID is the group's.
+    let group_id = child.id().and_then(|pid| i32::try_from(pid).ok());
+    let group = Group(group_id);
+
+    let stderr = child.stderr.take();
+    let last_error = Mutex::new(None);
+    let forwarding = forward_stderr(stderr, &spec.key, &last_error);
+    tokio::pin!(forwarding);
+
+    let running = complete(&mut child, spec, group_id);
+    tokio::pin!(running);
+
+    let mut is_forwarded = false;
+
+    let completed = loop {
+        tokio::select! {
+            completed = &mut running => break completed,
+            () = &mut forwarding, if !is_forwarded => is_forwarded = true,
+        }
+    };
+
+    // Whatever the command left in its group is stopped, so stderr closes, unless something
+    // that left the group holds it open, which gets the grace.
+    drop(group);
+
+    if !is_forwarded {
+        let _timed_out = tokio::time::timeout(GRACE, forwarding).await;
+    }
+
+    let (outcome, output) = completed.map_err(|error| CommandError::Wait {
+        program: spec.argv[0].clone(),
+        error,
+    })?;
+
+    let last_error = last_error.lock().ok().and_then(|last| last.clone());
+
+    match describe_outcome(&outcome, spec, last_error) {
+        Some(failure) => Err(CommandError::Failed(failure)),
+        None => Ok(String::from_utf8_lossy(&output).into_owned()),
+    }
+}
+
+/// A command source's poller.
+struct CommandPoller {
+    spec: Spec,
+}
+
+impl Poller for CommandPoller {
+    type State = CommandState;
+
+    type Event = CommandEvent;
+
+    async fn poll(
+        &mut self,
+        saved: &CommandState,
+    ) -> Result<Polled<CommandState, CommandEvent>, PollError> {
+        let output = run_command(&self.spec).await.map_err(|error| match error {
+            CommandError::Failed(_) => PollError::Transient(Box::new(error)),
+            _ => PollError::Fatal(Box::new(error)),
+        })?;
+
+        let now = Time::now();
+
+        let polled = match self.spec.format {
+            Format::Text => find_text(saved, &output, now),
+            Format::Json => find_json(&self.spec, saved, &output, now),
+        };
+
+        Ok(polled)
+    }
+}
+
+/// How long a stream's start has to stay up to count as a success, which resets its backoff.
+const STAYED_UP: Duration = Duration::from_secs(60);
+
+/// How long a stream waits before its first restart; it doubles with each.
+const FIRST_BACKOFF: Duration = Duration::from_secs(1);
+
+/// The longest a stream waits before a restart.
+const MAX_BACKOFF: Duration = Duration::from_secs(60);
+
+/// How often, at most, a stream saves its cursor past records that don't match.
+const CURSOR_CHECKPOINT: Duration = Duration::from_secs(60);
+
+/// How much a stream reads from its command at once.
+const READ_SIZE: usize = 1 << 16;
+
+/// A stream's command as it runs.
+struct Running {
+    child: Child,
+    stdout: tokio::process::ChildStdout,
+    group: Group,
+    started: tokio::time::Instant,
+
+    /// The cursor it was started from, which its first line is dropped at.
+    cursor: Option<String>,
+
+    is_first_line: bool,
+    line: Vec<u8>,
+    is_overlong: bool,
+}
+
+/// What reading a stream's command came to.
+enum Read {
+    /// Lines, each as text, read together.
+    Lines(Vec<String>),
+
+    /// The command closed its stdout.
+    Ended,
+}
+
+/// Starts a stream's command from `cursor`, forwarding its stderr from a task of its own.
+fn start_stream(spec: &Spec, cursor: Option<&String>, once: bool) -> Result<Running, CommandError> {
+    let mut own: Vec<(&str, String)> = Vec::new();
+
+    if let Some(cursor) = cursor {
+        own.push(("BOTWATCH_CURSOR", cursor.clone()));
+    }
+
+    if once {
+        own.push(("BOTWATCH_ONCE", "1".to_owned()));
+    }
+
+    let mut child = spawn_with(spec, &own)?;
+
+    // `process_group(0)` makes the command its group's leader, so its PID is the group's.
+    let group = Group(child.id().and_then(|pid| i32::try_from(pid).ok()));
+
+    let stderr = child.stderr.take();
+    let key = spec.key.clone();
+
+    tokio::spawn(async move {
+        let last = Mutex::new(None);
+        forward_stderr(stderr, &key, &last).await;
+    });
+
+    let stdout = child.stdout.take().ok_or_else(|| CommandError::Spawn {
+        program: spec.argv[0].clone(),
+        error: std::io::Error::other("no stdout"),
+    })?;
+
+    Ok(Running {
+        child,
+        stdout,
+        group,
+        started: tokio::time::Instant::now(),
+        cursor: cursor.cloned(),
+        is_first_line: true,
+        line: Vec::new(),
+        is_overlong: false,
+    })
+}
+
+/// Splits `data` into the lines it completes, keeping the rest of a line in `running`, and
+/// skipping, with a warning, a line longer than `max_line`.
+fn split_lines(running: &mut Running, data: &[u8], spec: &Spec) -> Vec<String> {
+    let mut lines = Vec::new();
+
+    for &byte in data {
+        if byte == b'\n' {
+            if running.is_overlong {
+                tracing::warn!(
+                    "{}: skipped a line longer than {} bytes",
+                    spec.key,
+                    spec.max_line
+                );
+            } else {
+                lines.push(String::from_utf8_lossy(&running.line).into_owned());
+            }
+
+            running.line.clear();
+            running.is_overlong = false;
+        } else if !running.is_overlong {
+            running.line.push(byte);
+
+            if running.line.len() as u64 > spec.max_line {
+                running.line.clear();
+                running.is_overlong = true;
+            }
+        }
+    }
+
+    lines
+}
+
+/// Reads what the command prints next: the lines a read completes, or its end.
+async fn read_lines(running: &mut Running, spec: &Spec) -> Read {
+    let mut buffer = vec![0u8; READ_SIZE];
+
+    loop {
+        match running.stdout.read(&mut buffer).await {
+            Ok(0) | Err(_) => break Read::Ended,
+            Ok(read) => {
+                let lines = split_lines(running, &buffer[..read], spec);
+
+                if !lines.is_empty() {
+                    break Read::Lines(lines);
+                }
+            }
+        }
+    }
+}
+
+/// A command source in stream mode: one long-running command printing JSON records, resumed
+/// from its cursor, and started again when it exits. It holds under its delay itself, as a
+/// push source does.
+struct StreamSource {
+    spec: Spec,
+    pacing: Pacing,
+
+    /// The state last delivered.
+    saved: CommandState,
+
+    is_started: bool,
+    is_done: bool,
+    running: Option<Running>,
+
+    /// The records read and not yet delivered, held under the delay.
+    held: Vec<CommandEvent>,
+
+    /// The id of the last record read, matched or not.
+    read_cursor: Option<String>,
+
+    failures: u32,
+    backoff: Duration,
+    restart_at: Option<tokio::time::Instant>,
+    checkpointed_at: tokio::time::Instant,
+}
+
+impl StreamSource {
+    /// A stream that delivers `start` as its first checkpoint, and then starts its command.
+    fn new(spec: Spec, pacing: Pacing, start: CommandState) -> Self {
+        Self {
+            spec,
+            pacing,
+            read_cursor: start.cursor.clone(),
+            saved: start,
+            is_started: false,
+            is_done: false,
+            running: None,
+            held: Vec::new(),
+            failures: 0,
+            backoff: FIRST_BACKOFF,
+            restart_at: None,
+            checkpointed_at: tokio::time::Instant::now(),
+        }
+    }
+
+    /// Takes in the records among `lines`, dropping a first line at the cursor it started
+    /// from.
+    fn take_lines(&mut self, lines: Vec<String>) {
+        let now = Time::now();
+
+        for line in lines {
+            let Some(running) = self.running.as_mut() else {
+                continue;
+            };
+
+            let is_first = std::mem::replace(&mut running.is_first_line, false);
+
+            match parse_record(&self.spec, &line) {
+                Ok((id, _record)) if is_first && running.cursor.as_ref() == Some(&id) => {}
+                Ok((id, record)) => {
+                    if let Some(record) = record {
+                        self.held.push(CommandEvent::Record {
+                            id: id.clone(),
+                            time: now,
+                            record,
+                        });
+                    }
+
+                    self.read_cursor = Some(id);
+                }
+                Err(error) => tracing::warn!("{}: skipped a line: {error}", self.spec.key),
+            }
+        }
+    }
+
+    /// The update that reports what's held, with the cursor past it.
+    fn report(&mut self) -> Update<CommandState, CommandEvent> {
+        Update {
+            events: std::mem::take(&mut self.held),
+            state: CommandState {
+                cursor: self.read_cursor.clone(),
+                held_since: None,
+                ..self.saved.clone()
+            },
+        }
+    }
+
+    /// What to deliver now, if anything: the report, once due or without a delay; the
+    /// checkpoint that starts holding; or a checkpoint of the cursor, at most once a minute.
+    fn choose(&mut self, is_final: bool) -> Option<Update<CommandState, CommandEvent>> {
+        let delay = self.pacing.delay;
+        let now = Time::now();
+        let held_since = self.saved.held_since;
+
+        if held_since.is_some() {
+            (is_final || delay.is_due(held_since, now)).then(|| self.report())
+        } else if !self.held.is_empty() && delay.is_on() && !is_final {
+            Some(Update::checkpoint(
+                self.saved.clone().with_held_since(Some(now)),
+            ))
+        } else {
+            let is_cursor_due = self.read_cursor != self.saved.cursor
+                && (is_final || self.checkpointed_at.elapsed() >= CURSOR_CHECKPOINT);
+
+            (!self.held.is_empty() || is_cursor_due).then(|| self.report())
+        }
+    }
+
+    /// Records `update` as delivered, and wraps it.
+    fn deliver(
+        &mut self,
+        update: Update<CommandState, CommandEvent>,
+    ) -> Step<CommandState, CommandEvent> {
+        self.saved = update.state.clone();
+        self.checkpointed_at = tokio::time::Instant::now();
+
+        Step::Update(update)
+    }
+
+    /// When the held records fall due, if any are held.
+    fn due(&self) -> Option<tokio::time::Instant> {
+        let held_since = self.saved.held_since?;
+        let wait = self
+            .pacing
+            .delay
+            .wait(Some(held_since), MAX_BACKOFF, Time::now());
+
+        Some(tokio::time::Instant::now() + wait)
+    }
+
+    /// Handles the command's end: in one-pass mode, the end of the look; otherwise a restart
+    /// after the backoff, counting a failed start. Returns the step to take, if any.
+    async fn end(&mut self) -> Result<Option<Step<CommandState, CommandEvent>>, SourceError> {
+        let Some(mut running) = self.running.take() else {
+            return Ok(None);
+        };
+
+        let status = running.child.wait().await.map_err(|error| {
+            SourceError::Failed(Box::new(CommandError::Wait {
+                program: self.spec.argv[0].clone(),
+                error,
+            }))
+        })?;
+
+        let stayed_up = running.started.elapsed() >= STAYED_UP;
+        drop(running.group);
+
+        let is_failure = !status.success() && !stayed_up;
+
+        if self.pacing.once && !status.success() {
+            return Err(SourceError::Failed(Box::new(CommandError::Failed(
+                describe_status(status),
+            ))));
+        }
+
+        if stayed_up {
+            self.backoff = FIRST_BACKOFF;
+        }
+
+        self.restart_at = Some(tokio::time::Instant::now() + self.backoff);
+        self.backoff = (self.backoff * 2).min(MAX_BACKOFF);
+
+        self.failures = if is_failure { self.failures + 1 } else { 0 };
+
+        if is_failure {
+            tracing::warn!("{}: {}", self.spec.key, describe_status(status));
+        }
+
+        let step = if self.pacing.once {
+            self.is_done = true;
+
+            Some(
+                self.choose(true)
+                    .map_or(Step::Done, |update| self.deliver(update)),
+            )
+        } else if is_failure && self.failures == DOWN_AFTER {
+            Some(Step::Down(describe_status(status)))
+        } else {
+            None
+        };
+
+        Ok(step)
+    }
+
+    /// Starts the command, after its backoff if it's been started before.
+    async fn start(&mut self) -> Result<(), SourceError> {
+        if let Some(restart_at) = self.restart_at.take() {
+            tokio::time::sleep_until(restart_at).await;
+        }
+
+        self.held.clear();
+        self.read_cursor = self.saved.cursor.clone();
+
+        let running = start_stream(&self.spec, self.saved.cursor.as_ref(), self.pacing.once)
+            .map_err(|error| SourceError::Failed(Box::new(error)))?;
+
+        self.running = Some(running);
+
+        Ok(())
+    }
+
+    /// Streams until there's a step to take.
+    async fn stream(&mut self) -> Result<Step<CommandState, CommandEvent>, SourceError> {
+        loop {
+            if self.running.is_none() {
+                self.start().await?;
+            }
+
+            let due = self.due();
+            let spec = self.spec.clone();
+
+            let read = match (self.running.as_mut(), due) {
+                (Some(running), Some(due)) => {
+                    tokio::time::timeout_at(due, read_lines(running, &spec))
+                        .await
+                        .ok()
+                }
+                (Some(running), None) => Some(read_lines(running, &spec).await),
+                (None, _) => Some(Read::Ended),
+            };
+
+            let step = match read {
+                Some(Read::Lines(lines)) => {
+                    self.take_lines(lines);
+
+                    self.choose(false).map(|update| self.deliver(update))
+                }
+                Some(Read::Ended) => self.end().await?,
+                None => self.choose(false).map(|update| self.deliver(update)),
+            };
+
+            if let Some(step) = step {
+                break Ok(step);
+            }
+        }
+    }
+}
+
+impl Source for StreamSource {
+    type State = CommandState;
+
+    type Event = CommandEvent;
+
+    async fn next(&mut self) -> Result<Step<CommandState, CommandEvent>, SourceError> {
+        if self.is_done {
+            Ok(Step::Done)
+        } else if !self.is_started {
+            self.is_started = true;
+
+            Ok(Step::Update(Update::checkpoint(self.saved.clone())))
+        } else {
+            self.stream().await
+        }
+    }
+
+    fn saved(&mut self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(yaml: &str) -> CommandConfig {
+        crate::yaml::from_str(yaml).unwrap()
+    }
+
+    fn spec(config: &CommandConfig) -> Spec {
+        config.spec(std::env::temp_dir())
+    }
+
+    fn fixed_time() -> Time {
+        Time::parse("2026-08-01T16:00:00Z").unwrap()
+    }
+
+    /// Polls once with `config`'s command against `saved`.
+    async fn poll(
+        config: &CommandConfig,
+        saved: &CommandState,
+    ) -> Result<Polled<CommandState, CommandEvent>, PollError> {
+        let mut poller = CommandPoller { spec: spec(config) };
+
+        poller.poll(saved).await
+    }
+
+    fn failure(polled: Result<Polled<CommandState, CommandEvent>, PollError>) -> String {
+        match polled {
+            Err(PollError::Transient(error)) => error.to_string(),
+            other => panic!("not a transient failure: {other:?}"),
+        }
+    }
+
+    fn is_alive(pid: i32) -> bool {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    /// Whether `pid` has gone within a second.
+    async fn goes(pid: i32) -> bool {
+        let mut tries = 0;
+
+        while is_alive(pid) && tries < 50 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            tries += 1;
+        }
+
+        !is_alive(pid)
+    }
+
+    #[test]
+    fn command_digest_matches_python() {
+        let argv = vec![
+            "printf".to_owned(),
+            "h\u{e9}llo \u{2603} \u{1d11e}\u{7f}\t\"".to_owned(),
+        ];
+
+        let text = command_digest("poll", Some("text"), &argv, "/home/me", None);
+        let json = command_digest(
+            "poll",
+            Some("json"),
+            &[
+                "sh".to_owned(),
+                "-c".to_owned(),
+                "cat jobs.jsonl".to_owned(),
+            ],
+            "/srv/jobs",
+            Some("id"),
+        );
+
+        assert_eq!(text, "ed6d022807766a67");
+        assert_eq!(json, "3b12f282e9cab558");
+    }
+
+    #[test]
+    fn output_digest_matches_python() {
+        assert_eq!(
+            output_digest("h\u{e9}llo\n\n"),
+            "3c48591d8d098a4538f5e013dfcf406e948eac4d3277b10bf614e295d6068179"
+        );
+    }
+
+    #[test]
+    fn check_refuses_settings_another_mode_takes() {
+        let stream = config("{name: app-log, mode: stream, argv: [tail], timeout: 5s}");
+        let text = config("{name: app-log, argv: [cat], include: [{state: open}]}");
+        let poll = config("{name: app-log, argv: [cat], max_line: 100}");
+
+        assert_eq!(
+            stream.check().unwrap_err().to_string(),
+            "not for a stream: timeout"
+        );
+        assert_eq!(
+            text.check().unwrap_err().to_string(),
+            "not for a text poll: include"
+        );
+        assert_eq!(
+            poll.check().unwrap_err().to_string(),
+            "not for a text poll: max_line"
+        );
+    }
+
+    #[test]
+    fn check_matches_start_after_to_the_format() {
+        let listed_text = config("{name: app-log, argv: [cat], start_after: []}");
+        let json_text = config("{name: jobs, format: json, argv: [cat], start_after: done}");
+        let empty_cursor = config("{name: app-log, mode: stream, argv: [tail], start_after: ''}");
+        let json = config("{name: jobs, format: json, argv: [cat], start_after: [42, job-7]}");
+
+        assert!(listed_text.check().is_err());
+        assert!(json_text.check().is_err());
+        assert!(empty_cursor.check().is_err());
+        assert_eq!(
+            json.start_after,
+            Some(StartAfter::Ids(vec!["42".to_owned(), "job-7".to_owned()]))
+        );
+        assert!(json.check().is_ok());
+    }
+
+    #[test]
+    fn deserialize_refuses_a_bad_name_variable_or_argv() {
+        let parse = |yaml: &str| crate::yaml::from_str::<CommandConfig>(yaml);
+
+        assert!(parse("{name: -app, argv: [cat]}").is_err());
+        assert!(parse("{name: app, argv: []}").is_err());
+        assert!(parse("{name: app, argv: [cat], env: {1A: x}}").is_err());
+        assert!(parse("{name: app, argv: [cat], shell: true}").is_err());
+    }
+
+    #[test]
+    fn resolve_takes_poll_defaults_only_for_a_poll() {
+        let defaults = CommandDefaults {
+            poll_interval: Some(Span(Duration::from_secs(5))),
+            timeout: Some(Span(Duration::from_secs(2))),
+            delay: Some(Span(Duration::from_secs(60))),
+            quiet_after: None,
+        };
+
+        let poll = config("{name: app, argv: [cat], timeout: 9s}").resolve(&defaults);
+        let stream = config("{name: app, mode: stream, argv: [tail]}").resolve(&defaults);
+
+        assert_eq!(poll.poll_interval, Some(Span(Duration::from_secs(5))));
+        assert_eq!(poll.timeout, Some(Span(Duration::from_secs(9))));
+        assert_eq!(stream.poll_interval, None);
+        assert_eq!(stream.timeout, None);
+        assert_eq!(stream.delay, Some(Span(Duration::from_secs(60))));
+        assert!(stream.check().is_ok());
+    }
+
+    #[test]
+    fn stamp_starts_afresh_for_another_command_keeping_changes() {
+        let saved = CommandState {
+            command: Some("0123456789abcdef".to_owned()),
+            output: Some("digest".to_owned()),
+            changes: 4,
+            ..CommandState::default()
+        };
+
+        let same = stamp(Some(saved.clone()), "0123456789abcdef");
+        let other = stamp(Some(saved.clone()), "fedcba9876543210");
+
+        assert_eq!(same, saved);
+        assert_eq!(
+            other,
+            CommandState {
+                command: Some("fedcba9876543210".to_owned()),
+                changes: 4,
+                ..CommandState::default()
+            }
+        );
+    }
+
+    #[test]
+    fn describe_says_where_it_is_up_to() {
+        let state = serde_json::json!({"type": "command", "ids": ["a", "b"], "changes": 1});
+
+        assert_eq!(
+            CommandConfig::describe(&state).unwrap(),
+            "knowing 2 ids, 1 change"
+        );
+    }
+
+    #[test]
+    fn find_text_baselines_silently_then_reports_a_change() {
+        let fresh = CommandState::default();
+
+        let baseline = find_text(&fresh, "status: running\n", fixed_time());
+        let unchanged = find_text(&baseline.state, "status: running", fixed_time());
+        let changed = find_text(&baseline.state, "status: done\n\n", fixed_time());
+
+        assert!(baseline.events.is_empty());
+        assert!(unchanged.events.is_empty());
+        assert_eq!(unchanged.state, baseline.state);
+        assert_eq!(
+            changed.events,
+            vec![CommandEvent::Changed {
+                id: "changed:1".to_owned(),
+                time: fixed_time(),
+                output: "status: done".to_owned(),
+            }]
+        );
+        assert_eq!(changed.state.changes, 1);
+    }
+
+    #[test]
+    fn find_json_reports_new_ids_that_include_matches_cut_to_fields() {
+        let config = config(
+            "{name: jobs, format: json, argv: [cat], include: [{state: open}], fields: [id, title]}",
+        );
+        let spec = spec(&config);
+        let saved = CommandState {
+            ids: Some(vec!["1".to_owned()]),
+            changes: 2,
+            ..CommandState::default()
+        };
+        let output = concat!(
+            "{\"id\": 1, \"state\": \"open\", \"title\": \"Old\"}\n",
+            "not json\n",
+            "\n",
+            "{\"id\": \"job-2\", \"state\": \"open\", \"title\": \"New\"}\n",
+            "{\"id\": \"job-2\", \"state\": \"open\", \"title\": \"Repeat\"}\n",
+            "{\"id\": \"job-3\", \"state\": \"closed\", \"title\": \"Closed\"}\n",
+        );
+
+        let polled = find_json(&spec, &saved, output, fixed_time());
+
+        let record = serde_json::from_str(r#"{"id": "job-2", "title": "New"}"#).unwrap();
+        assert_eq!(
+            polled.events,
+            vec![CommandEvent::Record {
+                id: "3:job-2".to_owned(),
+                time: fixed_time(),
+                record,
+            }]
+        );
+        assert_eq!(
+            polled.state.ids,
+            Some(vec!["1".to_owned(), "job-2".to_owned()])
+        );
+        assert_eq!(polled.state.changes, 3);
+    }
+
+    #[test]
+    fn serialize_writes_events_with_their_type_first() {
+        let event = CommandEvent::Changed {
+            id: "changed:1".to_owned(),
+            time: fixed_time(),
+            output: "done".to_owned(),
+        };
+
+        let json = serde_json::to_string(&event).unwrap();
+
+        assert_eq!(
+            json,
+            r#"{"type":"command.changed","id":"changed:1","time":"2026-08-01T16:00:00.000Z","output":"done"}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn poll_reports_a_change_in_a_file_it_reads() {
+        let directory = tempfile::tempdir().unwrap();
+        let status = directory.path().join("status");
+        std::fs::write(&status, "running\n").unwrap();
+        let config = config(&format!(
+            "{{name: status, argv: [cat, '{}']}}",
+            status.display()
+        ));
+
+        let baseline = poll(&config, &CommandState::default()).await.unwrap();
+        std::fs::write(&status, "done\n").unwrap();
+        let changed = poll(&config, &baseline.state).await.unwrap();
+
+        assert!(baseline.events.is_empty());
+        assert!(
+            matches!(&changed.events[..], [CommandEvent::Changed { output, .. }] if output == "done")
+        );
+    }
+
+    #[tokio::test]
+    async fn poll_counts_a_non_zero_exit_as_transient_with_stderr() {
+        let config = config(
+            "{name: broken, argv: [sh, -c, 'echo starting >&2; echo no route >&2; exit 3']}",
+        );
+
+        let polled = poll(&config, &CommandState::default()).await;
+
+        assert_eq!(failure(polled), "exit status 3: no route");
+    }
+
+    #[tokio::test]
+    async fn poll_fails_a_command_that_prints_too_much() {
+        let config = config("{name: chatty, argv: [printf, 0123456789], max_output: 4}");
+
+        let polled = poll(&config, &CommandState::default()).await;
+
+        assert_eq!(failure(polled), "printed more than 4 bytes");
+    }
+
+    #[tokio::test]
+    async fn poll_stops_the_group_of_a_command_past_its_timeout() {
+        let directory = tempfile::tempdir().unwrap();
+        let pid_file = directory.path().join("pid");
+        let script = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
+        let config = config(&format!(
+            "{{name: slow, argv: [sh, -c, \"{script}\"], timeout: 300ms}}"
+        ));
+
+        let polled = poll(&config, &CommandState::default()).await;
+
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(failure(polled), "still running after 300ms");
+        assert!(goes(pid).await);
+    }
+
+    #[tokio::test]
+    async fn poll_dropped_mid_run_stops_the_group() {
+        let directory = tempfile::tempdir().unwrap();
+        let pid_file = directory.path().join("pid");
+        let script = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
+        let config = config(&format!("{{name: slow, argv: [sh, -c, \"{script}\"]}}"));
+
+        let polled = tokio::time::timeout(
+            Duration::from_millis(300),
+            poll(&config, &CommandState::default()),
+        )
+        .await;
+
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(polled.is_err());
+        assert!(goes(pid).await);
+    }
+
+    #[tokio::test]
+    async fn poll_fails_the_source_for_a_missing_command() {
+        let config = config("{name: missing, argv: [botwatch-no-such-command]}");
+
+        let polled = poll(&config, &CommandState::default()).await;
+
+        assert!(matches!(polled, Err(PollError::Fatal(_))));
+    }
+
+    #[tokio::test]
+    async fn watch_streams_records_dropping_a_first_line_at_its_cursor() {
+        let config = config(
+            r#"{name: log, mode: stream, start_after: a, argv: [sh, -c, 'printf "{\"id\": \"$BOTWATCH_CURSOR\"}\n{\"id\": \"b\"}\n"; sleep 5']}"#,
+        );
+        let mut source = config.watch(None, false, &std::env::temp_dir()).unwrap();
+
+        let start = source.next().await.unwrap();
+        source.saved();
+        let read = tokio::time::timeout(Duration::from_secs(5), source.next())
+            .await
+            .unwrap()
+            .unwrap();
+
+        let (Step::Update(start), Step::Update(read)) = (start, read) else {
+            panic!("not updates");
+        };
+        assert_eq!(start.state["cursor"], "a");
+        assert_eq!(read.events.len(), 1);
+        assert_eq!(read.events[0]["id"], "b");
+        assert_eq!(read.state["cursor"], "b");
+    }
+
+    #[tokio::test]
+    async fn watch_reports_the_first_poll_after_an_empty_start_after() {
+        let config = config("{name: greeting, argv: [printf, hello], start_after: ''}");
+        let mut source = config.watch(None, false, &std::env::temp_dir()).unwrap();
+
+        let start = source.next().await.unwrap();
+        source.saved();
+        let first = source.next().await.unwrap();
+
+        let Step::Update(start) = start else {
+            panic!("not a checkpoint: {start:?}");
+        };
+        let Step::Update(first) = first else {
+            panic!("not an update: {first:?}");
+        };
+        assert_eq!(start.state["type"], "command");
+        assert_eq!(
+            start.state["command"].as_str().map(str::len),
+            Some(DIGEST_LENGTH)
+        );
+        assert_eq!(first.events[0]["type"], "command.changed");
+        assert_eq!(first.events[0]["output"], "hello");
+        assert_eq!(first.state["changes"], 1);
+    }
+}
