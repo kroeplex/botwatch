@@ -24,3 +24,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run ${{ matrix.name }}
         run: ${{ matrix.run }}
+
+  conformance:
+    name: conformance (0.x)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/init
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run the conformance suite against the Python implementation
+        run: BOTWATCH_BIN=.venv/bin/botwatch cargo test -p botwatch-conformance -- --include-ignored

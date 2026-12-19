@@ -1,0 +1,66 @@
+//! The records a run prints on stdout, one JSON object per line.
+
+use serde::Deserialize;
+
+/// One line of a run's output.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    /// Absent only from a peek's new records, since a peek issues none.
+    #[serde(default)]
+    pub seq: Option<u64>,
+
+    pub replay: bool,
+    pub wake: bool,
+    pub source: String,
+    pub event: serde_json::Value,
+}
+
+impl Record {
+    /// The event's `type`, such as `file.record_appended`.
+    pub fn kind(&self) -> &str {
+        self.event["type"]
+            .as_str()
+            .expect("every event has a string type")
+    }
+
+    /// The event's `id`, unique within its source.
+    pub fn id(&self) -> &str {
+        self.event["id"]
+            .as_str()
+            .expect("every event has a string id")
+    }
+
+    /// The record's `seq`, for a record that has one.
+    pub fn seq(&self) -> u64 {
+        self.seq.expect("a run's record has a seq")
+    }
+}
+
+/// Each record's event type and id.
+pub fn kinds_and_ids(records: &[Record]) -> Vec<(&str, &str)> {
+    records
+        .iter()
+        .map(|record| (record.kind(), record.id()))
+        .collect()
+}
+
+/// Each record's `seq`, `replay` and `wake`, which say whether it woke the caller.
+pub fn wakes(records: &[Record]) -> Vec<(u64, bool, bool)> {
+    records
+        .iter()
+        .map(|record| (record.seq(), record.replay, record.wake))
+        .collect()
+}
+
+/// The record on `line`, one line of a run's stdout.
+fn parse_line(line: &str) -> Record {
+    serde_json::from_str(line)
+        .map_err(|error| format!("{error}: {line}"))
+        .expect("stdout holds nothing but records")
+}
+
+/// Every record in `stdout`, which holds nothing but JSON lines.
+pub fn parse(stdout: &str) -> Vec<Record> {
+    stdout.lines().map(parse_line).collect()
+}
