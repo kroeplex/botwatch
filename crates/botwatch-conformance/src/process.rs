@@ -69,6 +69,11 @@ fn send(child: &Child, signal: Signal) -> bool {
     nix::sys::signal::kill(pid, signal).is_ok()
 }
 
+/// Whether the process with `pid` is still there, reaped or not.
+pub fn is_running(pid: i32) -> bool {
+    nix::sys::signal::kill(Pid::from_raw(pid), None).is_ok()
+}
+
 /// Stops `child` with SIGTERM, so that it stops its own commands, and with SIGKILL if it's
 /// still running after [`GRACE`].
 fn stop(child: &mut Child) {
