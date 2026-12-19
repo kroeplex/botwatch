@@ -19,6 +19,8 @@ use serde_json::Value;
 
 use crate::files;
 use crate::quiet::Activity;
+use crate::yaml;
+use crate::yaml::YamlError;
 
 /// How long a run waits for the run it has signalled to release the lock, which covers a
 /// closing run's acknowledgements.
@@ -89,10 +91,7 @@ pub enum StateError {
 
     /// It isn't YAML for a state file.
     #[error("{}", path.display())]
-    Yaml {
-        path: PathBuf,
-        source: serde_norway::Error,
-    },
+    Yaml { path: PathBuf, source: YamlError },
 
     /// Another run has saved it since this one last read or wrote it.
     #[error(
@@ -114,22 +113,15 @@ pub fn clock_seq() -> u64 {
 
 impl StateFile {
     /// Parses a state file's YAML. An empty document is an empty state.
-    pub fn parse(text: &str) -> Result<Self, serde_norway::Error> {
-        let state: Option<Self> = if text.trim().is_empty() {
-            None
-        } else {
-            serde_norway::from_str(text)?
-        };
+    pub fn parse(text: &str) -> Result<Self, YamlError> {
+        let state: Option<Self> = yaml::from_str(text)?;
 
         Ok(state.unwrap_or_default())
     }
 
-    /// The state as YAML, in its JSON subset, where every string is quoted, so that a YAML 1.1
-    /// reader, such as 0.x, reads an id like `1:30` or a time as text, not as a number or a
-    /// timestamp.
-    pub fn to_yaml(&self) -> String {
-        // A state of JSON values, strings and integers always serializes.
-        serde_json::to_string_pretty(self).unwrap_or_default() + "\n"
+    /// The state as YAML.
+    pub fn to_yaml(&self) -> Result<String, YamlError> {
+        yaml::to_string(self)
     }
 
     /// Reads a state file. A missing one is an empty state.
@@ -185,16 +177,11 @@ fn read_generation(path: &Path) -> Result<Option<String>, StateError> {
         Err(_) => return Err(conflict()),
     };
 
-    let document: Option<serde_norway::Value> = if text.trim().is_empty() {
-        None
-    } else {
-        serde_norway::from_str(&text).map_err(|_| conflict())?
-    };
+    let document = yaml::parse(&text).map_err(|_| conflict())?;
 
     let generation = document
-        .as_ref()
-        .and_then(|document| document.get("generation"))
-        .and_then(serde_norway::Value::as_str)
+        .get("generation")
+        .and_then(Value::as_str)
         .map(str::to_owned);
 
     Ok(generation)
@@ -243,7 +230,12 @@ impl StateStore {
             ..state.clone()
         };
 
-        files::write_atomically(&self.path, &saved.to_yaml()).map_err(io_error)?;
+        let text = saved.to_yaml().map_err(|source| StateError::Yaml {
+            path: self.path.clone(),
+            source,
+        })?;
+
+        files::write_atomically(&self.path, &text).map_err(io_error)?;
         self.generation = Some(generation);
 
         Ok(())
@@ -547,7 +539,7 @@ generation: 0a1b2c3d4e5f6071
     fn to_yaml_reads_back_the_same() {
         let state = StateFile::parse(PYTHON_STATE).unwrap();
 
-        let reparsed = StateFile::parse(&state.to_yaml()).unwrap();
+        let reparsed = StateFile::parse(&state.to_yaml().unwrap()).unwrap();
 
         assert_eq!(reparsed, state);
     }

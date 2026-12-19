@@ -1,15 +1,7 @@
 //! The config: the sources to watch, the run's two clocks, and what acknowledges its output.
 //! It's read from YAML, or from JSON for a path ending in `.json`, and keeps just the
 //! settings given, so a config edited by a command is written back as it was written.
-//!
-//! TODO: resolve every plain YAML scalar by YAML 1.1's rules, from the parser's events,
-//! before any field reads it, as 0.x does: `discover_threads: yes` is a bool, `max_line:
-//! 1_048_576` an int, `0755` octal and `1:30` sexagesimal. serde_norway resolves them by YAML
-//! 1.2's rules, so those read as text, or are refused, today. The state file is read the
-//! same way. Writing needs the converse: serde_norway leaves a string such as `yes`, `on`,
-//! `1:30`, `1_000` or an RFC 3339 time unquoted, which YAML 1.1 reads as another type. The
-//! state file is written in YAML's JSON subset for that reason; a YAML config written by
-//! `botwatch add` still needs such strings quoted.
+//! Its YAML is read and written as [`crate::yaml`] has it.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -32,6 +24,8 @@ use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::source::BoxSource;
 use crate::source::SourceError;
+use crate::yaml;
+use crate::yaml::YamlError;
 
 /// How long a run waits for its first event, unless the config sets it.
 pub const DEFAULT_QUIET_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -51,7 +45,7 @@ pub enum ConfigError {
 
     /// It isn't YAML for a config.
     #[error(transparent)]
-    Yaml(#[from] serde_norway::Error),
+    Yaml(#[from] YamlError),
 
     /// It isn't JSON for a config.
     #[error(transparent)]
@@ -318,7 +312,7 @@ impl Config {
         let config: Self = if is_json {
             serde_json::from_str(text)?
         } else {
-            serde_norway::from_str(text)?
+            yaml::from_str(text)?
         };
 
         config.check()?;
@@ -331,7 +325,7 @@ impl Config {
         let text = if is_json {
             serde_json::to_string_pretty(self)? + "\n"
         } else {
-            serde_norway::to_string(self)?
+            yaml::to_string(self)?
         };
 
         Ok(text)

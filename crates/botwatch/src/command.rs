@@ -1258,7 +1258,7 @@ mod tests {
     use crate::source::Step;
 
     fn config(yaml: &str) -> CommandConfig {
-        serde_norway::from_str(yaml).unwrap()
+        crate::yaml::from_str(yaml).unwrap()
     }
 
     fn spec(config: &CommandConfig) -> Spec {
@@ -1374,7 +1374,7 @@ mod tests {
 
     #[test]
     fn deserialize_refuses_a_bad_name_variable_or_argv() {
-        let parse = |yaml: &str| serde_norway::from_str::<CommandConfig>(yaml);
+        let parse = |yaml: &str| crate::yaml::from_str::<CommandConfig>(yaml);
 
         assert!(parse("{name: -app, argv: [cat]}").is_err());
         assert!(parse("{name: app, argv: []}").is_err());
