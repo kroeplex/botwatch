@@ -14,7 +14,7 @@ use serde_json::Map;
 use serde_json::Value;
 
 /// The source types `add` knows of, ported or not.
-const SOURCE_TYPES: [&str; 7] = [
+pub const SOURCE_TYPES: [&str; 7] = [
     "slack", "github", "file", "git", "pubsub", "gcp_iam", "command",
 ];
 

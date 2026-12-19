@@ -2,6 +2,7 @@
 //! the events to stdout as JSON lines. `run` is the default command.
 
 mod edit;
+mod defaults;
 mod show;
 mod run;
 mod peek;
@@ -34,6 +35,9 @@ enum Command {
 
     /// Watch a source, creating the config if needed.
     Add(Box<edit::AddArgs>),
+
+    /// Set the settings every source of a type falls back on.
+    Defaults(defaults::DefaultsArgs),
 
     /// Stop watching sources.
     Remove(edit::RemoveArgs),
@@ -102,6 +106,7 @@ fn main() {
         Command::Run(args) => run_command(args),
         Command::Peek(args) => peek_command(args),
         Command::Add(args) => edit::add(*args).map(|()| 0),
+        Command::Defaults(args) => defaults::defaults(args).map(|()| 0),
         Command::Remove(args) => edit::remove(args).map(|()| 0),
         Command::Show(args) => show::show(args).map(|()| 0),
     };
