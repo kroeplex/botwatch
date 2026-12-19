@@ -323,8 +323,17 @@ class FakeGitHub:
             self.after_each(request)
         return response
 
-    def create_client(self) -> github.GitHubClient:
-        return github.GitHubClient(
-            'ghp-test',
+    def create_client(
+        self,
+        token: str = 'ghp-test',
+        *,
+        base_url: str | None = None,
+    ) -> github.GitHubClient:
+        """A client served by this fake. It's built through ``_api``, so that
+        it can stand in for ``github.GitHubClient`` while a test patches
+        that."""
+        return _api.GitHubClient(
+            token,
             transport=httpx.MockTransport(self._handle),
+            base_url=base_url,
         )

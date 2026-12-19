@@ -318,8 +318,9 @@ class FakePubSub:
         )
         return response
 
-    def create_client(self) -> _pubsub.PubSubClient:
+    def create_client(self, *, base_url: str | None = None) -> _pubsub.PubSubClient:
         return _pubsub.PubSubClient(
             create_get_headers(self),
             transport=httpx.MockTransport(self._handle),
+            base_url=base_url,
         )

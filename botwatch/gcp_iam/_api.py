@@ -102,6 +102,12 @@ def _get_retry_delay(_outcome: _utils.http.Outcome, backoff: float) -> float:
     return backoff
 
 
+def _join(base_url: str, path: str) -> str:
+    """``path`` under ``base_url``, whether or not that ends in a slash, as
+    httpx joins a client's base URL with a request's path."""
+    return base_url.removesuffix('/') + '/' + path
+
+
 def _parse_policy(response: httpx.Response) -> Policy:
     try:
         policy = Policy.model_validate_json(response.content)
@@ -131,10 +137,33 @@ class IamClient:
     transport: InitVar[httpx.AsyncBaseTransport | None] = None
     """Replaces the network, e.g. with :class:`httpx.MockTransport` in tests."""
 
+    resource_manager_url: InitVar[str | None] = None
+    """Resource Manager's base URL in place of Google's, such as a test's
+    fake."""
+
+    storage_url: InitVar[str | None] = None
+    """The Cloud Storage JSON API's base URL in place of Google's, such as a
+    test's fake."""
+
     _http: httpx.AsyncClient = field(init=False)
 
-    def __post_init__(self, transport: httpx.AsyncBaseTransport | None) -> None:
+    _resource_manager_url: str = field(init=False)
+
+    _storage_url: str = field(init=False)
+
+    def __post_init__(
+        self,
+        transport: httpx.AsyncBaseTransport | None,
+        resource_manager_url: str | None,
+        storage_url: str | None,
+    ) -> None:
         self._http = httpx.AsyncClient(timeout=_TIMEOUT, transport=transport)
+        self._resource_manager_url = (
+            resource_manager_url
+            if resource_manager_url is not None
+            else _RESOURCE_MANAGER_URL
+        )
+        self._storage_url = storage_url if storage_url is not None else _STORAGE_URL
 
     async def __aenter__(self) -> Self:
         return self
@@ -152,14 +181,14 @@ class IamClient:
         if collection == 'projects':
             request = self._http.build_request(
                 'POST',
-                f'{_RESOURCE_MANAGER_URL}{resource}:getIamPolicy',
+                _join(self._resource_manager_url, f'{resource}:getIamPolicy'),
                 json={'options': {'requestedPolicyVersion': _POLICY_VERSION}},
                 headers=headers,
             )
         elif collection == 'buckets':
             request = self._http.build_request(
                 'GET',
-                f'{_STORAGE_URL}b/{name}/iam',
+                _join(self._storage_url, f'b/{name}/iam'),
                 params={'optionsRequestedPolicyVersion': str(_POLICY_VERSION)},
                 headers=headers,
             )
