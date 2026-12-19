@@ -38,4 +38,12 @@ def test_doorbells__rings_as_the_vectors_say(vector: _Vector) -> None:
 
 @pytest.mark.parametrize('vector', _VECTORS)
 def test_parse_doorbell__reads_the_vectors_rings(vector: _Vector) -> None:
-    assert None not in [slack.parse_doorbell(ring) for ring in vector['rings']]
+    assert [slack.parse_doorbell(ring) for ring in vector['rings']] == [
+        slack.Ring(
+            conversation=ring['conversation'],
+            thread_ts=ring.get('thread_ts'),
+            ts=ring['ts'],
+            edited=ring.get('edited'),
+        )
+        for ring in vector['rings']
+    ]

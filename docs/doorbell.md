@@ -53,9 +53,10 @@ only the attributes.
 | `ts` | Always | The `ts` of the message that's new, or edited |
 | `edited` | On an edit's ring | The edit's own `ts`, its message's `edited.ts` |
 
-A conversation ID is one or more uppercase letters and digits. Each `ts` is
-ten digits, a dot and six digits, as Slack writes them, such as
-`1785600002.000000`.
+A conversation ID is one or more of the letters `A` to `Z` and the digits `0`
+to `9`. Each `ts` is ten of the digits `0` to `9`, a dot and six more, as Slack
+writes them, such as `1785600002.000000`. botwatch 0.x also accepts a `ts`
+written in other Unicode decimal digits, which Slack doesn't send.
 
 botwatch ignores a ring of a `botwatch` version or `type` it doesn't know, or
 with a value that isn't in those forms, and ignores attributes it doesn't
@@ -67,7 +68,8 @@ its message, which costs it a spare poll at most.
 An event's **message** is the event itself, or for a `message_changed`, its
 `message` object. Its `ts`, its `thread_ts` and the `subtype` that marks a
 broadcast reply come from the message; a `message_changed` event's own `ts` is
-the change's, and isn't used. The `conversation` is the event's `channel`.
+the change's, and isn't used. The `conversation` is the event's `channel`. A
+field whose value is `null` counts as missing.
 
 An event rings only when:
 - its `type` is `message`. Other events, such as `app_mention` and
@@ -81,13 +83,17 @@ An event rings only when:
   message's `thread_ts`, if it has one, is a `ts`, in the forms
   [above](#the-message).
 
+A `subtype` that isn't a string is outside Slack's schema, and how it's
+handled is undefined.
+
 ### Edits
 
 A `message_changed` is an edit when its `message.edited.ts` is a `ts` that
 differs from its `previous_message`'s `edited.ts`. A `previous_message`
 without an `edited.ts`, one that isn't an object, and a missing one all count
 as differing. An edit's rings carry its `message.edited.ts` as `edited`, and
-no other ring carries `edited`.
+no other ring carries `edited`, even for a message that has an `edited`
+object.
 
 So a message's first edit rings, and so does each edit after it. A change that
 leaves `edited.ts` as it was, such as an unfurl, rings nothing, and so does a
@@ -103,7 +109,8 @@ A message rings once for each view of its conversation that it's in:
   `thread_ts`.
 - **A reply also sent to the channel**, a reply whose subtype is
   `thread_broadcast`, rings both views: the top level, without `thread_ts`,
-  and its thread, with it.
+  and its thread, with it. A `thread_broadcast` that isn't a reply rings only
+  the top level.
 
 An edit rings the views its message is in, as a new message does, so an
 edited broadcast reply rings both, each with `edited`. botwatch doesn't depend
