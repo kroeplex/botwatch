@@ -272,6 +272,7 @@ fn replays_riding_along_precede_a_new_event_that_wakes() {
 
         finished.assert_code(0);
         let records = finished.records();
+
         assert_eq!(
             replays_and_wakes(&records),
             [(true, false), (true, false), (true, false), (false, true)]
