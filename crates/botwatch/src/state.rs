@@ -124,9 +124,12 @@ impl StateFile {
         Ok(state.unwrap_or_default())
     }
 
-    /// The state as YAML.
-    pub fn to_yaml(&self) -> Result<String, serde_norway::Error> {
-        serde_norway::to_string(self)
+    /// The state as YAML, in its JSON subset, where every string is quoted, so that a YAML 1.1
+    /// reader, such as 0.x, reads an id like `1:30` or a time as text, not as a number or a
+    /// timestamp.
+    pub fn to_yaml(&self) -> String {
+        // A state of JSON values, strings and integers always serializes.
+        serde_json::to_string_pretty(self).unwrap_or_default() + "\n"
     }
 
     /// Reads a state file. A missing one is an empty state.
@@ -240,12 +243,7 @@ impl StateStore {
             ..state.clone()
         };
 
-        let text = saved.to_yaml().map_err(|source| StateError::Yaml {
-            path: self.path.clone(),
-            source,
-        })?;
-
-        files::write_atomically(&self.path, &text).map_err(io_error)?;
+        files::write_atomically(&self.path, &saved.to_yaml()).map_err(io_error)?;
         self.generation = Some(generation);
 
         Ok(())
@@ -549,7 +547,7 @@ generation: 0a1b2c3d4e5f6071
     fn to_yaml_reads_back_the_same() {
         let state = StateFile::parse(PYTHON_STATE).unwrap();
 
-        let reparsed = StateFile::parse(&state.to_yaml().unwrap()).unwrap();
+        let reparsed = StateFile::parse(&state.to_yaml()).unwrap();
 
         assert_eq!(reparsed, state);
     }
