@@ -94,6 +94,9 @@ enum Phase {
 /// What one poll of `P` comes to.
 type PollResult<P> = Result<Polled<<P as Poller>::State, <P as Poller>::Event>, PollError>;
 
+/// A step of a driven `P`.
+type DriverStep<P> = Step<<P as Poller>::State, <P as Poller>::Event>;
+
 /// A poller driven as a source.
 pub struct Driver<P: Poller> {
     poller: P,
@@ -178,10 +181,7 @@ impl<P: Poller> Driver<P> {
 
     /// The step a poll's outcome makes, if any: a report, a checkpoint, the third transient
     /// failure in a row, or coming back up. In one-pass mode any failure fails the source.
-    fn step_after(
-        &mut self,
-        polled: PollResult<P>,
-    ) -> Result<Option<Step<P::State, P::Event>>, SourceError> {
+    fn step_after(&mut self, polled: PollResult<P>) -> Result<Option<DriverStep<P>>, SourceError> {
         let step = match polled {
             Err(PollError::Transient(error)) if !self.pacing.once => {
                 self.failures += 1;
