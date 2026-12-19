@@ -20,3 +20,4 @@ pub mod quiet;
 pub mod state;
 pub mod writer;
 pub mod engine;
+pub mod peek;

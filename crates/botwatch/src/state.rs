@@ -413,6 +413,87 @@ impl Drop for Lock {
     }
 }
 
+/// How long a peek that finds the lock held with an empty sidecar reads it again, since the
+/// holder may not have written it yet.
+pub const HOLDER_WAIT: Duration = Duration::from_secs(1);
+
+/// The sidecar's second line while a peek holds the lock.
+const PEEK_MARK: &str = "peek";
+
+/// Why a peek couldn't take the state file's lock.
+#[derive(Debug, thiserror::Error)]
+pub enum PeekLockError {
+    /// The sidecar couldn't be opened or written.
+    #[error("{}: {source}", path.display())]
+    Io { path: PathBuf, source: io::Error },
+
+    /// A run holds it.
+    #[error("a run holds {}", path.display())]
+    Run { path: PathBuf },
+
+    /// Another peek holds it.
+    #[error("a peek holds {}", path.display())]
+    Peek { path: PathBuf },
+}
+
+/// What the lock's holder wrote in the sidecar, or `None` once this process has taken the
+/// lock instead. A sidecar still empty after `wait` reads as empty.
+fn wait_for_holder(file: &File, wait: Duration) -> Result<Option<String>, io::Error> {
+    let deadline = Instant::now() + wait;
+    let mut is_locked = try_lock(file)?;
+    let mut text = if is_locked {
+        String::new()
+    } else {
+        read_sidecar(file)
+    };
+
+    while !is_locked && text.trim().is_empty() && Instant::now() < deadline {
+        std::thread::sleep(LOCK_POLL);
+        is_locked = try_lock(file)?;
+        text = if is_locked {
+            String::new()
+        } else {
+            read_sidecar(file)
+        };
+    }
+
+    Ok((!is_locked).then_some(text))
+}
+
+impl Lock {
+    /// Takes the lock on the state file at `path` for a peek, which never signals a holder:
+    /// it writes its host and PID on the sidecar's first line, as a run does, so that a newer
+    /// run signals it, and `peek` on the second. A sidecar that stays empty for
+    /// [`HOLDER_WAIT`] counts as a run's.
+    pub fn take_for_peek(path: &Path) -> Result<Self, PeekLockError> {
+        let sidecar = lock_path(path);
+        let io_error = |source| PeekLockError::Io {
+            path: sidecar.clone(),
+            source,
+        };
+
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&sidecar)
+            .map_err(io_error)?;
+
+        match wait_for_holder(&file, HOLDER_WAIT).map_err(io_error)? {
+            Some(holder) if is_peek(&holder) => return Err(PeekLockError::Peek { path: sidecar }),
+            Some(_holder) => return Err(PeekLockError::Run { path: sidecar }),
+            None => {}
+        }
+
+        let line = format!("{}{PEEK_MARK}\n", holder_line());
+        file.set_len(0).map_err(io_error)?;
+        file.write_at(line.as_bytes(), 0).map_err(io_error)?;
+
+        Ok(Self { file })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,6 +596,24 @@ generation: 0a1b2c3d4e5f6071
 
         assert_eq!(held, holder_line());
         assert_eq!(released, "");
+    }
+
+    #[test]
+    fn take_for_peek_marks_the_sidecar_and_refuses_a_held_lock() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.yaml");
+
+        let peek = Lock::take_for_peek(&path).unwrap();
+        let marked = std::fs::read_to_string(lock_path(&path)).unwrap();
+        let second = Lock::take_for_peek(&path);
+        drop(peek);
+        let run = Lock::take(&path).unwrap();
+        let during_run = Lock::take_for_peek(&path);
+        drop(run);
+
+        assert_eq!(marked, format!("{}peek\n", holder_line()));
+        assert!(matches!(second, Err(PeekLockError::Peek { .. })));
+        assert!(matches!(during_run, Err(PeekLockError::Run { .. })));
     }
 
     #[test]

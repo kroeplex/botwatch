@@ -4,6 +4,7 @@
 mod edit;
 mod show;
 mod run;
+mod peek;
 
 use std::ffi::OsString;
 
@@ -27,6 +28,9 @@ struct Arguments {
 enum Command {
     /// Wait for events and write them as JSON lines (the default).
     Run(run::RunArgs),
+
+    /// Print what a run would report, without consuming it.
+    Peek(peek::PeekArgs),
 
     /// Watch a source, creating the config if needed.
     Add(Box<edit::AddArgs>),
@@ -70,6 +74,18 @@ fn run_command(args: run::RunArgs) -> anyhow::Result<i32> {
     status
 }
 
+/// Runs `botwatch peek` on a runtime of its own, shut down as `run_command`'s is.
+fn peek_command(args: peek::PeekArgs) -> anyhow::Result<i32> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+
+    let status = runtime.block_on(peek::peek(args));
+    runtime.shutdown_background();
+
+    status
+}
+
 fn main() {
     let filter = EnvFilter::try_from_env(LOG_VARIABLE).unwrap_or_else(|_| EnvFilter::new("warn"));
 
@@ -84,6 +100,7 @@ fn main() {
 
     let status = match arguments.command {
         Command::Run(args) => run_command(args),
+        Command::Peek(args) => peek_command(args),
         Command::Add(args) => edit::add(*args).map(|()| 0),
         Command::Remove(args) => edit::remove(args).map(|()| 0),
         Command::Show(args) => show::show(args).map(|()| 0),

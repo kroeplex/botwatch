@@ -111,17 +111,13 @@ pub enum RunError {
     Save(String),
 }
 
-/// A source's pending `next`, which owns the source until it resolves, and catches a panic.
-type Pending = BoxFuture<
-    'static,
-    (
-        String,
-        BoxSource,
-        Result<Result<ErasedStep, SourceError>, Box<dyn Any + Send>>,
-    ),
->;
+/// What a source's `next` resolved to, or the panic it raised.
+pub(crate) type StepResult = Result<Result<ErasedStep, SourceError>, Box<dyn Any + Send>>;
 
-fn pend(key: String, mut source: BoxSource) -> Pending {
+/// A source's pending `next`, which owns the source until it resolves, and catches a panic.
+pub(crate) type Pending = BoxFuture<'static, (String, BoxSource, StepResult)>;
+
+pub(crate) fn pend(key: String, mut source: BoxSource) -> Pending {
     let span = tracing::warn_span!("source", key = %key);
 
     Box::pin(async move {
@@ -134,7 +130,7 @@ fn pend(key: String, mut source: BoxSource) -> Pending {
 }
 
 /// What a panic said, as text.
-fn panic_message(payload: &(dyn Any + Send)) -> String {
+pub(crate) fn panic_message(payload: &(dyn Any + Send)) -> String {
     let message = payload
         .downcast_ref::<&str>()
         .map(|message| (*message).to_owned())
@@ -145,7 +141,7 @@ fn panic_message(payload: &(dyn Any + Send)) -> String {
 }
 
 /// A fresh id for a failure, or one from the clock if the system has no randomness to give.
-fn failure_id() -> String {
+pub(crate) fn failure_id() -> String {
     files::fresh_id().unwrap_or_else(|_| format!("{:032x}", Time::now().millis()))
 }
 
@@ -459,7 +455,7 @@ async fn handle(
     ledger: &mut Ledger,
     key: &str,
     mut source: BoxSource,
-    step: Result<Result<ErasedStep, SourceError>, Box<dyn Any + Send>>,
+    step: StepResult,
 ) -> Result<Option<BoxSource>, RunError> {
     let failure = |error: String| RunEvent::SourceFailed {
         id: failure_id(),
@@ -557,7 +553,7 @@ async fn select(
 }
 
 /// Closes `services` in reverse order.
-async fn close(services: Vec<Box<dyn Service>>) {
+pub(crate) async fn close(services: Vec<Box<dyn Service>>) {
     for service in services.into_iter().rev() {
         service.close().await;
     }
