@@ -35,3 +35,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run the conformance suite against the Python implementation
         run: BOTWATCH_BIN=.venv/bin/botwatch cargo test -p botwatch-conformance -- --include-ignored
+
+  conformance-rust:
+    name: conformance (1.0)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the botwatch binary
+        run: cargo build -p botwatch-cli
+      - name: Run the conformance suite against the Rust implementation
+        run: BOTWATCH_BIN=target/debug/botwatch cargo test -p botwatch-conformance -- --include-ignored
