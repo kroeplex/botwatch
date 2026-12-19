@@ -51,6 +51,8 @@ It saves the state as it goes.
 | `SLACK_TOKEN` | The Slack token Slack sources read with. Required when any are configured. |
 | `GITHUB_TOKEN` | The GitHub token GitHub sources read with. Required when any are configured. |
 
+The [test settings](#test-settings) point it at fakes of the APIs it calls.
+
 File, git and command sources need no token; a command runs with botwatch's
 environment, tokens included. Pub/Sub and `gcp_iam` sources, like the
 doorbell, use Application Default Credentials, and need botwatch's `gcp`
@@ -397,3 +399,33 @@ out until it is, or `null` until a run has saved the source's activity.
 `buffered` counts the events awaiting acknowledgement, and `oldest_buffered`
 is the oldest, or `null`, with `"replayed": true` once a run that replayed it
 has ended normally.
+
+## Test settings
+
+These point botwatch at fakes of the APIs it calls, for black-box tests of the
+`botwatch` command. They're **not for production use**: botwatch sends its
+tokens and credentials wherever they point.
+
+| Environment | Meaning |
+| --- | --- |
+| `BOTWATCH_SLACK_API_URL` | The Slack Web API's base URL, in place of `https://slack.com/api/`. |
+| `BOTWATCH_GITHUB_API_URL` | The GitHub REST API's, in place of `https://api.github.com/`. |
+| `BOTWATCH_PUBSUB_API_URL` | The Pub/Sub REST API's, for Pub/Sub sources and the doorbell, in place of `https://pubsub.googleapis.com/v1/`. |
+| `BOTWATCH_RESOURCE_MANAGER_API_URL` | Resource Manager's, for a `gcp_iam` source on a project, in place of `https://cloudresourcemanager.googleapis.com/v3/`. |
+| `BOTWATCH_STORAGE_API_URL` | The Cloud Storage JSON API's, for a `gcp_iam` source on a bucket, in place of `https://storage.googleapis.com/storage/v1/`. |
+
+Each is the base URL the API's paths are appended to, with or without a
+trailing slash, such as `http://127.0.0.1:8080/`. Unset or empty, botwatch
+calls the API itself. `run` and `peek` read them.
+
+**Credentials.** Application Default Credentials can come from a fake too:
+point `GOOGLE_APPLICATION_CREDENTIALS` at a service account key file, with
+any RSA key the test generates, whose `token_uri` is the fake's token
+endpoint. botwatch signs a JWT with the key and exchanges it there for the
+token it sends. An `authorized_user` file won't do, since google-auth sends
+its refresh to Google's token endpoint whatever the file's `token_uri` says.
+
+**Durations.** A config's durations take milliseconds, such as `50ms`, so a
+test can shorten `quiet_after`, `edit_window`, `active_window` or the
+doorbell's `poll_interval`, a ring source's `safety_net`, as far as it
+needs.

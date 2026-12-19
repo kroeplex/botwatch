@@ -1284,7 +1284,9 @@ Adding a source type means adding:
 - its field in `Defaults`, in `_defaults.py`, and its branch in
   `Config.resolve`;
 - if it needs one, its client, to `Clients`, created in `_cli.py` with its
-  token, read through `_TOKEN_VARIABLES`, or with its credentials; one that
+  token, read through `_TOKEN_VARIABLES`, or with its credentials, and with
+  the base URL its API's `BOTWATCH_*_API_URL` variable gives, a
+  [test setting](cli.md#test-settings) for pointing it at a fake; one that
   serves a single run, as the Pub/Sub engine and the process supervisor do,
   is started and closed by `run_once` and `peek_once`;
 - for a Google Cloud API, its scope, its headers from
