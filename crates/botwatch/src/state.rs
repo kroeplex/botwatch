@@ -84,11 +84,11 @@ pub struct StateFile {
 #[derive(Debug, thiserror::Error)]
 pub enum StateError {
     /// The file couldn't be read or written.
-    #[error("{}: {source}", path.display())]
+    #[error("{}", path.display())]
     Io { path: PathBuf, source: io::Error },
 
     /// It isn't YAML for a state file.
-    #[error("{}: {source}", path.display())]
+    #[error("{}", path.display())]
     Yaml {
         path: PathBuf,
         source: serde_norway::Error,
@@ -254,7 +254,7 @@ impl StateStore {
 #[derive(Debug, thiserror::Error)]
 pub enum LockError {
     /// The sidecar couldn't be opened or written.
-    #[error("{}: {source}", path.display())]
+    #[error("{}", path.display())]
     Io { path: PathBuf, source: io::Error },
 
     /// Another run still held it after [`LOCK_WAIT`].
@@ -422,7 +422,7 @@ const PEEK_MARK: &str = "peek";
 #[derive(Debug, thiserror::Error)]
 pub enum PeekLockError {
     /// The sidecar couldn't be opened or written.
-    #[error("{}: {source}", path.display())]
+    #[error("{}", path.display())]
     Io { path: PathBuf, source: io::Error },
 
     /// A run holds it.

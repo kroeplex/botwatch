@@ -77,7 +77,7 @@ fn write_temporary(directory: &Path, name: &str, text: &str, mode: u32) -> io::R
 pub fn write_atomically(path: &Path, text: &str) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
-    let target = resolve_target(path);
+    let target = std::path::absolute(resolve_target(path))?;
     let directory = target.parent().unwrap_or(Path::new("/"));
     let name = target
         .file_name()
@@ -149,6 +149,26 @@ mod tests {
                 .file_type()
                 .is_symlink()
         );
+    }
+
+    #[test]
+    fn write_atomically_takes_a_relative_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.yaml");
+        let relative = pathdiff(&path);
+
+        write_atomically(&relative, "new\n").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
+    }
+
+    /// `path` relative to the current directory, through `..` as far as needed.
+    fn pathdiff(path: &Path) -> PathBuf {
+        let current = std::env::current_dir().unwrap();
+        let depth = current.components().count() - 1;
+        let up: PathBuf = std::iter::repeat_n("..", depth).collect();
+
+        up.join(path.strip_prefix("/").unwrap())
     }
 
     #[test]
