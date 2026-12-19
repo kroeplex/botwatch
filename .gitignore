@@ -13,3 +13,6 @@ __pycache__/
 
 # Poetry keeps the virtualenv in-project (see poetry.toml).
 /.venv/
+
+# Rust
+/target/

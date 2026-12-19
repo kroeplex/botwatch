@@ -1,0 +1,12 @@
+# The Rust implementation of botwatch 1.0 (docs/issues/0026.md). It lives beside
+# the Python package until it replaces it.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "1.0.0-alpha.0"
+edition = "2024"
+rust-version = "1.96"
+license = "Apache-2.0"
+repository = "https://github.com/kroeplex/botwatch"

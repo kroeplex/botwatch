@@ -1,0 +1,8 @@
+[package]
+name = "botwatch"
+description = "A one-shot select over many event sources, for agents."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
