@@ -1,0 +1,158 @@
+//! The fixture every test runs in: the binary under test, and a scratch directory for its
+//! config, its state file and what it watches.
+
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+
+use tempfile::TempDir;
+
+use crate::process::Finished;
+use crate::process::Running;
+
+/// The variable naming the binary under test.
+const BINARY: &str = "BOTWATCH_BIN";
+
+/// The config a test's runs read, in its scratch directory.
+pub const CONFIG: &str = "watch.yaml";
+
+/// The state file a test's runs keep, in its scratch directory.
+pub const STATE: &str = "state.yaml";
+
+/// The binary that `BOTWATCH_BIN` names, a relative path being taken from the workspace's
+/// root, where `cargo test` runs, or `None` when it's unset.
+fn binary() -> Option<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+
+    std::env::var_os(BINARY).map(|binary| root.join(binary))
+}
+
+/// Writes `contents` to `path` through a temporary file and a rename, so that a run reading
+/// it never sees it half-written.
+fn replace(path: &Path, contents: &str) {
+    let temporary = path.with_extension("tmp");
+    std::fs::write(&temporary, contents).expect("writing a file");
+    std::fs::rename(&temporary, path).expect("renaming a file into place");
+}
+
+/// The binary under test, and a scratch directory that's removed when the test ends.
+pub struct Harness {
+    binary: PathBuf,
+    root: PathBuf,
+    _scratch: TempDir,
+}
+
+impl Harness {
+    /// Runs `body` on the binary under test in a fresh scratch directory, or skips it, saying
+    /// why, when `BOTWATCH_BIN` is unset.
+    pub fn test(body: impl FnOnce(&Self)) {
+        match binary() {
+            Some(binary) => body(&Self::new(binary)),
+            None => println!("skipped: {BINARY} names no botwatch binary to test"),
+        }
+    }
+
+    fn new(binary: PathBuf) -> Self {
+        let scratch = tempfile::tempdir().expect("creating a scratch directory");
+
+        // `add` makes a relative path absolute from the working directory, which the OS
+        // reports with its symlinks resolved, as a temporary directory's often has.
+        let root = std::fs::canonicalize(scratch.path()).expect("resolving the scratch path");
+
+        Self {
+            binary,
+            root,
+            _scratch: scratch,
+        }
+    }
+
+    /// The path of `name` in the scratch directory.
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.root.join(name)
+    }
+
+    /// The key of a file source on `name` in the scratch directory.
+    pub fn file_key(&self, name: &str) -> String {
+        format!("file:{}", self.path(name).display())
+    }
+
+    /// Writes `contents` to `name` in the scratch directory, returning its path.
+    pub fn write(&self, name: &str, contents: &str) -> PathBuf {
+        let path = self.path(name);
+        std::fs::write(&path, contents).expect("writing a scratch file");
+        path
+    }
+
+    /// Appends `contents` to `name` in the scratch directory, as a writer would.
+    pub fn append(&self, name: &str, contents: &str) {
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(self.path(name))
+            .expect("opening a scratch file");
+
+        file.write_all(contents.as_bytes())
+            .expect("appending to a scratch file");
+    }
+
+    /// Writes `config` as the config, as JSON, which is YAML.
+    pub fn configure(&self, config: &serde_json::Value) {
+        replace(&self.path(CONFIG), &config.to_string());
+    }
+
+    /// `name` in the scratch directory, parsed as YAML.
+    pub fn yaml(&self, name: &str) -> serde_json::Value {
+        let text = std::fs::read_to_string(self.path(name)).expect("reading a scratch file");
+
+        serde_norway::from_str(&text).expect("parsing a scratch file as YAML")
+    }
+
+    /// The state file, parsed.
+    pub fn state(&self) -> serde_json::Value {
+        self.yaml(STATE)
+    }
+
+    /// Whether the state file holds a state for the source with `key`, as it does once the
+    /// source's starting checkpoint is saved.
+    pub fn has_state_for(&self, key: &str) -> bool {
+        let text = std::fs::read_to_string(self.path(STATE)).unwrap_or_default();
+        let state: serde_json::Value = serde_norway::from_str(&text).unwrap_or_default();
+
+        !state["sources"][key].is_null()
+    }
+
+    /// Replaces the state file with `state`, written as JSON, which is YAML.
+    pub fn replace_state(&self, state: &serde_json::Value) {
+        replace(&self.path(STATE), &state.to_string());
+    }
+
+    /// A command running the binary with `arguments` in the scratch directory.
+    fn command(&self, arguments: &[&str]) -> Command {
+        let mut command = Command::new(&self.binary);
+        command.args(arguments).current_dir(&self.root);
+        command
+    }
+
+    /// Starts the binary with `arguments`.
+    pub fn start(&self, arguments: &[&str]) -> Running {
+        Running::start(self.command(arguments))
+    }
+
+    /// Runs the binary with `arguments` to its end.
+    pub fn run(&self, arguments: &[&str]) -> Finished {
+        self.start(arguments).wait()
+    }
+
+    /// Starts a run on the config and the state file, with `extra` arguments.
+    pub fn start_watch(&self, extra: &[&str]) -> Running {
+        let arguments = [&["run", "--config", CONFIG, "--state", STATE], extra].concat();
+
+        self.start(&arguments)
+    }
+
+    /// Runs a run on the config and the state file, with `extra` arguments, to its end.
+    pub fn watch(&self, extra: &[&str]) -> Finished {
+        self.start_watch(extra).wait()
+    }
+}

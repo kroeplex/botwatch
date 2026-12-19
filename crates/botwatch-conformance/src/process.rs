@@ -1,0 +1,223 @@
+//! Running the binary under test as a subprocess, never for longer than [`TIMEOUT`], and
+//! stopping whatever is left of it when a test ends.
+
+use std::io::BufRead;
+use std::io::BufReader;
+use std::io::Read;
+use std::os::unix::process::ExitStatusExt;
+use std::process::Child;
+use std::process::Command;
+use std::process::ExitStatus;
+use std::process::Stdio;
+use std::sync::mpsc::Receiver;
+use std::sync::mpsc::RecvTimeoutError;
+use std::thread::JoinHandle;
+use std::time::Duration;
+use std::time::Instant;
+
+use nix::sys::signal::Signal;
+use nix::unistd::Pid;
+
+use crate::record;
+use crate::record::Record;
+
+/// The longest a process or a wait may take: generous, for a loaded machine.
+pub const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long a process stopped with SIGTERM gets to close its commands before SIGKILL.
+const GRACE: Duration = Duration::from_secs(5);
+
+/// How often a wait checks on its condition.
+const PACE: Duration = Duration::from_millis(20);
+
+/// The exit status a shell would report: the code, or 128 plus the signal that ended it.
+fn code(status: ExitStatus) -> i32 {
+    status
+        .code()
+        .or_else(|| status.signal().map(|signal| 128 + signal))
+        .expect("a process that exited has a code or a signal")
+}
+
+/// Waits until `condition` holds, panicking with `what` if it doesn't within [`TIMEOUT`].
+pub fn eventually(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + TIMEOUT;
+
+    while !condition() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(PACE);
+    }
+}
+
+/// The child's exit status, if it exits before `deadline`.
+fn wait_until(child: &mut Child, deadline: Instant) -> Option<ExitStatus> {
+    let mut status = child.try_wait().expect("checking on a process");
+
+    while status.is_none() && Instant::now() < deadline {
+        std::thread::sleep(PACE);
+        status = child.try_wait().expect("checking on a process");
+    }
+
+    status
+}
+
+/// Stops `child` with SIGTERM, so that it stops its own commands, and with SIGKILL if it's
+/// still running after [`GRACE`].
+fn stop(child: &mut Child) {
+    let signalled = send(child, Signal::SIGTERM);
+
+    if signalled && wait_until(child, Instant::now() + GRACE).is_none() {
+        child.kill().expect("killing a process");
+        child.wait().expect("reaping a process");
+    }
+}
+
+/// Sends `signal` to `child`, returning whether it was still there to get it.
+fn send(child: &Child, signal: Signal) -> bool {
+    let pid = Pid::from_raw(i32::try_from(child.id()).expect("a PID fits an i32"));
+
+    nix::sys::signal::kill(pid, signal).is_ok()
+}
+
+/// A finished process: its exit status, as a shell reports it, and its output.
+#[derive(Debug)]
+pub struct Finished {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+    pub elapsed: Duration,
+}
+
+impl Finished {
+    /// The records on its stdout.
+    pub fn records(&self) -> Vec<Record> {
+        record::parse(&self.stdout)
+    }
+
+    /// Asserts that it exited with `code`, showing its stderr if it didn't.
+    pub fn assert_code(&self, code: i32) -> &Self {
+        assert_eq!(
+            self.code, code,
+            "exit status {}, stderr:\n{}",
+            self.code, self.stderr
+        );
+        self
+    }
+}
+
+/// A running process, whose stdout lines arrive as it prints them.
+pub struct Running {
+    child: Child,
+    started: Instant,
+    lines: Receiver<String>,
+    received: Vec<String>,
+    stdout: Option<JoinHandle<()>>,
+    stderr: Option<JoinHandle<String>>,
+}
+
+impl Running {
+    /// Starts `command` with stdin closed and stdout and stderr captured.
+    pub fn start(mut command: Command) -> Self {
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = command.spawn().expect("starting the binary under test");
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let stderr = child.stderr.take().expect("stderr is piped");
+        let (sender, lines) = std::sync::mpsc::channel();
+
+        let stdout = std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let line = line.expect("stdout is UTF-8");
+
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let stderr = std::thread::spawn(move || {
+            let mut text = String::new();
+            BufReader::new(stderr)
+                .read_to_string(&mut text)
+                .expect("stderr is UTF-8");
+            text
+        });
+
+        Self {
+            child,
+            started: Instant::now(),
+            lines,
+            received: Vec::new(),
+            stdout: Some(stdout),
+            stderr: Some(stderr),
+        }
+    }
+
+    /// The process's PID.
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// The next record it prints, waiting up to [`TIMEOUT`] for it.
+    pub fn next_record(&mut self) -> Record {
+        let line = match self.lines.recv_timeout(TIMEOUT) {
+            Ok(line) => line,
+            Err(RecvTimeoutError::Timeout) => panic!("timed out waiting for a record"),
+            Err(RecvTimeoutError::Disconnected) => panic!("stdout closed before a record"),
+        };
+
+        self.received.push(line.clone());
+
+        let [record] = record::parse(&line)
+            .try_into()
+            .expect("one line holds one record");
+
+        record
+    }
+
+    /// Sends it `signal`.
+    pub fn signal(&self, signal: Signal) {
+        assert!(send(&self.child, signal), "the process has gone");
+    }
+
+    /// Waits up to [`TIMEOUT`] for it to exit, stopping it and failing the test if it doesn't.
+    pub fn wait(mut self) -> Finished {
+        let status = wait_until(&mut self.child, self.started + TIMEOUT);
+        let elapsed = self.started.elapsed();
+
+        if status.is_none() {
+            stop(&mut self.child);
+        }
+
+        let stdout = self.stdout.take().expect("stdout is read until it's waited for");
+        stdout.join().expect("reading stdout");
+        let mut lines: Vec<String> = std::mem::take(&mut self.received);
+        lines.extend(self.lines.try_iter());
+
+        let stderr = self.stderr.take().expect("stderr is read until it's waited for");
+        let stderr = stderr.join().expect("reading stderr");
+
+        let Some(status) = status else {
+            panic!("timed out after {TIMEOUT:?}, stderr:\n{stderr}");
+        };
+
+        Finished {
+            code: code(status),
+            stdout: lines.iter().map(|line| format!("{line}\n")).collect(),
+            stderr,
+            elapsed,
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let running = matches!(self.child.try_wait(), Ok(None));
+
+        if running {
+            stop(&mut self.child);
+        }
+    }
+}
