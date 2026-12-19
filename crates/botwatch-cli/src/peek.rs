@@ -1,8 +1,6 @@
 //! `botwatch peek`: one bounded look at a watch set, printing what a run would report and
 //! changing nothing, for a supervisor to tell a stalled caller with something waiting.
 
-use std::fs::File;
-use std::os::fd::AsFd;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -10,23 +8,20 @@ use std::time::SystemTime;
 
 use anyhow::Context;
 use anyhow::bail;
-use botwatch::command;
 use botwatch::config::Config;
 use botwatch::config::SourceConfig;
 use botwatch::duration::Span;
-use botwatch::file;
 use botwatch::peek;
 use botwatch::peek::Peek;
 use botwatch::peek::PeekOutcome;
-use botwatch::registry::Context as BuildContext;
-use botwatch::registry::Independent;
-use botwatch::registry::Registry;
 use botwatch::state::Lock;
 use botwatch::state::PeekLockError;
 use botwatch::state::StateFile;
 use botwatch::writer::Writer;
 use tokio::signal::unix::SignalKind;
 use tokio_util::sync::CancellationToken;
+
+use crate::run;
 
 /// The exit status when every source finished its look and found nothing.
 const NOTHING: i32 = 1;
@@ -137,18 +132,9 @@ fn plan(
     state: &StateFile,
     timeout: Duration,
 ) -> anyhow::Result<Peek> {
-    let mut registry = Registry::default();
-    registry.register(Box::new(Independent(file::TYPE)));
-    registry.register(Box::new(Independent(command::TYPE)));
+    let context = run::build_context(config_path, true)?;
 
-    let absolute = std::path::absolute(config_path)?;
-
-    let context = BuildContext {
-        once: true,
-        config_directory: absolute.parent().unwrap_or(Path::new("/")).to_path_buf(),
-    };
-
-    let built = registry
+    let built = run::registry()
         .build(&without_delays(config), &state.sources, &context)
         .context("starting the sources")?;
 
@@ -203,9 +189,9 @@ async fn look_at(
         .with_context(|| format!("bad state file {}", args.state.display()))?;
 
     let plan = plan(config, &args.config, &state, args.timeout.0)?;
-    let out = File::from(std::io::stdout().as_fd().try_clone_to_owned()?);
+    let writer = Writer::spawn(run::open_output()?);
 
-    let outcome = peek::peek(plan, &state.buffer, Writer::spawn(out), stop).await?;
+    let outcome = peek::peek(plan, &state.buffer, writer, stop).await?;
 
     Ok(outcome)
 }

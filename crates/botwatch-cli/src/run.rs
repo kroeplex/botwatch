@@ -99,8 +99,8 @@ fn acknowledge(state: StateFile, seq: u64) -> StateFile {
     }
 }
 
-/// The source types this command runs.
-fn registry() -> Registry {
+/// The source types botwatch runs.
+pub fn registry() -> Registry {
     let mut registry = Registry::default();
     registry.register(Box::new(Independent(file::TYPE)));
     registry.register(Box::new(Independent(command::TYPE)));
@@ -108,14 +108,20 @@ fn registry() -> Registry {
     registry
 }
 
-/// What the run runs: its policy, and every configured source, built from `state`.
-fn plan(config: &Config, config_path: &Path, state: &StateFile) -> anyhow::Result<Run> {
+/// What the sources are built with: one look each, with `once`, and commands run in the
+/// config file's directory unless they set their own.
+pub fn build_context(config_path: &Path, once: bool) -> anyhow::Result<BuildContext> {
     let absolute = std::path::absolute(config_path)?;
 
-    let context = BuildContext {
-        once: false,
+    Ok(BuildContext {
+        once,
         config_directory: absolute.parent().unwrap_or(Path::new("/")).to_path_buf(),
-    };
+    })
+}
+
+/// What the run runs: its policy, and every configured source, built from `state`.
+fn plan(config: &Config, config_path: &Path, state: &StateFile) -> anyhow::Result<Run> {
+    let context = build_context(config_path, false)?;
 
     let built = registry()
         .build(config, &state.sources, &context)
@@ -147,7 +153,7 @@ fn plan(config: &Config, config_path: &Path, state: &StateFile) -> anyhow::Resul
 
 /// stdout, through a descriptor of its own, so that a write stuck on a reader that has
 /// stopped draining it never holds up the exit.
-fn open_output() -> anyhow::Result<File> {
+pub fn open_output() -> anyhow::Result<File> {
     let descriptor = std::io::stdout().as_fd().try_clone_to_owned()?;
 
     Ok(File::from(descriptor))
