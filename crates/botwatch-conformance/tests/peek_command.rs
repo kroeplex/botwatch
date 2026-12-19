@@ -24,6 +24,7 @@ fn peek(harness: &Harness, source: serde_json::Value) -> Finished {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn peek_runs_a_command_poll_once() {
     Harness::test(|harness| {
         let mut source = config::command(
@@ -36,6 +37,7 @@ fn peek_runs_a_command_poll_once() {
 
         finished.assert_code(0);
         let records = finished.records();
+
         assert_eq!(
             record::kinds_and_ids(&records),
             [("command.changed", "changed:1")]
@@ -43,12 +45,14 @@ fn peek_runs_a_command_poll_once() {
         assert_eq!(records[0].seq, None);
         assert_eq!(records[0].event["output"], "pending");
         let runs = std::fs::read_to_string(harness.path("runs.txt")).expect("the command ran");
+
         assert_eq!(runs, "run\n");
         assert!(!harness.path(STATE).exists());
     });
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn peek_starts_a_stream_with_botwatch_once() {
     Harness::test(|harness| {
         let script = harness.write("stream.sh", ONCE_AWARE);
@@ -64,9 +68,11 @@ fn peek_starts_a_stream_with_botwatch_once() {
 
         finished.assert_code(0);
         let records = finished.records();
+
         assert_eq!(record::kinds_and_ids(&records), [("command.record", "a")]);
         assert_eq!(records[0].seq, None);
         let once = std::fs::read_to_string(harness.path("once.txt")).expect("the stream started");
+
         assert_eq!(once, "1\n");
     });
 }

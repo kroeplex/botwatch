@@ -71,22 +71,13 @@ fn source(repo: &Path, reference: &str) -> serde_json::Value {
     })
 }
 
-/// Configures `source` alone, waiting up to `quiet_timeout` for it, and runs it to its end,
-/// expecting it to end normally.
+/// The records of a run of `source` alone, waiting up to `quiet_timeout` for it.
 fn report(harness: &Harness, source: &serde_json::Value, quiet_timeout: &str) -> Vec<Record> {
-    harness.configure(&config::watching(
-        std::slice::from_ref(source),
-        quiet_timeout,
-    ));
-
-    let finished = harness.watch(&[]);
-
-    finished.assert_code(0);
-
-    finished.records()
+    harness.watch_alone(source, quiet_timeout).records()
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn git_reports_each_commit_landing_on_its_ref_oldest_first() {
     Harness::test(|harness| {
         let repo = create_repository(harness, "repo");
@@ -115,6 +106,7 @@ fn git_reports_each_commit_landing_on_its_ref_oldest_first() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn git_starts_a_fresh_source_at_the_refs_commit() {
     Harness::test(|harness| {
         let repo = create_repository(harness, "repo");
@@ -138,6 +130,7 @@ fn git_starts_a_fresh_source_at_the_refs_commit() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn git_reports_a_forced_move_before_the_new_commits() {
     Harness::test(|harness| {
         let repo = create_repository(harness, "repo");
@@ -164,6 +157,7 @@ fn git_reports_a_forced_move_before_the_new_commits() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn git_reports_a_rewind_as_a_forced_move_alone() {
     Harness::test(|harness| {
         let repo = create_repository(harness, "repo");
@@ -186,6 +180,7 @@ fn git_reports_a_rewind_as_a_forced_move_alone() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn git_waits_for_a_ref_that_appears_later_starting_at_its_first_commit() {
     Harness::test(|harness| {
         let repo = create_repository(harness, "repo");
@@ -213,6 +208,7 @@ fn git_waits_for_a_ref_that_appears_later_starting_at_its_first_commit() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn git_fails_on_a_missing_repository() {
     Harness::test(|harness| {
         let watched = source(&harness.path("no-such-repo"), MAIN);

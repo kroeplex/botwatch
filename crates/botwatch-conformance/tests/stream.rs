@@ -102,6 +102,7 @@ fn gap(earlier: &Record, later: &Record) -> i64 {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn stream_reports_each_record_under_its_own_id() {
     Harness::test(|harness| {
         let lines = [
@@ -124,6 +125,7 @@ fn stream_reports_each_record_under_its_own_id() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn stream_resumes_from_its_cursor_dropping_an_inclusive_first_line() {
     Harness::test(|harness| {
         let source = stream(harness, RESUMING);
@@ -149,6 +151,7 @@ fn stream_resumes_from_its_cursor_dropping_an_inclusive_first_line() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn stream_starts_from_start_after_as_its_first_cursor() {
     Harness::test(|harness| {
         let mut source = stream(harness, RESUMING);
@@ -168,6 +171,7 @@ fn stream_starts_from_start_after_as_its_first_cursor() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn stream_that_exits_is_started_again_after_a_backoff_that_doubles() {
     Harness::test(|harness| {
         let source = stream(harness, EXITING);
@@ -175,6 +179,7 @@ fn stream_that_exits_is_started_again_after_a_backoff_that_doubles() {
         let records = report(harness, &source, "5s", &[]);
 
         let ids: Vec<_> = records.iter().map(Record::id).collect();
+
         assert!(ids.len() >= 2, "a restart within the linger: {ids:?}");
         assert_eq!(ids[..2], ["start-1", "start-2"]);
         assert!(gap(&records[0], &records[1]) >= 1000);
@@ -187,6 +192,7 @@ fn stream_that_exits_is_started_again_after_a_backoff_that_doubles() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn stream_that_ignores_sigterm_is_still_ended_with_the_run() {
     Harness::test(|harness| {
         let source = stream(harness, STUBBORN);
@@ -197,6 +203,7 @@ fn stream_that_ignores_sigterm_is_still_ended_with_the_run() {
         let pid =
             std::fs::read_to_string(harness.path("stream.pid")).expect("the stream noted its PID");
         let pid: i32 = pid.trim().parse().expect("a PID is a number");
+
         process::wait_for("the stream to be gone", || !process::is_running(pid));
     });
 }

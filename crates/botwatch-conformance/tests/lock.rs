@@ -52,9 +52,11 @@ fn hold_lock(harness: &Harness, release: &Path) -> Running {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn newer_run_exits_2_when_the_locks_holder_ignores_sigterm() {
     Harness::test(|harness| {
         let log = harness.write("log.jsonl", "");
+
         harness.configure(&config::watching(&[config::file(&log)], config::ASLEEP));
         let release = harness.path("release");
         let holder = hold_lock(harness, &release);

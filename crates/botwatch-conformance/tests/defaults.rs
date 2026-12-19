@@ -38,6 +38,7 @@ fn shown_configs(harness: &Harness) -> Vec<serde_json::Value> {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn defaults_sets_a_file_types_settings() {
     Harness::test(|harness| {
         let finished = edit(
@@ -59,6 +60,7 @@ fn defaults_sets_a_file_types_settings() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn defaults_sets_a_command_types_settings_keeping_those_not_given() {
     Harness::test(|harness| {
         edit(
@@ -86,6 +88,7 @@ fn defaults_sets_a_command_types_settings_keeping_those_not_given() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn defaults_apply_to_each_source_that_sets_none_of_its_own() {
     Harness::test(|harness| {
         edit(harness, "add", "file plain.jsonl").assert_code(0);
@@ -118,6 +121,7 @@ fn defaults_apply_to_each_source_that_sets_none_of_its_own() {
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn defaults_reset_drops_the_types_defaults_first() {
     Harness::test(|harness| {
         edit(harness, "defaults", "file --poll-interval 10s --delay 30s").assert_code(0);
@@ -127,12 +131,14 @@ fn defaults_reset_drops_the_types_defaults_first() {
 
         assert_eq!(printed(&reset), "updated defaults for file");
         let defaults = harness.yaml(CONFIG)["defaults"].clone();
+
         assert_eq!(defaults["file"], serde_json::json!({"delay": "5s"}));
         assert_eq!(defaults["command"], serde_json::json!({"timeout": "10s"}));
     });
 }
 
 #[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn defaults_refuses_a_setting_its_type_does_not_take() {
     Harness::test(|harness| {
         let file = harness.run(&[
