@@ -107,8 +107,8 @@ pub enum RunError {
     Output(#[from] OutputError),
 
     /// A save didn't finish.
-    #[error("saving the state file: {0}")]
-    Save(String),
+    #[error("saving the state file")]
+    Save(#[from] tokio::task::JoinError),
 }
 
 /// What a source's `next` resolved to, or the panic it raised.
@@ -121,7 +121,9 @@ pub(crate) fn pend(key: String, mut source: BoxSource) -> Pending {
     let span = tracing::warn_span!("source", key = %key);
 
     Box::pin(async move {
-        let step = AssertUnwindSafe(source.next().instrument(span))
+        // `next` is called inside the guarded future, so a panic in the call itself, before
+        // it returns a future, is caught too.
+        let step = AssertUnwindSafe(async { source.next().instrument(span).await })
             .catch_unwind()
             .await;
 
@@ -266,8 +268,7 @@ impl Ledger {
 
                 (store, saved)
             })
-            .await
-            .map_err(|error| RunError::Save(error.to_string()))?;
+            .await?;
 
             self.store = Some(store);
             saved?;
@@ -466,13 +467,22 @@ async fn handle(
     let resumed = match step {
         Ok(Ok(Step::Update(update))) => {
             let records = ledger.save_update(key, update).await?;
-            source.saved();
+            let told = std::panic::catch_unwind(AssertUnwindSafe(|| source.saved()));
 
             for record in &records {
                 ledger.write(record);
             }
 
-            Some(source)
+            match told {
+                Ok(()) => Some(source),
+                Err(payload) => {
+                    let message = panic_message(payload.as_ref());
+                    tracing::error!("source {key} {message}");
+                    ledger.report(key, &failure(message)).await?;
+
+                    None
+                }
+            }
         }
         Ok(Ok(Step::Down(error))) => {
             let down = RunEvent::SourceDown {
@@ -899,6 +909,165 @@ mod tests {
         assert!(!records[1].wake);
         assert!(woken.active[KEY].reported.is_some());
         assert_eq!(woken.buffer.len(), 2);
+    }
+
+    /// Where a source panics.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Panic {
+        OnCall,
+        InSaved,
+    }
+
+    /// A source that delivers one update, then waits forever, panicking where it's told to.
+    struct Panicky {
+        panic: Panic,
+        is_delivered: bool,
+    }
+
+    impl ErasedSource for Panicky {
+        fn next(&mut self) -> BoxFuture<'_, Result<ErasedStep, SourceError>> {
+            assert!(self.panic != Panic::OnCall, "a panic calling next");
+
+            let step = (!self.is_delivered).then(|| update(10, vec![appended(0)]));
+            self.is_delivered = true;
+
+            Box::pin(async move {
+                match step {
+                    Some(step) => Ok(step),
+                    None => futures::future::pending().await,
+                }
+            })
+        }
+
+        fn saved(&mut self) {
+            assert!(self.panic != Panic::InSaved, "a panic in saved");
+        }
+    }
+
+    /// A run of a panicking source beside a well-behaved one, and the records it wrote.
+    async fn run_beside(panic: Panic) -> Vec<Record> {
+        let (mut plan, _) = plan(
+            vec![update(0, vec![]), update(10, vec![appended(0)])],
+            false,
+            Ack::Explicit,
+        );
+        let panicky = Panicky {
+            panic,
+            is_delivered: false,
+        };
+        let other = "file:/home/me/other.jsonl".to_owned();
+        plan.watched.push(Watched {
+            key: other.clone(),
+            quiet_after: None,
+        });
+        plan.sources.insert(0, (other, Box::new(panicky)));
+        let out = Shared::default();
+
+        run(
+            plan,
+            StateFile::default(),
+            None,
+            Writer::spawn(out.clone()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+        out.records()
+    }
+
+    #[tokio::test]
+    async fn run_fails_only_a_source_whose_next_panics_as_it_is_called() {
+        let records = run_beside(Panic::OnCall).await;
+
+        let kinds: Vec<(&str, &str)> = records
+            .iter()
+            .map(|record| {
+                (
+                    record.source.as_str(),
+                    record.event["type"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert!(kinds.contains(&("file:/home/me/other.jsonl", record::SOURCE_FAILED)));
+        assert!(kinds.contains(&(KEY, "file.record_appended")));
+    }
+
+    #[tokio::test]
+    async fn run_fails_only_a_source_whose_saved_panics_writing_what_it_saved() {
+        let records = run_beside(Panic::InSaved).await;
+
+        let kinds: Vec<(&str, &str)> = records
+            .iter()
+            .map(|record| {
+                (
+                    record.source.as_str(),
+                    record.event["type"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert!(kinds.contains(&("file:/home/me/other.jsonl", "file.record_appended")));
+        assert!(kinds.contains(&("file:/home/me/other.jsonl", record::SOURCE_FAILED)));
+        assert!(kinds.contains(&(KEY, "file.record_appended")));
+    }
+
+    /// A source that, when told it's saved, notes how many events the saved state file buffers
+    /// and how many records the output holds.
+    struct Witness {
+        is_delivered: bool,
+        path: std::path::PathBuf,
+        out: Shared,
+        seen: Arc<Mutex<Option<(usize, usize)>>>,
+    }
+
+    impl ErasedSource for Witness {
+        fn next(&mut self) -> BoxFuture<'_, Result<ErasedStep, SourceError>> {
+            let step = (!self.is_delivered).then(|| update(10, vec![appended(0)]));
+            self.is_delivered = true;
+
+            Box::pin(async move {
+                match step {
+                    Some(step) => Ok(step),
+                    None => futures::future::pending().await,
+                }
+            })
+        }
+
+        fn saved(&mut self) {
+            let buffered = StateFile::load(&self.path).unwrap().buffer.len();
+
+            *self.seen.lock().unwrap() = Some((buffered, self.out.records().len()));
+        }
+    }
+
+    #[tokio::test]
+    async fn run_saves_then_tells_the_source_then_writes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.yaml");
+        let (store, state) = StateStore::open(&path).unwrap();
+        let out = Shared::default();
+        let seen = Arc::new(Mutex::new(None));
+        let witness = Witness {
+            is_delivered: false,
+            path,
+            out: out.clone(),
+            seen: Arc::clone(&seen),
+        };
+        let (mut plan, _) = plan(vec![], false, Ack::Explicit);
+        plan.sources = vec![(KEY.to_owned(), Box::new(witness))];
+
+        run(
+            plan,
+            state,
+            Some(store),
+            Writer::spawn(out.clone()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(*seen.lock().unwrap(), Some((1, 0)));
+        assert_eq!(out.records().len(), 1);
     }
 
     #[tokio::test]

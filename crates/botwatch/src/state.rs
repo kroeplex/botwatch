@@ -35,6 +35,13 @@ const SIDECAR_READ: usize = 512;
 /// How many random bytes a generation has.
 const GENERATION_BYTES: usize = 8;
 
+/// How long a peek that finds the lock held with an empty sidecar reads it again, since the
+/// holder may not have written it yet.
+pub const HOLDER_WAIT: Duration = Duration::from_secs(1);
+
+/// The sidecar's second line while a peek holds the lock.
+const PEEK_MARK: &str = "peek";
+
 fn is_false(value: &bool) -> bool {
     !value
 }
@@ -164,20 +171,23 @@ impl StateFile {
     }
 }
 
-/// The generation the state file at `path` holds, if any. A file that isn't a state file is a
-/// conflict.
+/// The generation the state file at `path` holds, if any. A missing file holds none.
 fn read_generation(path: &Path) -> Result<Option<String>, StateError> {
-    let conflict = || StateError::Conflict {
-        path: path.to_path_buf(),
-    };
-
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(_) => return Err(conflict()),
+        Err(source) => {
+            return Err(StateError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
     };
 
-    let document = yaml::parse(&text).map_err(|_| conflict())?;
+    let document = yaml::parse(&text).map_err(|source| StateError::Yaml {
+        path: path.to_path_buf(),
+        source,
+    })?;
 
     let generation = document
         .get("generation")
@@ -301,7 +311,7 @@ fn parse_holder(sidecar: &str) -> Option<i32> {
 
 /// Whether the sidecar's second line marks its holder as a peek.
 fn is_peek(sidecar: &str) -> bool {
-    sidecar.lines().nth(1) == Some("peek")
+    sidecar.lines().nth(1) == Some(PEEK_MARK)
 }
 
 fn read_sidecar(file: &File) -> String {
@@ -402,13 +412,6 @@ impl Drop for Lock {
         let _ = self.file.set_len(0);
     }
 }
-
-/// How long a peek that finds the lock held with an empty sidecar reads it again, since the
-/// holder may not have written it yet.
-pub const HOLDER_WAIT: Duration = Duration::from_secs(1);
-
-/// The sidecar's second line while a peek holds the lock.
-const PEEK_MARK: &str = "peek";
 
 /// Why a peek couldn't take the state file's lock.
 #[derive(Debug, thiserror::Error)]
@@ -572,6 +575,18 @@ generation: 0a1b2c3d4e5f6071
 
         assert!(matches!(refused, Err(StateError::Conflict { .. })));
         assert!(first.save(&StateFile::default()).is_ok());
+    }
+
+    #[test]
+    fn save_reports_an_unreadable_file_as_itself_not_as_another_runs_save() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.yaml");
+        let (mut store, _) = StateStore::open(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+
+        let refused = store.save(&StateFile::default());
+
+        assert!(matches!(refused, Err(StateError::Io { .. })));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! The output's writer: lines written from a thread of its own, flushing each, so that a
 //! reader that stops draining the output holds up only the run's exit, never its sources.
 
+use std::io;
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -10,9 +11,9 @@ use std::sync::mpsc;
 use tokio::sync::oneshot;
 
 /// Writing the output failed, such as because its reader has gone.
-#[derive(Debug, thiserror::Error)]
-#[error("cannot write the output: {0}")]
-pub struct OutputError(String);
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("cannot write the output")]
+pub struct OutputError(#[source] Arc<io::Error>);
 
 enum Item {
     Line(String),
@@ -23,14 +24,14 @@ enum Item {
 /// dropped, and [`Writer::drain`] says why.
 pub struct Writer {
     sender: mpsc::Sender<Item>,
-    failure: Arc<Mutex<Option<String>>>,
+    failure: Arc<Mutex<Option<OutputError>>>,
 }
 
 /// Writes each line to `out` until the writer is dropped, keeping the first failure.
 fn write_lines<W: Write>(
     mut out: W,
     receiver: &mpsc::Receiver<Item>,
-    failure: &Mutex<Option<String>>,
+    failure: &Mutex<Option<OutputError>>,
 ) {
     for item in receiver {
         match item {
@@ -40,7 +41,7 @@ fn write_lines<W: Write>(
                 if failure.is_none()
                     && let Err(error) = out.write_all(line.as_bytes()).and_then(|()| out.flush())
                 {
-                    *failure = Some(error.to_string());
+                    *failure = Some(OutputError(Arc::new(error)));
                 }
             }
             Item::Drained(drained) => {
@@ -63,7 +64,8 @@ impl Writer {
             .spawn(move || write_lines(out, &receiver, &shared));
 
         if let Err(error) = spawned {
-            *failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.to_string());
+            *failure.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(OutputError(Arc::new(error)));
         }
 
         Self { sender, failure }
@@ -88,7 +90,7 @@ impl Writer {
             .clone();
 
         match failure {
-            Some(error) => Err(OutputError(error)),
+            Some(error) => Err(error),
             None => Ok(()),
         }
     }
@@ -97,8 +99,6 @@ impl Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    use std::io;
 
     /// An output that keeps what's written, shared with the test.
     #[derive(Clone, Default)]
