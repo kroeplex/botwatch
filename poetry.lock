@@ -1605,4 +1605,4 @@ pubsub = ["google-auth"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.14,<4"
-content-hash = "bf5d20f42b8989e026723e59bb1dd1ed032eb1aa938b5418aab9b6c0ee45981d"
+content-hash = "8fd3c9bd7e2aa719d125a37a155fabe9d31bb67b328a85403b5e46e3ff2efd75"

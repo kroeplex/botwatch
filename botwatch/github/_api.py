@@ -310,6 +310,9 @@ class GitHubClient:
     transport: InitVar[httpx.AsyncBaseTransport | None] = None
     """Replaces the network, e.g. with :class:`httpx.MockTransport` in tests."""
 
+    base_url: InitVar[str | None] = None
+    """The REST API's base URL in place of GitHub's, such as a test's fake."""
+
     _http: httpx.AsyncClient = field(init=False)
 
     _cached: dict[tuple[str, int | None], _Cached] = field(
@@ -324,9 +327,10 @@ class GitHubClient:
         self,
         token: str,
         transport: httpx.AsyncBaseTransport | None,
+        base_url: str | None,
     ) -> None:
         self._http = httpx.AsyncClient(
-            base_url=_BASE_URL,
+            base_url=base_url if base_url is not None else _BASE_URL,
             headers={
                 'Accept': 'application/vnd.github+json',
                 'Authorization': f'Bearer {token}',

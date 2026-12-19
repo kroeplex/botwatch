@@ -9,6 +9,7 @@ from ._fake_iam import MEMBER
 from ._fake_iam import PROJECT
 from ._fake_iam import UNTIL_JUNE
 from ._fake_iam import VIEWER
+from ._gcp_helpers import create_get_headers
 from botwatch import _gcp
 from botwatch import _utils
 from botwatch import gcp_iam
@@ -159,6 +160,37 @@ async def test_IamClient__fetch_policy__raises_lasting_failures(
 
     assert raised.value.status == status
     assert not fake.failures
+
+
+@pytest.mark.parametrize(
+    ('resource', 'called'),
+    [
+        (PROJECT, 'http://127.0.0.1:8002/v3/projects/my-project:getIamPolicy'),
+        (BUCKET, 'http://127.0.0.1:8003/storage/v1/b/my-bucket/iam'),
+    ],
+)
+async def test_IamClient__fetch_policy__calls_the_base_urls_given(
+    resource: str,
+    called: str,
+) -> None:
+    requests: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={'etag': 'BwXyz'})
+
+    async with gcp_iam.IamClient(
+        create_get_headers(_fake_iam.FakeIam()),
+        transport=httpx.MockTransport(handle),
+        resource_manager_url='http://127.0.0.1:8002/v3',
+        storage_url='http://127.0.0.1:8003/storage/v1/',
+    ) as client:
+        policy = await client.fetch_policy(resource)
+
+    assert policy.etag == 'BwXyz'
+    assert [str(request.url.copy_with(query=None)) for request in requests] == [
+        called,
+    ]
 
 
 async def test_IamClient__fetch_policy__raises_a_rejected_refresh_on_the_third() -> (
