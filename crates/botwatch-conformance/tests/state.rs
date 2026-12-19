@@ -37,7 +37,10 @@ fn state_records_each_sources_state_and_the_buffer() {
     Harness::test(|harness| {
         let log = harness.write("log.jsonl", TWO_RECORDS);
         let key = harness.file_key("log.jsonl");
-        harness.configure(&config::watching(&[config::file_from_start(&log)], config::AWAKE));
+        harness.configure(&config::watching(
+            &[config::file_from_start(&log)],
+            config::AWAKE,
+        ));
 
         let finished = harness.watch(&[]);
 
@@ -67,7 +70,10 @@ fn state_records_each_sources_state_and_the_buffer() {
 fn state_lets_the_next_run_resume_where_the_last_left_off() {
     Harness::test(|harness| {
         let log = harness.write("log.jsonl", TWO_RECORDS);
-        harness.configure(&config::watching(&[config::file_from_start(&log)], config::AWAKE));
+        harness.configure(&config::watching(
+            &[config::file_from_start(&log)],
+            config::AWAKE,
+        ));
         let first = harness.watch(&[]).records();
         let acknowledged = first[1].seq().to_string();
         harness.append("log.jsonl", "{\"turn\": 3}\n");
@@ -86,7 +92,10 @@ fn state_lets_the_next_run_resume_where_the_last_left_off() {
 fn run_without_a_state_file_starts_afresh_and_replays_nothing() {
     Harness::test(|harness| {
         let log = harness.write("log.jsonl", TWO_RECORDS);
-        harness.configure(&config::watching(&[config::file_from_start(&log)], config::AWAKE));
+        harness.configure(&config::watching(
+            &[config::file_from_start(&log)],
+            config::AWAKE,
+        ));
         let arguments = ["run", "--config", CONFIG];
         let first = harness.run(&arguments);
 

@@ -191,12 +191,18 @@ impl Running {
             stop(&mut self.child);
         }
 
-        let stdout = self.stdout.take().expect("stdout is read until it's waited for");
+        let stdout = self
+            .stdout
+            .take()
+            .expect("stdout is read until it's waited for");
         stdout.join().expect("reading stdout");
         let mut lines: Vec<String> = std::mem::take(&mut self.received);
         lines.extend(self.lines.try_iter());
 
-        let stderr = self.stderr.take().expect("stderr is read until it's waited for");
+        let stderr = self
+            .stderr
+            .take()
+            .expect("stderr is read until it's waited for");
         let stderr = stderr.join().expect("reading stderr");
 
         let Some(status) = status else {

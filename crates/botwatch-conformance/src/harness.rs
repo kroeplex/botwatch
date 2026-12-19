@@ -67,6 +67,11 @@ impl Harness {
         }
     }
 
+    /// The scratch directory, where the binary runs.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// The path of `name` in the scratch directory.
     pub fn path(&self, name: &str) -> PathBuf {
         self.root.join(name)

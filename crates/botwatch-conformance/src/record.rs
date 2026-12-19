@@ -26,7 +26,9 @@ impl Record {
 
     /// The event's `id`, unique within its source.
     pub fn id(&self) -> &str {
-        self.event["id"].as_str().expect("every event has a string id")
+        self.event["id"]
+            .as_str()
+            .expect("every event has a string id")
     }
 
     /// The record's `seq`, for a record that has one.

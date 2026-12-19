@@ -18,7 +18,10 @@ const THREE_RECORDS: &str = "{\"turn\": 1}\n{\"turn\": 2}\n{\"turn\": 3}\n";
 /// returns the records of a first run on it.
 fn report_three(harness: &Harness, quiet_timeout: &str) -> Vec<Record> {
     let log = harness.write("log.jsonl", THREE_RECORDS);
-    harness.configure(&config::watching(&[config::file_from_start(&log)], quiet_timeout));
+    harness.configure(&config::watching(
+        &[config::file_from_start(&log)],
+        quiet_timeout,
+    ));
 
     let finished = harness.watch(&[]);
 
@@ -136,7 +139,10 @@ fn ack_of_a_seq_never_issued_acknowledges_nothing_with_a_warning() {
 fn ack_needs_a_state_file() {
     Harness::test(|harness| {
         let log = harness.write("log.jsonl", THREE_RECORDS);
-        harness.configure(&config::watching(&[config::file_from_start(&log)], config::AWAKE));
+        harness.configure(&config::watching(
+            &[config::file_from_start(&log)],
+            config::AWAKE,
+        ));
 
         let finished = harness.run(&["run", "--config", CONFIG, "--ack", "1"]);
 
@@ -204,7 +210,10 @@ fn replays_wake_once_then_ride_along() {
             .iter()
             .map(|record| (record.seq(), record.replay, record.wake))
             .collect();
-        let expected: Vec<_> = seqs(&first).into_iter().map(|seq| (seq, true, true)).collect();
+        let expected: Vec<_> = seqs(&first)
+            .into_iter()
+            .map(|seq| (seq, true, true))
+            .collect();
         assert_eq!(wakes, expected);
         assert_eq!(replayed_marks(harness), [true, true, true]);
         set_quiet_timeout(harness, "1500ms");
@@ -217,7 +226,10 @@ fn replays_wake_once_then_ride_along() {
             .iter()
             .map(|record| (record.seq(), record.replay, record.wake))
             .collect();
-        let expected: Vec<_> = seqs(&first).into_iter().map(|seq| (seq, true, false)).collect();
+        let expected: Vec<_> = seqs(&first)
+            .into_iter()
+            .map(|seq| (seq, true, false))
+            .collect();
         assert_eq!(wakes, expected);
         assert!(riding.elapsed >= Duration::from_millis(1500));
     });
@@ -238,7 +250,10 @@ fn replays_riding_along_precede_a_new_event_that_wakes() {
             .iter()
             .map(|record| (record.replay, record.wake))
             .collect();
-        assert_eq!(wakes, [(true, false), (true, false), (true, false), (false, true)]);
+        assert_eq!(
+            wakes,
+            [(true, false), (true, false), (true, false), (false, true)]
+        );
         assert!(finished.records()[3].seq() > first[2].seq());
     });
 }

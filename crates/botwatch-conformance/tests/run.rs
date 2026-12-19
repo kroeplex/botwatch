@@ -20,7 +20,10 @@ fn run_prints_each_new_record_with_its_seq_source_and_event() {
     Harness::test(|harness| {
         let log = harness.write("log.jsonl", TWO_RECORDS);
         let key = harness.file_key("log.jsonl");
-        harness.configure(&config::watching(&[config::file_from_start(&log)], config::AWAKE));
+        harness.configure(&config::watching(
+            &[config::file_from_start(&log)],
+            config::AWAKE,
+        ));
 
         let finished = harness.watch(&[]);
 
@@ -44,7 +47,11 @@ fn run_prints_each_new_record_with_its_seq_source_and_event() {
         );
         assert_eq!(
             [&events[1]["id"], &events[1]["offset"], &events[1]["record"]],
-            [&json!(format!("0:{SECOND}")), &json!(SECOND), &json!({"turn": 2})],
+            [
+                &json!(format!("0:{SECOND}")),
+                &json!(SECOND),
+                &json!({"turn": 2})
+            ],
         );
     });
 }
@@ -53,7 +60,10 @@ fn run_prints_each_new_record_with_its_seq_source_and_event() {
 fn run_is_the_default_command() {
     Harness::test(|harness| {
         let log = harness.write("log.jsonl", TWO_RECORDS);
-        harness.configure(&config::watching(&[config::file_from_start(&log)], config::AWAKE));
+        harness.configure(&config::watching(
+            &[config::file_from_start(&log)],
+            config::AWAKE,
+        ));
 
         let finished = harness.run(&["--config", CONFIG]);
 
@@ -66,7 +76,10 @@ fn run_is_the_default_command() {
 fn run_replays_unacknowledged_records_before_anything_new() {
     Harness::test(|harness| {
         let log = harness.write("log.jsonl", TWO_RECORDS);
-        harness.configure(&config::watching(&[config::file_from_start(&log)], config::AWAKE));
+        harness.configure(&config::watching(
+            &[config::file_from_start(&log)],
+            config::AWAKE,
+        ));
         let first = harness.watch(&[]).records();
         harness.append("log.jsonl", "{\"turn\": 3}\n");
 
