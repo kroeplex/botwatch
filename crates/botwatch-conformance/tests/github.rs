@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 use botwatch_conformance::config;
+use botwatch_conformance::fake::Exchange;
 use botwatch_conformance::fake::Fake;
 use botwatch_conformance::fake::Request;
 use botwatch_conformance::fake::Response;
@@ -379,10 +380,10 @@ fn pages_asked_for(fake: &Fake, path: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// Whether `request` asked for the pull request's reviews again and got a bare 304, as a
+/// Whether `exchange` asked for the pull request's reviews again and got a bare 304, as a
 /// request naming the `ETag` of the current list does.
-fn asks_for_reviews_again(request: &Request) -> bool {
-    request.path == repo_path(&format!("pulls/{PULL}/reviews")) && request.status == 304
+fn asks_for_reviews_again(exchange: &Exchange) -> bool {
+    exchange.request.path == repo_path(&format!("pulls/{PULL}/reviews")) && exchange.status == 304
 }
 
 /// Asserts that `request` is a GET with the token, API version and media type GitHub's REST
@@ -797,7 +798,7 @@ fn github_calls_the_api_with_its_token_and_asks_again_conditionally() {
         let running = harness.start_watch(&[]);
 
         process::wait_for("a list to be asked for again on its current ETag", || {
-            fake.requests().iter().any(asks_for_reviews_again)
+            fake.exchanges().iter().any(asks_for_reviews_again)
         });
         running.signal(Signal::SIGTERM);
 

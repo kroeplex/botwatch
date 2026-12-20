@@ -1,13 +1,16 @@
 //! A fake HTTP API for the binary under test to call, such as GitHub's or Slack's. It answers
 //! each request with the response a test scripted for its path and query, which the test can
-//! change between runs, and it records every request it gets.
+//! change between runs, or one a function of the request computes, and it records every
+//! request it gets.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::future::IntoFuture;
 use std::hash::DefaultHasher;
 use std::hash::Hash;
 use std::hash::Hasher;
 use std::net::Ipv4Addr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -21,7 +24,7 @@ use axum::http::Uri;
 use axum::response::IntoResponse;
 use tokio::runtime::Runtime;
 
-/// A request the fake got, and the status it answered with.
+/// A request the fake got.
 #[derive(Clone, Debug)]
 pub struct Request {
     pub method: String,
@@ -31,7 +34,7 @@ pub struct Request {
     /// By lowercase name.
     pub headers: BTreeMap<String, String>,
 
-    pub status: u16,
+    pub body: String,
 }
 
 impl Request {
@@ -44,6 +47,18 @@ impl Request {
     pub fn parameter(&self, name: &str) -> Option<&str> {
         self.query.get(name).map(String::as_str)
     }
+
+    /// Its body, parsed as JSON.
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::from_str(&self.body).expect("the request's body is JSON")
+    }
+}
+
+/// A request the fake got, and the status it answered it with.
+#[derive(Clone, Debug)]
+pub struct Exchange {
+    pub request: Request,
+    pub status: u16,
 }
 
 /// A response the fake answers with.
@@ -141,11 +156,24 @@ impl IntoResponse for Response {
     }
 }
 
-/// A scripted response, for requests to `path` whose query holds every one of `query`.
+/// The response a function of a request computes, which may take its time.
+type Reply = Pin<Box<dyn Future<Output = Response> + Send>>;
+
+/// A function of a request that computes its response.
+type Responder = Arc<dyn Fn(Request) -> Reply + Send + Sync>;
+
+/// What a route answers with.
+#[derive(Clone)]
+enum Answer {
+    Scripted(Response),
+    Computed(Responder),
+}
+
+/// What a route answers, for requests to `path` whose query holds every one of `query`.
 struct Route {
     path: String,
     query: BTreeMap<String, String>,
-    response: Response,
+    answer: Answer,
 }
 
 impl Route {
@@ -163,40 +191,28 @@ impl Route {
 #[derive(Default)]
 struct Script {
     routes: Vec<Route>,
-    requests: Vec<Request>,
+    exchanges: Vec<Exchange>,
 }
 
 impl Script {
-    /// Answers a request to `path` with `query` and `headers` from the route that matches it
-    /// on the most query parameters, or with a bare 404 when none does, and records it with
-    /// the status it answered.
-    fn answer(
-        &mut self,
-        method: String,
-        path: String,
-        query: BTreeMap<String, String>,
-        headers: BTreeMap<String, String>,
-    ) -> Response {
-        let route = self
-            .routes
+    /// What the route that matches `request` on the most query parameters answers with, if
+    /// any route does.
+    fn find(&self, request: &Request) -> Option<Answer> {
+        self.routes
             .iter()
-            .filter(|route| route.matches(&path, &query))
-            .max_by_key(|route| route.query.len());
-        let if_none_match = headers.get("if-none-match").map(String::as_str);
-        let response = route.map_or_else(
-            || Response::text("").with_status(404),
-            |route| route.response.answer(if_none_match),
-        );
+            .filter(|route| route.matches(&request.path, &request.query))
+            .max_by_key(|route| route.query.len())
+            .map(|route| route.answer.clone())
+    }
+}
 
-        self.requests.push(Request {
-            method,
-            path,
-            query,
-            headers,
-            status: response.status,
-        });
-
-        response
+/// What `answer` gives `request`: a scripted response, or a computed one, or a bare 404 for
+/// a request no route matches.
+async fn respond(answer: Option<Answer>, request: Request) -> Response {
+    match answer {
+        Some(Answer::Scripted(response)) => response.answer(request.header("if-none-match")),
+        Some(Answer::Computed(responder)) => responder(request).await,
+        None => Response::text("").with_status(404),
     }
 }
 
@@ -212,20 +228,40 @@ fn header_values(headers: &HeaderMap) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Answers a request to the fake from `script`.
+/// Answers a request to the fake from `script`, and records it with the status it answered,
+/// leaving `script` unlocked while a computed response takes its time.
 async fn answer(
     State(script): State<Arc<Mutex<Script>>>,
     method: Method,
     uri: Uri,
     Query(query): Query<BTreeMap<String, String>>,
     headers: HeaderMap,
+    body: String,
 ) -> Response {
-    script.lock().expect("the script isn't poisoned").answer(
-        method.as_str().to_owned(),
-        uri.path().to_owned(),
+    let request = Request {
+        method: method.as_str().to_owned(),
+        path: uri.path().to_owned(),
         query,
-        header_values(&headers),
-    )
+        headers: header_values(&headers),
+        body,
+    };
+    let found = script
+        .lock()
+        .expect("the script isn't poisoned")
+        .find(&request);
+    let response = respond(found, request.clone()).await;
+    let exchange = Exchange {
+        request,
+        status: response.status,
+    };
+
+    script
+        .lock()
+        .expect("the script isn't poisoned")
+        .exchanges
+        .push(exchange);
+
+    response
 }
 
 /// A fake HTTP API on a port of its own, which stops when it's dropped.
@@ -273,6 +309,25 @@ impl Fake {
     /// in place of what it answered them with before. A request that more than one scripted
     /// response would answer gets the one that names the most query parameters.
     pub fn serve_where(&self, path: &str, query: &[(&str, &str)], response: Response) {
+        self.route(path, query, Answer::Scripted(response));
+    }
+
+    /// Answers each request to `path` with what `responder` computes from it, in place of
+    /// what it answered them with before, as [`Fake::serve`] does with a scripted response.
+    pub fn serve_with<Computed>(
+        &self,
+        path: &str,
+        responder: impl Fn(Request) -> Computed + Send + Sync + 'static,
+    ) where
+        Computed: Future<Output = Response> + Send + 'static,
+    {
+        let responder: Responder = Arc::new(move |request| Box::pin(responder(request)));
+
+        self.route(path, &[], Answer::Computed(responder));
+    }
+
+    /// Answers requests to `path` whose query holds every one of `query` with `answer`.
+    fn route(&self, path: &str, query: &[(&str, &str)], answer: Answer) {
         let query: BTreeMap<String, String> = query
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
@@ -285,7 +340,7 @@ impl Fake {
         script.routes.push(Route {
             path: path.to_owned(),
             query,
-            response,
+            answer,
         });
     }
 
@@ -295,12 +350,21 @@ impl Fake {
         self.serve_where(path, &[], response);
     }
 
-    /// The requests it has got, oldest first.
-    pub fn requests(&self) -> Vec<Request> {
+    /// The requests it has answered, with the status of each answer, in the order it answered
+    /// them.
+    pub fn exchanges(&self) -> Vec<Exchange> {
         self.script
             .lock()
             .expect("the script isn't poisoned")
-            .requests
+            .exchanges
             .clone()
+    }
+
+    /// The requests it has answered, in the order it answered them.
+    pub fn requests(&self) -> Vec<Request> {
+        self.exchanges()
+            .into_iter()
+            .map(|exchange| exchange.request)
+            .collect()
     }
 }
