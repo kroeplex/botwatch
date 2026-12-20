@@ -847,7 +847,6 @@ mod tests {
     use crate::registry::Watched;
 
     use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
     use std::process::Command as Process;
 
     use crate::source::ErasedStep;
@@ -1070,10 +1069,18 @@ mod tests {
         watch_as(repository, reference, stored, delay, Path::new(PROGRAM))
     }
 
-    /// An executable `sh` script at `path`, of `body`, to run in git's place.
+    /// An executable `sh` script at `path`, of `body`, to run in git's place. A shell of its
+    /// own writes it, since a child another test forks while this process has it open for
+    /// writing would hold it open, failing its run with `ETXTBSY`.
     fn write_program(path: &Path, body: &str) -> PathBuf {
-        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let status = Process::new("sh")
+            .args(["-c", r#"printf '%s\n' "$2" > "$1" && chmod 755 "$1""#, "sh"])
+            .arg(path)
+            .arg(format!("#!/bin/sh\n{body}"))
+            .status()
+            .unwrap();
+
+        assert!(status.success());
 
         path.to_path_buf()
     }
