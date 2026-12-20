@@ -1,6 +1,9 @@
 //! The doorbell, against fakes of Pub/Sub's REST API, Slack's Web API and an OAuth token
-//! endpoint: the ring subscription it creates, a ring waking the Slack source it names, and
-//! `botwatch.doorbell_failed` when it goes down.
+//! endpoint: the ring subscription it creates, a ring waking the Slack source it names, a run
+//! ending at its quiet timeout however its pulls fare, and `botwatch.doorbell_failed` when it
+//! goes down.
+
+use std::time::Duration;
 
 use botwatch_conformance::adc::TokenEndpoint;
 use botwatch_conformance::config;
@@ -8,6 +11,7 @@ use botwatch_conformance::fake::Fake;
 use botwatch_conformance::fake::Response;
 use botwatch_conformance::harness::Harness;
 use botwatch_conformance::process;
+use botwatch_conformance::process::Finished;
 use botwatch_conformance::pubsub::Call;
 use botwatch_conformance::pubsub::Message;
 use botwatch_conformance::pubsub::PubSub;
@@ -175,6 +179,52 @@ fn doorbell_ring_wakes_the_slack_source_it_names() {
         assert_eq!(posted.source, format!("slack:{RUNG}"));
         assert_eq!(reads_of(&services.slack, QUIET), quiet_reads);
         assert_eq!(services.pubsub.acknowledged(RINGS), ["ring-1"]);
+    });
+}
+
+/// How long past its quiet timeout a run with a doorbell may take to end: its start, the
+/// doorbell's opening, and its close.
+const ENDS_WITHIN: Duration = Duration::from_secs(5);
+
+/// Asserts that `finished`, a run of [`config::ASLEEP`], ended normally at its quiet timeout
+/// with nothing to report.
+fn assert_ends_quiet(finished: &Finished) {
+    let elapsed = finished.elapsed;
+
+    finished.assert_code(0);
+    assert_eq!(finished.records(), []);
+    assert!(elapsed >= config::ASLEEP_FOR, "{elapsed:?}");
+    assert!(elapsed < config::ASLEEP_FOR + ENDS_WITHIN, "{elapsed:?}");
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn doorbell_run_ends_at_its_quiet_timeout_with_nothing_to_report() {
+    Harness::test(|harness| {
+        let services = serve(harness);
+
+        serve_history(&services.slack, RUNG, &[EARLIER]);
+        harness.configure(&ringing(&[top_level(RUNG)], config::ASLEEP));
+        let finished = harness.watch(&[]);
+
+        assert_ends_quiet(&finished);
+        assert!(!services.pubsub.requests_to(RINGS, "").is_empty());
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn doorbell_run_ends_at_its_quiet_timeout_while_its_pulls_fail() {
+    Harness::test(|harness| {
+        let services = serve(harness);
+
+        services.pubsub.fail(RINGS, Call::Pull, 503, None);
+        serve_history(&services.slack, RUNG, &[EARLIER]);
+        harness.configure(&ringing(&[top_level(RUNG)], config::ASLEEP));
+        let finished = harness.watch(&[]);
+
+        assert_ends_quiet(&finished);
+        assert!(!services.pubsub.requests_to(RINGS, ":pull").is_empty());
     });
 }
 

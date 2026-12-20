@@ -1288,11 +1288,13 @@ mod tests {
         assert_eq!(pulled[0].message_id, message_id);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn pull_counts_a_hung_pull_from_when_it_began() {
+    /// What a feed reports, if anything, by the time its first pull, held past
+    /// [`DOWN_AFTER`], has failed with `failure`.
+    async fn outage_after_a_held_pull(failure: PubSubError) -> Option<Outage> {
         let fake = FakePubSub::new();
         fake.state().hanging = true;
         fake.state().hold = DOWN_AFTER + Duration::from_secs(1);
+        fake.state().failure = failure;
         let (engine, mut outages) = Engine::new(fake.clone());
         let mut feed = feed(&engine, Some(TOPIC));
 
@@ -1300,7 +1302,28 @@ mod tests {
             .pull(Some(DOWN_AFTER + Duration::from_secs(2)), true)
             .await;
 
-        assert!(matches!(outages.try_recv(), Ok(Outage::Source { .. })));
+        outages.try_recv().ok()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pull_counts_a_hung_pull_from_when_it_began() {
+        let timeout =
+            PubSubError::Timeout(format!("POST {SUBSCRIPTION}:pull: operation timed out"));
+
+        let outage = outage_after_a_held_pull(timeout).await;
+
+        assert!(matches!(outage, Some(Outage::Source { .. })));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pull_retries_a_held_pull_the_network_fails_without_going_down() {
+        let failed = PubSubError::Failed(format!(
+            "POST {SUBSCRIPTION}:pull: connection error: Operation timed out (os error 60)"
+        ));
+
+        let outage = outage_after_a_held_pull(failed).await;
+
+        assert_eq!(outage, None);
     }
 
     #[tokio::test(start_paused = true)]
