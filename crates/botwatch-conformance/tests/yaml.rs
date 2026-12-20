@@ -1,5 +1,5 @@
-//! YAML 1.1-only scalars, such as `no` and `0777`, which 0.x reads through YAML 1.1: written
-//! unquoted, they read as YAML 1.1 reads them, and quoted, as strings.
+//! A config's plain scalars, read by YAML 1.2's rules: one that only YAML 1.1 reads as
+//! another type, such as `no`, `0777`, `1:30` or `1_000`, is a string, quoted or not.
 
 use std::path::Path;
 
@@ -24,6 +24,19 @@ fn file_including(log: &Path, rules: &[&str]) -> Vec<String> {
     header.into_iter().chain(rules).collect()
 }
 
+/// The lines of a `json` command poll named `ids` that prints the records in `ids`, a file,
+/// and starts knowing the ids `start_after` gives, as YAML.
+fn ids_after(ids: &Path, start_after: &str) -> Vec<String> {
+    vec![
+        "type: command".to_owned(),
+        "name: ids".to_owned(),
+        "format: json".to_owned(),
+        format!("poll_interval: {}", config::POLL),
+        format!("start_after: {start_after}"),
+        format!("argv: [cat, {}]", config::quoted(ids)),
+    ]
+}
+
 /// The `record` of each record a run reports from a file source.
 fn reported(harness: &Harness) -> Vec<serde_json::Value> {
     let finished = harness.watch(&[]);
@@ -39,7 +52,7 @@ fn reported(harness: &Harness) -> Vec<serde_json::Value> {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
-fn config_reads_a_quoted_yaml_1_1_only_scalar_as_a_string() {
+fn config_reads_a_yaml_1_1_only_scalar_as_a_string_quoted_or_not() {
     Harness::test(|harness| {
         let matching = [
             serde_json::json!({"answer": "yes"}),
@@ -58,12 +71,12 @@ fn config_reads_a_quoted_yaml_1_1_only_scalar_as_a_string() {
         let lines = transcript::lines(&[&others[..], &matching[..]].concat());
         let log = harness.write("log.jsonl", &lines);
         let rules = [
-            "{answer: 'yes'}",
+            "{answer: yes}",
             "{answer: 'no'}",
-            "{answer: 'on'}",
-            "{answer: 'off'}",
-            "{mode: '0755'}",
-            "{duration: '1:30'}",
+            "{answer: on}",
+            "{answer: off}",
+            "{mode: 0755}",
+            "{duration: 1:30}",
         ];
         let source = file_including(&log, &rules);
 
@@ -77,40 +90,22 @@ fn config_reads_a_quoted_yaml_1_1_only_scalar_as_a_string() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
-fn config_reads_an_unquoted_include_pattern_as_yaml_1_1_does() {
+fn config_reads_a_yaml_1_2_typed_pattern_as_its_json_text() {
     Harness::test(|harness| {
         let matching = [
             serde_json::json!({"answer": false}),
-            serde_json::json!({"answer": true}),
             serde_json::json!({"answer": "false"}),
-            serde_json::json!({"mode": 511}),
-            serde_json::json!({"mode": "511"}),
-            serde_json::json!({"duration": 90}),
-            serde_json::json!({"duration": "90"}),
-            serde_json::json!({"mode": "0o17"}),
+            serde_json::json!({"mode": 15}),
+            serde_json::json!({"mode": "15"}),
         ];
         let others = [
             serde_json::json!({"answer": "no"}),
-            serde_json::json!({"answer": "yes"}),
-            serde_json::json!({"answer": "on"}),
-            serde_json::json!({"answer": "off"}),
-            serde_json::json!({"mode": "0777"}),
-            serde_json::json!({"mode": 777}),
-            serde_json::json!({"duration": "1:30"}),
-            serde_json::json!({"mode": 15}),
+            serde_json::json!({"mode": "0o17"}),
+            serde_json::json!({"mode": 17}),
         ];
         let lines = transcript::lines(&[&others[..], &matching[..]].concat());
         let log = harness.write("log.jsonl", &lines);
-        let rules = [
-            "{answer: no}",
-            "{answer: yes}",
-            "{answer: on}",
-            "{answer: off}",
-            "{mode: 0777}",
-            "{duration: 1:30}",
-            "{mode: 0o17}",
-        ];
-        let source = file_including(&log, &rules);
+        let source = file_including(&log, &["{answer: false}", "{mode: 0o17}"]);
 
         harness.write(CONFIG, &config::as_yaml(config::AWAKE, &source));
 
@@ -122,7 +117,7 @@ fn config_reads_an_unquoted_include_pattern_as_yaml_1_1_does() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
-fn config_reads_an_unquoted_typed_setting_as_yaml_1_1_does() {
+fn config_refuses_an_integer_setting_written_with_underscores() {
     Harness::test(|harness| {
         let log = harness.write("log.jsonl", &transcript::turns(1..=2));
         let mut source = file_including(&log, &["{turn: '[0-9]+'}"]);
@@ -130,21 +125,17 @@ fn config_reads_an_unquoted_typed_setting_as_yaml_1_1_does() {
         source.push("max_line: 1_048_576".to_owned());
         harness.write(CONFIG, &config::as_yaml(config::AWAKE, &source));
 
-        let reported = reported(harness);
+        let finished = harness.watch(&[]);
 
-        assert_eq!(
-            reported,
-            [
-                serde_json::json!({"turn": 1}),
-                serde_json::json!({"turn": 2})
-            ],
-        );
+        finished.assert_code(2);
+        assert_eq!(finished.records(), []);
+        assert!(finished.stderr.contains("1_048_576"), "{}", finished.stderr);
     });
 }
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
-fn config_reads_unquoted_start_after_ids_as_yaml_1_1_does() {
+fn config_reads_unquoted_start_after_ids_by_yaml_1_2() {
     Harness::test(|harness| {
         let records = [
             serde_json::json!({"id": "1e3"}),
@@ -154,14 +145,7 @@ fn config_reads_unquoted_start_after_ids_as_yaml_1_1_does() {
             serde_json::json!({"id": 1001}),
         ];
         let ids = harness.write("ids.jsonl", &transcript::lines(&records));
-        let source = [
-            "type: command".to_owned(),
-            "name: ids".to_owned(),
-            "format: json".to_owned(),
-            format!("poll_interval: {}", config::POLL),
-            "start_after: [1e3, 1_000]".to_owned(),
-            format!("argv: [cat, {}]", config::quoted(&ids)),
-        ];
+        let source = ids_after(&ids, "[1_000, 0x3e8]");
         harness.write(CONFIG, &config::as_yaml(config::AWAKE, &source));
 
         let finished = harness.watch(&[]);
@@ -171,7 +155,7 @@ fn config_reads_unquoted_start_after_ids_as_yaml_1_1_does() {
 
         assert_eq!(
             record::kinds_and_ids(&records),
-            [("command.record", "1:1_000"), ("command.record", "1:1001")],
+            [("command.record", "1:1e3"), ("command.record", "1:1001")],
         );
 
         let acknowledged = records[1].seq().to_string();
@@ -181,5 +165,25 @@ fn config_reads_unquoted_start_after_ids_as_yaml_1_1_does() {
 
         again.assert_code(0);
         assert_eq!(again.records(), []);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn config_refuses_an_unquoted_start_after_id_that_yaml_1_2_reads_as_a_float() {
+    Harness::test(|harness| {
+        let ids = harness.write(
+            "ids.jsonl",
+            &transcript::lines(&[serde_json::json!({"id": "a1"})]),
+        );
+        harness.write(
+            CONFIG,
+            &config::as_yaml(config::AWAKE, &ids_after(&ids, "[1e3]")),
+        );
+
+        let finished = harness.watch(&[]);
+
+        finished.assert_code(2);
+        assert_eq!(finished.records(), []);
     });
 }

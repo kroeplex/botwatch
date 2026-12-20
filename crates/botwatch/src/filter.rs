@@ -86,7 +86,6 @@ pub fn scalar_text(value: &Value) -> Option<String> {
 /// A regular expression a value must match in full, as Python's `re.fullmatch` reads it.
 /// One written as a number, boolean or null is taken as its JSON text, such as `false`, and
 /// written back as a string.
-/// A plain YAML scalar is resolved by YAML 1.2's rules for now; see the TODO in `config`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct Pattern(pattern::Pattern);
