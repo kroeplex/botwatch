@@ -6,7 +6,6 @@
 pub mod api;
 pub mod client;
 
-use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -21,7 +20,7 @@ use sha2::Digest;
 use sha2::Sha256;
 
 use crate::command;
-use crate::config::SourceConfig;
+use crate::config::ConfigError;
 use crate::delay::Delay;
 use crate::delay::Held;
 use crate::driver::Deferred;
@@ -33,10 +32,13 @@ use crate::duration::Span;
 use crate::gcp_iam::api::IamApi;
 use crate::gcp_iam::api::IamError;
 use crate::gcp_iam::api::Policy;
-use crate::registry::BuildError;
+use crate::registry;
 use crate::registry::Built;
-use crate::registry::Context;
-use crate::registry::SourceType;
+use crate::registry::Configs;
+use crate::registry::SourceSettings;
+use crate::registry::Stored;
+use crate::registry::TypedSourceType;
+use crate::service::Services;
 use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::source;
@@ -444,9 +446,11 @@ pub struct GcpIamConfig {
     pub start_after: Option<Vec<Binding>>,
 }
 
-impl GcpIamConfig {
+impl SourceSettings for GcpIamConfig {
+    type Defaults = GcpIamDefaults;
+
     /// The source's key, `gcp_iam:<resource>`, with `#<member>` when it watches one.
-    pub fn key(&self) -> String {
+    fn key(&self) -> String {
         let member = self
             .member
             .as_ref()
@@ -455,21 +459,28 @@ impl GcpIamConfig {
         format!("{TYPE}:{}{member}", self.resource)
     }
 
+    /// How long it can go quiet before it's reported, if ever.
+    fn quiet_after(&self) -> Option<Duration> {
+        self.quiet_after.map(|Span(duration)| duration)
+    }
+
     /// Checks what serde can't.
-    pub fn check(&self) -> Result<(), InvalidSetting> {
+    fn check(&self) -> Result<(), InvalidSetting> {
         settings::check_positive("poll_interval", self.poll_interval)?;
         settings::check_quiet_after(self.quiet_after)
     }
 
     /// This source as it runs: each setting it leaves unset from `defaults`, if given there.
-    pub fn resolve(&self, defaults: &GcpIamDefaults) -> GcpIamConfig {
+    fn resolve(&self, defaults: &GcpIamDefaults) -> GcpIamConfig {
         GcpIamConfig {
             poll_interval: self.poll_interval.or(defaults.poll_interval),
             quiet_after: self.quiet_after.or(defaults.quiet_after),
             ..self.clone()
         }
     }
+}
 
+impl GcpIamConfig {
     /// The state it starts from while it has no saved state, if not the policy as it finds
     /// it: the `start_after` bindings, or with a `member`, only that principal's.
     fn start_state(&self) -> Option<IamState> {
@@ -483,12 +494,12 @@ impl GcpIamConfig {
     /// state, or else the policy as its first poll finds it, reporting nothing. It first
     /// delivers that state as a checkpoint, then polls every `poll_interval`, at once first
     /// from a given state, and delivers an update for each poll that finds a triple gone or
-    /// new. With `once`, it makes one call.
+    /// new. For a peek, it makes one call.
     pub fn watch(
         &self,
         client: Arc<dyn IamApi>,
         stored: Option<&Value>,
-        once: bool,
+        policy: registry::Policy,
     ) -> Result<BoxSource, SourceError> {
         let saved: Option<IamState> = source::untag_state(TYPE, stored)?;
 
@@ -504,7 +515,7 @@ impl GcpIamConfig {
                 .map_or(DEFAULT_POLL_INTERVAL, |Span(interval)| interval),
             active: None,
             delay: Delay::default(),
-            once,
+            once: policy.is_peek(),
         };
 
         let start = saved.or_else(|| self.start_state());
@@ -532,35 +543,21 @@ impl GcpIamConfig {
 /// The `gcp_iam` source type, whose sources read through the run's IAM client.
 pub struct GcpIamType(pub Arc<dyn IamApi>);
 
-impl SourceType for GcpIamType {
-    fn kind(&self) -> &'static str {
-        TYPE
-    }
+impl TypedSourceType for GcpIamType {
+    type Settings = GcpIamConfig;
+
+    const KIND: &'static str = TYPE;
 
     fn build(
         &self,
-        configs: &[SourceConfig],
-        stored: &BTreeMap<String, Value>,
-        context: &Context,
-    ) -> Result<Built, BuildError> {
-        let mut built = Built::default();
-
-        for config in configs {
-            if let SourceConfig::GcpIam(config) = config {
-                let key = config.key();
-
-                let source = config
-                    .watch(self.0.clone(), stored.get(&key), context.once)
-                    .map_err(|error| BuildError::Source {
-                        key: key.clone(),
-                        error,
-                    })?;
-
-                built.sources.push((key, source));
-            }
-        }
-
-        Ok(built)
+        configs: Configs<GcpIamConfig>,
+        stored: Stored,
+        policy: registry::Policy,
+        _services: &Services,
+    ) -> Result<Built, ConfigError> {
+        Built::of(&configs.sources, &stored, |config, state| {
+            config.watch(Arc::clone(&self.0), state, policy)
+        })
     }
 }
 
@@ -700,7 +697,13 @@ mod tests {
             ),
         ]);
         let mut source = config(serde_json::json!({}))
-            .watch(client.clone(), None, false)
+            .watch(
+                client.clone(),
+                None,
+                registry::Policy::Run {
+                    has_state_file: true,
+                },
+            )
             .unwrap();
 
         let baseline = update(source.next().await.unwrap());
@@ -767,7 +770,13 @@ mod tests {
             ),
         ]);
         let mut source = config(serde_json::json!({}))
-            .watch(client, Some(&state), false)
+            .watch(
+                client,
+                Some(&state),
+                registry::Policy::Run {
+                    has_state_file: true,
+                },
+            )
             .unwrap();
 
         source.next().await.unwrap();
@@ -803,7 +812,15 @@ mod tests {
                 {"role": "roles/owner", "member": "user:bob@example.com", "condition": null},
             ],
         });
-        let mut source = config(settings).watch(client, None, false).unwrap();
+        let mut source = config(settings)
+            .watch(
+                client,
+                None,
+                registry::Policy::Run {
+                    has_state_file: true,
+                },
+            )
+            .unwrap();
 
         let start = update(source.next().await.unwrap());
         let changed = update(source.next().await.unwrap());
@@ -822,10 +839,10 @@ mod tests {
         )]);
         let given = serde_json::json!({"type": TYPE, "bindings": [], "changes": 0});
         let mut fresh = config(serde_json::json!({}))
-            .watch(fresh_client.clone(), None, true)
+            .watch(fresh_client.clone(), None, registry::Policy::Peek)
             .unwrap();
         let mut looked = config(serde_json::json!({}))
-            .watch(given_client.clone(), Some(&given), true)
+            .watch(given_client.clone(), Some(&given), registry::Policy::Peek)
             .unwrap();
 
         fresh.next().await.unwrap();
@@ -849,7 +866,13 @@ mod tests {
         };
         let client = FakeIam::new(vec![Err(denied.clone())]);
         let mut source = config(serde_json::json!({}))
-            .watch(client, None, false)
+            .watch(
+                client,
+                None,
+                registry::Policy::Run {
+                    has_state_file: true,
+                },
+            )
             .unwrap();
 
         let failed = source.next().await;

@@ -15,6 +15,7 @@ use futures::FutureExt;
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
+use futures::stream::SelectAll;
 use serde_json::Value;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -22,13 +23,14 @@ use tracing::Instrument;
 
 use crate::config::Ack;
 use crate::files;
-use crate::pubsub::engine::Outage;
-use crate::pubsub::engine::Outages;
 use crate::quiet::Activity;
 use crate::record;
 use crate::record::Record;
 use crate::record::RunEvent;
 use crate::registry::Keep;
+use crate::registry::Watched;
+use crate::service::Reports;
+use crate::service::Services;
 use crate::source;
 use crate::source::BoxSource;
 use crate::source::ErasedStep;
@@ -56,28 +58,6 @@ pub struct Policy {
     pub ack: Ack,
 }
 
-/// A configured source, as the run tracks it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Watched {
-    pub key: String,
-
-    /// How long it can go quiet before it's reported, if ever.
-    pub quiet_after: Option<Duration>,
-}
-
-/// A per-run resource, such as a process supervisor, started in order once the buffer is
-/// replayed, before any source starts, and closed after every source is dropped, in reverse
-/// order.
-pub trait Service: Send {
-    /// Starts it; by default, there's nothing to start.
-    fn start(&mut self) -> BoxFuture<'_, ()> {
-        Box::pin(async {})
-    }
-
-    /// Closes it.
-    fn close(self: Box<Self>) -> BoxFuture<'static, ()>;
-}
-
 /// Everything a run runs.
 pub struct Run {
     pub policy: Policy,
@@ -91,11 +71,8 @@ pub struct Run {
     /// Stored states of sources no longer configured that a source type still needs kept.
     pub keep: Keep,
 
-    /// The run's services, in the order they were started.
-    pub services: Vec<Box<dyn Service>>,
-
-    /// What the Pub/Sub engine reports going down, drained beside the select, if it runs.
-    pub outages: Option<Outages>,
+    /// The run's services, closed once every source is dropped.
+    pub services: Services,
 }
 
 /// How a run ended, short of failing.
@@ -559,10 +536,10 @@ async fn handle(
     Ok(resumed)
 }
 
-/// The next outage, or never without any to drain.
-pub(crate) async fn next_outage(outages: &mut Option<Outages>) -> Option<Outage> {
-    match outages {
-        Some(outages) => outages.recv().await,
+/// The next of what the services report, or never once they've reported all they will.
+pub(crate) async fn next_report(reports: &mut SelectAll<Reports>) -> (String, RunEvent) {
+    match reports.next().await {
+        Some(report) => report,
         None => futures::future::pending().await,
     }
 }
@@ -570,10 +547,11 @@ pub(crate) async fn next_outage(outages: &mut Option<Outages>) -> Option<Outage>
 /// Selects over `sources` until the run departs: up to the quiet timeout for an update with
 /// events, then exactly the linger more, counted from that update, or from the start if the
 /// caller is woken already. If every source ends first, it still lasts the quiet timeout.
+/// Beside them, it writes each of `reports` as it comes.
 async fn select(
     ledger: &mut Ledger,
     sources: Vec<(String, BoxSource)>,
-    mut outages: Option<Outages>,
+    mut reports: SelectAll<Reports>,
     policy: Policy,
     stop: &CancellationToken,
 ) -> Result<Departure, RunError> {
@@ -600,11 +578,7 @@ async fn select(
 
             () = stop.cancelled() => break Ok(Departure::Stopped),
             () = tokio::time::sleep_until(deadline) => break Ok(Departure::Departed),
-            Some(outage) = next_outage(&mut outages) => {
-                let (key, event) = outage.into_event();
-
-                ledger.report(&key, &event).await?;
-            }
+            (key, event) = next_report(&mut reports) => ledger.report(&key, &event).await?,
             Some((key, source, step)) = pending.next(), if !pending.is_empty() => {
                 let has_events = matches!(&step, Ok(Ok(Step::Update(update))) if !update.events.is_empty());
 
@@ -618,23 +592,6 @@ async fn select(
                 }
             }
         }
-    }
-}
-
-/// Starts `services` in order, unless `stop` ends the wait first.
-pub(crate) async fn start(services: &mut [Box<dyn Service>], stop: &CancellationToken) {
-    for service in services {
-        tokio::select! {
-            () = stop.cancelled() => {}
-            () = service.start() => {}
-        }
-    }
-}
-
-/// Closes `services` in reverse order.
-pub(crate) async fn close(services: Vec<Box<dyn Service>>) {
-    for service in services.into_iter().rev() {
-        service.close().await;
     }
 }
 
@@ -654,15 +611,15 @@ pub async fn run(
         policy,
         sources,
         mut services,
-        outages,
         ..
     } = run;
 
     ledger.replay();
-    start(&mut services, &stop).await;
+    services.open(&stop).await;
 
-    let departure = select(&mut ledger, sources, outages, policy, &stop).await;
-    close(services).await;
+    let reports = services.reports();
+    let departure = select(&mut ledger, sources, reports, policy, &stop).await;
+    services.close().await;
 
     let outcome = match departure? {
         Departure::Stopped => Outcome::Stopped,
@@ -700,6 +657,8 @@ mod tests {
 
     use crate::http;
     use crate::http::HttpError;
+    use crate::pubsub;
+    use crate::pubsub::engine::Outage;
     use crate::source::ErasedSource;
 
     #[derive(Clone, Default)]
@@ -791,8 +750,7 @@ mod tests {
             }],
             sources: vec![(KEY.to_owned(), Box::new(source))],
             keep: Keep::new(),
-            services: Vec::new(),
-            outages: None,
+            services: Services::default(),
         };
 
         (run, saves)
@@ -1276,11 +1234,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn run_writes_each_outage_as_it_comes_and_never_buffers_it() {
+    async fn run_writes_each_report_of_its_services_as_it_comes_and_never_buffers_it() {
         let (sender, outages) = tokio::sync::mpsc::unbounded_channel();
         let (mut plan, _) = plan(vec![], false, Ack::Explicit);
         plan.policy.quiet_timeout = Duration::from_millis(50);
-        plan.outages = Some(outages);
+        plan.services = Services::reporting(pubsub::engine::reports(outages));
         let out = Shared::default();
 
         sender
@@ -1294,6 +1252,7 @@ mod tests {
                 error: "not open within 10s".to_owned(),
             })
             .unwrap();
+
         let outcome = run(
             plan,
             StateFile::default(),
@@ -1306,7 +1265,7 @@ mod tests {
 
         let records = out.records();
         let Outcome::Finished(saved) = outcome else {
-            panic!("not finished");
+            panic!("stopped");
         };
         assert_eq!(records[0].event["type"], record::SOURCE_DOWN);
         assert_eq!(records[1].source, record::DOORBELL_KEY);

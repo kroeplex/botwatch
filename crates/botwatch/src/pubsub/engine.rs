@@ -20,7 +20,6 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::engine;
-use crate::engine::Service;
 use crate::gcp::MAX_AUTH_FAILURES;
 use crate::pubsub::api::NewSubscription;
 use crate::pubsub::api::PubSubApi;
@@ -29,6 +28,13 @@ use crate::pubsub::api::ReceivedMessage;
 use crate::pubsub::api::Subscription;
 use crate::record;
 use crate::record::RunEvent;
+use crate::service::Needs;
+use crate::service::Reports;
+use crate::service::Service;
+use crate::service::ServiceType;
+use crate::service::Services;
+use crate::service::Started;
+use crate::source::BoxError;
 use crate::time::Time;
 
 /// How long a feed may take to open its subscription before it's down.
@@ -933,6 +939,56 @@ impl Engine {
 impl Service for Engine {
     fn close(self: Box<Self>) -> BoxFuture<'static, ()> {
         Box::pin(async move { self.shut().await })
+    }
+}
+
+/// The name the Pub/Sub engine's service is started by.
+pub const SERVICE: &str = "pubsub";
+
+/// `outages`, as the reports a run writes.
+pub fn reports(outages: Outages) -> Reports {
+    Box::pin(futures::stream::unfold(outages, |mut outages| async move {
+        let outage = outages.recv().await?;
+
+        Some((outage.into_event(), outages))
+    }))
+}
+
+/// The Pub/Sub engine, as a service, calling Pub/Sub through `api`, and reporting what goes
+/// down to the run.
+pub struct EngineType {
+    api: Arc<dyn PubSubApi>,
+}
+
+impl EngineType {
+    /// The engine calling Pub/Sub through `api`.
+    pub fn new(api: Arc<dyn PubSubApi>) -> Self {
+        Self { api }
+    }
+}
+
+impl ServiceType for EngineType {
+    fn name(&self) -> &'static str {
+        SERVICE
+    }
+
+    fn needs(&self) -> Needs {
+        Needs::new()
+    }
+
+    fn start<'a>(
+        &'a self,
+        _services: &'a Services,
+        _stop: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Started, BoxError>> {
+        let (engine, outages) = Engine::new(Arc::clone(&self.api));
+
+        let started = Started {
+            service: Box::new(engine),
+            reports: Some(reports(outages)),
+        };
+
+        Box::pin(async { Ok(started) })
     }
 }
 

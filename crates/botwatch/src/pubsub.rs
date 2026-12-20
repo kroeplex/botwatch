@@ -22,7 +22,8 @@ use serde::Deserializer;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::config::SourceConfig;
+use crate::config::Config;
+use crate::config::ConfigError;
 use crate::delay::Delay;
 use crate::duration::Span;
 use crate::filter::FieldPath;
@@ -33,10 +34,14 @@ use crate::pubsub::api::PubSubError;
 use crate::pubsub::api::ReceivedMessage;
 use crate::pubsub::engine::Engine;
 use crate::pubsub::engine::Feed;
-use crate::registry::BuildError;
 use crate::registry::Built;
-use crate::registry::Context;
-use crate::registry::SourceType;
+use crate::registry::Configs;
+use crate::registry::Policy;
+use crate::registry::SourceSettings;
+use crate::registry::Stored;
+use crate::registry::TypedSourceType;
+use crate::service::Needs;
+use crate::service::Services;
 use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::source;
@@ -651,19 +656,26 @@ impl Source for PubsubSource {
     }
 }
 
-impl PubsubConfig {
+impl SourceSettings for PubsubConfig {
+    type Defaults = PubsubDefaults;
+
     /// The source's key, `pubsub:<subscription>`.
-    pub fn key(&self) -> String {
+    fn key(&self) -> String {
         key(&self.subscription)
     }
 
+    /// How long it can go quiet before it's reported, if ever.
+    fn quiet_after(&self) -> Option<Duration> {
+        self.quiet_after.map(|Span(duration)| duration)
+    }
+
     /// Checks what serde can't.
-    pub fn check(&self) -> Result<(), InvalidSetting> {
+    fn check(&self) -> Result<(), InvalidSetting> {
         settings::check_quiet_after(self.quiet_after)
     }
 
     /// This source as it runs: each setting it leaves unset from `defaults`, if given there.
-    pub fn resolve(&self, defaults: &PubsubDefaults) -> PubsubConfig {
+    fn resolve(&self, defaults: &PubsubDefaults) -> PubsubConfig {
         PubsubConfig {
             delay: self.delay.or(defaults.delay),
             max_message: self.max_message.or(defaults.max_message),
@@ -671,18 +683,22 @@ impl PubsubConfig {
             ..self.clone()
         }
     }
+}
 
+impl PubsubConfig {
     /// Its source on `engine`, from `stored`, its saved state, or else its start state, or
     /// else from now, by Pub/Sub's clock. It first delivers that state as a checkpoint, and
     /// then reports each message published since it started, acknowledging it once the run
-    /// has saved the update that reports it, and dropping others at once. With `once`, it
-    /// makes one look, never creating its subscription or acknowledging what it reports.
+    /// has saved the update that reports it, and dropping others at once. For a peek, it
+    /// makes one look, never creating its subscription or acknowledging what it reports, and
+    /// holds nothing back.
     pub fn watch(
         &self,
         engine: &Engine,
         stored: Option<&Value>,
-        once: bool,
+        policy: Policy,
     ) -> Result<BoxSource, SourceError> {
+        let once = policy.is_peek();
         let saved: Option<PubsubState> = source::untag_state(TYPE, stored)?;
         let start = saved.or_else(|| self.start_after.map(PubsubState::new));
 
@@ -704,7 +720,7 @@ impl PubsubConfig {
                     .max_message
                     .map_or(DEFAULT_MAX_MESSAGE, NonZeroU64::get),
             },
-            delay: Delay(self.delay.map_or(Duration::ZERO, |delay| delay.0)),
+            delay: policy.delay(self.delay),
             once,
             phase: Phase::Starting,
             saved: start,
@@ -725,38 +741,71 @@ impl PubsubConfig {
     }
 }
 
-/// The Pub/Sub source type, whose sources take their feeds from the run's engine.
-pub struct PubsubType(pub Engine);
+/// Why a run of Pub/Sub sources needs a state file.
+const NEEDS_STATE: &str = "a Pub/Sub source needs --state: it consumes the messages it reports, so it \
+                           needs a durable record of them";
 
-impl SourceType for PubsubType {
-    fn kind(&self) -> &'static str {
-        TYPE
+/// The Pub/Sub source type, whose sources take their feeds from the run's engine. It reads
+/// the config's ring source, the doorbell, too, which the doorbell's service runs.
+pub struct PubsubType;
+
+impl TypedSourceType for PubsubType {
+    type Settings = PubsubConfig;
+
+    const KIND: &'static str = TYPE;
+
+    /// Checks the ring source, and that no source shares its subscription, since they'd split
+    /// its messages.
+    fn check_config(&self, config: &Config) -> Result<(), ConfigError> {
+        let ring = rings::ring(config)?;
+        let ring_key = ring.as_ref().map(|ring| key(&ring.subscription));
+
+        let is_shared = config
+            .sources()
+            .iter()
+            .filter(|source| source.kind() == TYPE)
+            .filter_map(|source| PubsubConfig::parse(source).ok())
+            .any(|source| Some(source.key()) == ring_key);
+
+        match ring {
+            Some(ring) if is_shared => Err(InvalidSetting(format!(
+                "{} is both the doorbell and a source: each needs a subscription of its own",
+                ring.subscription
+            ))
+            .into()),
+            _ => Ok(()),
+        }
+    }
+
+    fn needs(&self, _configs: &Configs<PubsubConfig>) -> Needs {
+        Needs::from([engine::SERVICE])
     }
 
     fn build(
         &self,
-        configs: &[SourceConfig],
-        stored: &BTreeMap<String, Value>,
-        context: &Context,
-    ) -> Result<Built, BuildError> {
-        let mut built = Built::default();
-
-        for config in configs {
-            if let SourceConfig::Pubsub(config) = config {
-                let key = config.key();
-
-                let source = config
-                    .watch(&self.0, stored.get(&key), context.once)
-                    .map_err(|error| BuildError::Source {
-                        key: key.clone(),
-                        error,
-                    })?;
-
-                built.sources.push((key, source));
-            }
+        configs: Configs<PubsubConfig>,
+        stored: Stored,
+        policy: Policy,
+        services: &Services,
+    ) -> Result<Built, ConfigError> {
+        if policy
+            == (Policy::Run {
+                has_state_file: false,
+            })
+        {
+            return Err(InvalidSetting(NEEDS_STATE.to_owned()).into());
         }
 
-        Ok(built)
+        let engine: &Engine = services
+            .get(engine::SERVICE)
+            .ok_or_else(|| ConfigError::Type {
+                kind: TYPE.to_owned(),
+                error: "the Pub/Sub engine isn't started".into(),
+            })?;
+
+        Built::of(&configs.sources, &stored, |config, state| {
+            config.watch(engine, state, policy)
+        })
     }
 }
 
@@ -766,14 +815,26 @@ mod tests {
 
     use std::sync::Arc;
 
-    use crate::engine::Service;
     use crate::pubsub::testing::FakePubSub;
     use crate::pubsub::testing::SUBSCRIPTION;
     use crate::pubsub::testing::TOPIC;
     use crate::pubsub::testing::Verb;
+    use crate::registry::Registry;
+    use crate::service::Service;
     use crate::source::ErasedStep;
 
     const STARTED: &str = "2026-08-01T16:00:00.000Z";
+
+    /// A peek's policy with `once`, and otherwise a run's, with its state file.
+    fn policy(once: bool) -> Policy {
+        if once {
+            Policy::Peek
+        } else {
+            Policy::Run {
+                has_state_file: true,
+            }
+        }
+    }
 
     fn config(settings: Value) -> PubsubConfig {
         let mut config = serde_json::json!({"subscription": SUBSCRIPTION, "topic": TOPIC});
@@ -793,7 +854,7 @@ mod tests {
     ) -> (Engine, BoxSource) {
         let (engine, _outages) = Engine::new(fake.clone());
         let source = config(settings)
-            .watch(&engine, stored.as_ref(), once)
+            .watch(&engine, stored.as_ref(), policy(once))
             .unwrap();
 
         (engine, source)
@@ -1272,5 +1333,67 @@ mod tests {
         );
         assert_eq!(resolved.delay, Some(Span(Duration::from_secs(30))));
         assert_eq!(resolved.max_message, NonZeroU64::new(1024));
+    }
+
+    fn registry() -> Registry {
+        let mut registry = Registry::default();
+        registry.register(Box::new(PubsubType));
+
+        registry
+    }
+
+    const DOORBELL: &str = r#"
+doorbell:
+  poll_interval: 10m
+  pubsub:
+    topic: projects/app-project/topics/slack-doorbells
+    subscription: projects/my-project/subscriptions/botwatch-me
+"#;
+
+    #[test]
+    fn check_config_reads_the_ring_and_refuses_one_sharing_a_sources_subscription() {
+        let shared = format!(
+            "{DOORBELL}sources:\n  - {{type: pubsub, subscription: projects/my-project/subscriptions/botwatch-me}}\n"
+        );
+        let entry = r#"{"sources": [{"type": "pubsub", "subscription": "projects/my-project/subscriptions/botwatch-me", "rings": "slack", "safety_net": "0s"}]}"#;
+
+        let config = registry().parse(DOORBELL, false).unwrap();
+        let ring = rings::ring(&config).unwrap().unwrap();
+
+        assert_eq!(
+            ring.topic.as_deref(),
+            Some("projects/app-project/topics/slack-doorbells")
+        );
+        assert_eq!(ring.safety_net, Some(Span(Duration::from_secs(600))));
+        assert!(registry().parse(&shared, false).is_err());
+        assert!(registry().parse(entry, true).is_err());
+    }
+
+    #[test]
+    fn build_refuses_a_run_without_a_state_file_or_the_engine() {
+        let configs = || Configs {
+            sources: vec![config(serde_json::json!({}))],
+            defaults: None,
+            directory: "/home/me".into(),
+        };
+        let build = |policy| {
+            TypedSourceType::build(
+                &PubsubType,
+                configs(),
+                Stored::new(),
+                policy,
+                &Services::default(),
+            )
+        };
+
+        let stateless = build(Policy::Run {
+            has_state_file: false,
+        });
+        let unserved = build(Policy::Run {
+            has_state_file: true,
+        });
+
+        assert!(matches!(stateless, Err(ConfigError::Invalid(_))));
+        assert!(matches!(unserved, Err(ConfigError::Type { kind, .. }) if kind == TYPE));
     }
 }

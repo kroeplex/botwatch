@@ -26,7 +26,7 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Child;
 use tokio::process::Command;
 
-use crate::delay::Delay;
+use crate::config::ConfigError;
 use crate::delay::Held;
 use crate::driver::DOWN_AFTER;
 use crate::driver::Driver;
@@ -39,6 +39,13 @@ use crate::filter::FieldPath;
 use crate::filter::Filter;
 use crate::filter::IncludeRule;
 use crate::filter::Object;
+use crate::registry::Built;
+use crate::registry::Configs;
+use crate::registry::Policy;
+use crate::registry::SourceSettings;
+use crate::registry::Stored;
+use crate::registry::TypedSourceType;
+use crate::service::Services;
 use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::settings::LocalPath;
@@ -376,51 +383,24 @@ fn given_names(given: &[(&'static str, bool)]) -> Vec<&'static str> {
         .collect()
 }
 
-impl CommandConfig {
+impl SourceSettings for CommandConfig {
+    type Defaults = CommandDefaults;
+
     /// The source's key, `command:<name>`, which also prefixes what its command prints to
     /// stderr.
-    pub fn key(&self) -> String {
-        format!("command:{}", self.name)
+    fn key(&self) -> String {
+        format!("{TYPE}:{}", self.name)
     }
 
-    fn mode(&self) -> Mode {
-        self.mode.unwrap_or_default()
-    }
-
-    fn format(&self) -> Format {
-        self.format.unwrap_or_default()
-    }
-
-    /// Whether it reads records: a `json` poll's, or a stream's.
-    fn is_json(&self) -> bool {
-        self.mode() == Mode::Stream || self.format() == Format::Json
-    }
-
-    /// The settings given that its mode and format don't take.
-    fn misplaced(&self) -> Vec<&'static str> {
-        if self.mode() == Mode::Stream {
-            given_names(&[
-                ("format", self.format.is_some()),
-                ("poll_interval", self.poll_interval.is_some()),
-                ("timeout", self.timeout.is_some()),
-                ("max_output", self.max_output.is_some()),
-            ])
-        } else {
-            let is_text = self.format() == Format::Text;
-
-            given_names(&[
-                ("max_line", self.max_line.is_some()),
-                ("id_field", is_text && self.id_field.is_some()),
-                ("include", is_text && self.include.is_some()),
-                ("fields", is_text && self.fields.is_some()),
-            ])
-        }
+    /// How long it can go quiet before it's reported, if ever.
+    fn quiet_after(&self) -> Option<Duration> {
+        self.quiet_after.map(|Span(duration)| duration)
     }
 
     /// Checks what serde can't: each setting given is one its mode and format take,
     /// `start_after` is a list for a `json` poll and text otherwise, and the durations are in
     /// range.
-    pub fn check(&self) -> Result<(), InvalidSetting> {
+    fn check(&self) -> Result<(), InvalidSetting> {
         let misplaced = self.misplaced();
 
         if !misplaced.is_empty() {
@@ -457,7 +437,7 @@ impl CommandConfig {
 
     /// This source as it runs: each setting it leaves unset from `defaults`, if given there,
     /// and `poll_interval` and `timeout` only for a poll.
-    pub fn resolve(&self, defaults: &CommandDefaults) -> CommandConfig {
+    fn resolve(&self, defaults: &CommandDefaults) -> CommandConfig {
         let is_poll = self.mode() == Mode::Poll;
 
         CommandConfig {
@@ -468,6 +448,42 @@ impl CommandConfig {
             delay: self.delay.or(defaults.delay),
             quiet_after: self.quiet_after.or(defaults.quiet_after),
             ..self.clone()
+        }
+    }
+}
+
+impl CommandConfig {
+    fn mode(&self) -> Mode {
+        self.mode.unwrap_or_default()
+    }
+
+    fn format(&self) -> Format {
+        self.format.unwrap_or_default()
+    }
+
+    /// Whether it reads records: a `json` poll's, or a stream's.
+    fn is_json(&self) -> bool {
+        self.mode() == Mode::Stream || self.format() == Format::Json
+    }
+
+    /// The settings given that its mode and format don't take.
+    fn misplaced(&self) -> Vec<&'static str> {
+        if self.mode() == Mode::Stream {
+            given_names(&[
+                ("format", self.format.is_some()),
+                ("poll_interval", self.poll_interval.is_some()),
+                ("timeout", self.timeout.is_some()),
+                ("max_output", self.max_output.is_some()),
+            ])
+        } else {
+            let is_text = self.format() == Format::Text;
+
+            given_names(&[
+                ("max_line", self.max_line.is_some()),
+                ("id_field", is_text && self.id_field.is_some()),
+                ("include", is_text && self.include.is_some()),
+                ("fields", is_text && self.fields.is_some()),
+            ])
         }
     }
 
@@ -540,11 +556,12 @@ impl CommandConfig {
 
     /// Its source, from `stored`, its saved state, or else its start state, running its
     /// command in `cwd` or else `config_directory`. A state saved by a command whose digest
-    /// differs starts afresh, keeping `changes`. With `once`, it makes one poll.
+    /// differs starts afresh, keeping `changes`. For a peek, it makes one poll, or reads its
+    /// stream once, and holds nothing back, since a peek saves nothing for a delay to protect.
     pub fn watch(
         &self,
         stored: Option<&Value>,
-        once: bool,
+        policy: Policy,
         config_directory: &Path,
     ) -> Result<BoxSource, SourceError> {
         let cwd = self.cwd.as_ref().map_or_else(
@@ -561,8 +578,8 @@ impl CommandConfig {
                 .poll_interval
                 .map_or(DEFAULT_POLL_INTERVAL, |interval| interval.0),
             active: None,
-            delay: Delay(self.delay.map_or(Duration::ZERO, |delay| delay.0)),
-            once,
+            delay: policy.delay(self.delay),
+            once: policy.is_peek(),
         };
 
         let source = if self.mode() == Mode::Stream {
@@ -1664,9 +1681,33 @@ impl Source for StreamSource {
     fn saved(&mut self) {}
 }
 
+/// The command source type, whose sources are each built on their own.
+pub struct CommandType;
+
+impl TypedSourceType for CommandType {
+    type Settings = CommandConfig;
+
+    const KIND: &'static str = TYPE;
+
+    fn build(
+        &self,
+        configs: Configs<CommandConfig>,
+        stored: Stored,
+        policy: Policy,
+        _services: &Services,
+    ) -> Result<Built, ConfigError> {
+        Built::of(&configs.sources, &stored, |config, state| {
+            config.watch(state, policy, &configs.directory)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::config::SourceConfig;
+    use crate::registry::SourceType;
 
     /// How long a test waits for a process to start, or to be gone once stopped: generously,
     /// since a loaded machine can take seconds to do either, and well short of the 30 seconds
@@ -2057,7 +2098,15 @@ mod tests {
         let config = config(
             r#"{name: log, mode: stream, start_after: a, argv: [sh, -c, 'printf "{\"id\": \"$BOTWATCH_CURSOR\"}\n{\"id\": \"b\"}\n"; sleep 5']}"#,
         );
-        let mut source = config.watch(None, false, &std::env::temp_dir()).unwrap();
+        let mut source = config
+            .watch(
+                None,
+                Policy::Run {
+                    has_state_file: true,
+                },
+                &std::env::temp_dir(),
+            )
+            .unwrap();
 
         let start = source.next().await.unwrap();
         source.saved();
@@ -2078,7 +2127,15 @@ mod tests {
     #[tokio::test]
     async fn watch_reports_the_first_poll_after_an_empty_start_after() {
         let config = config("{name: greeting, argv: [printf, hello], start_after: ''}");
-        let mut source = config.watch(None, false, &std::env::temp_dir()).unwrap();
+        let mut source = config
+            .watch(
+                None,
+                Policy::Run {
+                    has_state_file: true,
+                },
+                &std::env::temp_dir(),
+            )
+            .unwrap();
 
         let start = source.next().await.unwrap();
         source.saved();
@@ -2098,5 +2155,51 @@ mod tests {
         assert_eq!(first.events[0]["type"], "command.changed");
         assert_eq!(first.events[0]["output"], "hello");
         assert_eq!(first.state["changes"], 1);
+    }
+
+    #[tokio::test]
+    async fn build_runs_a_command_in_the_configs_directory_with_the_types_defaults() {
+        let directory = tempfile::tempdir().unwrap();
+        let source: SourceConfig = serde_json::from_value(serde_json::json!({
+            "type": "command",
+            "name": "here",
+            "argv": ["pwd"],
+            "start_after": "",
+        }))
+        .unwrap();
+        let configs = Configs {
+            sources: vec![source.clone()],
+            defaults: Some(serde_json::json!({"quiet_after": "3d"})),
+            directory: directory.path().canonicalize().unwrap(),
+        };
+
+        let watched =
+            SourceType::watched(&CommandType, &source, configs.defaults.as_ref()).unwrap();
+        let mut built = SourceType::build(
+            &CommandType,
+            configs,
+            Stored::new(),
+            Policy::Peek,
+            &Services::default(),
+        )
+        .unwrap();
+        let (key, built) = &mut built.sources[0];
+        built.next().await.unwrap();
+        let first = built.next().await.unwrap();
+
+        let Step::Update(first) = first else {
+            panic!("not an update: {first:?}");
+        };
+        assert_eq!(*key, "command:here");
+        assert_eq!(watched.quiet_after, Some(Duration::from_secs(3 * 86_400)));
+        assert_eq!(
+            first.events[0]["output"],
+            directory
+                .path()
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy()
+                .as_ref()
+        );
     }
 }

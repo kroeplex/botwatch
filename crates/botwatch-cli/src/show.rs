@@ -10,7 +10,6 @@ use anyhow::Context;
 use botwatch::command;
 use botwatch::config::Ack;
 use botwatch::config::Config;
-use botwatch::config::SourceConfig;
 use botwatch::duration::Span;
 use botwatch::gcp_iam;
 use botwatch::github;
@@ -26,6 +25,9 @@ use botwatch::state::StateFile;
 use botwatch::time::Time;
 use serde_json::Map;
 use serde_json::Value;
+
+use crate::types;
+use crate::types::Typed;
 
 /// Check and list the sources, and where each is up to: the config, and the state file if
 /// given.
@@ -187,6 +189,13 @@ fn full_doorbell(doorbell: &DoorbellConfig) -> Value {
     })
 }
 
+/// The `doorbell` key `config` gives, as its type reads it, if any.
+fn doorbell(config: &Config) -> Option<DoorbellConfig> {
+    let written = config.doorbell.clone()?;
+
+    serde_json::from_value(written).ok()
+}
+
 /// `object` with `defaults` filled in for the keys it lacks.
 fn fill(mut object: Map<String, Value>, defaults: Value) -> Map<String, Value> {
     if let Value::Object(defaults) = defaults {
@@ -198,21 +207,50 @@ fn fill(mut object: Map<String, Value>, defaults: Value) -> Map<String, Value> {
     object
 }
 
-/// A source as it runs, with its type's defaults and the built-in settings applied.
-fn full_settings(config: &Config, source: &SourceConfig) -> Map<String, Value> {
-    let resolved = match serde_json::to_value(config.resolve(source)) {
-        Ok(Value::Object(resolved)) => resolved,
+/// A configured source, as `show` lists it: its key, and its config as it runs, with its
+/// type's defaults applied.
+struct Listed {
+    key: String,
+    running: Typed,
+}
+
+/// Each source `config` watches, as `show` lists it, in the config's order.
+fn list(config: &Config) -> anyhow::Result<Vec<Listed>> {
+    config
+        .sources()
+        .iter()
+        .map(|source| {
+            let running = Typed::running(source, config)?;
+
+            Ok(Listed {
+                key: running.key(),
+                running,
+            })
+        })
+        .collect()
+}
+
+/// A source as it runs, with its `type`, its type's defaults and the built-in settings
+/// applied.
+fn full_settings(source: &Typed) -> Map<String, Value> {
+    let written = source
+        .to_config()
+        .ok()
+        .and_then(|config| serde_json::to_value(config).ok());
+
+    let resolved = match written {
+        Some(Value::Object(resolved)) => resolved,
         _ => Map::new(),
     };
 
     let builtins = match source {
-        SourceConfig::Slack(_) => slack_builtins(),
-        SourceConfig::File(_) => file_builtins(),
-        SourceConfig::Git(_) => git_builtins(),
-        SourceConfig::Command(_) => command_builtins(),
-        SourceConfig::GitHub(_) => github_builtins(),
-        SourceConfig::Pubsub(_) => pubsub_builtins(),
-        SourceConfig::GcpIam(_) => gcp_iam_builtins(),
+        Typed::Slack(_) => slack_builtins(),
+        Typed::File(_) => file_builtins(),
+        Typed::Git(_) => git_builtins(),
+        Typed::Pubsub(_) => pubsub_builtins(),
+        Typed::GcpIam(_) => gcp_iam_builtins(),
+        Typed::Command(_) => command_builtins(),
+        Typed::GitHub(_) => github_builtins(),
     };
 
     fill(resolved, builtins)
@@ -258,28 +296,25 @@ fn full_defaults(config: &Config) -> Value {
 }
 
 /// The keys in `state` that are no longer configured, sorted.
-fn unconfigured(config: &Config, state: &StateFile) -> Vec<String> {
+fn unconfigured(listed: &[Listed], state: &StateFile) -> Vec<String> {
     state
         .sources
         .keys()
-        .filter(|key| config.find(key).is_none())
+        .filter(|key| !listed.iter().any(|source| source.key == **key))
         .cloned()
         .collect()
 }
 
 /// What `show --json` prints.
-fn shown(config: &Config, state: &StateFile) -> Value {
-    let sources: Vec<Value> = config
-        .sources()
+fn shown(config: &Config, listed: &[Listed], state: &StateFile) -> Value {
+    let sources: Vec<Value> = listed
         .iter()
         .map(|source| {
-            let key = source.key();
-
             serde_json::json!({
-                "key": key,
-                "config": full_settings(config, source),
-                "state": state.sources.get(&key),
-                "active": state.active.get(&key),
+                "key": source.key,
+                "config": full_settings(&source.running),
+                "state": state.sources.get(&source.key),
+                "active": state.active.get(&source.key),
             })
         })
         .collect();
@@ -289,10 +324,10 @@ fn shown(config: &Config, state: &StateFile) -> Value {
         "linger": Span(config.linger()).to_string(),
         "ack": config.ack(),
         "defaults": full_defaults(config),
-        "doorbell": config.doorbell.as_ref().map(full_doorbell),
-        "ring": config.ring().as_ref().map(full_ring),
+        "doorbell": doorbell(config).as_ref().map(full_doorbell),
+        "ring": rings::ring(config).ok().flatten().as_ref().map(full_ring),
         "sources": sources,
-        "unconfigured_state": unconfigured(config, state),
+        "unconfigured_state": unconfigured(listed, state),
         "buffered": state.buffer.len(),
         "oldest_buffered": state.buffer.first(),
     })
@@ -379,30 +414,30 @@ fn describe_settings(settings: &Map<String, Value>) -> String {
 }
 
 /// The state a source starts from on its next run, from its `start_after`, if it has one.
-fn start_state(source: &SourceConfig) -> Option<Value> {
+fn start_state(source: &Typed) -> Option<Value> {
     match source {
-        SourceConfig::Slack(slack) => slack
+        Typed::Slack(slack) => slack
             .start_after
             .map(|after| serde_json::json!({"type": "slack", "after": after})),
-        SourceConfig::File(file) => file
+        Typed::File(file) => file
             .start_after
             .map(|offset| serde_json::json!({"type": "file", "offset": offset})),
-        SourceConfig::Git(git) => git
+        Typed::Git(git) => git
             .start_after
             .as_ref()
             .map(|cursor| serde_json::json!({"type": "git", "cursor": cursor})),
-        SourceConfig::Pubsub(source) => source
+        Typed::Pubsub(source) => source
             .start_after
             .map(|started| serde_json::json!({"type": pubsub::TYPE, "started": started})),
-        SourceConfig::GcpIam(source) => source.start_after.as_ref().map(|bindings| {
+        Typed::GcpIam(source) => source.start_after.as_ref().map(|bindings| {
             let selected = gcp_iam::select_bindings(bindings, source.member.as_deref());
 
             serde_json::json!({"type": gcp_iam::TYPE, "bindings": selected, "changes": 0})
         }),
-        SourceConfig::GitHub(github) => github
+        Typed::GitHub(github) => github
             .start_state()
             .map(|state| serde_json::json!({"type": github::TYPE, "after": state.after})),
-        SourceConfig::Command(command) => {
+        Typed::Command(command) => {
             let start_after = serde_json::to_value(&command.start_after).ok()?;
             let is_stream = command.mode == Some(command::Mode::Stream);
 
@@ -431,9 +466,9 @@ fn start_state(source: &SourceConfig) -> Option<Value> {
 
 /// How many threads a Slack top level that discovers them has recorded, as `, 1 thread
 /// recorded`, or nothing for any other source.
-fn describe_threads(source: &SourceConfig, stored: &Value) -> String {
+fn describe_threads(source: &Typed, stored: &Value) -> String {
     let state: Option<SlackState> = match source {
-        SourceConfig::Slack(slack) if slack.discovers_threads() => {
+        Typed::Slack(slack) if slack.discovers_threads() => {
             source::untag_state(slack::TYPE, Some(stored))
                 .ok()
                 .flatten()
@@ -451,7 +486,7 @@ fn describe_threads(source: &SourceConfig, stored: &Value) -> String {
 
 /// Where a source is up to, with how many threads it has recorded if it discovers them, or
 /// else where its next run starts it.
-fn describe_position(source: &SourceConfig, stored: Option<&Value>) -> String {
+fn describe_position(source: &Typed, stored: Option<&Value>) -> String {
     let described = stored.and_then(|stored| {
         let position = source.describe(stored)?;
 
@@ -534,8 +569,32 @@ fn python_json(value: &Value) -> String {
     }
 }
 
+/// The ring source, for people, such as `doorbell projects/my-project/subscriptions/botwatch-me
+/// on projects/app-project/topics/slack-doorbells, safety net 5m`.
+fn describe_ring(ring: &RingConfig) -> String {
+    let topic = ring
+        .topic
+        .as_ref()
+        .map_or_else(String::new, |topic| format!(" on {topic}"));
+
+    let safety_net = ring
+        .safety_net
+        .map_or(rings::DEFAULT_SAFETY_NET, |Span(net)| net);
+
+    format!(
+        "doorbell {}{topic}, safety net {}",
+        ring.subscription,
+        Span(safety_net)
+    )
+}
+
 /// The table `show` prints, line by line.
-fn table(config: &Config, state: &StateFile, state_path: Option<&Path>) -> Vec<String> {
+fn table(
+    config: &Config,
+    listed: &[Listed],
+    state: &StateFile,
+    state_path: Option<&Path>,
+) -> Vec<String> {
     let ack = match config.ack() {
         Ack::Explicit => "explicit",
         Ack::Exit => "exit",
@@ -569,38 +628,25 @@ fn table(config: &Config, state: &StateFile, state_path: Option<&Path>) -> Vec<S
         }
     }
 
-    if let Some(ring) = config.ring() {
-        let topic = ring
-            .topic
-            .as_ref()
-            .map_or_else(String::new, |topic| format!(" on {topic}"));
-        let safety_net = ring
-            .safety_net
-            .map_or(rings::DEFAULT_SAFETY_NET, |Span(net)| net);
-
-        lines.push(format!(
-            "doorbell {}{topic}, safety net {}",
-            ring.subscription,
-            Span(safety_net)
-        ));
+    if let Some(ring) = rings::ring(config).ok().flatten() {
+        lines.push(describe_ring(&ring));
     }
 
-    let width = config
-        .sources()
+    let width = listed
         .iter()
-        .map(|source| source.key().chars().count())
+        .map(|source| source.key.chars().count())
         .max()
         .unwrap_or(0);
 
-    for source in config.sources() {
-        let key = source.key();
-        let settings = describe_settings(&full_settings(config, source));
+    for source in listed {
+        let key = &source.key;
+        let settings = describe_settings(&full_settings(&source.running));
 
         let position = if state_path.is_some() {
             format!(
                 "  {}{}",
-                describe_position(&config.resolve(source), state.sources.get(&key)),
-                describe_activity(state.active.get(&key))
+                describe_position(&source.running, state.sources.get(key)),
+                describe_activity(state.active.get(key))
             )
         } else {
             String::new()
@@ -609,14 +655,14 @@ fn table(config: &Config, state: &StateFile, state_path: Option<&Path>) -> Vec<S
         lines.push(format!("  {key:<width$}  {settings}{position}"));
     }
 
-    if config.sources().is_empty() {
+    if listed.is_empty() {
         lines.push("  no sources".to_owned());
     }
 
     if let Some(state_path) = state_path {
         lines.push(describe_buffer(state));
 
-        let unconfigured = unconfigured(config, state);
+        let unconfigured = unconfigured(listed, state);
 
         if !unconfigured.is_empty() {
             lines.push(format!(
@@ -632,8 +678,11 @@ fn table(config: &Config, state: &StateFile, state_path: Option<&Path>) -> Vec<S
 
 /// `botwatch show`.
 pub fn show(args: ShowArgs) -> anyhow::Result<()> {
-    let config = Config::load(&args.config)
+    let config = types::registry()?
+        .load(&args.config)
         .with_context(|| format!("bad config {}", args.config.display()))?;
+
+    let listed = list(&config)?;
 
     if let Some(path) = &args.state
         && !path.exists()
@@ -649,9 +698,10 @@ pub fn show(args: ShowArgs) -> anyhow::Result<()> {
     };
 
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&shown(&config, &state))?);
+        let document = shown(&config, &listed, &state);
+        println!("{}", serde_json::to_string_pretty(&document)?);
     } else {
-        for line in table(&config, &state, args.state.as_deref()) {
+        for line in table(&config, &listed, &state, args.state.as_deref()) {
             println!("{line}");
         }
     }
@@ -697,14 +747,16 @@ next_seq: 1785600200042
 "#;
 
     fn config() -> Config {
-        Config::parse(CONFIG, true).unwrap()
+        types::registry().unwrap().parse(CONFIG, true).unwrap()
     }
 
     #[test]
     fn shown_fills_in_defaults_and_lists_what_the_state_holds() {
         let state = StateFile::parse(STATE).unwrap();
 
-        let shown = shown(&config(), &state);
+        let config = config();
+
+        let shown = shown(&config, &list(&config).unwrap(), &state);
 
         assert_eq!(shown["quiet_timeout"], "20m");
         assert_eq!(shown["ack"], "explicit");
@@ -727,7 +779,14 @@ next_seq: 1785600200042
     fn table_describes_each_source_and_the_buffer() {
         let state = StateFile::parse(STATE).unwrap();
 
-        let lines = table(&config(), &state, Some(Path::new("/home/me/state.yaml")));
+        let config = config();
+
+        let lines = table(
+            &config,
+            &list(&config).unwrap(),
+            &state,
+            Some(Path::new("/home/me/state.yaml")),
+        );
 
         assert_eq!(lines[0], "quiet_timeout 20m, linger 5s, ack explicit");
         assert_eq!(lines[1], r#"defaults for file: {"delay": "30s"}"#);
@@ -747,23 +806,27 @@ next_seq: 1785600200042
 
     #[test]
     fn table_starts_a_git_source_after_its_start_after() {
-        let config = Config::parse(
-            r#"{"sources": [{
-                "type": "git",
-                "repo": "/home/me/src/botwatch",
-                "ref": "refs/heads/main",
-                "start_after": "0123456789abcdef0123456789abcdef01234567"
-            }]}"#,
-            true,
-        )
-        .unwrap();
+        let config = types::registry()
+            .unwrap()
+            .parse(
+                r#"{"sources": [{
+                    "type": "git",
+                    "repo": "/home/me/src/botwatch",
+                    "ref": "refs/heads/main",
+                    "start_after": "0123456789abcdef0123456789abcdef01234567"
+                }]}"#,
+                true,
+            )
+            .unwrap();
+        let listed = list(&config).unwrap();
 
         let lines = table(
             &config,
+            &listed,
             &StateFile::default(),
             Some(Path::new("/home/me/state.yaml")),
         );
-        let shown = shown(&config, &StateFile::default());
+        let shown = shown(&config, &listed, &StateFile::default());
 
         assert_eq!(
             lines[1],
@@ -774,11 +837,13 @@ next_seq: 1785600200042
 
     #[test]
     fn table_describes_a_slack_top_level_that_discovers_threads() {
-        let config = Config::parse(
-            r#"{"sources": [{"type": "slack", "conversation": "C0123456789", "discover_threads": true}]}"#,
-            true,
-        )
-        .unwrap();
+        let config = types::registry()
+            .unwrap()
+            .parse(
+                r#"{"sources": [{"type": "slack", "conversation": "C0123456789", "discover_threads": true}]}"#,
+                true,
+            )
+            .unwrap();
         let state = StateFile::parse(
             r#"
 sources:
@@ -790,9 +855,15 @@ sources:
 "#,
         )
         .unwrap();
+        let listed = list(&config).unwrap();
 
-        let lines = table(&config, &state, Some(Path::new("/home/me/state.yaml")));
-        let shown = shown(&config, &state);
+        let lines = table(
+            &config,
+            &listed,
+            &state,
+            Some(Path::new("/home/me/state.yaml")),
+        );
+        let shown = shown(&config, &listed, &state);
 
         assert_eq!(
             lines[1],
@@ -803,19 +874,11 @@ sources:
     }
 
     #[test]
-    fn table_without_a_state_file_leaves_out_positions() {
-        let lines = table(&Config::default(), &StateFile::default(), None);
-
-        assert_eq!(
-            lines,
-            ["quiet_timeout 20m, linger 5s, ack explicit", "  no sources"]
-        );
-    }
-
-    #[test]
     fn table_describes_google_cloud_sources_and_the_doorbell() {
-        let config = Config::parse(
-            r#"
+        let config = types::registry()
+            .unwrap()
+            .parse(
+                r#"
 doorbell:
   pubsub:
     topic: projects/app-project/topics/slack-doorbells
@@ -829,23 +892,42 @@ sources:
     resource: projects/my-project
     start_after: []
 "#,
-            false,
-        )
-        .unwrap();
+                false,
+            )
+            .unwrap();
         let state = StateFile::default();
+        let listed = list(&config).unwrap();
 
-        let lines = table(&config, &state, Some(Path::new("/home/me/state.yaml")));
-        let shown = shown(&config, &state);
+        let lines = table(
+            &config,
+            &listed,
+            &state,
+            Some(Path::new("/home/me/state.yaml")),
+        );
+        let shown = shown(&config, &listed, &state);
 
         assert_eq!(
             lines[1],
             "doorbell projects/my-project/subscriptions/botwatch-me on projects/app-project/topics/slack-doorbells, safety net 5m"
         );
-        assert!(lines[2].contains("pulled, on projects/app-project/topics/alerts, delay 1m  starts from now on its next run"));
+        assert!(lines[2].contains(
+            "pulled, on projects/app-project/topics/alerts, delay 1m  starts from now on its next run"
+        ));
         assert!(lines[3].contains("every 1m  starts knowing 0 bindings on its next run"));
         assert_eq!(shown["ring"]["safety_net"], "5m");
         assert_eq!(shown["doorbell"]["poll_interval"], "5m");
+        assert_eq!(shown["sources"][0]["config"]["type"], "pubsub");
         assert_eq!(shown["sources"][0]["config"]["max_message"], 1_048_576);
         assert_eq!(shown["sources"][1]["config"]["member"], Value::Null);
+    }
+
+    #[test]
+    fn table_without_a_state_file_leaves_out_positions() {
+        let lines = table(&Config::default(), &[], &StateFile::default(), None);
+
+        assert_eq!(
+            lines,
+            ["quiet_timeout 20m, linger 5s, ack explicit", "  no sources"]
+        );
     }
 }

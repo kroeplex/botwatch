@@ -18,7 +18,7 @@ use serde::Serializer;
 use serde_json::Value;
 use tokio::process::Command;
 
-use crate::delay::Delay;
+use crate::config::ConfigError;
 use crate::delay::Held;
 use crate::driver::Deferred;
 use crate::driver::Detected;
@@ -27,6 +27,13 @@ use crate::driver::PollError;
 use crate::driver::Polled;
 use crate::driver::Poller;
 use crate::duration::Span;
+use crate::registry::Built;
+use crate::registry::Configs;
+use crate::registry::Policy;
+use crate::registry::SourceSettings;
+use crate::registry::Stored;
+use crate::registry::TypedSourceType;
+use crate::service::Services;
 use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::settings::LocalDefaults;
@@ -704,21 +711,28 @@ pub struct GitConfig {
     pub start_after: Option<Sha>,
 }
 
-impl GitConfig {
+impl SourceSettings for GitConfig {
+    type Defaults = LocalDefaults;
+
     /// The source's key, `git:<repo>#<ref>`.
-    pub fn key(&self) -> String {
+    fn key(&self) -> String {
         format!("{TYPE}:{}#{}", self.repo, self.reference)
+    }
+
+    /// How long it can go quiet before it's reported, if ever.
+    fn quiet_after(&self) -> Option<Duration> {
+        self.quiet_after.map(|Span(duration)| duration)
     }
 
     /// Checks the settings serde can't: a poll interval more than zero, and a `quiet_after`
     /// in range.
-    pub fn check(&self) -> Result<(), InvalidSetting> {
+    fn check(&self) -> Result<(), InvalidSetting> {
         settings::check_positive("poll_interval", self.poll_interval)?;
         settings::check_quiet_after(self.quiet_after)
     }
 
     /// This source as it runs: with each setting it leaves unset that `defaults` gives.
-    pub fn resolve(&self, defaults: &LocalDefaults) -> Self {
+    fn resolve(&self, defaults: &LocalDefaults) -> Self {
         Self {
             poll_interval: self.poll_interval.or(defaults.poll_interval),
             delay: self.delay.or(defaults.delay),
@@ -726,7 +740,9 @@ impl GitConfig {
             ..self.clone()
         }
     }
+}
 
+impl GitConfig {
     /// The state it starts from while it has no saved state, if not the ref's current
     /// commit.
     pub fn start_state(&self) -> Option<GitState> {
@@ -740,7 +756,7 @@ impl GitConfig {
     fn source(
         &self,
         stored: Option<&Value>,
-        once: bool,
+        policy: Policy,
         program: &Path,
     ) -> Result<BoxSource, SourceError> {
         let stored: Option<GitState> = source::untag_state(TYPE, stored)?;
@@ -750,8 +766,8 @@ impl GitConfig {
                 .poll_interval
                 .map_or(DEFAULT_POLL_INTERVAL, |span| span.0),
             active: None,
-            delay: Delay(self.delay.map_or(Duration::ZERO, |span| span.0)),
-            once,
+            delay: policy.delay(self.delay),
+            once: policy.is_peek(),
         };
 
         let repo = Repo {
@@ -775,9 +791,10 @@ impl GitConfig {
     }
 
     /// Its source, from `stored`, its saved state, or else its `start_after`, or else from
-    /// the ref's commit as it first starts. With `once`, it makes one poll.
-    pub fn watch(&self, stored: Option<&Value>, once: bool) -> Result<BoxSource, SourceError> {
-        self.source(stored, once, Path::new(PROGRAM))
+    /// the ref's commit as it first starts. For a peek, it makes one poll, and holds nothing
+    /// back, since a peek saves nothing for a delay to protect.
+    pub fn watch(&self, stored: Option<&Value>, policy: Policy) -> Result<BoxSource, SourceError> {
+        self.source(stored, policy, Path::new(PROGRAM))
     }
 
     /// Where a source is up to, for people, from its stored state, if it's a git state.
@@ -800,9 +817,34 @@ pub async fn full_name(repo: &LocalPath, name: &str) -> Result<String, GitError>
     repo.full_name(name).await
 }
 
+/// The git source type, whose sources are each built on their own.
+pub struct GitType;
+
+impl TypedSourceType for GitType {
+    type Settings = GitConfig;
+
+    const KIND: &'static str = TYPE;
+
+    fn build(
+        &self,
+        configs: Configs<GitConfig>,
+        stored: Stored,
+        policy: Policy,
+        _services: &Services,
+    ) -> Result<Built, ConfigError> {
+        Built::of(&configs.sources, &stored, |config, state| {
+            config.watch(state, policy)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::config::SourceConfig;
+    use crate::registry::SourceType;
+    use crate::registry::Watched;
 
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
@@ -1008,7 +1050,15 @@ mod tests {
             tagged
         });
 
-        config.source(stored.as_ref(), false, program).unwrap()
+        config
+            .source(
+                stored.as_ref(),
+                Policy::Run {
+                    has_state_file: true,
+                },
+                program,
+            )
+            .unwrap()
     }
 
     fn watch(
@@ -1392,7 +1442,7 @@ mod tests {
             "start_after": base,
         }))
         .unwrap();
-        let mut source = config.watch(None, true).unwrap();
+        let mut source = config.watch(None, Policy::Peek).unwrap();
 
         next(&mut source).await;
         let (events, _) = next(&mut source).await;
@@ -1572,5 +1622,28 @@ mod tests {
         .unwrap();
 
         assert!(goes(started).await);
+    }
+
+    #[test]
+    fn watched_keys_a_source_by_its_repo_and_ref_with_the_types_defaults() {
+        let source: SourceConfig = serde_json::from_value(serde_json::json!({
+            "type": "git",
+            "repo": "/home/me/src/botwatch",
+            "ref": MAIN,
+        }))
+        .unwrap();
+        let defaults = serde_json::json!({"quiet_after": "3d"});
+
+        let watched = SourceType::watched(&GitType, &source, Some(&defaults)).unwrap();
+        let refused = SourceType::check_defaults(&GitType, &serde_json::json!({"timeout": "5s"}));
+
+        assert_eq!(
+            watched,
+            Watched {
+                key: format!("git:/home/me/src/botwatch#{MAIN}"),
+                quiet_after: Some(Duration::from_secs(3 * 86_400)),
+            }
+        );
+        assert!(refused.is_err());
     }
 }

@@ -29,17 +29,21 @@ use serde::Deserializer;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::config::SourceConfig;
+use crate::config::ConfigError;
 use crate::delay::Delay;
 use crate::driver::Active;
 use crate::driver::Pacing;
 use crate::duration::Span;
 use crate::lax;
+use crate::pubsub::rings;
 use crate::pubsub::rings::RingSource;
-use crate::registry::BuildError;
 use crate::registry::Built;
-use crate::registry::Context;
-use crate::registry::SourceType;
+use crate::registry::Configs;
+use crate::registry::Policy;
+use crate::registry::SourceSettings;
+use crate::registry::Stored;
+use crate::registry::TypedSourceType;
+use crate::service::Services;
 use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::slack::api::Client;
@@ -189,24 +193,26 @@ fn duration_or(span: Option<Span>, default: Duration) -> Duration {
     span.map_or(default, |Span(duration)| duration)
 }
 
-impl SlackConfig {
+impl SourceSettings for SlackConfig {
+    type Defaults = SlackDefaults;
+
     /// The source's key, `slack:<conversation>`, or for a thread,
     /// `slack:<conversation>/<thread_ts>`.
-    pub fn key(&self) -> String {
+    fn key(&self) -> String {
         match self.thread_ts {
             Some(thread_ts) => format!("{TYPE}:{}/{thread_ts}", self.conversation),
             None => format!("{TYPE}:{}", self.conversation),
         }
     }
 
-    /// Whether it's a top level that discovers threads.
-    pub fn discovers_threads(&self) -> bool {
-        self.thread_ts.is_none() && self.discover_threads == Some(true)
+    /// How long it can go quiet before it's reported, if ever.
+    fn quiet_after(&self) -> Option<Duration> {
+        self.quiet_after.map(|Span(duration)| duration)
     }
 
     /// Checks the settings serde can't: a conversation ID, positive poll intervals, a
     /// `quiet_after` in range, and thread discovery only on a top level.
-    pub fn check(&self) -> Result<(), InvalidSetting> {
+    fn check(&self) -> Result<(), InvalidSetting> {
         if !CONVERSATION.is_match(&self.conversation) {
             return Err(InvalidSetting(format!(
                 "not a conversation ID such as C0123456789: {}",
@@ -228,7 +234,7 @@ impl SlackConfig {
     /// This source as it runs: with the default exclude rules ahead of its own, and each other
     /// setting it leaves unset that `defaults` gives. A default `discover_threads` applies to
     /// top levels only, and a default `quiet_after` to threads only.
-    pub fn resolve(&self, defaults: &SlackDefaults) -> Self {
+    fn resolve(&self, defaults: &SlackDefaults) -> Self {
         let is_thread = self.thread_ts.is_some();
 
         Self {
@@ -245,6 +251,13 @@ impl SlackConfig {
                 .or(defaults.quiet_after.filter(|_| is_thread)),
             ..self.clone()
         }
+    }
+}
+
+impl SlackConfig {
+    /// Whether it's a top level that discovers threads.
+    pub fn discovers_threads(&self) -> bool {
+        self.thread_ts.is_none() && self.discover_threads == Some(true)
     }
 
     /// How its driver paces it.
@@ -320,34 +333,27 @@ fn discovery(config: &SlackConfig, configs: &[SlackConfig], removed: &[Removed])
 /// and on the doorbell, if there's one.
 pub struct SlackType {
     api: Arc<dyn SlackApi>,
-    doorbell: Option<RingSource>,
 }
 
 impl SlackType {
     /// The type, calling Slack through `api`.
     pub fn new(api: Arc<dyn SlackApi>) -> Self {
-        Self {
-            api,
-            doorbell: None,
-        }
-    }
-
-    /// The type, its sources each listening on `doorbell`, if given, for its view.
-    pub fn with_doorbell(self, doorbell: Option<RingSource>) -> Self {
-        Self { doorbell, ..self }
+        Self { api }
     }
 
     /// Builds the sources `configs` describe, each resolved, from `stored`, the stored Slack
-    /// states by key, or with `once`, for one look each. A top level that discovers threads
-    /// skips its conversation's watched threads, and starts from the positions of the
-    /// threads just removed, whose states are kept until it has saved its starting
-    /// checkpoint.
+    /// states by key, for `policy`: one look each for a peek. Each listens on `doorbell`, if
+    /// given, for its view. A top level that discovers threads skips its conversation's
+    /// watched threads, and starts from the positions of the threads just removed, whose
+    /// states are kept until it has saved its starting checkpoint.
     pub fn sources(
         &self,
         configs: &[SlackConfig],
         stored: &BTreeMap<String, Value>,
-        once: bool,
-    ) -> Result<Built, BuildError> {
+        policy: Policy,
+        doorbell: Option<&RingSource>,
+    ) -> Result<Built, ConfigError> {
+        let once = policy == Policy::Peek;
         let client = Arc::new(Client::new(Arc::clone(&self.api)));
         let configured: BTreeSet<String> = configs.iter().map(SlackConfig::key).collect();
         let removed = find_removed(stored, &configured);
@@ -371,13 +377,13 @@ impl SlackType {
 
             let saved: Option<SlackState> =
                 source::untag_state(TYPE, stored.get(&key)).map_err(|error| {
-                    BuildError::Source {
+                    ConfigError::Source {
                         key: key.clone(),
                         error: error.into(),
                     }
                 })?;
 
-            let doorbell = self.doorbell.as_ref().map(|ring_source| {
+            let doorbell = doorbell.map(|ring_source| {
                 ring_source.listen(
                     &config.conversation,
                     config.thread_ts,
@@ -406,31 +412,21 @@ impl SlackType {
     }
 }
 
-impl SourceType for SlackType {
-    fn kind(&self) -> &'static str {
-        TYPE
-    }
+impl TypedSourceType for SlackType {
+    type Settings = SlackConfig;
+
+    const KIND: &'static str = TYPE;
 
     fn build(
         &self,
-        configs: &[SourceConfig],
-        stored: &BTreeMap<String, Value>,
-        context: &Context,
-    ) -> Result<Built, BuildError> {
-        let slack: Vec<SlackConfig> = configs
-            .iter()
-            .filter_map(|config| match config {
-                SourceConfig::Slack(slack) => Some(slack.clone()),
-                SourceConfig::File(_)
-                | SourceConfig::Git(_)
-                | SourceConfig::Pubsub(_)
-                | SourceConfig::GcpIam(_)
-                | SourceConfig::Command(_)
-                | SourceConfig::GitHub(_) => None,
-            })
-            .collect();
+        configs: Configs<SlackConfig>,
+        stored: Stored,
+        policy: Policy,
+        services: &Services,
+    ) -> Result<Built, ConfigError> {
+        let doorbell: Option<&RingSource> = services.get(rings::SERVICE);
 
-        self.sources(&slack, stored, context.once)
+        self.sources(&configs.sources, &stored, policy, doorbell)
     }
 }
 
@@ -587,7 +583,14 @@ mod tests {
         ]);
 
         let mut built = slack_type()
-            .sources(&[top, watched], &stored, false)
+            .sources(
+                &[top, watched],
+                &stored,
+                Policy::Run {
+                    has_state_file: true,
+                },
+                None,
+            )
             .unwrap();
         let (key, top) = &mut built.sources[0];
         let start = top.next().await.unwrap();
@@ -619,7 +622,16 @@ mod tests {
             serde_json::json!({"type": "slack", "after": "1785600150.000000"}),
         )]);
 
-        let built = slack_type().sources(&[top], &stored, false).unwrap();
+        let built = slack_type()
+            .sources(
+                &[top],
+                &stored,
+                Policy::Run {
+                    has_state_file: true,
+                },
+                None,
+            )
+            .unwrap();
 
         assert!(built.keep.is_empty());
         assert_eq!(built.sources.len(), 1);

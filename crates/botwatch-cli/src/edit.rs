@@ -8,20 +8,25 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use anyhow::Context;
+use botwatch::command;
 use botwatch::config::Config;
 use botwatch::config::SourceConfig;
+use botwatch::file;
 use botwatch::files;
+use botwatch::gcp_iam;
 use botwatch::git;
+use botwatch::github;
+use botwatch::pubsub;
+use botwatch::registry::Registry;
 use botwatch::settings::LocalPath;
+use botwatch::slack;
 use botwatch::yaml;
 use regex::Regex;
 use serde_json::Map;
 use serde_json::Value;
 
-/// The source types `add` knows of.
-pub const SOURCE_TYPES: [&str; 7] = [
-    "slack", "github", "file", "git", "pubsub", "gcp_iam", "command",
-];
+use crate::types;
+use crate::types::Typed;
 
 /// A pull request, as `OWNER/REPO#NUMBER` or its URL, with anything after the number, such as
 /// a tab of its page or a comment's anchor.
@@ -40,7 +45,7 @@ pub struct AddArgs {
     pub config: PathBuf,
 
     /// The kind of source: slack, github, file, git, pubsub, gcp_iam or command.
-    #[arg(value_name = "TYPE", value_parser = SOURCE_TYPES)]
+    #[arg(value_name = "TYPE", value_parser = types::SOURCE_TYPES)]
     pub kind: String,
 
     /// For slack, the conversation ID, e.g. C0123456789; for github, the pull request as
@@ -261,30 +266,30 @@ fn resolve_ref(path: &str, name: &str) -> anyhow::Result<(LocalPath, String)> {
     Ok((repo, full_name))
 }
 
-/// The thing `add`'s arguments name, as the start of a source config: a Slack conversation,
-/// with its thread if given; a pull request's repository and number; a file's path made
-/// absolute; a repository's, with the full name of its ref; a Pub/Sub subscription, with its
-/// topic; a resource, with its member; or a command's name, with its
+/// The thing `add`'s arguments name, as the start of a source's settings: a Slack
+/// conversation, with its thread if given; a pull request's repository and number; a file's
+/// path made absolute; a repository's, with the full name of its ref; a Pub/Sub
+/// subscription, with its topic; a resource, with its member; or a command's name, with its
 /// `argv`, `cwd` and `env` if given. A command given runs in `--cwd`, or else the directory
 /// `add` runs in.
 fn describe_target(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
     anyhow::ensure!(
-        args.reference.is_some() == (args.kind == "git"),
+        args.reference.is_some() == (args.kind == git::TYPE),
         "--ref is for git sources, and they need it"
     );
 
     anyhow::ensure!(
-        args.topic.is_none() || args.kind == "pubsub",
+        args.topic.is_none() || args.kind == pubsub::TYPE,
         "--topic is only for pubsub sources"
     );
 
     anyhow::ensure!(
-        args.member.is_none() || args.kind == "gcp_iam",
+        args.member.is_none() || args.kind == gcp_iam::TYPE,
         "--member is only for gcp_iam sources"
     );
 
-    let is_command = args.kind == "command";
-    let is_slack = args.kind == "slack";
+    let is_command = args.kind == command::TYPE;
+    let is_slack = args.kind == slack::TYPE;
 
     anyhow::ensure!(
         is_slack || args.thread.is_none(),
@@ -297,7 +302,6 @@ fn describe_target(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
     );
 
     let mut target = Map::new();
-    target.insert("type".to_owned(), Value::String(args.kind.clone()));
 
     if is_slack {
         target.insert(
@@ -323,17 +327,12 @@ fn describe_target(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
         if !args.env.is_empty() {
             target.insert("env".to_owned(), Value::Object(parse_env(&args.env)?));
         }
-    } else if args.kind == "github" {
+    } else if args.kind == github::TYPE {
         let (repo, pull) = parse_pull_request(&args.target)?;
 
         target.insert("repo".to_owned(), Value::String(repo));
         target.insert("pull".to_owned(), Value::from(pull));
-    } else if let Some(reference) = &args.reference {
-        let (repo, full_name) = resolve_ref(&args.target, reference)?;
-
-        target.insert("repo".to_owned(), Value::String(repo.to_string()));
-        target.insert("ref".to_owned(), Value::String(full_name));
-    } else if args.kind == "pubsub" {
+    } else if args.kind == pubsub::TYPE {
         target.insert(
             "subscription".to_owned(),
             Value::String(args.target.clone()),
@@ -342,12 +341,17 @@ fn describe_target(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
         if let Some(topic) = &args.topic {
             target.insert("topic".to_owned(), Value::String(topic.clone()));
         }
-    } else if args.kind == "gcp_iam" {
+    } else if args.kind == gcp_iam::TYPE {
         target.insert("resource".to_owned(), Value::String(args.target.clone()));
 
         if let Some(member) = &args.member {
             target.insert("member".to_owned(), Value::String(member.clone()));
         }
+    } else if let Some(reference) = &args.reference {
+        let (repo, full_name) = resolve_ref(&args.target, reference)?;
+
+        target.insert("repo".to_owned(), Value::String(repo.to_string()));
+        target.insert("ref".to_owned(), Value::String(full_name));
     } else {
         let path = absolute(Path::new(&args.target))?;
         target.insert("path".to_owned(), Value::String(path));
@@ -417,14 +421,17 @@ fn describe_settings(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
     Ok(settings)
 }
 
-/// The key of the source `given` describes. A command source's comes from its name alone,
-/// since an update can leave out its command.
-fn find_key(given: &Map<String, Value>) -> anyhow::Result<String> {
-    let key = match (given.get("type"), given.get("name")) {
-        (Some(Value::String(kind)), Some(Value::String(name))) if kind == "command" => {
-            format!("command:{name}")
-        }
-        _ => serde_json::from_value::<SourceConfig>(Value::Object(given.clone()))?.key(),
+/// The key of the source of the type `kind` that `given` describes, in `config`. A command
+/// source's comes from its name alone, since an update can leave out its command.
+fn find_key(
+    registry: &Registry,
+    config: &Config,
+    kind: &str,
+    given: &Map<String, Value>,
+) -> anyhow::Result<String> {
+    let key = match given.get("name") {
+        Some(Value::String(name)) if kind == command::TYPE => format!("{kind}:{name}"),
+        _ => registry.key(config, &SourceConfig::new(kind, given.clone()))?,
     };
 
     Ok(key)
@@ -440,7 +447,7 @@ fn is_listed(args: &AddArgs, kept: &Map<String, Value>) -> bool {
             .unwrap_or_else(|| default.to_owned())
     };
 
-    args.kind == "command"
+    args.kind == command::TYPE
         && setting(&args.mode, "mode", "poll") == "poll"
         && setting(&args.format, "format", "text") == "json"
 }
@@ -448,14 +455,14 @@ fn is_listed(args: &AddArgs, kept: &Map<String, Value>) -> bool {
 /// `--start-after` as the setting it gives: a YAML list of bindings for a `gcp_iam` source, a
 /// JSON list of ids for a `json` command poll, a byte offset for a file, and otherwise text.
 fn parse_start_after(text: &str, kind: &str, is_listed: bool) -> anyhow::Result<Value> {
-    let value = if kind == "gcp_iam" {
+    let value = if kind == gcp_iam::TYPE {
         yaml::parse(text).with_context(|| {
             format!("not a YAML list of bindings such as [{{role: roles/viewer, member: allUsers, condition: null}}]: {text}")
         })?
     } else if is_listed {
         serde_json::from_str(text)
             .with_context(|| format!("not a JSON list of ids such as [\"a1\"]: {text}"))?
-    } else if kind == "file" {
+    } else if kind == file::TYPE {
         text.parse::<u64>()
             .map(Value::from)
             .with_context(|| format!("not a byte offset: {text}"))?
@@ -466,19 +473,22 @@ fn parse_start_after(text: &str, kind: &str, is_listed: bool) -> anyhow::Result<
     Ok(value)
 }
 
-/// The source `add`'s arguments describe. Settings they don't give keep the values of the
-/// source already watched, if there is one.
-fn parse_source(args: &AddArgs, config: &Config) -> anyhow::Result<SourceConfig> {
+/// The source `add`'s arguments describe, each setting as its type writes it. Settings they
+/// don't give keep the values of the source already watched, if there is one.
+fn parse_source(
+    args: &AddArgs,
+    registry: &Registry,
+    config: &Config,
+) -> anyhow::Result<SourceConfig> {
     let mut given = describe_target(args)?;
     given.extend(describe_settings(args)?);
 
-    let kept = match config.find(&find_key(&given)?) {
-        Some(existing) => match serde_json::to_value(existing)? {
-            Value::Object(kept) => kept,
-            _ => Map::new(),
-        },
-        None => Map::new(),
-    };
+    let key = find_key(registry, config, &args.kind, &given)?;
+
+    let kept = registry
+        .find(config, &key)
+        .map(|existing| existing.settings().clone())
+        .unwrap_or_default();
 
     if let Some(start_after) = &args.start_after {
         let value = parse_start_after(start_after, &args.kind, is_listed(args, &kept))?;
@@ -488,16 +498,17 @@ fn parse_source(args: &AddArgs, config: &Config) -> anyhow::Result<SourceConfig>
     let mut merged = kept;
     merged.extend(given);
 
-    let source: SourceConfig = serde_json::from_value(Value::Object(merged))?;
-    source.check()?;
+    let source = Typed::parse(&SourceConfig::new(&args.kind, merged))?;
 
-    Ok(source)
+    Ok(source.to_config()?)
 }
 
 /// The config at `path`, or an empty one if there's none yet.
-fn load_or_create(path: &Path) -> anyhow::Result<Config> {
+fn load_or_create(registry: &Registry, path: &Path) -> anyhow::Result<Config> {
     let config = if path.exists() {
-        Config::load(path).with_context(|| format!("bad config {}", path.display()))?
+        registry
+            .load(path)
+            .with_context(|| format!("bad config {}", path.display()))?
     } else {
         Config::default()
     };
@@ -505,21 +516,26 @@ fn load_or_create(path: &Path) -> anyhow::Result<Config> {
     Ok(config)
 }
 
+/// Whether `existing` is `source`, each setting as its type writes it.
+fn is_same(existing: &SourceConfig, source: &SourceConfig) -> anyhow::Result<bool> {
+    Ok(Typed::parse(existing)?.to_config()? == *source)
+}
+
 /// Adds the source `args` describe to the config, or updates the one with its key, and says
 /// which it did as `added`, `updated` or `unchanged`, with the key.
-fn add_source(args: &AddArgs) -> anyhow::Result<String> {
+fn add_source(args: &AddArgs, registry: &Registry) -> anyhow::Result<String> {
     let _lock = files::lock_directory(&args.config)
         .with_context(|| format!("locking the config {}", args.config.display()))?;
 
-    let config = load_or_create(&args.config)?;
-    let source = parse_source(args, &config).context("bad source")?;
-    let key = source.key();
-    let existing = config.find(&key);
+    let config = load_or_create(registry, &args.config)?;
+    let source = parse_source(args, registry, &config).context("bad source")?;
+    let key = registry.key(&config, &source).context("bad source")?;
+    let existing = registry.find(&config, &key);
 
-    let is_unchanged = existing
-        .map(serde_json::to_value)
-        .transpose()?
-        .is_some_and(|existing| serde_json::to_value(&source).ok() == Some(existing));
+    let is_unchanged = match existing {
+        Some(existing) => is_same(existing, &source)?,
+        None => false,
+    };
 
     let status = if is_unchanged {
         "unchanged"
@@ -530,9 +546,10 @@ fn add_source(args: &AddArgs) -> anyhow::Result<String> {
     };
 
     if !is_unchanged {
-        config
-            .with_source(source)
-            .save(&args.config)
+        let edited = registry.with_source(&config, source)?;
+
+        registry
+            .save(&edited, &args.config)
             .with_context(|| format!("saving the config {}", args.config.display()))?;
     }
 
@@ -541,28 +558,33 @@ fn add_source(args: &AddArgs) -> anyhow::Result<String> {
 
 /// `botwatch add`.
 pub fn add(args: AddArgs) -> anyhow::Result<()> {
-    println!("{}", add_source(&args)?);
+    println!("{}", add_source(&args, &types::registry()?)?);
 
     Ok(())
 }
 
 /// Removes the sources with `keys` from the config at `path`, returning the keys it removed.
-fn remove_sources(path: &Path, keys: &[String]) -> anyhow::Result<BTreeSet<String>> {
+fn remove_sources(
+    registry: &Registry,
+    path: &Path,
+    keys: &[String],
+) -> anyhow::Result<BTreeSet<String>> {
     let _lock = files::lock_directory(path)
         .with_context(|| format!("locking the config {}", path.display()))?;
 
-    let config = Config::load(path).with_context(|| format!("bad config {}", path.display()))?;
+    let config = registry
+        .load(path)
+        .with_context(|| format!("bad config {}", path.display()))?;
 
     let removed: BTreeSet<String> = keys
         .iter()
-        .filter(|key| config.find(key).is_some())
+        .filter(|key| registry.find(&config, key).is_some())
         .cloned()
         .collect();
 
     if !removed.is_empty() {
-        config
-            .without(&removed)
-            .save(path)
+        registry
+            .save(&registry.without(&config, &removed)?, path)
             .with_context(|| format!("saving the config {}", path.display()))?;
     }
 
@@ -571,7 +593,7 @@ fn remove_sources(path: &Path, keys: &[String]) -> anyhow::Result<BTreeSet<Strin
 
 /// `botwatch remove`.
 pub fn remove(args: RemoveArgs) -> anyhow::Result<()> {
-    let removed = remove_sources(&args.config, &args.keys)?;
+    let removed = remove_sources(&types::registry()?, &args.config, &args.keys)?;
 
     for key in &args.keys {
         if removed.contains(key) {
@@ -638,9 +660,14 @@ mod tests {
     }
 
     fn written(config: &Path) -> Value {
-        let config = Config::load(config).unwrap();
+        let config = types::registry().unwrap().load(config).unwrap();
 
         serde_json::to_value(config).unwrap()
+    }
+
+    /// What `add` says it did for `args`.
+    fn added(args: &AddArgs) -> anyhow::Result<String> {
+        add_source(args, &types::registry().unwrap())
     }
 
     #[test]
@@ -648,7 +675,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let config = directory.path().join("watch.yaml");
 
-        let status = add_source(&args(
+        let status = added(&args(
             &config,
             &[
                 "file",
@@ -679,7 +706,7 @@ mod tests {
         let config = directory.path().join("watch.json");
         let cwd = directory.path().to_string_lossy().into_owned();
 
-        let status = add_source(&args(
+        let status = added(&args(
             &config,
             &[
                 "command",
@@ -709,18 +736,18 @@ mod tests {
     fn add_updates_keeping_other_settings_and_says_when_unchanged() {
         let directory = tempfile::tempdir().unwrap();
         let config = directory.path().join("watch.yaml");
-        add_source(&args(
+        added(&args(
             &config,
             &["file", "/var/log/app.jsonl", "--delay", "30s"],
         ))
         .unwrap();
 
-        let updated = add_source(&args(
+        let updated = added(&args(
             &config,
             &["file", "/var/log/app.jsonl", "--quiet-after", "3d"],
         ))
         .unwrap();
-        let unchanged = add_source(&args(&config, &["file", "/var/log/app.jsonl"])).unwrap();
+        let unchanged = added(&args(&config, &["file", "/var/log/app.jsonl"])).unwrap();
 
         let source = &written(&config)["sources"][0];
         assert_eq!(updated, "updated file:/var/log/app.jsonl");
@@ -734,7 +761,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let config = directory.path().join("watch.yaml");
 
-        let status = add_source(&args(
+        let status = added(&args(
             &config,
             &[
                 "github",
@@ -786,7 +813,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let config = directory.path().join("watch.yaml");
 
-        let misplaced = add_source(&args(
+        let misplaced = added(&args(
             &config,
             &["file", "/var/log/app.jsonl", "--timeout", "5s"],
         ));
@@ -800,7 +827,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let config = directory.path().join("watch.yaml");
 
-        let status = add_source(&args(
+        let status = added(&args(
             &config,
             &[
                 "slack",
@@ -836,19 +863,19 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let config = directory.path().join("watch.yaml");
 
-        add_source(&args(
+        added(&args(
             &config,
             &["slack", "C0123456789", "--discover-threads"],
         ))
         .unwrap();
         let on = written(&config)["sources"][0]["discover_threads"].clone();
-        add_source(&args(
+        added(&args(
             &config,
             &["slack", "C0123456789", "--no-discover-threads"],
         ))
         .unwrap();
         let off = written(&config)["sources"][0]["discover_threads"].clone();
-        let on_thread = add_source(&args(
+        let on_thread = added(&args(
             &config,
             &[
                 "slack",
@@ -858,7 +885,7 @@ mod tests {
                 "--discover-threads",
             ],
         ));
-        let misplaced = add_source(&args(
+        let misplaced = added(&args(
             &config,
             &[
                 "file",
@@ -878,10 +905,11 @@ mod tests {
     fn remove_sources_drops_only_what_is_watched() {
         let directory = tempfile::tempdir().unwrap();
         let config = directory.path().join("watch.yaml");
-        add_source(&args(&config, &["file", "/var/log/app.jsonl"])).unwrap();
-        add_source(&args(&config, &["file", "/var/log/web.jsonl"])).unwrap();
+        added(&args(&config, &["file", "/var/log/app.jsonl"])).unwrap();
+        added(&args(&config, &["file", "/var/log/web.jsonl"])).unwrap();
 
         let removed = remove_sources(
+            &types::registry().unwrap(),
             &config,
             &[
                 "file:/var/log/app.jsonl".to_owned(),
@@ -908,8 +936,8 @@ mod tests {
         create_repository(&repo);
         let target = format!("{}/./", repo.display());
 
-        let short = add_source(&args(&config, &["git", &target, "--ref", "main"])).unwrap();
-        let full = add_source(&args(
+        let short = added(&args(&config, &["git", &target, "--ref", "main"])).unwrap();
+        let full = added(&args(
             &config,
             &[
                 "git",
@@ -942,10 +970,10 @@ mod tests {
         create_repository(&repo);
         let repo = repo.to_string_lossy();
 
-        let without = add_source(&args(&config, &["git", &repo]));
-        let misplaced = add_source(&args(&config, &["file", &repo, "--ref", "main"]));
-        let missing = add_source(&args(&config, &["git", &repo, "--ref", "release"]));
-        let commit = add_source(&args(&config, &["git", &repo, "--ref", "HEAD~0"]));
+        let without = added(&args(&config, &["git", &repo]));
+        let misplaced = added(&args(&config, &["file", &repo, "--ref", "main"]));
+        let missing = added(&args(&config, &["git", &repo, "--ref", "release"]));
+        let commit = added(&args(&config, &["git", &repo, "--ref", "HEAD~0"]));
 
         assert!(without.is_err());
         assert!(misplaced.is_err());
@@ -959,7 +987,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let config = directory.path().join("watch.yaml");
 
-        let pubsub = add_source(&args(
+        let pubsub = added(&args(
             &config,
             &[
                 "pubsub",
@@ -975,7 +1003,7 @@ mod tests {
             ],
         ))
         .unwrap();
-        let iam = add_source(&args(
+        let iam = added(&args(
             &config,
             &[
                 "gcp_iam",
@@ -1020,7 +1048,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let config = directory.path().join("watch.yaml");
 
-        let topic = add_source(&args(
+        let topic = added(&args(
             &config,
             &[
                 "file",
@@ -1029,7 +1057,7 @@ mod tests {
                 "projects/app-project/topics/alerts",
             ],
         ));
-        let member = add_source(&args(
+        let member = added(&args(
             &config,
             &[
                 "pubsub",

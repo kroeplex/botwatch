@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
+use futures::stream::SelectAll;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::time::Instant;
@@ -14,12 +15,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::engine;
 use crate::engine::Pending;
-use crate::engine::Service;
+use crate::pubsub;
 use crate::pubsub::api::PubSubError;
 use crate::pubsub::engine::Engine;
-use crate::pubsub::engine::Outages;
 use crate::record;
 use crate::record::RunEvent;
+use crate::service::Reports;
+use crate::service::Services;
 use crate::source;
 use crate::source::BoxSource;
 use crate::source::SourceError;
@@ -102,12 +104,9 @@ pub struct Peek {
     /// The sources, built for one look, by key, in the config's order.
     pub sources: Vec<(String, BoxSource)>,
 
-    /// The peek's services, in the order they were started.
-    pub services: Vec<Box<dyn Service>>,
-
-    /// The Pub/Sub engine, if a source uses one, which reports what goes down, and tells a
-    /// source cut off at the timeout.
-    pub pubsub: Option<(Engine, Outages)>,
+    /// The peek's services, closed once every source is dropped: the Pub/Sub engine among
+    /// them, if a source uses one, tells a source cut off at the timeout.
+    pub services: Services,
 
     /// How long it looks.
     pub timeout: Duration,
@@ -268,18 +267,17 @@ fn handle(
 
 /// Looks once at every source, all at once, until one would wake the caller, every one has
 /// finished, `stop` is cancelled, or `timeout` passes, when each source still looking is
-/// reported unchecked: `cut_off` for a Pub/Sub source whose pull was in flight as its feed
-/// closed, and `timeout` for any other.
+/// reported unchecked. Beside them, it writes each of `reports` as it comes.
 async fn look_at_sources(
     look: &mut Look,
     sources: Vec<(String, BoxSource)>,
-    pubsub: Option<(Engine, Outages)>,
+    mut reports: SelectAll<Reports>,
+    pubsub_engine: Option<Engine>,
     timeout: Duration,
     stop: &CancellationToken,
 ) {
     let keys: Vec<String> = sources.iter().map(|(key, _source)| key.clone()).collect();
     let mut looking: BTreeSet<String> = keys.iter().cloned().collect();
-    let (engine, mut outages) = pubsub.unzip();
 
     let mut pending: FuturesUnordered<Pending> = sources
         .into_iter()
@@ -299,11 +297,7 @@ async fn look_at_sources(
 
                 break;
             }
-            Some(outage) = engine::next_outage(&mut outages) => {
-                let (key, event) = outage.into_event();
-
-                look.report(&key, event.to_value());
-            }
+            (key, event) = engine::next_report(&mut reports) => look.report(&key, event.to_value()),
             Some((key, source, step)) = pending.next() => {
                 match handle(look, &key, source, step) {
                     Some(source) => pending.push(engine::pend(key, source)),
@@ -318,7 +312,11 @@ async fn look_at_sources(
     // Dropping the sources closes their feeds, which notes a pull cut off.
     drop(pending);
 
-    let is_cut_off = |key: &str| engine.as_ref().is_some_and(|engine| engine.is_cut_off(key));
+    let is_cut_off = |key: &str| {
+        pubsub_engine
+            .as_ref()
+            .is_some_and(|pubsub_engine| pubsub_engine.is_cut_off(key))
+    };
 
     for key in keys
         .iter()
@@ -353,13 +351,25 @@ pub async fn peek(
     look.replay(buffer);
 
     let mut services = peek.services;
+    let reports = services.reports();
+    let pubsub_engine: Option<Engine> = services.get(pubsub::engine::SERVICE).cloned();
 
     if !look.is_woken {
-        engine::start(&mut services, &stop).await;
-        look_at_sources(&mut look, peek.sources, peek.pubsub, peek.timeout, &stop).await;
+        services.open(&stop).await;
+
+        let sources = peek.sources;
+        look_at_sources(
+            &mut look,
+            sources,
+            reports,
+            pubsub_engine,
+            peek.timeout,
+            &stop,
+        )
+        .await;
     }
 
-    engine::close(services).await;
+    services.close().await;
 
     let drained = tokio::select! {
         () = stop.cancelled() => None,
@@ -486,8 +496,7 @@ mod tests {
 
         let plan = Peek {
             sources: vec![(KEY.to_owned(), source)],
-            services: Vec::new(),
-            pubsub: None,
+            services: Services::default(),
             timeout: Duration::from_millis(100),
         };
         let out = Shared::default();
@@ -564,8 +573,7 @@ mod tests {
         });
         let plan = Peek {
             sources: vec![(KEY.to_owned(), source)],
-            services: Vec::new(),
-            pubsub: None,
+            services: Services::default(),
             timeout: TIMEOUT,
         };
         let stop = CancellationToken::new();
@@ -576,6 +584,40 @@ mod tests {
             .unwrap();
 
         assert_eq!(outcome, PeekOutcome::Stopped);
+    }
+
+    #[tokio::test]
+    async fn peek_writes_what_its_services_report_while_it_looks() {
+        let source: BoxSource = Box::new(Script {
+            steps: vec![Ok(checkpoint())].into(),
+        });
+        let down = RunEvent::SourceDown {
+            id: "4b0c7e1f".to_owned(),
+            time: Time::now(),
+            error: "HTTP 503: down".to_owned(),
+        };
+        let reports: Reports = Box::pin(futures::stream::iter([(KEY.to_owned(), down)]));
+        let plan = Peek {
+            sources: vec![(KEY.to_owned(), source)],
+            services: Services::reporting(reports),
+            timeout: Duration::from_millis(100),
+        };
+        let out = Shared::default();
+
+        let outcome = peek(
+            plan,
+            &[],
+            Writer::spawn(out.clone()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+        let lines = out.lines();
+        let kinds: Vec<&Value> = lines.iter().map(|line| &line["event"]["type"]).collect();
+        assert_eq!(outcome, PeekOutcome::Incomplete);
+        assert_eq!(kinds, [record::SOURCE_DOWN, SOURCE_UNCHECKED]);
+        assert_eq!(lines[0]["wake"], false);
     }
 
     #[test]

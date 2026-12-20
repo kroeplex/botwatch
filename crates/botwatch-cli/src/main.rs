@@ -2,6 +2,7 @@
 //! the events to stdout as JSON lines. `run` is the default command.
 
 mod clients;
+mod types;
 mod edit;
 mod defaults;
 mod show;

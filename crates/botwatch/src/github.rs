@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::config::SourceConfig;
+use crate::config::ConfigError;
 use crate::delay::Delay;
 use crate::delay::Held;
 use crate::driver::Deferred;
@@ -43,10 +43,13 @@ use crate::github::events::ReviewComment;
 use crate::github::events::StateName;
 use crate::github::exclude::ExcludeRule;
 use crate::lax;
-use crate::registry::BuildError;
 use crate::registry::Built;
-use crate::registry::Context;
-use crate::registry::SourceType;
+use crate::registry::Configs;
+use crate::registry::Policy;
+use crate::registry::SourceSettings;
+use crate::registry::Stored;
+use crate::registry::TypedSourceType;
+use crate::service::Services;
 use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::source;
@@ -648,15 +651,22 @@ pub struct GitHubConfig {
     pub start_after: Option<Time>,
 }
 
-impl GitHubConfig {
+impl SourceSettings for GitHubConfig {
+    type Defaults = GitHubDefaults;
+
     /// The source's key, `github:<repo>#<pull>`.
-    pub fn key(&self) -> String {
+    fn key(&self) -> String {
         format!("{TYPE}:{}#{}", self.repo, self.pull)
+    }
+
+    /// How long it can go quiet before it's reported, if ever.
+    fn quiet_after(&self) -> Option<Duration> {
+        self.quiet_after.map(|Span(duration)| duration)
     }
 
     /// Checks the settings serde can't: a repository's full name, a pull request number more
     /// than zero, a poll interval more than zero, and a `quiet_after` in range.
-    pub fn check(&self) -> Result<(), InvalidSetting> {
+    fn check(&self) -> Result<(), InvalidSetting> {
         if !REPO.is_match(&self.repo) {
             return Err(InvalidSetting(format!(
                 "not a repository such as octo-org/octo-repo: {}",
@@ -676,7 +686,7 @@ impl GitHubConfig {
 
     /// This source as it runs: with each setting it leaves unset that `defaults` gives, and the
     /// default exclude rules ahead of its own.
-    pub fn resolve(&self, defaults: &GitHubDefaults) -> Self {
+    fn resolve(&self, defaults: &GitHubDefaults) -> Self {
         let exclude = match &defaults.exclude {
             Some(inherited) => Some(
                 inherited
@@ -695,7 +705,9 @@ impl GitHubConfig {
             ..self.clone()
         }
     }
+}
 
+impl GitHubConfig {
     /// The state it starts from while it has no saved state, if not now: from the start of
     /// `start_after`'s second, since GitHub's times are whole seconds.
     pub fn start_state(&self) -> Option<GitHubState> {
@@ -704,11 +716,11 @@ impl GitHubConfig {
     }
 
     /// Its source, read through `client`, from `stored`, its saved state, or else its start
-    /// state, or else from now by GitHub's clock. With `once`, it makes one poll.
+    /// state, or else from now by GitHub's clock. For a peek, it makes one poll.
     pub fn watch(
         &self,
         stored: Option<&Value>,
-        once: bool,
+        policy: Policy,
         client: Arc<Client>,
     ) -> Result<BoxSource, SourceError> {
         let stored: Option<GitHubState> = source::untag_state(TYPE, stored)?;
@@ -728,7 +740,7 @@ impl GitHubConfig {
                 .map_or(DEFAULT_POLL_INTERVAL, |span| span.0),
             active: None,
             delay: Delay(Duration::ZERO),
-            once,
+            once: policy == Policy::Peek,
         };
 
         Ok(source::erase(TYPE, deferred(pull, exclude, start, pacing)))
@@ -755,50 +767,30 @@ impl GitHubType {
     }
 }
 
-impl SourceType for GitHubType {
-    fn kind(&self) -> &'static str {
-        TYPE
-    }
+impl TypedSourceType for GitHubType {
+    type Settings = GitHubConfig;
+
+    const KIND: &'static str = TYPE;
 
     fn build(
         &self,
-        configs: &[SourceConfig],
-        stored: &BTreeMap<String, Value>,
-        context: &Context,
-    ) -> Result<Built, BuildError> {
-        let mut built = Built::default();
-        let mut client: Option<Arc<Client>> = None;
+        configs: Configs<GitHubConfig>,
+        stored: Stored,
+        policy: Policy,
+        _services: &Services,
+    ) -> Result<Built, ConfigError> {
+        let client = Client::new(&self.token, self.base_url.as_deref()).map_err(|error| {
+            ConfigError::Type {
+                kind: TYPE.to_owned(),
+                error: Box::new(error),
+            }
+        })?;
 
-        for config in configs {
-            let SourceConfig::GitHub(config) = config else {
-                continue;
-            };
+        let client = Arc::new(client);
 
-            let key = config.key();
-
-            let failed = |error: SourceError| BuildError::Source {
-                key: key.clone(),
-                error,
-            };
-
-            let shared = match &client {
-                Some(shared) => Arc::clone(shared),
-                None => {
-                    let created = Client::new(&self.token, self.base_url.as_deref())
-                        .map_err(|error| failed(SourceError::Failed(Box::new(error))))?;
-
-                    Arc::clone(client.insert(Arc::new(created)))
-                }
-            };
-
-            let source = config
-                .watch(stored.get(&key), context.once, shared)
-                .map_err(failed)?;
-
-            built.sources.push((key, source));
-        }
-
-        Ok(built)
+        Built::of(&configs.sources, &stored, |config, state| {
+            config.watch(state, policy, Arc::clone(&client))
+        })
     }
 }
 

@@ -1,0 +1,215 @@
+//! The source types this botwatch knows of: the closed set it registers with the library,
+//! with the tokens they read from the environment, and each source read as its type reads
+//! it, for the editing commands and `show`.
+
+use std::sync::Arc;
+
+use anyhow::ensure;
+use botwatch::command;
+use botwatch::command::CommandConfig;
+use botwatch::command::CommandType;
+use botwatch::config::Config;
+use botwatch::config::ConfigError;
+use botwatch::config::SourceConfig;
+use botwatch::file;
+use botwatch::file::FileConfig;
+use botwatch::file::FileType;
+use botwatch::gcp_iam;
+use botwatch::gcp_iam::GcpIamConfig;
+use botwatch::gcp_iam::GcpIamType;
+use botwatch::git;
+use botwatch::git::GitConfig;
+use botwatch::git::GitType;
+use botwatch::github;
+use botwatch::github::GitHubConfig;
+use botwatch::github::GitHubType;
+use botwatch::pubsub;
+use botwatch::pubsub::PubsubConfig;
+use botwatch::pubsub::PubsubType;
+use botwatch::pubsub::engine::EngineType;
+use botwatch::registry::Registry;
+use botwatch::registry::SourceSettings;
+use botwatch::slack;
+use botwatch::slack::SlackConfig;
+use botwatch::slack::SlackType;
+use botwatch::slack::web::WebApi;
+use serde_json::Value;
+
+use crate::clients::Apis;
+
+/// The source types botwatch knows of.
+pub const SOURCE_TYPES: [&str; 7] = [
+    "slack", "github", "file", "git", "pubsub", "gcp_iam", "command",
+];
+
+/// The variable GitHub sources read their token from.
+const GITHUB_TOKEN: &str = "GITHUB_TOKEN";
+
+/// A test setting: the GitHub REST API's base URL, in place of GitHub's.
+const GITHUB_API_URL: &str = "BOTWATCH_GITHUB_API_URL";
+
+/// The variable Slack sources read their token from.
+const SLACK_TOKEN: &str = "SLACK_TOKEN";
+
+/// A test setting: the Slack Web API's base URL, in place of Slack's.
+const SLACK_API_URL: &str = "BOTWATCH_SLACK_API_URL";
+
+/// The environment variable `name`, if it's set and not empty.
+fn read_env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// The source types botwatch runs, each with the token it reads, if set, and the Pub/Sub
+/// engine its Pub/Sub sources need, as a service. The doorbell's service is a run's to
+/// register, once its config sets one.
+pub fn registry() -> anyhow::Result<Registry> {
+    let github = GitHubType::new(
+        read_env(GITHUB_TOKEN).unwrap_or_default(),
+        read_env(GITHUB_API_URL),
+    );
+
+    let slack_api = WebApi::new(
+        &read_env(SLACK_TOKEN).unwrap_or_default(),
+        read_env(SLACK_API_URL).as_deref(),
+    )?;
+
+    let apis = Apis::new()?;
+
+    let mut registry = Registry::default();
+    registry.register(Box::new(SlackType::new(Arc::new(slack_api))));
+    registry.register(Box::new(github));
+    registry.register(Box::new(FileType));
+    registry.register(Box::new(GitType));
+    registry.register(Box::new(PubsubType));
+    registry.register(Box::new(GcpIamType(apis.iam)));
+    registry.register(Box::new(CommandType));
+    registry.register_service(Box::new(EngineType::new(apis.pubsub)));
+
+    Ok(registry)
+}
+
+/// Whether `config` watches a source of the type `kind`.
+fn watches(config: &Config, kind: &str) -> bool {
+    config.sources().iter().any(|source| source.kind() == kind)
+}
+
+/// Checks that the token each of `config`'s sources reads is set, for a run or a peek.
+pub fn check_tokens(config: &Config) -> anyhow::Result<()> {
+    let tokens = [(slack::TYPE, SLACK_TOKEN), (github::TYPE, GITHUB_TOKEN)];
+
+    for (kind, variable) in tokens {
+        ensure!(
+            read_env(variable).is_some() || !watches(config, kind),
+            "set {variable}"
+        );
+    }
+
+    Ok(())
+}
+
+/// A source, read as its type reads it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Typed {
+    Slack(SlackConfig),
+    File(FileConfig),
+    Git(GitConfig),
+    Pubsub(PubsubConfig),
+    GcpIam(GcpIamConfig),
+    Command(CommandConfig),
+    GitHub(GitHubConfig),
+}
+
+impl Typed {
+    /// `source` as its type reads it, checked, without its type's defaults.
+    pub fn parse(source: &SourceConfig) -> Result<Self, ConfigError> {
+        let typed = match source.kind() {
+            slack::TYPE => Self::Slack(SlackConfig::parse(source)?),
+            file::TYPE => Self::File(FileConfig::parse(source)?),
+            git::TYPE => Self::Git(GitConfig::parse(source)?),
+            pubsub::TYPE => Self::Pubsub(PubsubConfig::parse(source)?),
+            gcp_iam::TYPE => Self::GcpIam(GcpIamConfig::parse(source)?),
+            command::TYPE => Self::Command(CommandConfig::parse(source)?),
+            github::TYPE => Self::GitHub(GitHubConfig::parse(source)?),
+            other => return Err(ConfigError::Unregistered(other.to_owned())),
+        };
+
+        Ok(typed)
+    }
+
+    /// `source` as it runs, with its type's defaults in `config` applied.
+    pub fn running(source: &SourceConfig, config: &Config) -> Result<Self, ConfigError> {
+        let defaults = config.defaults_of(source.kind());
+
+        let typed = match source.kind() {
+            slack::TYPE => Self::Slack(SlackConfig::running(source, defaults)?),
+            file::TYPE => Self::File(FileConfig::running(source, defaults)?),
+            git::TYPE => Self::Git(GitConfig::running(source, defaults)?),
+            pubsub::TYPE => Self::Pubsub(PubsubConfig::running(source, defaults)?),
+            gcp_iam::TYPE => Self::GcpIam(GcpIamConfig::running(source, defaults)?),
+            command::TYPE => Self::Command(CommandConfig::running(source, defaults)?),
+            github::TYPE => Self::GitHub(GitHubConfig::running(source, defaults)?),
+            other => return Err(ConfigError::Unregistered(other.to_owned())),
+        };
+
+        Ok(typed)
+    }
+
+    /// Its key.
+    pub fn key(&self) -> String {
+        match self {
+            Self::Slack(source) => source.key(),
+            Self::File(source) => source.key(),
+            Self::Git(source) => source.key(),
+            Self::Pubsub(source) => source.key(),
+            Self::GcpIam(source) => source.key(),
+            Self::Command(source) => source.key(),
+            Self::GitHub(source) => source.key(),
+        }
+    }
+
+    /// Its settings, as a config writes them, without its `type`.
+    pub fn settings(&self) -> Result<Value, serde_json::Error> {
+        match self {
+            Self::Slack(source) => serde_json::to_value(source),
+            Self::File(source) => serde_json::to_value(source),
+            Self::Git(source) => serde_json::to_value(source),
+            Self::Pubsub(source) => serde_json::to_value(source),
+            Self::GcpIam(source) => serde_json::to_value(source),
+            Self::Command(source) => serde_json::to_value(source),
+            Self::GitHub(source) => serde_json::to_value(source),
+        }
+    }
+
+    /// The source as a config writes it, each setting as its type writes it.
+    pub fn to_config(&self) -> Result<SourceConfig, serde_json::Error> {
+        let kind = match self {
+            Self::Slack(_) => slack::TYPE,
+            Self::File(_) => file::TYPE,
+            Self::Git(_) => git::TYPE,
+            Self::Pubsub(_) => pubsub::TYPE,
+            Self::GcpIam(_) => gcp_iam::TYPE,
+            Self::Command(_) => command::TYPE,
+            Self::GitHub(_) => github::TYPE,
+        };
+
+        let settings = match self.settings()? {
+            Value::Object(settings) => settings,
+            _ => serde_json::Map::new(),
+        };
+
+        Ok(SourceConfig::new(kind, settings))
+    }
+
+    /// Where a stored state says the source is up to, for people.
+    pub fn describe(&self, stored: &Value) -> Option<String> {
+        match self {
+            Self::Slack(_) => SlackConfig::describe(stored),
+            Self::File(_) => FileConfig::describe(stored),
+            Self::Git(_) => GitConfig::describe(stored),
+            Self::Pubsub(_) => PubsubConfig::describe(stored),
+            Self::GcpIam(_) => GcpIamConfig::describe(stored),
+            Self::Command(_) => CommandConfig::describe(stored),
+            Self::GitHub(_) => GitHubConfig::describe(stored),
+        }
+    }
+}

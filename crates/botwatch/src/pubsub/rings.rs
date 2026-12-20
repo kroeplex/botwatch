@@ -23,9 +23,11 @@ use serde::Serialize;
 use tokio::sync::Notify;
 use tokio::sync::watch;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
+use crate::config::Config;
+use crate::config::ConfigError;
 use crate::duration::Span;
-use crate::engine::Service;
 use crate::pubsub;
 use crate::pubsub::api::PubSubError;
 use crate::pubsub::api::ReceivedMessage;
@@ -35,9 +37,15 @@ use crate::pubsub::engine::Feed;
 use crate::pubsub::engine::FeedSpec;
 use crate::pubsub::engine::Mode;
 use crate::pubsub::engine::Outage;
+use crate::service::Needs;
+use crate::service::Service;
+use crate::service::ServiceType;
+use crate::service::Services;
+use crate::service::Started;
 use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::slack::ts::Ts;
+use crate::source::BoxError;
 use crate::time::Time;
 
 /// The doorbell contract's version, as its `botwatch` attribute carries it.
@@ -599,8 +607,8 @@ impl RingSource {
 
 impl Service for RingSource {
     /// Opens the subscription, as [`RingSource::open`] does.
-    fn start(&mut self) -> BoxFuture<'_, ()> {
-        Box::pin(self.open())
+    fn open(&mut self) -> BoxFuture<'_, ()> {
+        Box::pin(RingSource::open(self))
     }
 
     /// Closes nothing of its own: the engine it's on stops its pulling and hands back its
@@ -700,6 +708,75 @@ impl DoorbellConfig {
             rings: Rings::Slack,
             safety_net: self.poll_interval,
         }
+    }
+}
+
+/// The name the doorbell's service is started by.
+pub const SERVICE: &str = "doorbell";
+
+/// The ring source `config` sets, from its `doorbell` key or its ring entry in `sources`, if
+/// either, checked.
+pub fn ring(config: &Config) -> Result<Option<RingConfig>, ConfigError> {
+    let ring = match (&config.doorbell, &config.ring_entry) {
+        (Some(doorbell), _) => {
+            let doorbell: DoorbellConfig = serde_json::from_value(doorbell.clone())?;
+            doorbell.check()?;
+
+            Some(doorbell.to_ring())
+        }
+        (None, Some(entry)) => {
+            let ring: RingConfig = entry.ring.read()?;
+            ring.check()?;
+
+            Some(ring)
+        }
+        (None, None) => None,
+    };
+
+    Ok(ring)
+}
+
+/// The doorbell, as a service: a config's ring source, on the run's Pub/Sub engine, which a
+/// run starts once it sets one, whether or not a source type needs it.
+pub struct DoorbellType {
+    ring: RingConfig,
+}
+
+impl DoorbellType {
+    /// The doorbell on `ring`.
+    pub fn new(ring: RingConfig) -> Self {
+        Self { ring }
+    }
+}
+
+impl ServiceType for DoorbellType {
+    fn name(&self) -> &'static str {
+        SERVICE
+    }
+
+    fn needs(&self) -> Needs {
+        Needs::from([pubsub::engine::SERVICE])
+    }
+
+    fn is_wanted(&self) -> bool {
+        true
+    }
+
+    fn start<'a>(
+        &'a self,
+        services: &'a Services,
+        _stop: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Started, BoxError>> {
+        Box::pin(async move {
+            let engine: &Engine = services
+                .get(pubsub::engine::SERVICE)
+                .ok_or("the Pub/Sub engine isn't started")?;
+
+            Ok(Started {
+                service: Box::new(self.ring.create(engine)),
+                reports: None,
+            })
+        })
     }
 }
 

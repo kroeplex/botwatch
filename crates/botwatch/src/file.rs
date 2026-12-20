@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::delay::Delay;
+use crate::config::ConfigError;
 use crate::delay::Held;
 use crate::driver::Deferred;
 use crate::driver::Pacing;
@@ -31,6 +31,13 @@ use crate::filter::FieldPath;
 use crate::filter::Filter;
 use crate::filter::IncludeRule;
 use crate::filter::Object;
+use crate::registry::Built;
+use crate::registry::Configs;
+use crate::registry::Policy;
+use crate::registry::SourceSettings;
+use crate::registry::Stored;
+use crate::registry::TypedSourceType;
+use crate::service::Services;
 use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::settings::LocalDefaults;
@@ -733,21 +740,28 @@ async fn find_start(path: String) -> Result<FileState, SourceError> {
         .map_err(|error| SourceError::Failed(Box::new(error)))
 }
 
-impl FileConfig {
+impl SourceSettings for FileConfig {
+    type Defaults = LocalDefaults;
+
     /// The source's key, `file:<path>`.
-    pub fn key(&self) -> String {
+    fn key(&self) -> String {
         format!("{TYPE}:{}", self.path)
+    }
+
+    /// How long it can go quiet before it's reported, if ever.
+    fn quiet_after(&self) -> Option<Duration> {
+        self.quiet_after.map(|Span(duration)| duration)
     }
 
     /// Checks the settings serde can't: a poll interval more than zero, and a `quiet_after`
     /// in range.
-    pub fn check(&self) -> Result<(), InvalidSetting> {
+    fn check(&self) -> Result<(), InvalidSetting> {
         settings::check_positive("poll_interval", self.poll_interval)?;
         settings::check_quiet_after(self.quiet_after)
     }
 
     /// This source as it runs: with each setting it leaves unset that `defaults` gives.
-    pub fn resolve(&self, defaults: &LocalDefaults) -> Self {
+    fn resolve(&self, defaults: &LocalDefaults) -> Self {
         Self {
             poll_interval: self.poll_interval.or(defaults.poll_interval),
             delay: self.delay.or(defaults.delay),
@@ -755,10 +769,13 @@ impl FileConfig {
             ..self.clone()
         }
     }
+}
 
+impl FileConfig {
     /// Its source, from `stored`, its saved state, or else its `start_after`, or else from
-    /// the end of the file as it first polls. With `once`, it makes one poll.
-    pub fn watch(&self, stored: Option<&Value>, once: bool) -> Result<BoxSource, SourceError> {
+    /// the end of the file as it first polls. For a peek, it makes one poll, and holds
+    /// nothing back, since a peek saves nothing for a delay to protect.
+    pub fn watch(&self, stored: Option<&Value>, policy: Policy) -> Result<BoxSource, SourceError> {
         let stored: Option<FileState> = source::untag_state(TYPE, stored)?;
 
         let start = stored.or_else(|| {
@@ -782,8 +799,8 @@ impl FileConfig {
                 .poll_interval
                 .map_or(DEFAULT_POLL_INTERVAL, |span| span.0),
             active: None,
-            delay: Delay(self.delay.map_or(Duration::ZERO, |span| span.0)),
-            once,
+            delay: policy.delay(self.delay),
+            once: policy.is_peek(),
         };
 
         let settings = Arc::new(settings);
@@ -809,9 +826,34 @@ impl FileConfig {
     }
 }
 
+/// The file source type, whose sources are each built on their own.
+pub struct FileType;
+
+impl TypedSourceType for FileType {
+    type Settings = FileConfig;
+
+    const KIND: &'static str = TYPE;
+
+    fn build(
+        &self,
+        configs: Configs<FileConfig>,
+        stored: Stored,
+        policy: Policy,
+        _services: &Services,
+    ) -> Result<Built, ConfigError> {
+        Built::of(&configs.sources, &stored, |config, state| {
+            config.watch(state, policy)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::config::SourceConfig;
+    use crate::registry::SourceType;
+    use crate::registry::Watched;
 
     use std::io::Write;
     use std::path::Path;
@@ -1078,7 +1120,14 @@ mod tests {
         let path = directory.path().join("session.jsonl");
         append(&path, "{\"uuid\": \"a1\"}\n");
         let config = config(serde_json::json!({"path": path, "poll_interval": "10ms"}));
-        let mut source = config.watch(None, false).unwrap();
+        let mut source = config
+            .watch(
+                None,
+                Policy::Run {
+                    has_state_file: true,
+                },
+            )
+            .unwrap();
 
         let checkpoint = next(&mut source).await;
         append(&path, "{\"uuid\": \"b2\"}\n");
@@ -1100,7 +1149,14 @@ mod tests {
         let path = directory.path().join("session.jsonl");
         append(&path, "{\"uuid\": \"a1\"}\n{\"uuid\": \"b2\"}\n");
         let config = config(serde_json::json!({"path": path, "poll_interval": "10ms"}));
-        let mut source = config.watch(None, false).unwrap();
+        let mut source = config
+            .watch(
+                None,
+                Policy::Run {
+                    has_state_file: true,
+                },
+            )
+            .unwrap();
         next(&mut source).await;
 
         std::fs::write(&path, "{\"uuid\": \"c3\"}\n").unwrap();
@@ -1125,7 +1181,14 @@ mod tests {
         append(&path, "");
         let config =
             config(serde_json::json!({"path": path, "poll_interval": "10ms", "delay": "100ms"}));
-        let mut source = config.watch(None, false).unwrap();
+        let mut source = config
+            .watch(
+                None,
+                Policy::Run {
+                    has_state_file: true,
+                },
+            )
+            .unwrap();
         next(&mut source).await;
 
         append(&path, "{\"uuid\": \"a1\"}\n");
@@ -1148,9 +1211,16 @@ mod tests {
         append(&path, "{\"uuid\": \"a1\"}\n");
         let stored = serde_json::json!({"type": "file", "offset": 0, "rewinds": 0});
         let watched = config(serde_json::json!({"path": path, "poll_interval": "10ms"}));
-        let mut source = watched.watch(Some(&stored), true).unwrap();
+        let mut source = watched.watch(Some(&stored), Policy::Peek).unwrap();
         let broken = config(serde_json::json!({"path": directory.path()}));
-        let mut failing = broken.watch(None, false).unwrap();
+        let mut failing = broken
+            .watch(
+                None,
+                Policy::Run {
+                    has_state_file: true,
+                },
+            )
+            .unwrap();
 
         next(&mut source).await;
         let update = next(&mut source).await;
@@ -1160,5 +1230,72 @@ mod tests {
         assert_eq!(events(&update)[0]["id"], "0:0");
         assert_eq!(ended, Step::Done);
         assert!(matches!(failed, Err(SourceError::Failed(_))));
+    }
+
+    fn source_config(json: serde_json::Value) -> SourceConfig {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn watched_applies_the_types_defaults_to_the_settings_a_source_leaves_unset() {
+        let defaults = serde_json::json!({"delay": "30s", "quiet_after": "3d"});
+        let plain =
+            source_config(serde_json::json!({"type": "file", "path": "/var/log/app.jsonl"}));
+        let own = source_config(serde_json::json!({
+            "type": "file",
+            "path": "/var/log/web.jsonl",
+            "quiet_after": "1h",
+        }));
+
+        let plain = SourceType::watched(&FileType, &plain, Some(&defaults)).unwrap();
+        let own = SourceType::watched(&FileType, &own, Some(&defaults)).unwrap();
+        let refused = SourceType::check_defaults(&FileType, &serde_json::json!({"timeout": "5s"}));
+
+        assert_eq!(
+            plain,
+            Watched {
+                key: "file:/var/log/app.jsonl".to_owned(),
+                quiet_after: Some(Duration::from_secs(3 * 86_400)),
+            }
+        );
+        assert_eq!(own.quiet_after, Some(Duration::from_secs(3600)));
+        assert!(refused.is_err());
+    }
+
+    #[tokio::test]
+    async fn build_holds_nothing_back_for_a_peek() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("session.jsonl");
+        append(&path, "");
+        let configs = Configs {
+            sources: vec![source_config(serde_json::json!({
+                "type": "file",
+                "path": path,
+                "poll_interval": "10ms",
+                "delay": "1m",
+            }))],
+            defaults: None,
+            directory: directory.path().to_path_buf(),
+        };
+        let mut built = SourceType::build(
+            &FileType,
+            configs,
+            Stored::new(),
+            Policy::Peek,
+            &Services::default(),
+        )
+        .unwrap();
+        let (_key, source) = &mut built.sources[0];
+
+        source.next().await.unwrap();
+        append(&path, "{\"uuid\": \"a1\"}\n");
+        let found = tokio::time::timeout(TIMEOUT, source.next())
+            .await
+            .unwrap()
+            .unwrap();
+        let ended = source.next().await.unwrap();
+
+        assert_eq!(events(&found).len(), 1);
+        assert_eq!(ended, Step::Done);
     }
 }
