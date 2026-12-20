@@ -7,6 +7,7 @@ pub mod ts;
 pub mod events;
 pub mod exclude;
 pub mod api;
+pub mod web;
 
 #[cfg(test)]
 mod testing;

@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::time::Instant;
 
+use crate::http::HttpError;
 use crate::slack::ts::Ts;
 use crate::time::Time;
 
@@ -63,6 +64,19 @@ pub enum SlackError {
     /// A thread's replies came back without its first message.
     #[error("{method}: no first message in thread {thread_ts}")]
     NoFirstMessage { method: &'static str, thread_ts: Ts },
+
+    /// The call couldn't be made.
+    #[error("calling {method}")]
+    Http {
+        method: &'static str,
+
+        #[source]
+        error: HttpError,
+    },
+
+    /// Slack answered with an error status that isn't retried, such as 404.
+    #[error("{method}: HTTP {status}")]
+    Status { method: &'static str, status: u16 },
 }
 
 /// Calls the Slack Web API, retrying what fails transiently.
