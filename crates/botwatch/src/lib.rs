@@ -9,6 +9,8 @@ pub mod filter;
 pub mod settings;
 pub mod files;
 pub mod yaml;
+pub mod gcp;
+pub mod adc;
 pub mod source;
 pub mod delay;
 pub mod driver;
