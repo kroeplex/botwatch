@@ -76,29 +76,14 @@ fn report(
     finished.records()
 }
 
-/// Milliseconds into its day of `time`, an RFC 3339 UTC time such as
-/// `2026-12-19T12:42:02.677Z`.
-fn millis_of_day(time: &str) -> i64 {
-    let field = |start: usize, end: usize| -> i64 {
-        time[start..end]
-            .parse()
-            .expect("a time's fields are numbers")
-    };
-
-    ((field(11, 13) * 60 + field(14, 16)) * 60 + field(17, 19)) * 1000 + field(20, 23)
+/// Milliseconds from `earlier`'s event time to `later`'s.
+fn gap(earlier: &Record, later: &Record) -> i64 {
+    (later.time() - earlier.time()).num_milliseconds()
 }
 
-/// Milliseconds from `earlier`'s event time to `later`'s, across midnight if need be.
-fn gap(earlier: &Record, later: &Record) -> i64 {
-    let time = |record: &Record| {
-        millis_of_day(
-            record.event["time"]
-                .as_str()
-                .expect("an event's time is a string"),
-        )
-    };
-
-    (time(later) - time(earlier)).rem_euclid(86_400_000)
+/// The cursors a [`RESUMING`] stream was started from, one to a line.
+fn cursors(harness: &Harness) -> String {
+    std::fs::read_to_string(harness.path("cursors.txt")).expect("the stream noted its cursor")
 }
 
 #[test]
@@ -109,6 +94,7 @@ fn stream_reports_each_record_under_its_own_id() {
             serde_json::json!({"id": "a", "level": "error"}),
             serde_json::json!({"id": 7, "level": "warning"}),
         ];
+
         harness.write("new.jsonl", &transcript::lines(&lines));
 
         let records = report(harness, &stream(harness, RESUMING), config::LINGER, &[]);
@@ -129,12 +115,14 @@ fn stream_reports_each_record_under_its_own_id() {
 fn stream_resumes_from_its_cursor_dropping_an_inclusive_first_line() {
     Harness::test(|harness| {
         let source = stream(harness, RESUMING);
+
         harness.write(
             "new.jsonl",
             &transcript::lines(&[serde_json::json!({"id": "a"})]),
         );
         let first = report(harness, &source, config::LINGER, &[]);
         let acknowledged = first[0].seq().to_string();
+
         harness.write(
             "new.jsonl",
             &transcript::lines(&[serde_json::json!({"id": "b"})]),
@@ -143,10 +131,34 @@ fn stream_resumes_from_its_cursor_dropping_an_inclusive_first_line() {
         let records = report(harness, &source, config::LINGER, &["--ack", &acknowledged]);
 
         assert_eq!(record::kinds_and_ids(&records), [("command.record", "b")]);
-        let cursors = std::fs::read_to_string(harness.path("cursors.txt"))
-            .expect("the stream noted its cursor");
-        assert_eq!(cursors, "a\n");
+        assert_eq!(cursors(harness), "a\n");
         assert_eq!(harness.source_state("command:log")["cursor"], "b");
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn stream_resumes_from_an_integer_id_dropping_the_string_that_repeats_it() {
+    Harness::test(|harness| {
+        let source = stream(harness, RESUMING);
+
+        harness.write(
+            "new.jsonl",
+            &transcript::lines(&[serde_json::json!({"id": 7})]),
+        );
+        let first = report(harness, &source, config::LINGER, &[]);
+        let acknowledged = first[0].seq().to_string();
+
+        harness.write(
+            "new.jsonl",
+            &transcript::lines(&[serde_json::json!({"id": 8})]),
+        );
+
+        let records = report(harness, &source, config::LINGER, &["--ack", &acknowledged]);
+
+        assert_eq!(record::kinds_and_ids(&records), [("command.record", "8")]);
+        assert_eq!(cursors(harness), "7\n");
+        assert_eq!(harness.source_state("command:log")["cursor"], "8");
     });
 }
 
@@ -156,6 +168,7 @@ fn stream_starts_from_start_after_as_its_first_cursor() {
     Harness::test(|harness| {
         let mut source = stream(harness, RESUMING);
         source["start_after"] = serde_json::json!("a");
+
         harness.write(
             "new.jsonl",
             &transcript::lines(&[serde_json::json!({"id": "b"})]),
@@ -164,9 +177,7 @@ fn stream_starts_from_start_after_as_its_first_cursor() {
         let records = report(harness, &source, config::LINGER, &[]);
 
         assert_eq!(record::kinds_and_ids(&records), [("command.record", "b")]);
-        let cursors = std::fs::read_to_string(harness.path("cursors.txt"))
-            .expect("the stream noted its cursor");
-        assert_eq!(cursors, "a\n");
+        assert_eq!(cursors(harness), "a\n");
     });
 }
 
