@@ -16,8 +16,6 @@ use botwatch::engine::Outcome;
 use botwatch::engine::Run;
 use botwatch::engine::RunError;
 use botwatch::pubsub::rings;
-use botwatch::pubsub::rings::DoorbellType;
-use botwatch::registry::Policy;
 use botwatch::registry::Registry;
 use botwatch::state::Lock;
 use botwatch::state::StateFile;
@@ -106,9 +104,8 @@ pub fn config_directory(config_path: &Path) -> anyhow::Result<PathBuf> {
     Ok(absolute.parent().unwrap_or(Path::new("/")).to_path_buf())
 }
 
-/// What the run runs: its policy, and every configured source, started from `state` with
-/// the services they need, for a run that saves to a state file if `has_state_file`, unless
-/// `stop` ends a service's start first. It fails if a token a source reads isn't set.
+/// What the run runs, as [`engine::plan`] has it, for the config at `config_path`. It fails
+/// if a token a source reads isn't set.
 async fn plan(
     registry: &Registry,
     config: &Config,
@@ -120,32 +117,9 @@ async fn plan(
     types::check_tokens(config)?;
 
     let directory = config_directory(config_path)?;
-    let watched = registry.watched(config)?;
+    let run = engine::plan(registry, config, &directory, state, has_state_file, stop).await?;
 
-    let (services, built) = registry
-        .start(
-            config,
-            &directory,
-            &state.sources,
-            Policy::Run { has_state_file },
-            stop,
-        )
-        .await
-        .context("starting the sources")?;
-
-    let policy = engine::Policy {
-        quiet_timeout: config.quiet_timeout(),
-        linger: config.linger(),
-        ack: config.ack(),
-    };
-
-    Ok(Run {
-        policy,
-        watched,
-        sources: built.sources,
-        keep: built.keep,
-        services,
-    })
+    Ok(run)
 }
 
 /// stdout, through a descriptor of its own, so that a write stuck on a reader that has
@@ -254,9 +228,7 @@ pub async fn run(args: RunArgs) -> anyhow::Result<i32> {
         .with_context(|| format!("bad config {}", args.config.display()))?;
 
     // A run rings its config's doorbell; a peek never does, since that would lease its rings.
-    if let Some(doorbell) = rings::doorbell(&config)? {
-        registry.register_service(Box::new(DoorbellType::new(doorbell)));
-    }
+    rings::register_doorbell(&mut registry, &config)?;
 
     if let Some(path) = &args.state {
         let directory = path.parent().unwrap_or(Path::new("."));

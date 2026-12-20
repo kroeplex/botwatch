@@ -9,6 +9,7 @@ use std::any::Any;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::panic::AssertUnwindSafe;
+use std::path::Path;
 use std::time::Duration;
 
 use futures::FutureExt;
@@ -22,12 +23,17 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use crate::config::Ack;
+use crate::config::Config;
+use crate::config::ConfigError;
 use crate::files;
 use crate::quiet::Activity;
 use crate::record;
 use crate::record::Record;
 use crate::record::RunEvent;
+use crate::registry;
 use crate::registry::Keep;
+use crate::registry::Registry;
+use crate::registry::StartError;
 use crate::registry::Watched;
 use crate::service::Reports;
 use crate::service::Services;
@@ -593,6 +599,53 @@ async fn select(
             }
         }
     }
+}
+
+/// Why a run couldn't be planned.
+#[derive(Debug, thiserror::Error)]
+pub enum PlanError {
+    /// The config's sources don't read as their types read them.
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+
+    /// Its services or sources couldn't be started.
+    #[error("starting the sources")]
+    Start(#[source] StartError),
+}
+
+/// What a run of `config` runs: its policy, and every source `registry` builds for it,
+/// started from `state` with the services they need, running commands in `directory`, the
+/// config file's, for a run that saves to a state file if `has_state_file`, unless `stop`
+/// ends a service's start first.
+pub async fn plan(
+    registry: &Registry,
+    config: &Config,
+    directory: &Path,
+    state: &StateFile,
+    has_state_file: bool,
+    stop: &CancellationToken,
+) -> Result<Run, PlanError> {
+    let watched = registry.watched(config)?;
+    let policy = registry::Policy::Run { has_state_file };
+
+    let (services, built) = registry
+        .start(config, directory, &state.sources, policy, stop)
+        .await
+        .map_err(PlanError::Start)?;
+
+    let policy = Policy {
+        quiet_timeout: config.quiet_timeout(),
+        linger: config.linger(),
+        ack: config.ack(),
+    };
+
+    Ok(Run {
+        policy,
+        watched,
+        sources: built.sources,
+        keep: built.keep,
+        services,
+    })
 }
 
 /// Runs `run` from `state`: writes the buffer, then selects over the sources until the run

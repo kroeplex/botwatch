@@ -10,7 +10,7 @@ pub mod api;
 pub mod web;
 
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 
 mod pacing;
 mod threads;

@@ -185,8 +185,8 @@ impl Pull {
         self.commits.insert(sha.to_owned(), commit);
     }
 
-    /// Records an issue event, such as `merged` or `labeled`.
-    pub fn act(&mut self, second: u64, event: &str, user: &str) {
+    /// Records an issue event, such as `merged` or `labeled`, and returns its ID.
+    pub fn act(&mut self, second: u64, event: &str, user: &str) -> u64 {
         let id = self.take_id();
 
         self.issue_events.push(json!({
@@ -195,6 +195,8 @@ impl Pull {
             "actor": {"login": user},
             "created_at": at(second).to_string(),
         }));
+
+        id
     }
 
     /// Sets a check on the head: completed with `conclusion`, or still running without one.
