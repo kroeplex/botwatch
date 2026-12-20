@@ -43,7 +43,6 @@ use crate::settings::InvalidSetting;
 use crate::slack::api::Client;
 use crate::slack::api::SlackApi;
 use crate::slack::exclude::ExcludeRule;
-use crate::slack::poller::SlackSource;
 use crate::slack::poller::Watch;
 use crate::slack::state::SlackState;
 use crate::slack::threads::Discovery;
@@ -418,7 +417,7 @@ impl SlackType {
             };
 
             let start = saved.or_else(|| config.start_after.map(SlackState::after));
-            let source = SlackSource::new(watch, start);
+            let source = poller::source(watch, start);
 
             built.sources.push((key, source::erase(TYPE, source)));
         }

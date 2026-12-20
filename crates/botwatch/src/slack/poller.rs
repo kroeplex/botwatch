@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::driver::Driver;
+use crate::driver::Deferred;
 use crate::driver::Pacing;
 use crate::driver::PollError;
 use crate::driver::Polled;
@@ -30,10 +30,7 @@ use crate::slack::threads::Discovery;
 use crate::slack::threads::Records;
 use crate::slack::threads::Shown;
 use crate::slack::ts::Ts;
-use crate::source::Next;
-use crate::source::Source;
 use crate::source::SourceError;
-use crate::source::Step;
 use crate::time::Time;
 
 /// What one Slack source watches, and how.
@@ -57,7 +54,7 @@ pub struct Watch {
 }
 
 /// The poller of one Slack source, and how it paces its reads.
-struct SlackPoller {
+pub struct SlackPoller {
     watch: Arc<Watch>,
 
     /// Whether a thread still reads the shared page, rather than its replies on every poll.
@@ -376,64 +373,27 @@ fn start_records(state: SlackState, discovery: Option<&Discovery>) -> SlackState
     }
 }
 
-/// A Slack source: it finds its starting state, from Slack if it has none, as it first
-/// starts, and then drives its poller.
-pub struct SlackSource {
-    watch: Arc<Watch>,
-    start: Option<SlackState>,
-    driver: Option<Driver<SlackPoller>>,
+/// Where a fresh source starts: just after the newest message already there, with the
+/// records it starts from.
+async fn find_start(watch: Arc<Watch>) -> Result<SlackState, SourceError> {
+    let state = fetch_start_state(&watch)
+        .await
+        .map_err(|error| SourceError::Failed(Box::new(error)))?;
+
+    Ok(start_records(state, watch.discovery.as_ref()))
 }
 
-impl SlackSource {
-    /// A source watching `watch`, from `start`, or else from just after the newest message
-    /// already there.
-    pub fn new(watch: Watch, start: Option<SlackState>) -> Self {
-        Self {
-            watch: Arc::new(watch),
-            start,
-            driver: None,
-        }
-    }
+/// A Slack source watching `watch`: from `start`, or else from just after the newest message
+/// already there, found as it first starts, and with the records it starts from.
+pub fn source(watch: Watch, start: Option<SlackState>) -> Deferred<SlackPoller> {
+    let watch = Arc::new(watch);
+    let pacing = watch.pacing;
 
-    async fn start_driver(&mut self) -> Result<Driver<SlackPoller>, SlackError> {
-        let state = match self.start.take() {
-            Some(state) => state,
-            None => fetch_start_state(&self.watch).await?,
-        };
+    let start = start.map(|start| start_records(start, watch.discovery.as_ref()));
+    let find = find_start(Arc::clone(&watch));
+    let poller = move |_start: &SlackState| SlackPoller::new(watch);
 
-        let start = start_records(state, self.watch.discovery.as_ref());
-        let poller = SlackPoller::new(Arc::clone(&self.watch));
-
-        Ok(Driver::new(poller, self.watch.pacing, start))
-    }
-}
-
-impl Source for SlackSource {
-    type State = SlackState;
-
-    type Event = SlackEvent;
-
-    async fn next(&mut self) -> Next<SlackState, SlackEvent> {
-        if self.driver.is_none() {
-            let driver = self
-                .start_driver()
-                .await
-                .map_err(|error| SourceError::Failed(Box::new(error)))?;
-
-            self.driver = Some(driver);
-        }
-
-        match self.driver.as_mut() {
-            Some(driver) => driver.next().await,
-            None => Ok(Step::Done),
-        }
-    }
-
-    fn saved(&mut self) {
-        if let Some(driver) = self.driver.as_mut() {
-            driver.saved();
-        }
-    }
+    Deferred::new(start, find, poller, pacing)
 }
 
 #[cfg(test)]
@@ -448,6 +408,8 @@ mod tests {
     use crate::slack::testing::Call;
     use crate::slack::testing::FakeSlack;
     use crate::slack::testing::USER;
+    use crate::source::Source;
+    use crate::source::Step;
     use crate::source::Update;
 
     /// How long a test waits for an update that shouldn't come, in paused time.
@@ -483,7 +445,9 @@ mod tests {
 
     /// The source's next update, saved as a run saves it, or `None` if none comes within
     /// [`NOTHING_FOR`].
-    async fn next_update(source: &mut SlackSource) -> Option<Update<SlackState, SlackEvent>> {
+    async fn next_update(
+        source: &mut Deferred<SlackPoller>,
+    ) -> Option<Update<SlackState, SlackEvent>> {
         let step = tokio::time::timeout(NOTHING_FOR, source.next()).await.ok();
 
         match step.map(|step| step.unwrap()) {
@@ -520,7 +484,7 @@ mod tests {
         fake.post(testing::ago(60), None, USER, "deploy?");
         let newest = testing::ago(30);
         fake.post(newest, None, USER, "done");
-        let mut source = SlackSource::new(watch(&client, None, None), None);
+        let mut source = source(watch(&client, None, None), None);
 
         let start = next_update(&mut source).await.unwrap();
 
@@ -535,8 +499,8 @@ mod tests {
         fake.post(replied, None, USER, "deploy?");
         fake.post(quiet, None, USER, "lunch?");
         fake.post(reply, Some(replied), USER, "on it");
-        let mut replied_source = SlackSource::new(watch(&client, Some(replied), None), None);
-        let mut quiet_source = SlackSource::new(watch(&client, Some(quiet), None), None);
+        let mut replied_source = source(watch(&client, Some(replied), None), None);
+        let mut quiet_source = source(watch(&client, Some(quiet), None), None);
 
         let replied_start = next_update(&mut replied_source).await.unwrap();
         let quiet_start = next_update(&mut quiet_source).await.unwrap();
@@ -548,7 +512,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn next_starts_an_empty_conversation_at_the_beginning() {
         let (_fake, client) = fake(200);
-        let mut source = SlackSource::new(watch(&client, None, None), None);
+        let mut source = source(watch(&client, None, None), None);
 
         let start = next_update(&mut source).await.unwrap();
 
@@ -566,8 +530,7 @@ mod tests {
             fake.post(*ts, None, USER, "on it");
         }
 
-        let mut source =
-            SlackSource::new(watch(&client, None, None), Some(SlackState::after(after)));
+        let mut source = source(watch(&client, None, None), Some(SlackState::after(after)));
         next_update(&mut source).await.unwrap();
 
         let update = next_update(&mut source).await.unwrap();
@@ -585,11 +548,11 @@ mod tests {
         let reply = testing::ago(3500);
         fake.post(thread_ts, None, USER, "deploy?");
         fake.post(reply, Some(thread_ts), USER, "on it");
-        let mut top = SlackSource::new(
+        let mut top = source(
             watch(&client, None, None),
             Some(SlackState::after(thread_ts)),
         );
-        let mut thread = SlackSource::new(
+        let mut thread = source(
             watch(&client, Some(thread_ts), None),
             Some(SlackState::after(reply)),
         );
@@ -610,7 +573,7 @@ mod tests {
         let after = testing::ago(3500);
         fake.post(thread_ts, None, USER, "deploy?");
         fake.post(after, Some(thread_ts), USER, "on it");
-        let mut source = SlackSource::new(
+        let mut source = source(
             watch(&client, Some(thread_ts), None),
             Some(SlackState::after(after)),
         );
@@ -634,7 +597,7 @@ mod tests {
         fake.post(thread_ts, None, USER, "deploy?");
         fake.post(testing::ago(3500), None, USER, "lunch?");
         fake.post(testing::ago(3400), None, USER, "coffee?");
-        let mut source = SlackSource::new(
+        let mut source = source(
             watch(&client, Some(thread_ts), None),
             Some(SlackState::after(thread_ts)),
         );
@@ -658,8 +621,7 @@ mod tests {
         let (fake, client) = fake(200);
         let after = testing::ago(seconds);
         fake.post(after, None, USER, "deploy?");
-        let mut source =
-            SlackSource::new(watch(&client, None, None), Some(SlackState::after(after)));
+        let mut source = source(watch(&client, None, None), Some(SlackState::after(after)));
         next_update(&mut source).await.unwrap();
         let first = testing::ago(seconds.saturating_sub(1));
         fake.post(first, None, USER, "on it");
@@ -689,7 +651,7 @@ mod tests {
             reported: BTreeMap::from([(old, None), (young, None)]),
             ..SlackState::default()
         };
-        let mut source = SlackSource::new(watch(&client, None, None), Some(state));
+        let mut source = source(watch(&client, None, None), Some(state));
         next_update(&mut source).await.unwrap();
         let edited_ts = testing::ago(5);
         fake.edit(young, None, edited_ts);
@@ -717,7 +679,7 @@ mod tests {
             reported: BTreeMap::from([(reply, None)]),
             ..SlackState::default()
         };
-        let mut source = SlackSource::new(watch(&client, Some(thread_ts), None), Some(state));
+        let mut source = source(watch(&client, Some(thread_ts), None), Some(state));
         next_update(&mut source).await.unwrap();
         let edited_ts = testing::ago(5);
         fake.edit(reply, Some(thread_ts), edited_ts);
@@ -758,7 +720,7 @@ mod tests {
         let mut excluding = watch(&client, None, None);
         excluding.exclude =
             vec![serde_json::from_value(serde_json::json!({"user": "U0123BOT"})).unwrap()];
-        let mut source = SlackSource::new(excluding, Some(SlackState::after(after)));
+        let mut source = source(excluding, Some(SlackState::after(after)));
         next_update(&mut source).await.unwrap();
         let own = testing::ago(20);
         fake.post(own, None, "U0123BOT", "[bot] on it");
@@ -776,7 +738,7 @@ mod tests {
         fake.post(after, None, USER, "deploy?");
         let mut once = watch(&client, None, None);
         once.pacing.once = true;
-        let mut source = SlackSource::new(once, Some(SlackState::after(after)));
+        let mut source = source(once, Some(SlackState::after(after)));
         next_update(&mut source).await.unwrap();
 
         let done = source.next().await.unwrap();
@@ -797,7 +759,7 @@ mod tests {
         let (unwatched, watched) = (testing::ago(3600), testing::ago(3500));
         fake.post(unwatched, None, USER, "deploy?");
         fake.post(watched, None, USER, "lunch?");
-        let mut source = SlackSource::new(
+        let mut source = source(
             watch(&client, None, discovering(&[watched], &[])),
             Some(SlackState::after(watched)),
         );
@@ -826,7 +788,7 @@ mod tests {
         fake.post(testing::ago(3300), None, USER, "coffee?");
         let reply = testing::ago(20);
         fake.post(reply, Some(thread_ts), USER, "done");
-        let mut source = SlackSource::new(
+        let mut source = source(
             watch(&client, None, discovering(&[], &[(thread_ts, seeded)])),
             Some(SlackState::after(testing::ago(3300))),
         );
@@ -857,7 +819,7 @@ mod tests {
             unchecked: BTreeSet::from([thread_ts]),
             ..SlackState::after(thread_ts)
         };
-        let mut source = SlackSource::new(watch(&client, None, None), Some(state));
+        let mut source = source(watch(&client, None, None), Some(state));
 
         let start = next_update(&mut source).await.unwrap();
 
