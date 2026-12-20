@@ -653,7 +653,8 @@ pub struct Caller {
     /// Whether the next run is killed.
     pub is_killing: bool,
 
-    /// How many runs it has set out to kill.
+    /// How many kills have had their chance: each that killed its run, or whose run wrote
+    /// something, which one that never wrote anything never gave it.
     kills: usize,
 
     /// The `--ack` it passes next.
@@ -693,18 +694,14 @@ impl Caller {
     }
 
     /// How the next run is killed, if it is.
-    fn take_kill(&mut self) -> Option<(Duration, Kill)> {
-        let kill = self.is_killing.then(|| nth_kill(self.kills));
-
-        self.kills += usize::from(self.is_killing);
-
-        kill
+    fn next_kill(&self) -> Option<(Duration, Kill)> {
+        self.is_killing.then(|| nth_kill(self.kills))
     }
 
     /// One run of `config`, from the state file with the last `--ack` applied, returning its
     /// last save.
     pub async fn run(&mut self, config: &Value) -> StateFile {
-        let kill = self.take_kill();
+        let kill = self.next_kill();
 
         let job = Job {
             apis: self.apis.clone(),
@@ -722,6 +719,9 @@ impl Caller {
         if left.is_killed && kill.is_some_and(|(_after, kill)| kill != Kill::Soft) {
             self.apis.pubsub.expire_leases();
         }
+
+        let is_tried = left.is_killed || !left.lines.is_empty();
+        self.kills += usize::from(kill.is_some() && is_tried);
 
         self.acked = choose_ack(self.acking, &left.lines, self.acked);
         self.is_killing = self.is_killer && !self.is_killing;

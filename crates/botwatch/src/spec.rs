@@ -42,7 +42,7 @@ use crate::state::StateFile;
 
 /// How long a run waits for an event while the activity goes on: long enough for it to start
 /// every source, each start a save of its own.
-const QUIET_TIMEOUT: Duration = Duration::from_millis(300);
+const QUIET_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// How long the runs that wait for activity already made wait for an event, long enough that
 /// a loaded machine's slow start and slow git calls still finish inside one.
