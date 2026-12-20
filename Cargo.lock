@@ -208,6 +208,7 @@ name = "botwatch-conformance"
 version = "1.0.0-alpha.0"
 dependencies = [
  "axum",
+ "chrono",
  "nix",
  "serde",
  "serde_json",

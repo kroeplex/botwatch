@@ -1,6 +1,6 @@
 //! The GitHub source, against a fake of GitHub's REST API: a pull request's comments,
-//! reviews, pushes, state changes and checks, its exclude rules, its paged lists, and a pull
-//! request GitHub doesn't have.
+//! reviews, pushes, state changes and checks, its exclude rules, its paged lists, its number
+//! given as a string, and a pull request GitHub doesn't have.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -13,6 +13,8 @@ use botwatch_conformance::harness::Harness;
 use botwatch_conformance::process;
 use botwatch_conformance::record;
 use botwatch_conformance::record::Record;
+use chrono::DateTime;
+use chrono::Utc;
 use nix::sys::signal::Signal;
 
 /// The repository of the pull request each test watches.
@@ -44,6 +46,13 @@ fn at(seconds: u32) -> String {
     assert!(seconds < 3600, "a test's times are within the hour");
 
     format!("2026-08-01T16:{:02}:{:02}Z", seconds / 60, seconds % 60)
+}
+
+/// The instant `seconds` after 2026-08-01T16:00:00Z.
+fn time_at(seconds: u32) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(&at(seconds))
+        .expect("a test's time is RFC 3339")
+        .to_utc()
 }
 
 /// The time `seconds` after 2026-08-01T16:00:00Z as an HTTP `Date`, which GitHub's clock is
@@ -351,6 +360,49 @@ fn report(harness: &Harness, source: &serde_json::Value, quiet_timeout: &str) ->
     harness.watch_alone(source, quiet_timeout).records()
 }
 
+/// Each of `review`'s comments on the diff, as its id, path and line.
+fn diff_locations(review: &serde_json::Value) -> serde_json::Value {
+    review["comments"]
+        .as_array()
+        .expect("a review's comments are a list")
+        .iter()
+        .map(|comment| serde_json::json!([comment["id"], comment["path"], comment["line"]]))
+        .collect()
+}
+
+/// The pages of the list at `path` that `fake` was asked for.
+fn pages_asked_for(fake: &Fake, path: &str) -> BTreeSet<String> {
+    fake.requests()
+        .iter()
+        .filter(|request| request.path == path)
+        .filter_map(|request| request.parameter("page").map(str::to_owned))
+        .collect()
+}
+
+/// Whether `request` asked for the pull request's reviews again and got a bare 304, as a
+/// request naming the `ETag` of the current list does.
+fn asks_for_reviews_again(request: &Request) -> bool {
+    request.path == repo_path(&format!("pulls/{PULL}/reviews")) && request.status == 304
+}
+
+/// Asserts that `request` is a GET with the token, API version and media type GitHub's REST
+/// API takes: the bare SHA for `head`, the head's path, and JSON for the rest.
+fn assert_github_call(request: &Request, head: &str) {
+    let accept = if request.path == head {
+        "application/vnd.github.sha"
+    } else {
+        "application/vnd.github+json"
+    };
+
+    assert_eq!(request.method, "GET");
+    assert_eq!(
+        request.header("authorization"),
+        Some(format!("Bearer {TOKEN}").as_str())
+    );
+    assert_eq!(request.header("x-github-api-version"), Some("2022-11-28"));
+    assert_eq!(request.header("accept"), Some(accept), "{}", request.path);
+}
+
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn github_reports_the_comments_posted_after_a_fresh_source_starts() {
@@ -388,7 +440,7 @@ fn github_reports_the_comments_posted_after_a_fresh_source_starts() {
         assert_eq!(records[0].event["user"], "octocat");
         assert_eq!(records[0].event["body"], "Ready for review.");
         assert_eq!(records[0].event["url"], format!("{URL}#issuecomment-1002"));
-        assert!(records[0].event["time"].is_string());
+        assert_eq!(records[0].time(), time_at(120));
     });
 }
 
@@ -396,10 +448,10 @@ fn github_reports_the_comments_posted_after_a_fresh_source_starts() {
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn github_reports_each_review_once_submitted_with_its_comments_on_the_diff() {
     Harness::test(|harness| {
-        let mut pull = Pull::opened();
         let earlier = submitted(&pending_review(1990, "monalisa"), 10, "COMMENTED", "");
         let changes = pending_review(2001, "hubot");
         let question = review_comment(2990, &earlier, "src/parser.rs", 40, "Why a loop?");
+        let mut pull = Pull::opened();
         pull.reviews.extend([earlier, changes.clone()]);
         pull.review_comments.push(question);
         let fake = serve_github(harness, &pull);
@@ -412,6 +464,7 @@ fn github_reports_each_review_once_submitted_with_its_comments_on_the_diff() {
         let lone_reply = submitted(&pending_review(2002, "octocat"), 180, "COMMENTED", "");
         let mut answer = review_comment(3002, &lone_reply, "src/parser.rs", 40, "It reads on.");
         answer["in_reply_to_id"] = serde_json::json!(2990);
+
         pull.now = 240;
         pull.review_comments.extend([
             review_comment(3001, &changes, "src/parser.rs", 42, "This skips a token."),
@@ -430,6 +483,9 @@ fn github_reports_each_review_once_submitted_with_its_comments_on_the_diff() {
                 ("github.review_submitted", "review-2001"),
             ],
         );
+
+        assert_eq!(records[0].time(), time_at(180));
+        assert_eq!(records[1].time(), time_at(200));
 
         let lone_reply = &records[0].event;
 
@@ -457,15 +513,8 @@ fn github_reports_each_review_once_submitted_with_its_comments_on_the_diff() {
         assert_eq!(review["body"], "Two things first.");
         assert_eq!(review["url"], format!("{URL}#pullrequestreview-2001"));
 
-        let comments: serde_json::Value = review["comments"]
-            .as_array()
-            .expect("a review's comments are a list")
-            .iter()
-            .map(|comment| serde_json::json!([comment["id"], comment["path"], comment["line"]]))
-            .collect();
-
         assert_eq!(
-            comments,
+            diff_locations(review),
             serde_json::json!([[3001, "src/parser.rs", 42], [3003, "src/lexer.rs", 7]]),
         );
     });
@@ -492,6 +541,7 @@ fn github_reports_a_push_as_a_head_change() {
             record::kinds_and_ids(&records),
             [("github.head_changed", format!("head-1-{PUSHED}").as_str())],
         );
+        assert_eq!(records[0].time(), time_at(180));
 
         let push = &records[0].event;
 
@@ -534,6 +584,10 @@ fn github_reports_state_changes_but_not_other_issue_events() {
             ],
         );
 
+        let times: Vec<_> = records.iter().map(Record::time).collect();
+
+        assert_eq!(times, [time_at(30), time_at(40), time_at(50), time_at(55)]);
+
         let states: serde_json::Value = records
             .iter()
             .map(|record| serde_json::json!([record.event["state"], record.event["user"]]))
@@ -572,6 +626,7 @@ fn github_reports_a_merge_without_the_close_that_comes_with_it() {
         );
         assert_eq!(records[0].event["state"], "merged");
         assert_eq!(records[0].event["user"], "monalisa");
+        assert_eq!(records[0].time(), time_at(30));
     });
 }
 
@@ -579,8 +634,8 @@ fn github_reports_a_merge_without_the_close_that_comes_with_it() {
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn github_reports_checks_succeeding_once_every_check_finishes() {
     Harness::test(|harness| {
-        let mut pull = Pull::opened();
         let test = check_run(5001, "test");
+        let mut pull = Pull::opened();
         pull.check_runs.push(test.clone());
         pull.check_suites
             .push(check_suite("in_progress", None, 1, 30));
@@ -604,6 +659,8 @@ fn github_reports_checks_succeeding_once_every_check_finishes() {
             )],
         );
 
+        assert_eq!(records[0].time(), time_at(180));
+
         let checks = &records[0].event;
 
         assert_eq!(checks["head"], HEAD);
@@ -618,9 +675,9 @@ fn github_reports_checks_succeeding_once_every_check_finishes() {
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn github_reports_a_failing_check_before_the_others_finish() {
     Harness::test(|harness| {
-        let mut pull = Pull::opened();
         let lint = check_run(5001, "lint");
         let test = check_run(5002, "test");
+        let mut pull = Pull::opened();
         pull.check_runs.extend([lint.clone(), test.clone()]);
         pull.check_suites
             .push(check_suite("in_progress", None, 2, 30));
@@ -641,6 +698,7 @@ fn github_reports_a_failing_check_before_the_others_finish() {
                 format!("checks-1-{HEAD}-failure").as_str()
             )],
         );
+        assert_eq!(records[0].time(), time_at(180));
         assert_eq!(records[0].event["conclusion"], "failure");
         assert_eq!(records[0].event["failed"], serde_json::json!(["lint"]));
         assert_eq!(
@@ -682,6 +740,29 @@ fn github_skips_the_events_its_exclude_rules_match() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn github_takes_a_pull_requests_number_given_as_a_string() {
+    Harness::test(|harness| {
+        let mut pull = Pull::opened();
+        pull.now = 120;
+        pull.comments
+            .push(comment(1001, 30, "octocat", "Ready for review."));
+        let _github = serve_github(harness, &pull);
+        let mut quoted = source_from(0);
+        quoted["pull"] = serde_json::json!("26");
+
+        let records = report(harness, &quoted, config::AWAKE);
+
+        assert_eq!(
+            record::kinds_and_ids(&records),
+            [("github.comment_posted", "comment-1001")]
+        );
+        assert_eq!(records[0].source, KEY);
+        assert_eq!(records[0].event["pull"], PULL);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn github_reads_every_page_of_a_long_list() {
     Harness::test(|harness| {
         let mut pull = Pull::opened();
@@ -697,22 +778,13 @@ fn github_reads_every_page_of_a_long_list() {
         assert_eq!(records[0].id(), "comment-1001");
         assert_eq!(records[100].id(), "comment-1101");
 
-        let pages: BTreeSet<_> = fake
-            .requests()
-            .iter()
-            .filter(|request| request.path == repo_path(&format!("issues/{PULL}/comments")))
-            .filter_map(|request| request.parameter("page").map(str::to_owned))
-            .collect();
+        let comments = repo_path(&format!("issues/{PULL}/comments"));
 
-        assert_eq!(pages, BTreeSet::from(["1".to_owned(), "2".to_owned()]));
+        assert_eq!(
+            pages_asked_for(&fake, &comments),
+            BTreeSet::from(["1".to_owned(), "2".to_owned()]),
+        );
     });
-}
-
-/// Whether `request` asks for the pull request's reviews again, on the `ETag` of an earlier
-/// answer.
-fn asks_for_reviews_again(request: &Request) -> bool {
-    request.path == repo_path(&format!("pulls/{PULL}/reviews"))
-        && request.header("if-none-match").is_some()
 }
 
 #[test]
@@ -720,10 +792,11 @@ fn asks_for_reviews_again(request: &Request) -> bool {
 fn github_calls_the_api_with_its_token_and_asks_again_conditionally() {
     Harness::test(|harness| {
         let fake = serve_github(harness, &Pull::opened());
+
         harness.configure(&config::watching(&[source()], config::AWAKE));
         let running = harness.start_watch(&[]);
 
-        process::wait_for("a list to be asked for again on its ETag", || {
+        process::wait_for("a list to be asked for again on its current ETag", || {
             fake.requests().iter().any(asks_for_reviews_again)
         });
         running.signal(Signal::SIGTERM);
@@ -751,19 +824,7 @@ fn github_calls_the_api_with_its_token_and_asks_again_conditionally() {
         assert_eq!(paths, expected);
 
         for request in &requests {
-            let accept = if request.path == head {
-                "application/vnd.github.sha"
-            } else {
-                "application/vnd.github+json"
-            };
-
-            assert_eq!(request.method, "GET");
-            assert_eq!(
-                request.header("authorization"),
-                Some(format!("Bearer {TOKEN}").as_str())
-            );
-            assert_eq!(request.header("x-github-api-version"), Some("2022-11-28"));
-            assert_eq!(request.header("accept"), Some(accept), "{}", request.path);
+            assert_github_call(request, &head);
         }
     });
 }

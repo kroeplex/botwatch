@@ -21,7 +21,7 @@ use axum::http::Uri;
 use axum::response::IntoResponse;
 use tokio::runtime::Runtime;
 
-/// A request the fake got.
+/// A request the fake got, and the status it answered with.
 #[derive(Clone, Debug)]
 pub struct Request {
     pub method: String,
@@ -30,6 +30,8 @@ pub struct Request {
 
     /// By lowercase name.
     pub headers: BTreeMap<String, String>,
+
+    pub status: u16,
 }
 
 impl Request {
@@ -104,14 +106,14 @@ impl Response {
         format!("\"{:016x}\"", hasher.finish())
     }
 
-    /// What it answers `request` with: itself, with its `ETag` if it's conditional, or a bare
-    /// 304 when `request` names that `ETag`.
-    fn answer(&self, request: &Request) -> Self {
+    /// What it answers a request with that names `if_none_match` in `If-None-Match`, if any:
+    /// itself, with its `ETag` if it's conditional, or a bare 304 when that's its `ETag`.
+    fn answer(&self, if_none_match: Option<&str>) -> Self {
         let etag = self.etag();
 
         if !self.conditional {
             self.clone()
-        } else if request.header("if-none-match") == Some(etag.as_str()) {
+        } else if if_none_match == Some(etag.as_str()) {
             Self {
                 status: 304,
                 headers: vec![("etag".to_owned(), etag)],
@@ -147,13 +149,13 @@ struct Route {
 }
 
 impl Route {
-    /// Whether it answers `request`.
-    fn matches(&self, request: &Request) -> bool {
-        self.path == request.path
+    /// Whether it answers a request to `path` with `query`.
+    fn matches(&self, path: &str, query: &BTreeMap<String, String>) -> bool {
+        self.path == path
             && self
                 .query
                 .iter()
-                .all(|(name, value)| request.parameter(name) == Some(value.as_str()))
+                .all(|(name, value)| query.get(name) == Some(value))
     }
 }
 
@@ -165,20 +167,34 @@ struct Script {
 }
 
 impl Script {
-    /// Records `request`, and answers it from the route that matches it on the most query
-    /// parameters, or with a bare 404 when none does.
-    fn answer(&mut self, request: Request) -> Response {
+    /// Answers a request to `path` with `query` and `headers` from the route that matches it
+    /// on the most query parameters, or with a bare 404 when none does, and records it with
+    /// the status it answered.
+    fn answer(
+        &mut self,
+        method: String,
+        path: String,
+        query: BTreeMap<String, String>,
+        headers: BTreeMap<String, String>,
+    ) -> Response {
         let route = self
             .routes
             .iter()
-            .filter(|route| route.matches(&request))
+            .filter(|route| route.matches(&path, &query))
             .max_by_key(|route| route.query.len());
+        let if_none_match = headers.get("if-none-match").map(String::as_str);
         let response = route.map_or_else(
             || Response::text("").with_status(404),
-            |route| route.response.answer(&request),
+            |route| route.response.answer(if_none_match),
         );
 
-        self.requests.push(request);
+        self.requests.push(Request {
+            method,
+            path,
+            query,
+            headers,
+            status: response.status,
+        });
 
         response
     }
@@ -204,17 +220,12 @@ async fn answer(
     Query(query): Query<BTreeMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
-    let request = Request {
-        method: method.as_str().to_owned(),
-        path: uri.path().to_owned(),
+    script.lock().expect("the script isn't poisoned").answer(
+        method.as_str().to_owned(),
+        uri.path().to_owned(),
         query,
-        headers: header_values(&headers),
-    };
-
-    script
-        .lock()
-        .expect("the script isn't poisoned")
-        .answer(request)
+        header_values(&headers),
+    )
 }
 
 /// A fake HTTP API on a port of its own, which stops when it's dropped.

@@ -6,10 +6,14 @@ use std::time::SystemTime;
 
 use botwatch_conformance::config;
 use botwatch_conformance::fake::Fake;
+use botwatch_conformance::fake::Request;
 use botwatch_conformance::fake::Response;
 use botwatch_conformance::harness::Harness;
 use botwatch_conformance::record;
 use botwatch_conformance::record::Record;
+use chrono::DateTime;
+use chrono::SubsecRound;
+use chrono::Utc;
 
 /// The conversation most tests watch.
 const CONVERSATION: &str = "C0123456789";
@@ -35,6 +39,17 @@ const THIRD: &str = "1785600180.000400";
 /// The `ts` of a message posted `seconds` after the Unix epoch.
 fn ts_at(seconds: u64) -> String {
     format!("{seconds:010}.000400")
+}
+
+/// The instant `ts` names, to the millisecond, as an event's `time` gives it.
+fn time_of(ts: &str) -> DateTime<Utc> {
+    let (seconds, microseconds) = ts.split_once('.').expect("a ts has a fraction");
+    let seconds: i64 = seconds.parse().expect("a ts counts seconds");
+    let microseconds: u32 = microseconds.parse().expect("a ts counts microseconds");
+
+    DateTime::from_timestamp(seconds, microseconds * 1000)
+        .expect("a ts is a time")
+        .trunc_subsecs(3)
 }
 
 /// The local clock, in seconds after the Unix epoch.
@@ -111,7 +126,7 @@ fn serve_history(fake: &Fake, conversation: &str, messages: &[serde_json::Value]
 /// as Slack lists one: its first message, then its replies.
 fn serve_replies(fake: &Fake, parent: &serde_json::Value, replies: &[serde_json::Value]) {
     let thread_ts = parent["ts"].as_str().expect("a message has a ts");
-    let messages: Vec<_> = [parent.clone()]
+    let messages: Vec<_> = [with_replies(parent, replies)]
         .into_iter()
         .chain(replies.to_vec())
         .collect();
@@ -155,6 +170,19 @@ fn starting_after(mut source: serde_json::Value, ts: &str) -> serde_json::Value 
     source["start_after"] = serde_json::json!(ts);
 
     source
+}
+
+/// Asserts that `request` reads the top level of [`CONVERSATION`] with the token, as a page
+/// of 200.
+fn assert_history_call(request: &Request) {
+    assert_eq!(request.method, "GET");
+    assert_eq!(request.path, "/conversations.history");
+    assert_eq!(
+        request.header("authorization"),
+        Some(format!("Bearer {TOKEN}").as_str())
+    );
+    assert_eq!(request.parameter("channel"), Some(CONVERSATION));
+    assert_eq!(request.parameter("limit"), Some("200"));
 }
 
 /// The records among `records` of the event type `kind`.
@@ -208,6 +236,7 @@ fn slack_reports_the_top_level_posts_after_a_fresh_source_starts() {
     Harness::test(|harness| {
         let fake = serve_slack(harness);
         let earlier = message(EARLIER, "U0ADA", "Morning, all.");
+
         serve_history(&fake, CONVERSATION, std::slice::from_ref(&earlier));
 
         let started = report(harness, &[top_level(CONVERSATION)], config::ASLEEP);
@@ -223,6 +252,7 @@ fn slack_reports_the_top_level_posts_after_a_fresh_source_starts() {
             "username": "deploy-bot",
             "text": "Deployed 2.4.1 to staging.",
         });
+
         serve_history(
             &fake,
             CONVERSATION,
@@ -252,7 +282,7 @@ fn slack_reports_the_top_level_posts_after_a_fresh_source_starts() {
         assert_eq!(posted["user"], "U0GRACE");
         assert_eq!(posted["bot_id"], serde_json::Value::Null);
         assert_eq!(posted["text"], "Can someone review #26?");
-        assert!(posted["time"].is_string());
+        assert_eq!(records[0].time(), time_of(FIRST));
 
         let deployed = &records[1].event;
 
@@ -273,13 +303,13 @@ fn slack_reports_a_threads_replies_which_stay_off_the_top_level() {
             reply("1785600090.000500", FIRST, "U0ADA", "Looking now."),
             reply("1785600100.000600", FIRST, "U0ADA", "Approved."),
         ];
-        serve_history(&fake, CONVERSATION, &[with_replies(&parent, &replies)]);
-        serve_replies(&fake, &parent, &replies);
         let sources = [
             starting_after(top_level(CONVERSATION), FIRST),
             starting_after(thread(FIRST), FIRST),
         ];
 
+        serve_history(&fake, CONVERSATION, &[with_replies(&parent, &replies)]);
+        serve_replies(&fake, &parent, &replies);
         let records = report(harness, &sources, config::AWAKE);
 
         assert_eq!(
@@ -291,6 +321,7 @@ fn slack_reports_a_threads_replies_which_stay_off_the_top_level() {
         );
         assert_eq!(records[0].source, format!("{KEY}/{FIRST}"));
         assert_eq!(records[0].event["thread_ts"], FIRST);
+        assert_eq!(records[0].time(), time_of("1785600090.000500"));
         assert_eq!(records[1].event["text"], "Approved.");
     });
 }
@@ -305,8 +336,8 @@ fn slack_reports_an_edit_only_within_its_edit_window() {
         let note = message(&ts_at(posted_at + 10), "U0ADA", "Merging after lunch.");
         let mut source = starting_after(top_level(CONVERSATION), EARLIER);
         source["edit_window"] = serde_json::json!("10m");
-        serve_history(&fake, CONVERSATION, &[typo.clone(), note.clone()]);
 
+        serve_history(&fake, CONVERSATION, &[typo.clone(), note.clone()]);
         let posts = report(harness, std::slice::from_ref(&source), config::AWAKE);
 
         assert_eq!(posts.len(), 2);
@@ -314,6 +345,7 @@ fn slack_reports_an_edit_only_within_its_edit_window() {
         // An edit's time is Slack's, so one made after the window can be scripted now.
         let within = ts_at(posted_at + 30);
         let after_window = ts_at(posted_at + 10 + 11 * 60);
+
         serve_history(
             &fake,
             CONVERSATION,
@@ -338,6 +370,12 @@ fn slack_reports_an_edit_only_within_its_edit_window() {
         assert_eq!(edit["edited_ts"], within);
         assert_eq!(edit["text"], "The build is green.");
         assert_eq!(edit["user"], "U0GRACE");
+        assert_eq!(records[0].time(), time_of(&within));
+
+        // The edit made after the window is recorded, though it's never reported.
+        let reported = &harness.source_state(KEY)["reported"];
+
+        assert_eq!(reported[ts_at(posted_at + 10)], after_window);
 
         let again = report_after(harness, &source, config::ASLEEP, &records);
 
@@ -355,14 +393,15 @@ fn slack_announces_a_reply_in_a_thread_no_source_watches() {
         let mut discovering = top_level(CONVERSATION);
         discovering["discover_threads"] = serde_json::json!(true);
         let sources = [discovering, thread(SECOND)];
-        serve_history(&fake, CONVERSATION, &[unwatched.clone(), watched.clone()]);
 
+        serve_history(&fake, CONVERSATION, &[unwatched.clone(), watched.clone()]);
         let started = report(harness, &sources, config::ASLEEP);
 
         assert_eq!(started, []);
 
         let unwatched_reply = reply("1785600180.000500", FIRST, "U0ADA", "On it.");
         let watched_reply = reply("1785600190.000600", SECOND, "U0GRACE", "Reading.");
+
         serve_history(
             &fake,
             CONVERSATION,
@@ -376,6 +415,7 @@ fn slack_announces_a_reply_in_a_thread_no_source_watches() {
         // A linger long enough for both sources' polls to land in the run.
         let mut watching = config::watching(&sources, config::AWAKE);
         watching["linger"] = serde_json::json!("2s");
+
         harness.configure(&watching);
         let finished = harness.watch(&[]);
 
@@ -398,6 +438,7 @@ fn slack_announces_a_reply_in_a_thread_no_source_watches() {
         assert_eq!(announcement.event["thread_ts"], FIRST);
         assert_eq!(announcement.event["since"], FIRST);
         assert_eq!(announcement.event["latest_reply"], "1785600180.000500");
+        assert_eq!(announcement.time(), time_of("1785600180.000500"));
         assert_eq!(announcement.event["user"], "U0GRACE");
         assert_eq!(announcement.event["text"], "Can someone review #26?");
     });
@@ -416,6 +457,7 @@ fn slack_skips_the_messages_its_exclude_rules_match() {
             "bot_id": "B0DEPLOYBOT",
             "text": "Deployed 2.4.1 to staging.",
         });
+
         serve_history(
             &fake,
             CONVERSATION,
@@ -445,6 +487,36 @@ fn slack_skips_the_messages_its_exclude_rules_match() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_exclude_text_patterns_can_look_ahead() {
+    Harness::test(|harness| {
+        let fake = serve_slack(harness);
+        let mut source = starting_after(top_level(CONVERSATION), EARLIER);
+        source["exclude"] = serde_json::json!([{"text": "^(?!\\[_Operator_ )"}]);
+
+        serve_history(
+            &fake,
+            CONVERSATION,
+            &[
+                message(FIRST, "U0GRACE", "Can someone review #26?"),
+                message(
+                    SECOND,
+                    "U0ADA",
+                    "[_Operator_ `a1b2c`] Deployed 2.4.1 to staging.",
+                ),
+                message(THIRD, "U0GRACE", "Thanks!"),
+            ],
+        );
+        let records = report(harness, &[source], config::AWAKE);
+
+        assert_eq!(
+            record::kinds_and_ids(&records),
+            [("slack.message_posted", SECOND)]
+        );
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn slack_reports_a_conversation_quiet_after_milliseconds_beside_a_wake() {
     Harness::test(|harness| {
         let fake = serve_slack(harness);
@@ -452,6 +524,7 @@ fn slack_reports_a_conversation_quiet_after_milliseconds_beside_a_wake() {
         let mut quiet = top_level(CONVERSATION);
         quiet["quiet_after"] = serde_json::json!("500ms");
         let sources = [quiet, top_level(busy)];
+
         serve_history(
             &fake,
             CONVERSATION,
@@ -558,6 +631,7 @@ fn slack_follows_the_cursor_through_history_the_newest_page_does_not_reach() {
 fn slack_calls_the_web_api_with_its_token() {
     Harness::test(|harness| {
         let fake = serve_slack(harness);
+
         serve_history(
             &fake,
             CONVERSATION,
@@ -571,14 +645,7 @@ fn slack_calls_the_web_api_with_its_token() {
         assert!(!requests.is_empty());
 
         for request in &requests {
-            assert_eq!(request.method, "GET");
-            assert_eq!(request.path, "/conversations.history");
-            assert_eq!(
-                request.header("authorization"),
-                Some(format!("Bearer {TOKEN}").as_str())
-            );
-            assert_eq!(request.parameter("channel"), Some(CONVERSATION));
-            assert_eq!(request.parameter("limit"), Some("200"));
+            assert_history_call(request);
         }
     });
 }

@@ -108,6 +108,7 @@ fn defaults_apply_to_each_source_that_sets_none_of_its_own() {
             .iter()
             .map(|config| [config["poll_interval"].clone(), config["delay"].clone()])
             .collect();
+
         assert_eq!(
             settings,
             [
