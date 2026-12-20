@@ -157,6 +157,14 @@ fn with_type_defaults(
             github: Some(serde_json::from_value::<GitHubDefaults>(settings)?),
             ..defaults.clone()
         },
+        "pubsub" => Defaults {
+            pubsub: Some(serde_json::from_value(settings)?),
+            ..defaults.clone()
+        },
+        "gcp_iam" => Defaults {
+            gcp_iam: Some(serde_json::from_value(settings)?),
+            ..defaults.clone()
+        },
         other => bail!("{other} sources aren't supported yet"),
     };
 
@@ -171,6 +179,8 @@ fn written(defaults: &Defaults, kind: &str) -> anyhow::Result<Value> {
         "git" => serde_json::to_value(defaults.git.clone().unwrap_or_default())?,
         "command" => serde_json::to_value(defaults.command.clone().unwrap_or_default())?,
         "github" => serde_json::to_value(defaults.github.clone().unwrap_or_default())?,
+        "pubsub" => serde_json::to_value(defaults.pubsub.clone().unwrap_or_default())?,
+        "gcp_iam" => serde_json::to_value(defaults.gcp_iam.clone().unwrap_or_default())?,
         other => bail!("{other} sources aren't supported yet"),
     };
 

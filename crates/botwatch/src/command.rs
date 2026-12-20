@@ -610,7 +610,7 @@ fn stamp(start: Option<CommandState>, digest: &str) -> CommandState {
 
 /// `text` as a JSON string as Python's `json.dumps` writes it, escaping everything outside
 /// printable ASCII.
-fn python_json_string(text: &str) -> String {
+pub(crate) fn python_json_string(text: &str) -> String {
     let mut written = String::from("\"");
 
     for character in text.chars() {

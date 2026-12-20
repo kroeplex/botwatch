@@ -22,6 +22,8 @@ use tracing::Instrument;
 
 use crate::config::Ack;
 use crate::files;
+use crate::pubsub::engine::Outage;
+use crate::pubsub::engine::Outages;
 use crate::quiet::Activity;
 use crate::record;
 use crate::record::Record;
@@ -63,9 +65,15 @@ pub struct Watched {
     pub quiet_after: Option<Duration>,
 }
 
-/// A per-run resource, such as a process supervisor, started before any source and closed
-/// after every source is dropped, in reverse order.
+/// A per-run resource, such as a process supervisor, started in order once the buffer is
+/// replayed, before any source starts, and closed after every source is dropped, in reverse
+/// order.
 pub trait Service: Send {
+    /// Starts it; by default, there's nothing to start.
+    fn start(&mut self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
     /// Closes it.
     fn close(self: Box<Self>) -> BoxFuture<'static, ()>;
 }
@@ -85,6 +93,9 @@ pub struct Run {
 
     /// The run's services, in the order they were started.
     pub services: Vec<Box<dyn Service>>,
+
+    /// What the Pub/Sub engine reports going down, drained beside the select, if it runs.
+    pub outages: Option<Outages>,
 }
 
 /// How a run ended, short of failing.
@@ -548,12 +559,21 @@ async fn handle(
     Ok(resumed)
 }
 
+/// The next outage, or never without any to drain.
+pub(crate) async fn next_outage(outages: &mut Option<Outages>) -> Option<Outage> {
+    match outages {
+        Some(outages) => outages.recv().await,
+        None => futures::future::pending().await,
+    }
+}
+
 /// Selects over `sources` until the run departs: up to the quiet timeout for an update with
 /// events, then exactly the linger more, counted from that update, or from the start if the
 /// caller is woken already. If every source ends first, it still lasts the quiet timeout.
 async fn select(
     ledger: &mut Ledger,
     sources: Vec<(String, BoxSource)>,
+    mut outages: Option<Outages>,
     policy: Policy,
     stop: &CancellationToken,
 ) -> Result<Departure, RunError> {
@@ -580,6 +600,11 @@ async fn select(
 
             () = stop.cancelled() => break Ok(Departure::Stopped),
             () = tokio::time::sleep_until(deadline) => break Ok(Departure::Departed),
+            Some(outage) = next_outage(&mut outages) => {
+                let (key, event) = outage.into_event();
+
+                ledger.report(&key, &event).await?;
+            }
             Some((key, source, step)) = pending.next(), if !pending.is_empty() => {
                 let has_events = matches!(&step, Ok(Ok(Step::Update(update))) if !update.events.is_empty());
 
@@ -592,6 +617,16 @@ async fn select(
                     pending.push(pend(key, source));
                 }
             }
+        }
+    }
+}
+
+/// Starts `services` in order, unless `stop` ends the wait first.
+pub(crate) async fn start(services: &mut [Box<dyn Service>], stop: &CancellationToken) {
+    for service in services {
+        tokio::select! {
+            () = stop.cancelled() => {}
+            () = service.start() => {}
         }
     }
 }
@@ -618,13 +653,15 @@ pub async fn run(
     let Run {
         policy,
         sources,
-        services,
+        mut services,
+        outages,
         ..
     } = run;
 
     ledger.replay();
+    start(&mut services, &stop).await;
 
-    let departure = select(&mut ledger, sources, policy, &stop).await;
+    let departure = select(&mut ledger, sources, outages, policy, &stop).await;
     close(services).await;
 
     let outcome = match departure? {
@@ -755,6 +792,7 @@ mod tests {
             sources: vec![(KEY.to_owned(), Box::new(source))],
             keep: Keep::new(),
             services: Vec::new(),
+            outages: None,
         };
 
         (run, saves)
@@ -1235,5 +1273,45 @@ mod tests {
         assert_eq!(unstarted.active.len(), 2);
         assert_eq!(started.sources.keys().collect::<Vec<_>>(), [KEY]);
         assert_eq!(started.active.keys().collect::<Vec<_>>(), [KEY]);
+    }
+
+    #[tokio::test]
+    async fn run_writes_each_outage_as_it_comes_and_never_buffers_it() {
+        let (sender, outages) = tokio::sync::mpsc::unbounded_channel();
+        let (mut plan, _) = plan(vec![], false, Ack::Explicit);
+        plan.policy.quiet_timeout = Duration::from_millis(50);
+        plan.outages = Some(outages);
+        let out = Shared::default();
+
+        sender
+            .send(Outage::Source {
+                key: KEY.to_owned(),
+                error: "HTTP 503: down".to_owned(),
+            })
+            .unwrap();
+        sender
+            .send(Outage::Doorbell {
+                error: "not open within 10s".to_owned(),
+            })
+            .unwrap();
+        let outcome = run(
+            plan,
+            StateFile::default(),
+            None,
+            Writer::spawn(out.clone()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+        let records = out.records();
+        let Outcome::Finished(saved) = outcome else {
+            panic!("not finished");
+        };
+        assert_eq!(records[0].event["type"], record::SOURCE_DOWN);
+        assert_eq!(records[1].source, record::DOORBELL_KEY);
+        assert_eq!(records[1].event["type"], record::DOORBELL_FAILED);
+        assert!(!records[1].wake);
+        assert_eq!(saved.buffer, []);
     }
 }
