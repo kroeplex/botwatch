@@ -18,10 +18,12 @@ use crate::command::CommandDefaults;
 use crate::duration::Span;
 use crate::file;
 use crate::file::FileConfig;
-use crate::file::FileDefaults;
 use crate::files;
+use crate::git;
+use crate::git::GitConfig;
 use crate::settings;
 use crate::settings::InvalidSetting;
+use crate::settings::LocalDefaults;
 use crate::source::BoxSource;
 use crate::source::SourceError;
 use crate::yaml;
@@ -79,10 +81,10 @@ pub struct Defaults {
     pub github: Option<Value>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file: Option<FileDefaults>,
+    pub file: Option<LocalDefaults>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub git: Option<Value>,
+    pub git: Option<LocalDefaults>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pubsub: Option<Value>,
@@ -101,6 +103,9 @@ pub enum SourceConfig {
     /// The records appended to a JSON-lines file.
     File(FileConfig),
 
+    /// The commits that land on a ref of a local repository.
+    Git(GitConfig),
+
     /// A command's output.
     Command(CommandConfig),
 }
@@ -110,6 +115,7 @@ impl SourceConfig {
     pub fn key(&self) -> String {
         match self {
             Self::File(source) => source.key(),
+            Self::Git(source) => source.key(),
             Self::Command(source) => source.key(),
         }
     }
@@ -118,6 +124,7 @@ impl SourceConfig {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::File(_) => file::TYPE,
+            Self::Git(_) => git::TYPE,
             Self::Command(_) => command::TYPE,
         }
     }
@@ -126,6 +133,7 @@ impl SourceConfig {
     pub fn quiet_after(&self) -> Option<Duration> {
         let quiet_after = match self {
             Self::File(source) => source.quiet_after,
+            Self::Git(source) => source.quiet_after,
             Self::Command(source) => source.quiet_after,
         };
 
@@ -136,6 +144,7 @@ impl SourceConfig {
     pub fn check(&self) -> Result<(), InvalidSetting> {
         match self {
             Self::File(source) => source.check(),
+            Self::Git(source) => source.check(),
             Self::Command(source) => source.check(),
         }
     }
@@ -146,6 +155,9 @@ impl SourceConfig {
         match self {
             Self::File(source) => {
                 Self::File(source.resolve(&defaults.file.clone().unwrap_or_default()))
+            }
+            Self::Git(source) => {
+                Self::Git(source.resolve(&defaults.git.clone().unwrap_or_default()))
             }
             Self::Command(source) => {
                 Self::Command(source.resolve(&defaults.command.clone().unwrap_or_default()))
@@ -163,6 +175,7 @@ impl SourceConfig {
     ) -> Result<BoxSource, SourceError> {
         match self {
             Self::File(source) => source.watch(stored, once),
+            Self::Git(source) => source.watch(stored, once),
             Self::Command(source) => source.watch(stored, once, config_directory),
         }
     }
@@ -171,6 +184,7 @@ impl SourceConfig {
     pub fn describe(&self, stored: &Value) -> Option<String> {
         match self {
             Self::File(_) => FileConfig::describe(stored),
+            Self::Git(_) => GitConfig::describe(stored),
             Self::Command(_) => CommandConfig::describe(stored),
         }
     }
