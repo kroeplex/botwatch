@@ -1,9 +1,8 @@
 //! HTTP calls for the API clients, over reqwest on rustls: each response is read whole,
 //! transient failures are retried without limit, and flaky ones a few times, by rules each
-//! service sets.
+//! service sets. A caller that counts its own failures makes single attempts instead.
 
 use std::borrow::Cow;
-use std::error::Error;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -12,6 +11,8 @@ use reqwest::RequestBuilder;
 use reqwest::StatusCode;
 use reqwest::header::HeaderMap;
 use reqwest::header::RETRY_AFTER;
+
+use crate::source;
 
 /// The wait before a call's first retry, doubling per retry up to [`MAX_BACKOFF`].
 pub const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
@@ -22,36 +23,6 @@ pub const MAX_BACKOFF: Duration = Duration::from_secs(60);
 pub const MAX_FLAKY_RETRIES: u32 = 3;
 
 const USER_AGENT: &str = concat!("botwatch/", env!("CARGO_PKG_VERSION"));
-
-/// `error` and each error under it, joined, since reqwest's own message leaves out the cause.
-fn chain(error: &reqwest::Error) -> String {
-    let mut text = error.to_string();
-    let mut source = error.source();
-
-    while let Some(cause) = source {
-        text = format!("{text}: {cause}");
-        source = cause.source();
-    }
-
-    text
-}
-
-/// Why a call couldn't be made.
-#[derive(Debug, thiserror::Error)]
-pub enum HttpError {
-    /// The HTTP client couldn't be set up, as when TLS can't start.
-    #[error("setting up an HTTP client: {}", chain(.0))]
-    Client(reqwest::Error),
-
-    /// The request can't be sent, and retrying won't change that, as with a malformed URL or a
-    /// redirect loop.
-    #[error("{}", chain(.0))]
-    Unsendable(reqwest::Error),
-
-    /// The request streams its body, so it can't be sent again.
-    #[error("a request with a streamed body can't be retried")]
-    Unrepeatable,
-}
 
 /// A response, its body read whole.
 #[derive(Clone, Debug)]
@@ -72,9 +43,6 @@ impl Response {
         String::from_utf8_lossy(&self.body)
     }
 }
-
-/// What one attempt at a call produced: a response, or the network failing.
-type Outcome = Result<Response, reqwest::Error>;
 
 /// A response's `Retry-After`, if it gives one in seconds.
 pub fn retry_after(response: &Response) -> Option<Duration> {
@@ -100,15 +68,32 @@ pub trait Retry: Sync {
     }
 
     /// How long to wait before retrying after `response`, `backoff` being the call's current
-    /// backoff: by default its `Retry-After`, or else the backoff.
+    /// backoff: by default its `Retry-After`, where that's longer than the backoff.
     fn delay(&self, response: &Response, backoff: Duration) -> Duration {
-        retry_after(response).unwrap_or(backoff)
+        retry_after(response).unwrap_or_default().max(backoff)
     }
 }
 
 /// `path` under `base_url`, whether or not that ends in a slash.
 pub fn join(base_url: &str, path: &str) -> String {
     format!("{}/{}", base_url.trim_end_matches('/'), path)
+}
+
+/// Why a call couldn't be made.
+#[derive(Debug, thiserror::Error)]
+pub enum HttpError {
+    /// The HTTP client couldn't be set up, as when TLS can't start.
+    #[error("setting up an HTTP client")]
+    Client(#[source] reqwest::Error),
+
+    /// The request can't be sent, and retrying won't change that, as with a malformed URL or a
+    /// redirect loop.
+    #[error("sending a request")]
+    Unsendable(#[source] reqwest::Error),
+
+    /// The request streams its body, so it can't be sent again.
+    #[error("a request with a streamed body can't be retried")]
+    Unrepeatable,
 }
 
 /// An HTTP client on rustls that gives up on connecting after `connect_timeout`, and on a
@@ -124,6 +109,9 @@ pub fn client(
         .build()
         .map_err(HttpError::Client)
 }
+
+/// What one attempt at a call produced: a response, or the network failing.
+pub type Outcome = Result<Response, reqwest::Error>;
 
 /// What a call does after an attempt.
 #[derive(Debug)]
@@ -152,7 +140,7 @@ impl Retries {
         let verdict = match outcome {
             Err(error) => Verdict::Retry {
                 wait: self.backoff,
-                reason: chain(&error),
+                reason: source::chain(&error),
             },
             Ok(response) if retry.is_transient(&response) => Verdict::Retry {
                 wait: retry.delay(&response, self.backoff),
@@ -177,9 +165,9 @@ impl Retries {
     }
 }
 
-/// One attempt at `request`: its response, read whole, or the network failing. A request
-/// that can't be sent at all fails.
-async fn attempt(client: &reqwest::Client, request: Request) -> Result<Outcome, HttpError> {
+/// Sends `request` once on `client`: its response, read whole, or the network failing. A
+/// request that can't be sent at all fails.
+async fn execute(client: &reqwest::Client, request: Request) -> Result<Outcome, HttpError> {
     let outcome = match client.execute(request).await {
         Ok(response) => {
             let status = response.status();
@@ -200,6 +188,15 @@ async fn attempt(client: &reqwest::Client, request: Request) -> Result<Outcome, 
     Ok(outcome)
 }
 
+/// One attempt at `request`, with no retry, for a caller that counts its own failures: its
+/// response, read whole, whatever its status, or the network failing, as when it times out.
+/// A request that can't be sent at all fails.
+pub async fn attempt(request: RequestBuilder) -> Result<Outcome, HttpError> {
+    let (client, request) = request.build_split();
+
+    execute(&client, request.map_err(HttpError::Unsendable)?).await
+}
+
 /// Sends `request` until it doesn't fail transiently, by `retry`'s rules, and returns the
 /// response, which may be an error response. Each retry is logged as a warning.
 pub async fn send(request: RequestBuilder, retry: &impl Retry) -> Result<Response, HttpError> {
@@ -210,7 +207,7 @@ pub async fn send(request: RequestBuilder, retry: &impl Retry) -> Result<Respons
 
     loop {
         let copy = request.try_clone().ok_or(HttpError::Unrepeatable)?;
-        let outcome = attempt(&client, copy).await?;
+        let outcome = execute(&client, copy).await?;
 
         match retries.judge(outcome, retry) {
             Verdict::Settle(response) => break Ok(response),
@@ -355,6 +352,17 @@ mod tests {
     }
 
     #[test]
+    fn judge_waits_at_least_the_backoff() {
+        let mut retries = Retries::new();
+        let unavailable = response(503, &[("retry-after", "0")]);
+
+        assert_eq!(
+            wait(retries.judge(Ok(unavailable), &Rules)),
+            Some(INITIAL_BACKOFF)
+        );
+    }
+
+    #[test]
     fn retry_after_ignores_a_date_and_junk() {
         let fractional = response(503, &[("retry-after", "1.5")]);
         let dated = response(503, &[("retry-after", "Wed, 21 Oct 2026 07:28:00 GMT")]);
@@ -375,6 +383,22 @@ mod tests {
             join("https://api.github.com", "rate_limit"),
             "https://api.github.com/rate_limit"
         );
+    }
+
+    #[tokio::test]
+    async fn attempt_returns_the_network_failing_without_retrying() {
+        let server = server(&[
+            ResponseTemplate::new(200).set_delay(Duration::from_secs(5)),
+            ResponseTemplate::new(200),
+        ])
+        .await;
+        let client = client(Duration::from_secs(5), Duration::from_millis(200)).unwrap();
+        let request = client.get(format!("{}/api/repos/kroeplex/botwatch", server.uri()));
+
+        let outcome = attempt(request).await.unwrap();
+
+        assert!(outcome.is_err_and(|error| error.is_timeout()));
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -426,5 +450,22 @@ mod tests {
         let sent = send(client.get("ftp://api.github.com/rate_limit"), &Hasty).await;
 
         assert!(matches!(sent, Err(HttpError::Unsendable(_))));
+    }
+
+    #[tokio::test]
+    async fn send_refuses_a_redirect_loop() {
+        let server = MockServer::start().await;
+        let redirect =
+            ResponseTemplate::new(302).insert_header("location", "/api/repos/kroeplex/botwatch");
+
+        Mock::given(matchers::path("/api/repos/kroeplex/botwatch"))
+            .respond_with(redirect)
+            .mount(&server)
+            .await;
+
+        // Bounded, so a loop that's retried fails the test rather than hanging it.
+        let sent = tokio::time::timeout(Duration::from_secs(5), send(get(&server), &Hasty)).await;
+
+        assert!(matches!(sent, Ok(Err(HttpError::Unsendable(error))) if error.is_redirect()));
     }
 }
