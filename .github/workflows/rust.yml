@@ -45,7 +45,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the botwatch binary
         run: cargo build -p botwatch-cli
-      # The GitHub and Slack sources aren't ported yet, so their tests are skipped until they
-      # are.
+      # The GitHub source isn't ported yet, so its tests are skipped until it is.
       - name: Run the conformance suite against the Rust implementation
-        run: BOTWATCH_BIN=target/debug/botwatch cargo test -p botwatch-conformance -- --include-ignored --skip github_ --skip slack_
+        run: BOTWATCH_BIN=target/debug/botwatch cargo test -p botwatch-conformance -- --include-ignored --skip github_
