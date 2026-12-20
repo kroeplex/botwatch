@@ -119,6 +119,9 @@ impl FakeState {
     }
 }
 
+/// What a test runs at a point in a call.
+type Hook = Box<dyn FnOnce() + Send>;
+
 /// In-memory subscriptions, served through [`PubSubApi`].
 pub struct FakePubSub {
     state: Mutex<FakeState>,
@@ -127,6 +130,9 @@ pub struct FakePubSub {
     /// Holds back each `modifyAckDeadline` that sets a lease, rather than handing messages
     /// back, while it's false, as a slow network would.
     lease_gate: watch::Sender<bool>,
+
+    /// What runs once a pull next delivers messages, before it answers.
+    on_delivery: Mutex<Option<Hook>>,
 }
 
 impl FakePubSub {
@@ -159,6 +165,7 @@ impl FakePubSub {
             state: Mutex::new(state),
             changed: Notify::new(),
             lease_gate: watch::Sender::new(true),
+            on_delivery: Mutex::new(None),
         })
     }
 
@@ -169,6 +176,12 @@ impl FakePubSub {
     /// Opens or shuts the gate leases pass through.
     pub fn gate_leases(&self, is_open: bool) {
         self.lease_gate.send_replace(is_open);
+    }
+
+    /// Runs `hook` once a pull next delivers messages, just before it answers, where a call
+    /// from another thread could land before the puller sees the answer.
+    pub fn on_next_delivery(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.on_delivery.lock().unwrap() = Some(Box::new(hook));
     }
 
     /// Adds a message for the next pull on `subscription`, published at `publish_time`, and
@@ -332,6 +345,16 @@ impl FakePubSub {
             let _timed_out = tokio::time::timeout_at(deadline, changed).await;
 
             delivered = self.deliver(&name, max_messages);
+        }
+
+        let hook = if delivered.is_empty() {
+            None
+        } else {
+            self.on_delivery.lock().unwrap().take()
+        };
+
+        if let Some(hook) = hook {
+            hook();
         }
 
         Ok(delivered)
