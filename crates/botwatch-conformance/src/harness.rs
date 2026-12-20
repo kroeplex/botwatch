@@ -1,6 +1,8 @@
 //! The fixture every test runs in: the binary under test, and a scratch directory for its
 //! config, its state file and what it watches.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
@@ -43,6 +45,10 @@ fn replace(path: &Path, contents: &str) {
 pub struct Harness {
     binary: PathBuf,
     root: PathBuf,
+
+    /// The environment variables set for every run, over the test's own.
+    environment: RefCell<BTreeMap<String, String>>,
+
     _scratch: TempDir,
 }
 
@@ -57,6 +63,7 @@ impl Harness {
         Self {
             binary,
             root,
+            environment: RefCell::default(),
             _scratch: scratch,
         }
     }
@@ -72,6 +79,14 @@ impl Harness {
     /// The scratch directory, where the binary runs.
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Sets the environment variable `name` to `value` for every run from now on, such as
+    /// a token, or an API's base URL that points the binary at a fake.
+    pub fn set_env(&self, name: &str, value: &str) {
+        self.environment
+            .borrow_mut()
+            .insert(name.to_owned(), value.to_owned());
     }
 
     /// The path of `name` in the scratch directory.
@@ -153,7 +168,10 @@ impl Harness {
     /// A command running the binary with `arguments` in the scratch directory.
     fn command(&self, arguments: &[&str]) -> Command {
         let mut command = Command::new(&self.binary);
-        command.args(arguments).current_dir(&self.root);
+        command
+            .args(arguments)
+            .current_dir(&self.root)
+            .envs(self.environment.borrow().iter());
         command
     }
 

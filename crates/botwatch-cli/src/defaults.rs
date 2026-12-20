@@ -6,10 +6,8 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use anyhow::bail;
-use botwatch::command::CommandDefaults;
 use botwatch::config::Config;
 use botwatch::config::Defaults;
-use botwatch::file::FileDefaults;
 use botwatch::files;
 use botwatch::slack::SlackDefaults;
 use botwatch::yaml;
@@ -144,11 +142,15 @@ fn with_type_defaults(
             ..defaults.clone()
         },
         "file" => Defaults {
-            file: Some(serde_json::from_value::<FileDefaults>(settings)?),
+            file: Some(serde_json::from_value(settings)?),
+            ..defaults.clone()
+        },
+        "git" => Defaults {
+            git: Some(serde_json::from_value(settings)?),
             ..defaults.clone()
         },
         "command" => Defaults {
-            command: Some(serde_json::from_value::<CommandDefaults>(settings)?),
+            command: Some(serde_json::from_value(settings)?),
             ..defaults.clone()
         },
         other => bail!("{other} sources aren't supported yet"),
@@ -162,6 +164,7 @@ fn written(defaults: &Defaults, kind: &str) -> anyhow::Result<Value> {
     let value = match kind {
         "slack" => serde_json::to_value(defaults.slack.clone().unwrap_or_default())?,
         "file" => serde_json::to_value(defaults.file.clone().unwrap_or_default())?,
+        "git" => serde_json::to_value(defaults.git.clone().unwrap_or_default())?,
         "command" => serde_json::to_value(defaults.command.clone().unwrap_or_default())?,
         other => bail!("{other} sources aren't supported yet"),
     };

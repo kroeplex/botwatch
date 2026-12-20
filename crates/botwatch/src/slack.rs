@@ -442,7 +442,7 @@ impl SourceType for SlackType {
             .iter()
             .filter_map(|config| match config {
                 SourceConfig::Slack(slack) => Some(slack.clone()),
-                SourceConfig::File(_) | SourceConfig::Command(_) => None,
+                SourceConfig::File(_) | SourceConfig::Git(_) | SourceConfig::Command(_) => None,
             })
             .collect();
 

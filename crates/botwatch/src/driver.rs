@@ -1,10 +1,12 @@
 //! The source driver: it turns a poller, which only polls, into a source, and owns what
 //! every polling source shares: pacing, by activity too, prompts to poll at once, the capped
-//! delay, one-pass mode, and counting transient failures into `botwatch.source_down`.
+//! delay, one-pass mode, counting transient failures into `botwatch.source_down`, and finding
+//! where a fresh source starts.
 
 use std::future::Future;
 use std::time::Duration;
 
+use futures::future::BoxFuture;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::time::Instant;
@@ -36,6 +38,17 @@ pub struct Polled<S, E> {
     /// When the source was last active, such as when its newest message was posted, for a
     /// poller paced by its activity.
     pub active_at: Option<Time>,
+}
+
+/// What a poll that doesn't list what's new found: whether there's anything, and the state
+/// to save with it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Detected<S> {
+    /// The state, holding nothing.
+    pub state: S,
+
+    /// Whether there's anything new since the state last saved.
+    pub is_new: bool,
 }
 
 /// Why a poll failed.
@@ -71,6 +84,22 @@ pub trait Poller: Send {
         &mut self,
         saved: &Self::State,
     ) -> impl Future<Output = Result<Polled<Self::State, Self::Event>, PollError>> + Send;
+
+    /// Polls once without listing what's new since `saved`, as the driver does when it would
+    /// only hold it, under a delay that isn't yet due. By default, a full poll.
+    fn detect(
+        &mut self,
+        saved: &Self::State,
+    ) -> impl Future<Output = Result<Detected<Self::State>, PollError>> + Send {
+        async move {
+            let polled = self.poll(saved).await?;
+
+            Ok(Detected {
+                state: polled.state,
+                is_new: !polled.events.is_empty(),
+            })
+        }
+    }
 
     /// Tells the poller that the run has saved what its last poll found, so a poller that keeps
     /// what it has read since its last update can let it go.
@@ -133,8 +162,8 @@ enum Phase {
     Ended,
 }
 
-/// What one poll of `P` comes to.
-type PollResult<P> = Result<Polled<<P as Poller>::State, <P as Poller>::Event>, PollError>;
+/// An update a driven `P` delivers.
+type DriverUpdate<P> = Update<<P as Poller>::State, <P as Poller>::Event>;
 
 /// A step of a driven `P`.
 type DriverStep<P> = Step<<P as Poller>::State, <P as Poller>::Event>;
@@ -178,43 +207,74 @@ impl<P: Poller> Driver<P> {
         }
     }
 
-    /// What a poll delivers, from the state last delivered: once due, or without a delay, the
-    /// report of what it found; the checkpoint that starts holding it; a checkpoint of
-    /// progress, once one is allowed; or nothing.
-    fn choose(
-        &self,
-        polled: Polled<P::State, P::Event>,
-        now: Time,
-    ) -> Option<Update<P::State, P::Event>> {
-        let delay = self.pacing.delay;
+    /// Whether a poll at `now` reports what it finds: at once without a delay, or as what's
+    /// held falls due. Otherwise it only learns whether there's anything new to hold.
+    fn is_reporting(&self, now: Time) -> bool {
         let held_since = self.saved.held_since();
-        let state = polled.state.with_held_since(None);
-
-        let may_checkpoint = self.checkpointed_at.elapsed() >= self.poller.checkpoint_interval();
 
         if held_since.is_some() {
-            delay.is_due(held_since, now).then(|| Update {
-                events: polled.events,
-                state,
-            })
-        } else if !polled.events.is_empty() && delay.is_on() {
-            Some(Update::checkpoint(
-                self.saved.clone().with_held_since(Some(now)),
-            ))
-        } else if !polled.events.is_empty() {
+            self.pacing.delay.is_due(held_since, now)
+        } else {
+            !self.pacing.delay.is_on()
+        }
+    }
+
+    /// A checkpoint of `state`, if it's progress and one is allowed.
+    fn progress(&self, state: P::State) -> Option<DriverUpdate<P>> {
+        let may_checkpoint = self.checkpointed_at.elapsed() >= self.poller.checkpoint_interval();
+
+        (state != self.saved && may_checkpoint).then(|| Update::checkpoint(state))
+    }
+
+    /// What a full poll delivers: what it found, or a checkpoint of progress.
+    fn report(&self, polled: Polled<P::State, P::Event>) -> Option<DriverUpdate<P>> {
+        let state = polled.state.with_held_since(None);
+
+        if self.saved.held_since().is_some() || !polled.events.is_empty() {
             Some(Update {
                 events: polled.events,
                 state,
             })
-        } else if state != self.saved && may_checkpoint {
-            Some(Update::checkpoint(state))
         } else {
-            None
+            self.progress(state)
         }
     }
 
+    /// What a poll that only detected delivers, from `now`: nothing while holding, or else the
+    /// checkpoint that starts holding, or a checkpoint of progress.
+    fn hold(&self, detected: Detected<P::State>, now: Time) -> Option<DriverUpdate<P>> {
+        if self.saved.held_since().is_some() {
+            None
+        } else if detected.is_new {
+            Some(Update::checkpoint(
+                self.saved.clone().with_held_since(Some(now)),
+            ))
+        } else {
+            self.progress(detected.state.with_held_since(None))
+        }
+    }
+
+    /// Polls once, in full or only to detect, as decided before polling, so that a deadline
+    /// passing during the poll can't report one that didn't list.
+    async fn poll_once(&mut self) -> Result<Option<DriverUpdate<P>>, PollError> {
+        let now = Time::now();
+
+        let update = if self.is_reporting(now) {
+            let polled = self.poller.poll(&self.saved).await?;
+            self.interval = self.pacing.interval(polled.active_at, Time::now());
+
+            self.report(polled)
+        } else {
+            let detected = self.poller.detect(&self.saved).await?;
+
+            self.hold(detected, now)
+        };
+
+        Ok(update)
+    }
+
     /// Records `update` as delivered, and wraps it.
-    fn deliver(&mut self, update: Update<P::State, P::Event>) -> Step<P::State, P::Event> {
+    fn deliver(&mut self, update: DriverUpdate<P>) -> DriverStep<P> {
         self.saved = update.state.clone();
         self.checkpointed_at = Instant::now();
         self.is_owed_saved = self.saved.held_since().is_none();
@@ -222,9 +282,12 @@ impl<P: Poller> Driver<P> {
         Step::Update(update)
     }
 
-    /// The step a poll's outcome makes, if any: a report, a checkpoint, or the third transient
-    /// failure in a row. In one-pass mode any failure fails the source.
-    fn step_after(&mut self, polled: PollResult<P>) -> Result<Option<DriverStep<P>>, SourceError> {
+    /// The step a poll's outcome makes, if any: an update, or the third transient failure in
+    /// a row. In one-pass mode any failure fails the source.
+    fn step_after(
+        &mut self,
+        polled: Result<Option<DriverUpdate<P>>, PollError>,
+    ) -> Result<Option<DriverStep<P>>, SourceError> {
         let step = match polled {
             Err(PollError::Transient(error)) if !self.pacing.once => {
                 let message = source::chain(&*error);
@@ -237,12 +300,10 @@ impl<P: Poller> Driver<P> {
             Err(PollError::Transient(error) | PollError::Fatal(error)) => {
                 return Err(SourceError::Failed(error));
             }
-            Ok(polled) => {
-                let now = Time::now();
+            Ok(update) => {
                 self.failures = 0;
-                self.interval = self.pacing.interval(polled.active_at, now);
 
-                self.choose(polled, now).map(|update| self.deliver(update))
+                update.map(|update| self.deliver(update))
             }
         };
 
@@ -274,7 +335,7 @@ impl<P: Poller> Driver<P> {
 
             is_first = false;
 
-            let polled = self.poller.poll(&self.saved).await;
+            let polled = self.poll_once().await;
             self.polled_at = Instant::now();
 
             let step = self.step_after(polled);
@@ -319,6 +380,64 @@ impl<P: Poller> Source for Driver<P> {
     }
 }
 
+/// A source whose driver is built as it first starts, from its saved state, or else from the
+/// state it finds, for a poller whose fresh start needs a look at its source, such as where a
+/// file ends. Dropped mid-start, its next call resumes the start.
+pub struct Deferred<P: Poller> {
+    building: Option<BoxFuture<'static, Result<Driver<P>, SourceError>>>,
+    driver: Option<Driver<P>>,
+}
+
+impl<P: Poller + 'static> Deferred<P> {
+    /// A source that starts from `start`, or without one, from what `find` finds as it first
+    /// starts, polling the poller `poller` makes for its starting state.
+    pub fn new<F, M>(start: Option<P::State>, find: F, poller: M, pacing: Pacing) -> Self
+    where
+        F: Future<Output = Result<P::State, SourceError>> + Send + 'static,
+        M: FnOnce(&P::State) -> P + Send + 'static,
+    {
+        let building = async move {
+            let start = match start {
+                Some(start) => start,
+                None => find.await?,
+            };
+
+            Ok(Driver::new(poller(&start), pacing, start))
+        };
+
+        Self {
+            building: Some(Box::pin(building)),
+            driver: None,
+        }
+    }
+}
+
+impl<P: Poller + 'static> Source for Deferred<P> {
+    type State = P::State;
+
+    type Event = P::Event;
+
+    async fn next(&mut self) -> Next<P::State, P::Event> {
+        if let Some(building) = self.building.as_mut() {
+            let built = building.await;
+
+            self.building = None;
+            self.driver = Some(built?);
+        }
+
+        match self.driver.as_mut() {
+            Some(driver) => driver.next().await,
+            None => Ok(Step::Done),
+        }
+    }
+
+    fn saved(&mut self) {
+        if let Some(driver) = self.driver.as_mut() {
+            driver.saved();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,12 +466,46 @@ mod tests {
 
     /// A poller that replays scripted results, each the number of events found or whether a
     /// failure is transient, and reports everything found since the state last saved, as
-    /// active now when `is_active`. It's prompted through `prompt`.
+    /// active now when `is_active`. It counts its full polls, and it's prompted through
+    /// `prompt`.
     struct Script {
         results: VecDeque<Result<u64, bool>>,
         found: u64,
+        polls: u32,
         is_active: bool,
         prompt: Arc<Notify>,
+    }
+
+    impl Script {
+        fn new(results: Vec<Result<u64, bool>>) -> Self {
+            Self {
+                results: results.into(),
+                found: 0,
+                polls: 0,
+                is_active: false,
+                prompt: Arc::new(Notify::new()),
+            }
+        }
+
+        /// Plays the next scripted result, counting what it found.
+        fn play(&mut self) -> Result<(), PollError> {
+            match self.results.pop_front().unwrap_or(Ok(0)) {
+                Ok(found) => {
+                    self.found += found;
+
+                    Ok(())
+                }
+                Err(true) => Err(PollError::Transient("exit status 1".into())),
+                Err(false) => Err(PollError::Fatal("no such file".into())),
+            }
+        }
+
+        fn state(&self) -> Count {
+            Count {
+                seen: self.found,
+                held_since: None,
+            }
+        }
     }
 
     impl Poller for Script {
@@ -361,22 +514,23 @@ mod tests {
         type Event = u64;
 
         async fn poll(&mut self, saved: &Count) -> Result<Polled<Count, u64>, PollError> {
-            match self.results.pop_front().unwrap_or(Ok(0)) {
-                Ok(found) => {
-                    self.found += found;
+            self.play()?;
+            self.polls += 1;
 
-                    Ok(Polled {
-                        state: Count {
-                            seen: self.found,
-                            held_since: None,
-                        },
-                        events: (saved.seen..self.found).collect(),
-                        active_at: self.is_active.then(Time::now),
-                    })
-                }
-                Err(true) => Err(PollError::Transient("exit status 1".into())),
-                Err(false) => Err(PollError::Fatal("no such file".into())),
-            }
+            Ok(Polled {
+                state: self.state(),
+                events: (saved.seen..self.found).collect(),
+                active_at: self.is_active.then(Time::now),
+            })
+        }
+
+        async fn detect(&mut self, saved: &Count) -> Result<Detected<Count>, PollError> {
+            self.play()?;
+
+            Ok(Detected {
+                state: self.state(),
+                is_new: self.found > saved.seen,
+            })
         }
 
         fn prompted(&mut self) -> impl Future<Output = ()> + Send {
@@ -395,26 +549,25 @@ mod tests {
         }
     }
 
-    fn driver(script: Vec<Result<u64, bool>>, delay: Duration, once: bool) -> Driver<Script> {
-        driven(script, pacing(delay, once), false)
+    fn count(seen: u64) -> Count {
+        Count {
+            seen,
+            held_since: None,
+        }
     }
 
+    fn driver(script: Vec<Result<u64, bool>>, delay: Duration, once: bool) -> Driver<Script> {
+        Driver::new(Script::new(script), pacing(delay, once), count(0))
+    }
+
+    /// A driver of `script`, paced by `pacing`, as active now when `is_active`.
     fn driven(script: Vec<Result<u64, bool>>, pacing: Pacing, is_active: bool) -> Driver<Script> {
         let script = Script {
-            results: script.into(),
-            found: 0,
             is_active,
-            prompt: Arc::new(Notify::new()),
+            ..Script::new(script)
         };
 
-        Driver::new(
-            script,
-            pacing,
-            Count {
-                seen: 0,
-                held_since: None,
-            },
-        )
+        Driver::new(script, pacing, count(0))
     }
 
     /// The driver's next step, which must be an update, saved as the run saves it.
@@ -501,6 +654,58 @@ mod tests {
 
         assert_eq!(polled, Step::Done);
         assert_eq!(ended, Step::Done);
+    }
+
+    #[tokio::test]
+    async fn next_lists_only_once_a_hold_falls_due() {
+        let mut driver = driver(vec![Ok(1), Ok(1), Ok(1)], Duration::from_millis(50), false);
+        next_update(&mut driver).await;
+
+        let hold = next_update(&mut driver).await;
+        let report = next_update(&mut driver).await;
+
+        assert!(hold.state.held_since.is_some());
+        assert_eq!(report.events, vec![0, 1, 2]);
+        assert_eq!(driver.poller.polls, 1);
+    }
+
+    #[tokio::test]
+    async fn deferred_finds_its_start_only_without_one() {
+        let pacing = pacing(Duration::ZERO, false);
+        let mut found = Deferred::new(
+            None,
+            async { Ok(count(5)) },
+            |_start: &Count| Script::new(Vec::new()),
+            pacing,
+        );
+        let mut given = Deferred::new(
+            Some(count(2)),
+            async { Err(SourceError::Failed("not looked for".into())) },
+            |_start: &Count| Script::new(Vec::new()),
+            pacing,
+        );
+
+        let found = found.next().await.unwrap();
+        let given = given.next().await.unwrap();
+
+        assert_eq!(found, Step::Update(Update::checkpoint(count(5))));
+        assert_eq!(given, Step::Update(Update::checkpoint(count(2))));
+    }
+
+    #[tokio::test]
+    async fn deferred_fails_when_its_start_cant_be_found() {
+        let mut source = Deferred::new(
+            None,
+            async { Err(SourceError::Failed("no such file".into())) },
+            |_start: &Count| Script::new(Vec::new()),
+            pacing(Duration::ZERO, false),
+        );
+
+        let failed = source.next().await;
+        let after = source.next().await.unwrap();
+
+        assert!(matches!(failed, Err(SourceError::Failed(_))));
+        assert_eq!(after, Step::Done);
     }
 
     #[test]

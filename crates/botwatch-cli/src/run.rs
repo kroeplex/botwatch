@@ -20,6 +20,7 @@ use botwatch::engine::Run;
 use botwatch::engine::RunError;
 use botwatch::engine::Watched;
 use botwatch::file;
+use botwatch::git;
 use botwatch::registry::Context as BuildContext;
 use botwatch::registry::Independent;
 use botwatch::registry::Registry;
@@ -132,6 +133,7 @@ fn slack_type() -> anyhow::Result<SlackType> {
 pub fn registry(config: &Config) -> anyhow::Result<Registry> {
     let mut registry = Registry::default();
     registry.register(Box::new(Independent(file::TYPE)));
+    registry.register(Box::new(Independent(git::TYPE)));
     registry.register(Box::new(Independent(command::TYPE)));
 
     let has_slack = config
