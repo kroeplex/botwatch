@@ -37,6 +37,10 @@ pub enum IamError {
     /// The API answered with nonsense.
     #[error("{0}")]
     Invalid(String),
+
+    /// The request can't be sent, as with a malformed URL.
+    #[error("{0}")]
+    Unsendable(String),
 }
 
 impl IamError {
@@ -44,7 +48,7 @@ impl IamError {
     pub fn status(&self) -> Option<u16> {
         match self {
             Self::Status { status, .. } => Some(*status),
-            Self::Credentials(_) | Self::Invalid(_) => None,
+            Self::Credentials(_) | Self::Invalid(_) | Self::Unsendable(_) => None,
         }
     }
 }

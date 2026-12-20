@@ -4,6 +4,7 @@
 //! and filters inside the source, since what it holds is leased from Pub/Sub.
 
 pub mod api;
+pub mod client;
 pub mod engine;
 pub mod rings;
 

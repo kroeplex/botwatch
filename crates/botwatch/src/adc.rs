@@ -2,6 +2,7 @@
 //! `GOOGLE_APPLICATION_CREDENTIALS` names, or else gcloud's well-known file, or else the
 //! metadata server's default service account. A service account signs a JWT and exchanges it
 //! at its key's `token_uri`; a user's refresh token is exchanged at Google's token endpoint.
+//! Its requests go through a transport, the shared HTTP client's single attempts.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -15,6 +16,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures::future::BoxFuture;
+use reqwest::RequestBuilder;
+use reqwest::header::CONTENT_TYPE;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -23,6 +26,10 @@ use tokio::time::Instant;
 use crate::gcp::Authorization;
 use crate::gcp::Authorizer;
 use crate::gcp::CredentialsError;
+use crate::http;
+use crate::http::HttpError;
+use crate::http::Response;
+use crate::source;
 use crate::time::Time;
 
 /// Google's OAuth token endpoint, where a user's refresh token is exchanged, whatever their
@@ -43,6 +50,18 @@ const ASSERTION_LIFETIME: Duration = Duration::from_secs(3600);
 
 /// How long before its expiry a token is refreshed, as google-auth's threshold has it.
 const REFRESH_MARGIN: Duration = Duration::from_secs(225);
+
+/// How long a token request may take to connect, and to answer.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long the metadata server has to answer, as google-auth gives it, since on a machine
+/// outside Google Cloud there's none to answer.
+const METADATA_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The header the metadata server's requests and answers carry.
+const METADATA_FLAVOR: &str = "Metadata-Flavor";
 
 /// A request that got no answer, such as to an unreachable host.
 #[derive(Debug, thiserror::Error)]
@@ -69,6 +88,106 @@ pub trait TokenTransport: Send + Sync {
     /// Gets `url` from the metadata server, sending `Metadata-Flavor: Google`. A response
     /// that doesn't carry the header back isn't the metadata server's, and fails.
     fn get_metadata(&self, url: String) -> BoxFuture<'_, Result<TokenResponse, TransportError>>;
+}
+
+/// `text` percent-encoded for a URL's query, keeping only RFC 3986's unreserved characters.
+fn encode_query(text: &str) -> String {
+    text.bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                char::from(byte).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
+}
+
+/// `form` URL-encoded, as a token request's body.
+fn encode_form(form: &[(String, String)]) -> String {
+    let fields: Vec<String> = form
+        .iter()
+        .map(|(name, value)| format!("{}={}", encode_query(name), encode_query(value)))
+        .collect();
+
+    fields.join("&")
+}
+
+/// A response's status and body, as ADC reads them.
+fn to_token_response(response: Response) -> TokenResponse {
+    TokenResponse {
+        status: response.status.as_u16(),
+        body: response.body.to_vec(),
+    }
+}
+
+/// One attempt at `request`: its response, whatever its status, or why it got none.
+async fn attempt(request: RequestBuilder) -> Result<Response, TransportError> {
+    let outcome = http::attempt(request)
+        .await
+        .map_err(|error| TransportError(source::chain(&error)))?;
+
+    outcome.map_err(|error| TransportError(source::chain(&error)))
+}
+
+/// ADC's requests over the shared HTTP client, one attempt each: the clients whose calls need
+/// the token retry.
+pub struct HttpTransport {
+    http: reqwest::Client,
+}
+
+impl HttpTransport {
+    pub fn new() -> Result<Self, HttpError> {
+        Ok(Self {
+            http: http::client(CONNECT_TIMEOUT, READ_TIMEOUT)?,
+        })
+    }
+
+    async fn post_form_now(
+        &self,
+        url: String,
+        form: Vec<(String, String)>,
+    ) -> Result<TokenResponse, TransportError> {
+        let request = self
+            .http
+            .post(url)
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(encode_form(&form));
+
+        attempt(request).await.map(to_token_response)
+    }
+
+    async fn get_metadata_now(&self, url: String) -> Result<TokenResponse, TransportError> {
+        let request = self
+            .http
+            .get(url)
+            .header(METADATA_FLAVOR, "Google")
+            .timeout(METADATA_TIMEOUT);
+
+        let response = attempt(request).await?;
+
+        if response.header(METADATA_FLAVOR) == Some("Google") {
+            Ok(to_token_response(response))
+        } else {
+            Err(TransportError(
+                "the answer isn't the metadata server's".to_owned(),
+            ))
+        }
+    }
+}
+
+impl TokenTransport for HttpTransport {
+    fn post_form(
+        &self,
+        url: String,
+        form: Vec<(String, String)>,
+    ) -> BoxFuture<'_, Result<TokenResponse, TransportError>> {
+        Box::pin(self.post_form_now(url, form))
+    }
+
+    fn get_metadata(&self, url: String) -> BoxFuture<'_, Result<TokenResponse, TransportError>> {
+        Box::pin(self.get_metadata_now(url))
+    }
 }
 
 /// Where Application Default Credentials are looked for, in order.
@@ -240,19 +359,6 @@ fn read_file(path: &Path) -> Result<Credentials, CredentialsError> {
     };
 
     Ok(credentials)
-}
-
-/// `text` percent-encoded for a URL's query, keeping only RFC 3986's unreserved characters.
-fn encode_query(text: &str) -> String {
-    text.bytes()
-        .map(|byte| {
-            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-                char::from(byte).to_string()
-            } else {
-                format!("%{byte:02X}")
-            }
-        })
-        .collect()
 }
 
 /// The metadata server's URL for a default service account token for `scopes`.
@@ -681,10 +787,11 @@ mod tests {
         let parts: Vec<&str> = assertion.split('.').collect();
         let claims = decode(parts[1]);
         let key = RsaKeyPair::from_pkcs8(&decode_pem(KEY).unwrap().0).unwrap();
-        let verified = UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, key.public_key().as_ref()).verify(
-            format!("{}.{}", parts[0], parts[1]).as_bytes(),
-            &URL_SAFE_NO_PAD.decode(parts[2]).unwrap(),
-        );
+        let verified =
+            UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, key.public_key().as_ref()).verify(
+                format!("{}.{}", parts[0], parts[1]).as_bytes(),
+                &URL_SAFE_NO_PAD.decode(parts[2]).unwrap(),
+            );
         assert_eq!(authorization.token, "ya29.granted");
         assert_eq!(url, TOKEN_URI);
         assert_eq!(sent.field("grant_type").unwrap(), JWT_BEARER_GRANT);
@@ -866,5 +973,57 @@ mod tests {
         ));
         assert_eq!(rejected, Err(expected));
         assert!(matches!(unanswered, Err(CredentialsError::Unreachable(_))));
+    }
+
+    #[tokio::test]
+    async fn http_transport_exchanges_a_jwt_at_the_key_files_token_uri() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/token"))
+            .and(wiremock::matchers::header(
+                "content-type",
+                "application/x-www-form-urlencoded",
+            ))
+            .and(wiremock::matchers::body_string_contains(
+                "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=",
+            ))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_string(r#"{"access_token": "ya29.granted", "expires_in": 3600}"#),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let directory = tempfile::tempdir().unwrap();
+        let path = write_service_account(&directory);
+        let key = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace(TOKEN_URI, &format!("{}/token", server.uri()));
+        std::fs::write(&path, key).unwrap();
+        let places = Places {
+            explicit: Some(path),
+            ..Places::default()
+        };
+
+        let credentials = Adc::new(&[PUBSUB], places, Arc::new(HttpTransport::new().unwrap()));
+        let authorization = credentials.authorize(false).await.unwrap();
+
+        assert_eq!(authorization.token, "ya29.granted");
+    }
+
+    #[tokio::test]
+    async fn http_transport_takes_only_the_metadata_servers_answer() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::header("metadata-flavor", "Google"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_string("{}"))
+            .mount(&server)
+            .await;
+        let transport = HttpTransport::new().unwrap();
+
+        let impostor = transport
+            .get_metadata(format!("{}/token", server.uri()))
+            .await;
+
+        assert!(impostor.is_err());
     }
 }

@@ -271,6 +271,7 @@ impl FeedShared {
             PubSubError::MissingSubscription(_)
                 | PubSubError::WrongTopic(_)
                 | PubSubError::DeadLetterPolicy(_)
+                | PubSubError::Unsendable(_)
         );
 
         is_lasting_kind

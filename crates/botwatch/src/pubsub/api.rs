@@ -39,6 +39,11 @@ pub enum PubSubError {
     #[error("{0}")]
     MissingCredentials(String),
 
+    /// The request can't be sent, and trying again won't change that, as with a malformed
+    /// URL.
+    #[error("{0}")]
+    Unsendable(String),
+
     /// The subscription doesn't exist, and no topic is given to create it on.
     #[error("{0}")]
     MissingSubscription(String),

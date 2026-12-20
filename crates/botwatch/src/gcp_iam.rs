@@ -4,6 +4,7 @@
 //! (role, member, condition expression), with the state's.
 
 pub mod api;
+pub mod client;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
