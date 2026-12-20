@@ -22,6 +22,13 @@ use sha2::Sha256;
 
 use crate::command;
 use crate::config::SourceConfig;
+use crate::delay::Delay;
+use crate::delay::Held;
+use crate::driver::Deferred;
+use crate::driver::Pacing;
+use crate::driver::PollError;
+use crate::driver::Polled;
+use crate::driver::Poller;
 use crate::duration::Span;
 use crate::gcp_iam::api::IamApi;
 use crate::gcp_iam::api::IamError;
@@ -34,10 +41,7 @@ use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::source;
 use crate::source::BoxSource;
-use crate::source::Next;
-use crate::source::Source;
 use crate::source::SourceError;
-use crate::source::Step;
 use crate::source::Update;
 use crate::time::Time;
 
@@ -73,18 +77,23 @@ fn deserialize_resource<'de, D: Deserializer<'de>>(deserializer: D) -> Result<St
     }
 }
 
+/// A principal, where one is optional, null meaning none, as in 0.x.
 fn deserialize_member<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
-    let member = String::deserialize(deserializer)?;
+    let member: Option<String> = Option::deserialize(deserializer)?;
 
-    if MEMBER.is_match(&member) {
-        Ok(Some(member))
-    } else {
-        Err(serde::de::Error::custom(format!(
-            "not a principal such as user:alice@example.com: {member:?}"
-        )))
-    }
+    let checked = member.map(|member| {
+        if MEMBER.is_match(&member) {
+            Ok(member)
+        } else {
+            Err(serde::de::Error::custom(format!(
+                "not a principal such as user:alice@example.com: {member:?}"
+            )))
+        }
+    });
+
+    checked.transpose()
 }
 
 /// What limits when a binding applies. Its `expression` is what it is: a retitle alone isn't
@@ -98,6 +107,9 @@ pub struct Condition {
     pub expression: String,
 }
 
+/// What identifies a binding: its role, member and condition expression.
+type Triple<'binding> = (&'binding str, &'binding str, Option<&'binding str>);
+
 /// One principal's grant of one role, under one condition, if any: one of a policy's
 /// triples, (role, member, condition expression).
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -110,9 +122,6 @@ pub struct Binding {
     #[serde(default)]
     pub condition: Option<Condition>,
 }
-
-/// What identifies a binding: its role, member and condition expression.
-type Triple<'binding> = (&'binding str, &'binding str, Option<&'binding str>);
 
 impl Binding {
     fn triple(&self) -> Triple<'_> {
@@ -310,126 +319,88 @@ fn apply_poll(state: &IamState, found: Found<'_>) -> Option<Update<IamState, Iam
     })
 }
 
-/// Where a source is in its life.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Phase {
-    Starting,
-
-    /// It polls after `wait`.
-    Polling {
-        wait: Duration,
-    },
-
-    Ended,
-}
-
-/// A `gcp_iam` source, as [`GcpIamConfig::watch`] describes it.
-struct IamSource {
-    client: Arc<dyn IamApi>,
-    resource: String,
-    member: Option<String>,
-    poll_interval: Duration,
-    once: bool,
-    phase: Phase,
-
-    /// The state last delivered, or the one it starts from; `None` for a fresh source until
-    /// its baseline poll.
-    current: Option<IamState>,
-}
-
 /// A failed call, as the source's failure.
 fn fail(error: IamError) -> SourceError {
     SourceError::Failed(Box::new(error))
 }
 
-impl IamSource {
-    /// The bindings it watches in `resource`'s policy now, and the policy.
-    async fn poll(&self) -> Result<(Vec<Binding>, Policy), SourceError> {
-        let policy = self
-            .client
-            .fetch_policy(self.resource.clone())
-            .await
-            .map_err(fail)?;
+/// What a `gcp_iam` source reads: a resource's policy, or with a member, only that
+/// principal's bindings in it.
+#[derive(Clone)]
+struct Reading {
+    client: Arc<dyn IamApi>,
+    resource: String,
+    member: Option<String>,
+}
+
+impl Reading {
+    /// The bindings it watches in its resource's policy now, and the policy.
+    async fn read(&self) -> Result<(Vec<Binding>, Policy), IamError> {
+        let policy = self.client.fetch_policy(self.resource.clone()).await?;
 
         Ok((list_bindings(&policy, self.member.as_deref()), policy))
     }
 
-    /// Delivers its start state: the one it was given, or else the policy's bindings as its
-    /// first poll finds them, a silent baseline.
-    async fn start(&mut self) -> Next<IamState, IamEvent> {
-        let (start, wait) = match self.current.clone() {
-            Some(start) => (start, Some(Duration::ZERO)),
-            None => {
-                let (bindings, _policy) = self.poll().await?;
-                let baseline = IamState {
-                    bindings,
-                    changes: 0,
-                };
+    /// The state a fresh source starts from: the policy's bindings as its first poll finds
+    /// them, a silent baseline.
+    async fn baseline(self) -> Result<IamState, SourceError> {
+        let (bindings, _policy) = self.read().await.map_err(fail)?;
 
-                (baseline, (!self.once).then_some(self.poll_interval))
-            }
-        };
-
-        self.phase = wait.map_or(Phase::Ended, |wait| Phase::Polling { wait });
-        self.current = Some(start.clone());
-
-        Ok(Step::Update(Update::checkpoint(start)))
-    }
-
-    /// Polls at its pace until a poll finds a change, or a one-pass source has made its poll.
-    async fn poll_until_change(
-        &mut self,
-        mut wait: Duration,
-        state: IamState,
-    ) -> Next<IamState, IamEvent> {
-        loop {
-            tokio::time::sleep(wait).await;
-
-            let (bindings, policy) = self.poll().await?;
-
-            let found = Found {
-                resource: &self.resource,
-                bindings,
-                etag: &policy.etag,
-                time: policy.answered_at,
-            };
-
-            let update = apply_poll(&state, found);
-
-            wait = self.poll_interval;
-            self.phase = if self.once {
-                Phase::Ended
-            } else {
-                Phase::Polling { wait }
-            };
-
-            match update {
-                Some(update) => {
-                    self.current = Some(update.state.clone());
-
-                    break Ok(Step::Update(update));
-                }
-                None if self.once => break Ok(Step::Done),
-                None => {}
-            }
-        }
+        Ok(IamState {
+            bindings,
+            changes: 0,
+        })
     }
 }
 
-impl Source for IamSource {
+impl Held for IamState {
+    fn held_since(&self) -> Option<Time> {
+        None
+    }
+
+    fn with_held_since(self, _held_since: Option<Time>) -> Self {
+        self
+    }
+}
+
+/// The poller of a `gcp_iam` source: one getIamPolicy call a poll, reporting each triple
+/// gone or new.
+struct IamPoller(Reading);
+
+impl Poller for IamPoller {
     type State = IamState;
 
     type Event = IamEvent;
 
-    async fn next(&mut self) -> Next<IamState, IamEvent> {
-        match (self.phase, self.current.clone()) {
-            (Phase::Starting, _) | (_, None) => self.start().await,
-            (Phase::Polling { wait }, Some(state)) => self.poll_until_change(wait, state).await,
-            (Phase::Ended, Some(_state)) => Ok(Step::Done),
-        }
-    }
+    async fn poll(&mut self, saved: &IamState) -> Result<Polled<IamState, IamEvent>, PollError> {
+        let (bindings, policy) = self
+            .0
+            .read()
+            .await
+            .map_err(|error| PollError::Fatal(Box::new(error)))?;
 
-    fn saved(&mut self) {}
+        let found = Found {
+            resource: &self.0.resource,
+            bindings,
+            etag: &policy.etag,
+            time: policy.answered_at,
+        };
+
+        let polled = match apply_poll(saved, found) {
+            Some(update) => Polled {
+                state: update.state,
+                events: update.events,
+                active_at: None,
+            },
+            None => Polled {
+                state: saved.clone(),
+                events: Vec::new(),
+                active_at: None,
+            },
+        };
+
+        Ok(polled)
+    }
 }
 
 /// Settings for every `gcp_iam` source that doesn't set its own.
@@ -521,17 +492,30 @@ impl GcpIamConfig {
     ) -> Result<BoxSource, SourceError> {
         let saved: Option<IamState> = source::untag_state(TYPE, stored)?;
 
-        let source = IamSource {
+        let reading = Reading {
             client,
             resource: self.resource.clone(),
             member: self.member.clone(),
+        };
+
+        let pacing = Pacing {
             poll_interval: self
                 .poll_interval
                 .map_or(DEFAULT_POLL_INTERVAL, |Span(interval)| interval),
+            active: None,
+            delay: Delay::default(),
             once,
-            phase: Phase::Starting,
-            current: saved.or_else(|| self.start_state()),
         };
+
+        let start = saved.or_else(|| self.start_state());
+        let poller = IamPoller(reading.clone());
+
+        let source = Deferred::found_as_poll(
+            start,
+            reading.baseline(),
+            move |_start: &IamState| poller,
+            pacing,
+        );
 
         Ok(source::erase(TYPE, source))
     }
@@ -592,6 +576,7 @@ mod tests {
     use crate::gcp_iam::api::PolicyBinding;
     use crate::gcp_iam::api::PolicyCondition;
     use crate::source::ErasedStep;
+    use crate::source::Step;
 
     const ANSWERED: &str = "2026-08-01T16:00:00.000Z";
 

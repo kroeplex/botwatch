@@ -363,7 +363,7 @@ impl FakePubSub {
 }
 
 impl PubSubApi for FakePubSub {
-    fn get_subscription(
+    fn subscription(
         &self,
         name: String,
     ) -> BoxFuture<'_, Result<Option<Subscription>, PubSubError>> {

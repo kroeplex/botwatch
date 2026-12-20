@@ -336,7 +336,7 @@ impl FeedShared {
     /// Finds the subscription, or creates it on its topic if it may: missing otherwise, and
     /// wrong if it's on another topic.
     async fn find(&self) -> Result<Subscription, PubSubError> {
-        let found = self.api.get_subscription(self.subscription.clone()).await?;
+        let found = self.api.subscription(self.subscription.clone()).await?;
 
         let subscription = match (found, &self.topic) {
             (Some(found), _) => found,
@@ -740,11 +740,8 @@ impl Feed {
 }
 
 impl Drop for Feed {
+    /// Closes it, which notes whether a pull request was in flight before it aborts it.
     fn drop(&mut self) {
-        if let Some(pulling) = &self.pulling {
-            pulling.abort();
-        }
-
         self.shared.close();
     }
 }
@@ -758,6 +755,14 @@ pub(crate) struct FeedSpec<'spec> {
     pub(crate) topic: Option<&'spec str>,
     pub(crate) mode: Mode,
     pub(crate) may_create: bool,
+}
+
+/// Sends `outage` for the run to write, logging it if nothing drains them. A feed's report
+/// holds only the sender, since one holding the engine would keep it from ever dropping.
+fn report(outages: &mpsc::UnboundedSender<Outage>, outage: Outage) {
+    if outages.send(outage).is_err() {
+        tracing::warn!("an outage went unreported: nothing drains them");
+    }
 }
 
 /// What the engine's handles share.
@@ -801,9 +806,7 @@ impl Engine {
 
     /// Reports an outage, as it happens.
     pub(crate) fn report(&self, outage: Outage) {
-        if self.shared.outages.send(outage).is_err() {
-            tracing::warn!("an outage went unreported: nothing drains them");
-        }
+        report(&self.shared.outages, outage);
     }
 
     /// A new feed as `spec` has it, reporting going down to `on_down` and coming back up to
@@ -844,14 +847,17 @@ impl Engine {
         topic: Option<&str>,
         may_create: bool,
     ) -> Feed {
-        let engine = self.clone();
+        let outages = self.shared.outages.clone();
         let reported = key.to_owned();
 
         let on_down = Box::new(move |error| {
-            engine.report(Outage::Source {
-                key: reported.clone(),
-                error,
-            });
+            report(
+                &outages,
+                Outage::Source {
+                    key: reported.clone(),
+                    error,
+                },
+            );
         });
 
         let spec = FeedSpec {
@@ -1326,5 +1332,18 @@ mod tests {
 
         assert!(!before);
         assert!(engine.is_cut_off(KEY));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn engine_drops_once_its_handles_and_feeds_are_gone() {
+        let fake = FakePubSub::new();
+        let (engine, _outages) = Engine::new(fake.clone());
+        let feed = feed(&engine, Some(TOPIC));
+        let shared = Arc::downgrade(&engine.shared);
+
+        drop(feed);
+        drop(engine);
+
+        assert!(shared.upgrade().is_none());
     }
 }

@@ -52,6 +52,11 @@ static TS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A\d{10}\.\d{6}\z").u
 /// A Slack conversation's ID, such as `C0123456789`.
 static CONVERSATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[A-Z0-9]+\z").unwrap());
 
+/// Whether `text`, if given, is a Slack timestamp.
+fn is_ts_or_none(text: Option<&String>) -> bool {
+    text.is_none_or(|text| TS.is_match(text))
+}
+
 /// A doorbell for one view of a conversation, its top level or one thread: for a new
 /// message, or for an edit to one.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -66,11 +71,6 @@ pub struct Ring {
 
     /// The edit's own `ts`, on an edit's ring.
     pub edited: Option<String>,
-}
-
-/// Whether `text`, if given, is a Slack timestamp.
-fn is_ts_or_none(text: Option<&String>) -> bool {
-    text.is_none_or(|text| TS.is_match(text))
 }
 
 impl Ring {
@@ -582,9 +582,9 @@ impl RingSource {
 
     /// Opens the subscription, within the engine's open timeout, and starts hearing rings,
     /// returning once it's come up or gone down. One that can't open is down, and keeps
-    /// trying, unless trying again won't help. Start it before any source starts, so that a
+    /// trying, unless trying again won't help. Open it before any source starts, so that a
     /// message posted after a source's opening poll rings.
-    pub async fn start(&self) {
+    pub async fn open(&self) {
         let feed = lock(&self.feed).take();
 
         if let Some(feed) = feed {
@@ -597,6 +597,11 @@ impl RingSource {
 }
 
 impl Service for RingSource {
+    /// Opens the subscription, as [`RingSource::open`] does.
+    fn start(&mut self) -> BoxFuture<'_, ()> {
+        Box::pin(self.open())
+    }
+
     /// Closes nothing of its own: the engine it's on stops its pulling and hands back its
     /// rings as it closes, after every service started after it.
     fn close(self: Box<Self>) -> BoxFuture<'static, ()> {
@@ -756,7 +761,7 @@ mod tests {
 
     /// Starts `ring_source`, and clears the wake its coming up leaves `listener`.
     async fn start(ring_source: &RingSource, listener: &Listener) {
-        ring_source.start().await;
+        ring_source.open().await;
         listener.wait(Duration::ZERO).await;
     }
 
@@ -789,7 +794,7 @@ mod tests {
         let (_engine, mut outages, ring_source) = ring_source(&fake);
         let listener = ring_source.listen(CHANNEL, None, false);
 
-        ring_source.start().await;
+        ring_source.open().await;
 
         assert!(ring_source.is_up());
         assert!(listener.is_up());
@@ -804,7 +809,7 @@ mod tests {
         fake.state().subscriptions.clear();
         let (_engine, _outages, ring_source) = ring_source(&fake);
 
-        ring_source.start().await;
+        ring_source.open().await;
 
         let created = fake.state().created[0].1.clone();
         assert!(ring_source.is_up());
@@ -821,11 +826,11 @@ mod tests {
         );
         let (engine, mut outages, ring_source) = ring_source(&fake);
 
-        ring_source.start().await;
+        ring_source.open().await;
         let wrong = doorbells(&mut outages);
         fake.state().subscriptions.clear();
         let missing = RingSource::new(&engine, SUBSCRIPTION, None, DEFAULT_SAFETY_NET);
-        missing.start().await;
+        missing.open().await;
 
         assert!(!ring_source.is_up());
         assert!(
@@ -976,7 +981,7 @@ mod tests {
         let fake = FakePubSub::new();
         let (_engine, mut outages, ring_source) = ring_source(&fake);
         let listener = ring_source.listen(CHANNEL, None, false);
-        ring_source.start().await;
+        ring_source.open().await;
 
         fake.state().fail_verbs = Some(vec![Verb::Pull]);
         fake.state().failing = true;
@@ -996,7 +1001,7 @@ mod tests {
     async fn ring_source_stays_up_through_a_blip() {
         let fake = FakePubSub::new();
         let (_engine, mut outages, ring_source) = ring_source(&fake);
-        ring_source.start().await;
+        ring_source.open().await;
 
         fake.state().fail_next = 3;
         tokio::time::sleep(Duration::from_secs(10)).await;
@@ -1011,7 +1016,7 @@ mod tests {
         fake.state().failing = true;
         let (_engine, mut outages, ring_source) = ring_source(&fake);
 
-        ring_source.start().await;
+        ring_source.open().await;
         let down = doorbells(&mut outages);
         fake.state().failure = PubSubError::Status {
             status: 403,

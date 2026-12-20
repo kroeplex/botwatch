@@ -30,10 +30,13 @@ pub enum PubSubError {
     #[error("{0}")]
     Timeout(String),
 
-    /// Pub/Sub couldn't be reached, answered with nonsense, or the credentials couldn't be
-    /// refreshed.
+    /// Pub/Sub couldn't be reached, or the credentials couldn't be refreshed.
     #[error("{0}")]
     Failed(String),
+
+    /// Pub/Sub answered with nonsense.
+    #[error("{0}")]
+    Invalid(String),
 
     /// No credentials were found.
     #[error("{0}")]
@@ -111,7 +114,7 @@ pub struct ReceivedMessage {
 /// its next call refreshes them first.
 pub trait PubSubApi: Send + Sync {
     /// The subscription `name`, or `None` if it doesn't exist.
-    fn get_subscription(
+    fn subscription(
         &self,
         name: String,
     ) -> BoxFuture<'_, Result<Option<Subscription>, PubSubError>>;
@@ -195,10 +198,14 @@ struct SubscriptionBody {
     dead_letter_policy: Option<Value>,
 }
 
-/// The subscription a response's body describes, with its `Date` header's time.
-pub fn parse_subscription(body: &[u8], date: Option<Time>) -> Result<Subscription, String> {
-    let parsed: SubscriptionBody =
-        serde_json::from_slice(body).map_err(|error| error.to_string())?;
+/// The subscription the body of `call`'s response describes, with its `Date` header's time.
+pub fn parse_subscription(
+    call: &str,
+    body: &[u8],
+    date: Option<Time>,
+) -> Result<Subscription, PubSubError> {
+    let parsed: SubscriptionBody = serde_json::from_slice(body)
+        .map_err(|error| PubSubError::Invalid(format!("{call}: {error}")))?;
 
     Ok(Subscription {
         name: parsed.name,
@@ -252,14 +259,17 @@ fn decode_received(received: ReceivedBody) -> Result<ReceivedMessage, String> {
     })
 }
 
-/// The messages a pull's response holds.
-pub fn parse_pull(body: &[u8]) -> Result<Vec<ReceivedMessage>, String> {
-    let parsed: PullBody = serde_json::from_slice(body).map_err(|error| error.to_string())?;
+/// The messages the body of `call`'s response, a pull's, holds.
+pub fn parse_pull(call: &str, body: &[u8]) -> Result<Vec<ReceivedMessage>, PubSubError> {
+    let invalid = |error: String| PubSubError::Invalid(format!("{call}: {error}"));
+
+    let parsed: PullBody =
+        serde_json::from_slice(body).map_err(|error| invalid(error.to_string()))?;
 
     parsed
         .received_messages
         .into_iter()
-        .map(decode_received)
+        .map(|received| decode_received(received).map_err(invalid))
         .collect()
 }
 
@@ -307,7 +317,8 @@ mod tests {
         }"#;
         let date = Time::parse("2026-08-01T16:00:00Z").ok();
 
-        let subscription = parse_subscription(body, date).unwrap();
+        let subscription =
+            parse_subscription("GET projects/my-project/subscriptions/alerts", body, date).unwrap();
 
         let expected = Subscription {
             name: "projects/my-project/subscriptions/alerts".to_owned(),
@@ -337,7 +348,7 @@ mod tests {
             }
         ]}"#;
 
-        let messages = parse_pull(body).unwrap();
+        let messages = parse_pull("POST pull", body).unwrap();
 
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].data, br#"{"incident": "open"}"#);
@@ -348,12 +359,12 @@ mod tests {
         );
         assert_eq!(messages[1].data, b"");
         assert!(messages[1].attributes.is_empty());
-        assert_eq!(parse_pull(b"{}").unwrap(), []);
+        assert_eq!(parse_pull("POST pull", b"{}").unwrap(), []);
     }
 
     #[test]
     fn parse_pull_refuses_nonsense() {
-        assert!(parse_pull(br#"{"receivedMessages": [{"ackId": 1}]}"#).is_err());
-        assert!(parse_pull(b"<html>").is_err());
+        assert!(parse_pull("POST pull", br#"{"receivedMessages": [{"ackId": 1}]}"#).is_err());
+        assert!(parse_pull("POST pull", b"<html>").is_err());
     }
 }

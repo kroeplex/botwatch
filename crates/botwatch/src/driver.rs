@@ -189,6 +189,10 @@ pub struct Driver<P: Poller> {
 
     /// How long after the last poll ended the next starts, by the poller's activity then.
     interval: Duration,
+
+    /// Whether its start was itself a poll, as a found baseline is, so that the next waits
+    /// its interval, and a one-pass source makes no other.
+    is_start_polled: bool,
 }
 
 impl<P: Poller> Driver<P> {
@@ -204,6 +208,7 @@ impl<P: Poller> Driver<P> {
             checkpointed_at: Instant::now(),
             polled_at: Instant::now(),
             interval: pacing.poll_interval,
+            is_start_polled: false,
         }
     }
 
@@ -363,7 +368,11 @@ impl<P: Poller> Source for Driver<P> {
     async fn next(&mut self) -> Next<P::State, P::Event> {
         match self.phase {
             Phase::Starting => {
-                self.phase = Phase::Polling { is_first: true };
+                self.phase = match (self.is_start_polled, self.pacing.once) {
+                    (true, true) => Phase::Ended,
+                    (true, false) => Phase::Polling { is_first: false },
+                    (false, _) => Phase::Polling { is_first: true },
+                };
 
                 Ok(Step::Update(Update::checkpoint(self.saved.clone())))
             }
@@ -389,6 +398,37 @@ pub struct Deferred<P: Poller> {
 }
 
 impl<P: Poller + 'static> Deferred<P> {
+    /// A source as [`Self::new`] builds it, whose found start counts as its first poll when
+    /// `is_found_polled`.
+    fn build<F, M>(
+        start: Option<P::State>,
+        find: F,
+        poller: M,
+        pacing: Pacing,
+        is_found_polled: bool,
+    ) -> Self
+    where
+        F: Future<Output = Result<P::State, SourceError>> + Send + 'static,
+        M: FnOnce(&P::State) -> P + Send + 'static,
+    {
+        let building = async move {
+            let (start, is_found) = match start {
+                Some(start) => (start, false),
+                None => (find.await?, true),
+            };
+
+            let mut driver = Driver::new(poller(&start), pacing, start);
+            driver.is_start_polled = is_found && is_found_polled;
+
+            Ok(driver)
+        };
+
+        Self {
+            building: Some(Box::pin(building)),
+            driver: None,
+        }
+    }
+
     /// A source that starts from `start`, or without one, from what `find` finds as it first
     /// starts, polling the poller `poller` makes for its starting state.
     pub fn new<F, M>(start: Option<P::State>, find: F, poller: M, pacing: Pacing) -> Self
@@ -396,19 +436,18 @@ impl<P: Poller + 'static> Deferred<P> {
         F: Future<Output = Result<P::State, SourceError>> + Send + 'static,
         M: FnOnce(&P::State) -> P + Send + 'static,
     {
-        let building = async move {
-            let start = match start {
-                Some(start) => start,
-                None => find.await?,
-            };
+        Self::build(start, find, poller, pacing, false)
+    }
 
-            Ok(Driver::new(poller(&start), pacing, start))
-        };
-
-        Self {
-            building: Some(Box::pin(building)),
-            driver: None,
-        }
+    /// As [`Self::new`], for a poller whose found start is a poll of its own, such as a
+    /// policy's baseline: from it, the next poll waits its interval, and a one-pass source
+    /// makes no other.
+    pub fn found_as_poll<F, M>(start: Option<P::State>, find: F, poller: M, pacing: Pacing) -> Self
+    where
+        F: Future<Output = Result<P::State, SourceError>> + Send + 'static,
+        M: FnOnce(&P::State) -> P + Send + 'static,
+    {
+        Self::build(start, find, poller, pacing, true)
     }
 }
 
@@ -690,6 +729,37 @@ mod tests {
 
         assert_eq!(found, Step::Update(Update::checkpoint(count(5))));
         assert_eq!(given, Step::Update(Update::checkpoint(count(2))));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn found_as_poll_waits_its_interval_after_a_found_start() {
+        let found_as_poll = |once: bool, start: Option<Count>| {
+            Deferred::found_as_poll(
+                start,
+                async { Ok(count(0)) },
+                |_start: &Count| Script::new(vec![Ok(1)]),
+                Pacing {
+                    poll_interval: Duration::from_secs(60),
+                    ..pacing(Duration::ZERO, once)
+                },
+            )
+        };
+        let mut looked = found_as_poll(true, None);
+        let mut watched = found_as_poll(false, None);
+        let mut given = found_as_poll(true, Some(count(0)));
+
+        looked.next().await.unwrap();
+        let looked_ended = looked.next().await.unwrap();
+        watched.next().await.unwrap();
+        let started = Instant::now();
+        let polled = watched.next().await.unwrap();
+        given.next().await.unwrap();
+        let given_polled = given.next().await.unwrap();
+
+        assert_eq!(looked_ended, Step::Done);
+        assert!(matches!(polled, Step::Update(update) if update.events == vec![0]));
+        assert!(started.elapsed() >= Duration::from_secs(60));
+        assert!(matches!(given_polled, Step::Update(update) if update.events == vec![0]));
     }
 
     #[tokio::test]

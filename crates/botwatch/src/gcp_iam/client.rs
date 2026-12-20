@@ -29,9 +29,6 @@ use crate::source;
 /// How long a call may take to connect, and to answer.
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The header naming the project billed for a call.
-const QUOTA_PROJECT: &str = "x-goog-user-project";
-
 /// Retries rate limiting, a timeout and server errors, as well as the network failing, each
 /// after the call's backoff.
 struct IamRetry;
@@ -46,17 +43,6 @@ impl Retry for IamRetry {
     }
 }
 
-/// An error response as text, such as `HTTP 403: permission denied`.
-fn describe(response: &Response) -> String {
-    let status = response.status;
-
-    gcp::describe_error(
-        status.as_u16(),
-        status.canonical_reason().unwrap_or_default(),
-        &response.body,
-    )
-}
-
 /// What one authorized call came to: its response, settled by its retries, or why it
 /// couldn't be authorized.
 type Authorized = Result<Response, CredentialsError>;
@@ -65,9 +51,11 @@ type Authorized = Result<Response, CredentialsError>;
 /// and whether it counts towards the third in a row, as all but an unreachable refresh do.
 fn auth_failure(authorized: &Authorized) -> Option<(String, Option<u16>, bool)> {
     match authorized {
-        Ok(response) if response.status == StatusCode::UNAUTHORIZED => {
-            Some((describe(response), Some(response.status.as_u16()), true))
-        }
+        Ok(response) if response.status == StatusCode::UNAUTHORIZED => Some((
+            gcp::describe(response),
+            Some(response.status.as_u16()),
+            true,
+        )),
         Ok(_response) => None,
         Err(error) => Some((
             error.to_string(),
@@ -117,7 +105,7 @@ impl IamClient {
                 IamError::Unsendable(format!("not a project or a bucket: {resource}"))
             })?;
 
-        let mut request = match built {
+        let request = match built {
             PolicyRequest::Post { url, body } => self
                 .http
                 .post(url)
@@ -126,11 +114,7 @@ impl IamClient {
             PolicyRequest::Get { url } => self.http.get(url),
         };
 
-        request = request.bearer_auth(&authorization.token);
-
-        if let Some(project) = &authorization.quota_project {
-            request = request.header(QUOTA_PROJECT, project);
-        }
+        let request = gcp::authorized(request, authorization);
 
         http::send(request, &IamRetry)
             .await
@@ -182,7 +166,7 @@ impl IamClient {
         if response.status.is_client_error() || response.status.is_server_error() {
             return Err(IamError::Status {
                 status: response.status.as_u16(),
-                message: format!("{resource}: {}", describe(&response)),
+                message: format!("{resource}: {}", gcp::describe(&response)),
             });
         }
 

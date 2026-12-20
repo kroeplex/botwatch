@@ -27,9 +27,6 @@ use botwatch::git;
 use botwatch::github;
 use botwatch::github::GitHubType;
 use botwatch::pubsub::PubsubType;
-use botwatch::pubsub::engine::Engine;
-use botwatch::pubsub::rings::RingConfig;
-use botwatch::pubsub::rings::RingSource;
 use botwatch::registry::Context as BuildContext;
 use botwatch::registry::Independent;
 use botwatch::registry::Registry;
@@ -194,27 +191,10 @@ pub fn build_context(config_path: &Path, once: bool) -> anyhow::Result<BuildCont
     })
 }
 
-/// Starts the ring source, the doorbell, on `engine`, before any source starts, so that a
-/// message posted after a source's opening poll rings, unless `stop` ends the wait first.
-async fn start_ring(ring: &RingConfig, engine: &Engine, stop: &CancellationToken) -> RingSource {
-    let ring_source = ring.create(engine);
-
-    tokio::select! {
-        () = stop.cancelled() => {}
-        () = ring_source.start() => {}
-    }
-
-    ring_source
-}
-
 /// What the run runs: its policy, its services, the Pub/Sub engine and the doorbell where
-/// the config needs them, and every configured source, built from `state`.
-async fn plan(
-    config: &Config,
-    config_path: &Path,
-    state: &StateFile,
-    stop: &CancellationToken,
-) -> anyhow::Result<Run> {
+/// the config needs them, which the run starts once it has replayed the buffer, and every
+/// configured source, built from `state`.
+fn plan(config: &Config, config_path: &Path, state: &StateFile) -> anyhow::Result<Run> {
     let context = build_context(config_path, false)?;
     let ring = config.ring();
     let mut clients = Clients::of(config, ring.is_some())?;
@@ -224,7 +204,7 @@ async fn plan(
         services.push(Box::new(engine.clone()));
 
         if let Some(ring) = &ring {
-            services.push(Box::new(start_ring(ring, engine, stop).await));
+            services.push(Box::new(ring.create(engine)));
         }
     }
 
@@ -306,7 +286,7 @@ async fn watch(
         state = acknowledge(state, seq);
     }
 
-    let run = plan(config, &args.config, &state, &stop).await?;
+    let run = plan(config, &args.config, &state)?;
     let writer = Writer::spawn(open_output()?);
 
     let outcome = engine::run(run, state, store, writer, stop).await;

@@ -65,9 +65,15 @@ pub struct Watched {
     pub quiet_after: Option<Duration>,
 }
 
-/// A per-run resource, such as a process supervisor, started before any source and closed
-/// after every source is dropped, in reverse order.
+/// A per-run resource, such as a process supervisor, started in order once the buffer is
+/// replayed, before any source starts, and closed after every source is dropped, in reverse
+/// order.
 pub trait Service: Send {
+    /// Starts it; by default, there's nothing to start.
+    fn start(&mut self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
     /// Closes it.
     fn close(self: Box<Self>) -> BoxFuture<'static, ()>;
 }
@@ -615,6 +621,16 @@ async fn select(
     }
 }
 
+/// Starts `services` in order, unless `stop` ends the wait first.
+pub(crate) async fn start(services: &mut [Box<dyn Service>], stop: &CancellationToken) {
+    for service in services {
+        tokio::select! {
+            () = stop.cancelled() => {}
+            () = service.start() => {}
+        }
+    }
+}
+
 /// Closes `services` in reverse order.
 pub(crate) async fn close(services: Vec<Box<dyn Service>>) {
     for service in services.into_iter().rev() {
@@ -637,12 +653,13 @@ pub async fn run(
     let Run {
         policy,
         sources,
-        services,
+        mut services,
         outages,
         ..
     } = run;
 
     ledger.replay();
+    start(&mut services, &stop).await;
 
     let departure = select(&mut ledger, sources, outages, policy, &stop).await;
     close(services).await;

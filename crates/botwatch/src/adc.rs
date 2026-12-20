@@ -4,6 +4,7 @@
 //! at its key's `token_uri`; a user's refresh token is exchanged at Google's token endpoint.
 //! Its requests go through a transport, the shared HTTP client's single attempts.
 
+use std::fmt;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,7 +18,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures::future::BoxFuture;
 use reqwest::RequestBuilder;
-use reqwest::header::CONTENT_TYPE;
+use reqwest::Url;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -33,7 +34,8 @@ use crate::source;
 use crate::time::Time;
 
 /// Google's OAuth token endpoint, where a user's refresh token is exchanged, whatever their
-/// credentials file says, as google-auth does.
+/// credentials file says, and the audience of a service account's JWT, wherever it's
+/// exchanged, as google-auth has both.
 pub const GOOGLE_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
 
 /// The metadata server's host, unless `GCE_METADATA_HOST` names another.
@@ -69,10 +71,21 @@ const METADATA_FLAVOR: &str = "Metadata-Flavor";
 pub struct TransportError(pub String);
 
 /// What a token endpoint, or the metadata server, answered.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct TokenResponse {
     pub status: u16,
     pub body: Vec<u8>,
+}
+
+impl fmt::Debug for TokenResponse {
+    /// Its status and its body's length, never the body, which carries the token.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TokenResponse")
+            .field("status", &self.status)
+            .field("body", &format_args!("<{} bytes>", self.body.len()))
+            .finish()
+    }
 }
 
 /// What ADC sends its requests through. It doesn't retry: the clients whose calls need the
@@ -87,30 +100,7 @@ pub trait TokenTransport: Send + Sync {
 
     /// Gets `url` from the metadata server, sending `Metadata-Flavor: Google`. A response
     /// that doesn't carry the header back isn't the metadata server's, and fails.
-    fn get_metadata(&self, url: String) -> BoxFuture<'_, Result<TokenResponse, TransportError>>;
-}
-
-/// `text` percent-encoded for a URL's query, keeping only RFC 3986's unreserved characters.
-fn encode_query(text: &str) -> String {
-    text.bytes()
-        .map(|byte| {
-            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-                char::from(byte).to_string()
-            } else {
-                format!("%{byte:02X}")
-            }
-        })
-        .collect()
-}
-
-/// `form` URL-encoded, as a token request's body.
-fn encode_form(form: &[(String, String)]) -> String {
-    let fields: Vec<String> = form
-        .iter()
-        .map(|(name, value)| format!("{}={}", encode_query(name), encode_query(value)))
-        .collect();
-
-    fields.join("&")
+    fn fetch_metadata(&self, url: String) -> BoxFuture<'_, Result<TokenResponse, TransportError>>;
 }
 
 /// A response's status and body, as ADC reads them.
@@ -148,16 +138,12 @@ impl HttpTransport {
         url: String,
         form: Vec<(String, String)>,
     ) -> Result<TokenResponse, TransportError> {
-        let request = self
-            .http
-            .post(url)
-            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(encode_form(&form));
+        let request = self.http.post(url).form(&form);
 
         attempt(request).await.map(to_token_response)
     }
 
-    async fn get_metadata_now(&self, url: String) -> Result<TokenResponse, TransportError> {
+    async fn fetch_metadata_now(&self, url: String) -> Result<TokenResponse, TransportError> {
         let request = self
             .http
             .get(url)
@@ -185,9 +171,14 @@ impl TokenTransport for HttpTransport {
         Box::pin(self.post_form_now(url, form))
     }
 
-    fn get_metadata(&self, url: String) -> BoxFuture<'_, Result<TokenResponse, TransportError>> {
-        Box::pin(self.get_metadata_now(url))
+    fn fetch_metadata(&self, url: String) -> BoxFuture<'_, Result<TokenResponse, TransportError>> {
+        Box::pin(self.fetch_metadata_now(url))
     }
+}
+
+/// An environment variable's value, if it's set and not empty.
+fn variable(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
 /// Where Application Default Credentials are looked for, in order.
@@ -201,11 +192,6 @@ pub struct Places {
 
     /// The metadata server's host, asked when no file is found.
     pub metadata_host: Option<String>,
-}
-
-/// An environment variable's value, if it's set and not empty.
-fn variable(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
 impl Places {
@@ -320,8 +306,12 @@ fn decode_pem(pem: &str) -> Option<(Vec<u8>, bool)> {
 }
 
 /// The RSA key pair a service account key file's PEM `private_key` holds.
-fn parse_key(pem: &str) -> Result<RsaKeyPair, String> {
-    let (der, is_pkcs1) = decode_pem(pem).ok_or("its private_key isn't PEM")?;
+fn parse_key(path: &Path, pem: &str) -> Result<RsaKeyPair, CredentialsError> {
+    let missing =
+        |reason: String| CredentialsError::Missing(format!("{}: {reason}", path.display()));
+
+    let (der, is_pkcs1) =
+        decode_pem(pem).ok_or_else(|| missing("its private_key isn't PEM".to_owned()))?;
 
     let parsed = if is_pkcs1 {
         RsaKeyPair::from_der(&der)
@@ -329,7 +319,7 @@ fn parse_key(pem: &str) -> Result<RsaKeyPair, String> {
         RsaKeyPair::from_pkcs8(&der)
     };
 
-    parsed.map_err(|error| format!("its private_key isn't an RSA key: {error}"))
+    parsed.map_err(|error| missing(format!("its private_key isn't an RSA key: {error}")))
 }
 
 /// The credentials in the file at `path`. Any failure to read them is a missing one, as
@@ -348,7 +338,7 @@ fn read_file(path: &Path) -> Result<Credentials, CredentialsError> {
     let credentials = match file {
         CredentialsFile::ServiceAccount(key) => {
             Credentials::ServiceAccount(Box::new(ServiceAccount {
-                key: parse_key(&key.private_key).map_err(missing)?,
+                key: parse_key(path, &key.private_key)?,
                 email: key.client_email,
                 key_id: key.private_key_id,
                 token_uri: key.token_uri,
@@ -361,12 +351,16 @@ fn read_file(path: &Path) -> Result<Credentials, CredentialsError> {
     Ok(credentials)
 }
 
-/// The metadata server's URL for a default service account token for `scopes`.
-fn metadata_url(host: &str, scopes: &[String]) -> String {
-    format!(
-        "http://{host}/computeMetadata/v1/instance/service-accounts/default/token?scopes={}",
-        encode_query(&scopes.join(","))
+/// The metadata server's URL for a default service account token for `scopes`, or why `host`
+/// can't make one.
+fn metadata_url(host: &str, scopes: &[String]) -> Result<String, CredentialsError> {
+    let url = Url::parse_with_params(
+        &format!("http://{host}/computeMetadata/v1/instance/service-accounts/default/token"),
+        [("scopes", scopes.join(","))],
     )
+    .map_err(|error| CredentialsError::Missing(format!("metadata server {host}: {error}")))?;
+
+    Ok(url.into())
 }
 
 /// `value` as compact JSON in unpadded base64url, as a JWT's parts are.
@@ -392,7 +386,7 @@ fn assertion(
     let claims = serde_json::json!({
         "iss": account.email,
         "scope": scopes.join(" "),
-        "aud": account.token_uri,
+        "aud": GOOGLE_TOKEN_URI,
         "iat": now,
         "exp": now + lifetime,
     });
@@ -519,7 +513,6 @@ impl Adc {
                     ("client_id".to_owned(), user.client_id.clone()),
                     ("client_secret".to_owned(), user.client_secret.clone()),
                     ("refresh_token".to_owned(), user.refresh_token.clone()),
-                    ("scope".to_owned(), self.scopes.join(" ")),
                 ];
 
                 let url = GOOGLE_TOKEN_URI.to_owned();
@@ -528,7 +521,7 @@ impl Adc {
                 (url, response.map_err(unreachable)?)
             }
             Credentials::Metadata { url } => {
-                let response = self.transport.get_metadata(url.clone()).await;
+                let response = self.transport.fetch_metadata(url.clone()).await;
 
                 (url.clone(), response.map_err(unreachable)?)
             }
@@ -553,7 +546,7 @@ impl Adc {
             },
             (None, Some(host)) => {
                 let credentials = Credentials::Metadata {
-                    url: metadata_url(host, &self.scopes),
+                    url: metadata_url(host, &self.scopes)?,
                 };
 
                 let token = self.request(&credentials).await.map_err(|error| {
@@ -715,7 +708,7 @@ mod tests {
             Box::pin(async move { self.answer(Sent::Form { url, form }) })
         }
 
-        fn get_metadata(
+        fn fetch_metadata(
             &self,
             url: String,
         ) -> BoxFuture<'_, Result<TokenResponse, TransportError>> {
@@ -797,7 +790,7 @@ mod tests {
         assert_eq!(sent.field("grant_type").unwrap(), JWT_BEARER_GRANT);
         assert_eq!(decode(parts[0])["kid"], "0f1e2d3c4b5a");
         assert_eq!(claims["iss"], "botwatch@my-project.iam.gserviceaccount.com");
-        assert_eq!(claims["aud"], TOKEN_URI);
+        assert_eq!(claims["aud"], GOOGLE_TOKEN_URI);
         assert_eq!(claims["scope"], PUBSUB);
         assert!(verified.is_ok());
     }
@@ -869,7 +862,7 @@ mod tests {
             sent.field("refresh_token").unwrap(),
             "1//0gTeStReFrEsHtOkEn"
         );
-        assert_eq!(sent.field("scope").unwrap(), PUBSUB);
+        assert_eq!(sent.field("scope"), None);
     }
 
     #[tokio::test]
@@ -1021,9 +1014,21 @@ mod tests {
         let transport = HttpTransport::new().unwrap();
 
         let impostor = transport
-            .get_metadata(format!("{}/token", server.uri()))
+            .fetch_metadata(format!("{}/token", server.uri()))
             .await;
 
         assert!(impostor.is_err());
+    }
+
+    #[test]
+    fn debug_shows_a_token_responses_length_and_never_its_body() {
+        let response = TokenResponse {
+            status: 200,
+            body: br#"{"access_token": "ya29.granted"}"#.to_vec(),
+        };
+
+        let shown = format!("{response:?}");
+
+        assert_eq!(shown, "TokenResponse { status: 200, body: <32 bytes> }");
     }
 }

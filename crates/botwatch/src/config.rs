@@ -125,6 +125,7 @@ pub enum SourceConfig {
 
     /// The commits that land on a ref of a local repository.
     Git(GitConfig),
+
     /// The messages on a Pub/Sub subscription.
     Pubsub(PubsubConfig),
 
@@ -826,5 +827,27 @@ sources:
 
         assert!(Config::parse(&two, false).is_err());
         assert!(Config::parse(&shared, false).is_err());
+    }
+
+    #[test]
+    fn parse_takes_a_null_topic_or_member_as_none() {
+        let yaml = r#"
+sources:
+  - {type: pubsub, subscription: projects/my-project/subscriptions/alerts, topic: null}
+  - {type: gcp_iam, resource: projects/my-project, member: null}
+  - {type: pubsub, subscription: projects/my-project/subscriptions/botwatch-me, rings: slack, topic: null}
+"#;
+
+        let config = Config::parse(yaml, false).unwrap();
+
+        let keys: Vec<String> = config.sources().iter().map(SourceConfig::key).collect();
+        assert_eq!(
+            keys,
+            [
+                "pubsub:projects/my-project/subscriptions/alerts",
+                "gcp_iam:projects/my-project"
+            ]
+        );
+        assert_eq!(config.ring().unwrap().topic, None);
     }
 }

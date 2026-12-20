@@ -9,9 +9,7 @@ use anyhow::bail;
 use botwatch::config::Config;
 use botwatch::config::Defaults;
 use botwatch::files;
-use botwatch::gcp_iam::GcpIamDefaults;
 use botwatch::github::GitHubDefaults;
-use botwatch::pubsub::PubsubDefaults;
 use botwatch::yaml;
 use serde_json::Map;
 use serde_json::Value;
@@ -160,11 +158,11 @@ fn with_type_defaults(
             ..defaults.clone()
         },
         "pubsub" => Defaults {
-            pubsub: Some(serde_json::from_value::<PubsubDefaults>(settings)?),
+            pubsub: Some(serde_json::from_value(settings)?),
             ..defaults.clone()
         },
         "gcp_iam" => Defaults {
-            gcp_iam: Some(serde_json::from_value::<GcpIamDefaults>(settings)?),
+            gcp_iam: Some(serde_json::from_value(settings)?),
             ..defaults.clone()
         },
         other => bail!("{other} sources aren't supported yet"),

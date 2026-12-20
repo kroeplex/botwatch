@@ -352,11 +352,14 @@ pub async fn peek(
 
     look.replay(buffer);
 
+    let mut services = peek.services;
+
     if !look.is_woken {
+        engine::start(&mut services, &stop).await;
         look_at_sources(&mut look, peek.sources, peek.pubsub, peek.timeout, &stop).await;
     }
 
-    engine::close(peek.services).await;
+    engine::close(services).await;
 
     let drained = tokio::select! {
         () = stop.cancelled() => None,

@@ -35,9 +35,6 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// shows here.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// The header naming the project billed for a call.
-const QUOTA_PROJECT: &str = "x-goog-user-project";
-
 /// A credentials failure as the engine counts it: missing credentials towards the lasting
 /// failure of a third in a row, and any other as transient.
 fn credentials_error(error: CredentialsError) -> PubSubError {
@@ -100,14 +97,10 @@ impl PubSubClient {
             .await
             .map_err(credentials_error)?;
 
-        let mut request = self
-            .http
-            .request(method, http::join(&self.base_url, path))
-            .bearer_auth(&authorization.token);
-
-        if let Some(project) = &authorization.quota_project {
-            request = request.header(QUOTA_PROJECT, project);
-        }
+        let mut request = gcp::authorized(
+            self.http.request(method, http::join(&self.base_url, path)),
+            &authorization,
+        );
 
         if let Some(body) = body {
             request = request
@@ -131,14 +124,7 @@ impl PubSubClient {
             StatusCode::NOT_FOUND if allow_not_found => Ok(None),
             status if is_error => Err(PubSubError::Status {
                 status: status.as_u16(),
-                message: format!(
-                    "{call}: {}",
-                    gcp::describe_error(
-                        status.as_u16(),
-                        status.canonical_reason().unwrap_or_default(),
-                        &response.body
-                    )
-                ),
+                message: format!("{call}: {}", gcp::describe(&response)),
             }),
             _ => Ok(Some(response)),
         }
@@ -156,18 +142,14 @@ impl PubSubClient {
         response.ok_or_else(|| PubSubError::Failed(format!("{path}: no response")))
     }
 
-    async fn get_subscription_now(
-        &self,
-        name: String,
-    ) -> Result<Option<Subscription>, PubSubError> {
+    async fn subscription_now(&self, name: String) -> Result<Option<Subscription>, PubSubError> {
         let response = self.send(Method::GET, &name, None, true).await?;
 
         response
             .map(|response| {
                 let date = gcp::read_date(response.header(DATE.as_str()));
 
-                api::parse_subscription(&response.body, date)
-                    .map_err(|error| PubSubError::Failed(format!("{name}: {error}")))
+                api::parse_subscription(&format!("GET {name}"), &response.body, date)
             })
             .transpose()
     }
@@ -183,8 +165,7 @@ impl PubSubClient {
 
         let date = gcp::read_date(response.header(DATE.as_str()));
 
-        api::parse_subscription(&response.body, date)
-            .map_err(|error| PubSubError::Failed(format!("{name}: {error}")))
+        api::parse_subscription(&format!("PUT {name}"), &response.body, date)
     }
 
     async fn pull_now(
@@ -203,8 +184,7 @@ impl PubSubClient {
             )
             .await?;
 
-        api::parse_pull(&response.body)
-            .map_err(|error| PubSubError::Failed(format!("{path}: {error}")))
+        api::parse_pull(&format!("POST {path}"), &response.body)
     }
 
     async fn post_ack_ids(
@@ -222,11 +202,11 @@ impl PubSubClient {
 }
 
 impl PubSubApi for PubSubClient {
-    fn get_subscription(
+    fn subscription(
         &self,
         name: String,
     ) -> BoxFuture<'_, Result<Option<Subscription>, PubSubError>> {
-        Box::pin(self.get_subscription_now(name))
+        Box::pin(self.subscription_now(name))
     }
 
     fn create_subscription(
@@ -324,7 +304,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn get_subscription_reads_pubsubs_clock_and_a_missing_one() {
+    async fn subscription_reads_pubsubs_clock_and_a_missing_one() {
         let server = MockServer::start().await;
         Mock::given(matchers::method("GET"))
             .and(matchers::path(format!("/v1/{SUBSCRIPTION}")))
@@ -342,12 +322,12 @@ mod tests {
         let client = client(&server, Arc::default());
 
         let found = client
-            .get_subscription(SUBSCRIPTION.to_owned())
+            .subscription(SUBSCRIPTION.to_owned())
             .await
             .unwrap()
             .unwrap();
         let missing = client
-            .get_subscription("projects/my-project/subscriptions/gone".to_owned())
+            .subscription("projects/my-project/subscriptions/gone".to_owned())
             .await
             .unwrap();
 
@@ -427,7 +407,7 @@ mod tests {
         let client = client(&server, credentials.clone());
 
         let rejected = client.pull(SUBSCRIPTION.to_owned(), 1, false).await;
-        let page = client.get_subscription(SUBSCRIPTION.to_owned()).await;
+        let page = client.subscription(SUBSCRIPTION.to_owned()).await;
 
         let expected = PubSubError::Status {
             status: 401,

@@ -1,12 +1,19 @@
 //! What the Google Cloud API clients share: the authorization their calls carry, the errors
 //! getting it fails with, and reading Google's responses.
 
+use std::fmt;
+
 use chrono::DateTime;
 use chrono::Utc;
 use futures::future::BoxFuture;
+use reqwest::RequestBuilder;
 use serde::Deserialize;
 
+use crate::http::Response;
 use crate::time::Time;
+
+/// The header naming the project billed for a call.
+const QUOTA_PROJECT: &str = "x-goog-user-project";
 
 /// How many authentication failures in a row fail a source or the doorbell: 401s, each
 /// refreshing the credentials, missing credentials, and for a `gcp_iam` source, rejected
@@ -32,13 +39,24 @@ pub enum CredentialsError {
 
 /// What authorizes a call to a Google Cloud API: its bearer token, and the quota project
 /// the credentials name, if any.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Eq, PartialEq)]
 pub struct Authorization {
     /// The access token, sent as `Authorization: Bearer <token>`.
     pub token: String,
 
     /// The project billed for the call, sent as `x-goog-user-project`.
     pub quota_project: Option<String>,
+}
+
+impl fmt::Debug for Authorization {
+    /// Its quota project, and never its token.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Authorization")
+            .field("token", &"<redacted>")
+            .field("quota_project", &self.quota_project)
+            .finish()
+    }
 }
 
 /// Where a client gets its calls' authorization, refreshing it as needed, and at once when
@@ -74,6 +92,27 @@ pub fn describe_error(status: u16, reason: &str, body: &[u8]) -> String {
         .map_or_else(|_| reason.to_owned(), |parsed| parsed.error.message);
 
     format!("HTTP {status}: {message}")
+}
+
+/// An error response as text, as [`describe_error`] has it, from its status and body.
+pub fn describe(response: &Response) -> String {
+    let status = response.status;
+
+    describe_error(
+        status.as_u16(),
+        status.canonical_reason().unwrap_or_default(),
+        &response.body,
+    )
+}
+
+/// `request`, carrying `authorization`: its bearer token, and its quota project, if any.
+pub fn authorized(request: RequestBuilder, authorization: &Authorization) -> RequestBuilder {
+    let request = request.bearer_auth(&authorization.token);
+
+    match &authorization.quota_project {
+        Some(project) => request.header(QUOTA_PROJECT, project),
+        None => request,
+    }
 }
 
 /// A response's `Date` header as a time, if it has one that parses.
@@ -118,5 +157,18 @@ mod tests {
         assert_eq!(date, Some(Time::parse("2026-08-01T16:00:00Z").unwrap()));
         assert_eq!(read_date(Some("yesterday")), None);
         assert_eq!(read_date(None), None);
+    }
+
+    #[test]
+    fn debug_redacts_the_token() {
+        let authorization = Authorization {
+            token: "ya29.a0AfB_byC3".to_owned(),
+            quota_project: Some("my-project".to_owned()),
+        };
+
+        let shown = format!("{authorization:?}");
+
+        assert!(!shown.contains("ya29"));
+        assert!(shown.contains("my-project"));
     }
 }

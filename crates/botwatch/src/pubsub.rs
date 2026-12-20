@@ -68,21 +68,28 @@ static TOPIC_NAME: LazyLock<Regex> =
 static SUBSCRIPTION_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\Aprojects/[^/]+/subscriptions/[^/]+\z").unwrap());
 
-/// A name that `pattern` matches in full, or what it should look like.
+/// `name`, if `pattern` matches it in full, or else what it should look like.
+fn check_name<E: serde::de::Error>(
+    name: String,
+    pattern: &Regex,
+    example: &str,
+) -> Result<String, E> {
+    if pattern.is_match(&name) {
+        Ok(name)
+    } else {
+        Err(E::custom(format!(
+            "not a full name such as {example}: {name}"
+        )))
+    }
+}
+
+/// A name that `pattern` matches in full.
 fn deserialize_name<'de, D: Deserializer<'de>>(
     deserializer: D,
     pattern: &Regex,
     example: &str,
 ) -> Result<String, D::Error> {
-    let name = String::deserialize(deserializer)?;
-
-    if pattern.is_match(&name) {
-        Ok(name)
-    } else {
-        Err(serde::de::Error::custom(format!(
-            "not a full name such as {example}: {name}"
-        )))
-    }
+    check_name(String::deserialize(deserializer)?, pattern, example)
 }
 
 /// A subscription's full name.
@@ -105,11 +112,15 @@ pub fn deserialize_topic<'de, D: Deserializer<'de>>(deserializer: D) -> Result<S
     )
 }
 
-/// A topic's full name, where one is optional.
+/// A topic's full name, where one is optional, null meaning none, as in 0.x.
 pub fn deserialize_optional_topic<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
-    deserialize_topic(deserializer).map(Some)
+    let topic: Option<String> = Option::deserialize(deserializer)?;
+
+    topic
+        .map(|topic| check_name(topic, &TOPIC_NAME, "projects/app-project/topics/alerts"))
+        .transpose()
 }
 
 /// The key of the Pub/Sub source on `subscription`.

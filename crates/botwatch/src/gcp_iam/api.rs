@@ -7,6 +7,7 @@ use futures::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::http;
 use crate::time::Time;
 
 /// The OAuth scope the client's credentials need. The caller's IAM permissions, not the
@@ -105,11 +106,6 @@ pub enum PolicyRequest {
     Get { url: String },
 }
 
-/// `path` under `base_url`, whether or not that ends in a slash.
-fn join(base_url: &str, path: &str) -> String {
-    format!("{}/{path}", base_url.trim_end_matches('/'))
-}
-
 /// The getIamPolicy call for `resource`, by its collection, or `None` for another
 /// collection, which the config rules out.
 pub fn policy_request(
@@ -119,11 +115,11 @@ pub fn policy_request(
 ) -> Option<PolicyRequest> {
     match resource.split_once('/') {
         Some(("projects", _project)) => Some(PolicyRequest::Post {
-            url: join(resource_manager_url, &format!("{resource}:getIamPolicy")),
+            url: http::join(resource_manager_url, &format!("{resource}:getIamPolicy")),
             body: serde_json::json!({"options": {"requestedPolicyVersion": POLICY_VERSION}}),
         }),
         Some(("buckets", bucket)) => Some(PolicyRequest::Get {
-            url: join(
+            url: http::join(
                 storage_url,
                 &format!("b/{bucket}/iam?optionsRequestedPolicyVersion={POLICY_VERSION}"),
             ),
