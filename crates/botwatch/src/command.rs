@@ -1,6 +1,7 @@
-//! The command source: a caller's own command, run without a shell every `poll_interval`
-//! and reported when its output changes, as a whole (`text`) or as JSON-lines records whose
-//! ids are new (`json`). Streams aren't supported yet.
+//! The command source: a caller's own command, run without a shell. A poll runs it every
+//! `poll_interval` and reports when its output changes, as a whole (`text`) or as JSON-lines
+//! records whose ids are new (`json`). A stream runs it as one long-running process printing
+//! JSON-lines records, resumed from its cursor, and starts it again when it exits.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -1180,8 +1181,48 @@ fn describe_outcome(outcome: &Outcome, spec: &Spec, last_error: Option<String>) 
     })
 }
 
+/// Sets, in a command's process before it runs, its parent-death signal to SIGTERM where the
+/// kernel allows, and fails its start if botwatch, whose PID is `parent`, has already gone,
+/// leaving nothing to report to.
+#[cfg(target_os = "linux")]
+fn set_parent_death_signal(parent: u32) -> std::io::Result<()> {
+    // SAFETY: `signal` and `prctl` take plain integers and touch no memory of ours.
+    // SIGTERM's handling is reset first, since botwatch's handler, which the process keeps
+    // until `exec`, would catch a signal sent before then. A call a sandbox refuses leaves the
+    // command to run without the signal, which only backs up the run's own close of its group.
+    unsafe {
+        libc::signal(libc::SIGTERM, libc::SIG_DFL);
+        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong);
+    }
+
+    // An orphan is handed to another parent, so a botwatch that died before the signal was
+    // set shows here.
+    if std::os::unix::process::parent_id() != parent {
+        return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+    }
+
+    Ok(())
+}
+
+/// Has `command`'s process sent SIGTERM once botwatch dies, so that a killed botwatch doesn't
+/// leave it running. The kernel sends it once the thread that started the process ends: one
+/// of the async runtime's, which each last as long as the run. A command started from a
+/// thread that ends sooner, such as a `spawn_blocking` one, would be sent it then.
+#[cfg(target_os = "linux")]
+fn tie_to_botwatch(command: &mut Command) {
+    let parent = std::process::id();
+
+    // SAFETY: the closure runs in the child between `fork` and `exec`, where only
+    // async-signal-safe calls are sound. It makes only `signal`, `prctl` and `getppid`, and
+    // allocates nothing, since an `io::Error` of an OS error holds just its number.
+    unsafe {
+        command.pre_exec(move || set_parent_death_signal(parent));
+    }
+}
+
 /// Starts the command, without a shell, in a process group of its own, with stdin from
-/// `/dev/null`, and botwatch's environment with `env` merged over it.
+/// `/dev/null`, and botwatch's environment with `env` merged over it. On Linux, it's sent
+/// SIGTERM if botwatch dies.
 fn spawn(spec: &Spec) -> Result<Child, CommandError> {
     spawn_with(spec, &[])
 }
@@ -1207,6 +1248,9 @@ fn spawn_with(spec: &Spec, own: &[(&str, String)]) -> Result<Child, CommandError
     for (name, value) in own {
         command.env(name, value);
     }
+
+    #[cfg(target_os = "linux")]
+    tie_to_botwatch(&mut command);
 
     command.spawn().map_err(|error| CommandError::Spawn {
         program: spec.argv[0].clone(),
