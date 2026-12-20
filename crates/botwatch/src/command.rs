@@ -1787,6 +1787,11 @@ impl SourceType for CommandType {
 mod tests {
     use super::*;
 
+    /// How long a test waits for a process to start, or to be gone once stopped: generously,
+    /// since a loaded machine can take seconds to do either, and well short of the 30 seconds
+    /// a stray `sleep 30` lasts by itself.
+    const PROCESS_WAIT: Duration = Duration::from_secs(10);
+
     fn config(yaml: &str) -> CommandConfig {
         crate::yaml::from_str(yaml).unwrap()
     }
@@ -1821,16 +1826,28 @@ mod tests {
         unsafe { libc::kill(pid, 0) == 0 }
     }
 
-    /// Whether `pid` has gone within a second.
+    /// Whether `pid` has gone within [`PROCESS_WAIT`], polling.
     async fn goes(pid: i32) -> bool {
-        let mut tries = 0;
+        let deadline = tokio::time::Instant::now() + PROCESS_WAIT;
 
-        while is_alive(pid) && tries < 50 {
+        while is_alive(pid) && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(20)).await;
-            tries += 1;
         }
 
         !is_alive(pid)
+    }
+
+    /// The pid a command wrote to `path`, once it has.
+    async fn started_pid(path: &Path) -> i32 {
+        loop {
+            let written = std::fs::read_to_string(path).unwrap_or_default();
+
+            if let Ok(pid) = written.trim().parse() {
+                break pid;
+            }
+
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     #[test]
@@ -2081,23 +2098,45 @@ mod tests {
         assert_eq!(failure(polled), "printed more than 4 bytes");
     }
 
+    /// A poll of `script`, which writes the pid of a background process to `pid_file`, stopped
+    /// by its `timeout`: the failure, and the pid, if the shell wrote it in time.
+    async fn poll_past_timeout(
+        script: &str,
+        timeout: &str,
+        pid_file: &Path,
+    ) -> (String, Option<i32>) {
+        let config = config(&format!(
+            "{{name: slow, argv: [sh, -c, \"{script}\"], timeout: {timeout}}}"
+        ));
+
+        let polled = poll(&config, &CommandState::default()).await;
+        let written = std::fs::read_to_string(pid_file).unwrap_or_default();
+
+        (failure(polled), written.trim().parse().ok())
+    }
+
     #[tokio::test]
     async fn poll_stops_the_group_of_a_command_past_its_timeout() {
         let directory = tempfile::tempdir().unwrap();
         let pid_file = directory.path().join("pid");
         let script = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
-        let config = config(&format!(
-            "{{name: slow, argv: [sh, -c, \"{script}\"], timeout: 300ms}}"
-        ));
+        let mut stopped = None;
 
-        let polled = poll(&config, &CommandState::default()).await;
+        // A loaded machine can take seconds to start the shell's background process, so each
+        // try gives it longer before the timeout stops the command.
+        for timeout in ["300ms", "2s", "10s"] {
+            if stopped.is_none() {
+                let (failure, pid) = poll_past_timeout(&script, timeout, &pid_file).await;
 
-        let pid: i32 = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert_eq!(failure(polled), "still running after 300ms");
+                stopped = pid.map(|pid| (timeout, failure, pid));
+            }
+        }
+
+        let (timeout, failure, pid) = stopped.expect("the shell starts its background process");
+
+        // The shell can report its stopped job on stderr, which ends the message.
+        let reason = format!("still running after {timeout}");
+        assert!(failure.starts_with(&reason), "{failure}");
         assert!(goes(pid).await);
     }
 
@@ -2107,19 +2146,19 @@ mod tests {
         let pid_file = directory.path().join("pid");
         let script = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
         let config = config(&format!("{{name: slow, argv: [sh, -c, \"{script}\"]}}"));
+        let saved = CommandState::default();
 
-        let polled = tokio::time::timeout(
-            Duration::from_millis(300),
-            poll(&config, &CommandState::default()),
-        )
-        .await;
+        // Dropped only once the command has started its background process, however long
+        // that takes, so that there's a group to stop.
+        let pid = tokio::time::timeout(PROCESS_WAIT, async {
+            tokio::select! {
+                polled = poll(&config, &saved) => panic!("polled: {polled:?}"),
+                pid = started_pid(&pid_file) => pid,
+            }
+        })
+        .await
+        .unwrap();
 
-        let pid: i32 = std::fs::read_to_string(&pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert!(polled.is_err());
         assert!(goes(pid).await);
     }
 

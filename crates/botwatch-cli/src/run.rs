@@ -234,6 +234,8 @@ pub async fn run(args: RunArgs) -> anyhow::Result<i32> {
         .load(&args.config)
         .with_context(|| format!("bad config {}", args.config.display()))?;
 
+    types::check_tokens(&config)?;
+
     if let Some(path) = &args.state {
         let directory = path.parent().unwrap_or(Path::new("."));
 

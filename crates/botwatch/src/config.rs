@@ -19,6 +19,7 @@ use serde_json::Value;
 use crate::duration::Span;
 use crate::settings;
 use crate::settings::InvalidSetting;
+use crate::source::BoxError;
 use crate::source::SourceError;
 use crate::yaml;
 use crate::yaml::YamlError;
@@ -62,6 +63,16 @@ pub enum ConfigError {
 
         #[source]
         error: SourceError,
+    },
+
+    /// A type couldn't build its sources, as its own error says, such as a client it couldn't
+    /// create.
+    #[error("building the {kind} sources")]
+    Type {
+        kind: String,
+
+        #[source]
+        error: BoxError,
     },
 }
 

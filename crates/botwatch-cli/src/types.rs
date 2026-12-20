@@ -1,6 +1,8 @@
 //! The source types this botwatch knows of: the closed set it registers with the library,
-//! and each source read as its type reads it, for the editing commands and `show`.
+//! with the tokens they read from the environment, and each source read as its type reads
+//! it, for the editing commands and `show`.
 
+use anyhow::ensure;
 use botwatch::command;
 use botwatch::command::CommandConfig;
 use botwatch::command::CommandType;
@@ -13,6 +15,9 @@ use botwatch::file::FileType;
 use botwatch::git;
 use botwatch::git::GitConfig;
 use botwatch::git::GitType;
+use botwatch::github;
+use botwatch::github::GitHubConfig;
+use botwatch::github::GitHubType;
 use botwatch::registry::Registry;
 use serde_json::Value;
 
@@ -22,16 +27,48 @@ pub const SOURCE_TYPES: [&str; 7] = [
 ];
 
 /// The source types this botwatch runs, and so can add.
-pub const PORTED_TYPES: [&str; 3] = [file::TYPE, git::TYPE, command::TYPE];
+pub const PORTED_TYPES: [&str; 4] = [file::TYPE, git::TYPE, command::TYPE, github::TYPE];
 
-/// The source types botwatch runs.
+/// The variable GitHub sources read their token from.
+const GITHUB_TOKEN: &str = "GITHUB_TOKEN";
+
+/// A test setting: the GitHub REST API's base URL, in place of GitHub's.
+const GITHUB_API_URL: &str = "BOTWATCH_GITHUB_API_URL";
+
+/// The environment variable `name`, if it's set and not empty.
+fn read_env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// The source types botwatch runs, each with the token it reads, if set.
 pub fn registry() -> Registry {
+    let github = GitHubType::new(
+        read_env(GITHUB_TOKEN).unwrap_or_default(),
+        read_env(GITHUB_API_URL),
+    );
+
     let mut registry = Registry::default();
     registry.register(Box::new(FileType));
     registry.register(Box::new(GitType));
     registry.register(Box::new(CommandType));
+    registry.register(Box::new(github));
 
     registry
+}
+
+/// Checks that the token each of `config`'s sources reads is set, for a run or a peek.
+pub fn check_tokens(config: &Config) -> anyhow::Result<()> {
+    let needs_github = config
+        .sources()
+        .iter()
+        .any(|source| source.kind() == github::TYPE);
+
+    ensure!(
+        read_env(GITHUB_TOKEN).is_some() || !needs_github,
+        "set {GITHUB_TOKEN}"
+    );
+
+    Ok(())
 }
 
 /// A source, read as its type reads it.
@@ -40,6 +77,7 @@ pub enum Typed {
     File(FileConfig),
     Git(GitConfig),
     Command(CommandConfig),
+    GitHub(GitHubConfig),
 }
 
 impl Typed {
@@ -49,6 +87,7 @@ impl Typed {
             file::TYPE => Self::File(FileConfig::parse(source)?),
             git::TYPE => Self::Git(GitConfig::parse(source)?),
             command::TYPE => Self::Command(CommandConfig::parse(source)?),
+            github::TYPE => Self::GitHub(GitHubConfig::parse(source)?),
             other => return Err(ConfigError::Unregistered(other.to_owned())),
         };
 
@@ -63,6 +102,7 @@ impl Typed {
             file::TYPE => Self::File(FileConfig::running(source, defaults)?),
             git::TYPE => Self::Git(GitConfig::running(source, defaults)?),
             command::TYPE => Self::Command(CommandConfig::running(source, defaults)?),
+            github::TYPE => Self::GitHub(GitHubConfig::running(source, defaults)?),
             other => return Err(ConfigError::Unregistered(other.to_owned())),
         };
 
@@ -75,6 +115,7 @@ impl Typed {
             Self::File(source) => source.key(),
             Self::Git(source) => source.key(),
             Self::Command(source) => source.key(),
+            Self::GitHub(source) => source.key(),
         }
     }
 
@@ -84,6 +125,7 @@ impl Typed {
             Self::File(source) => serde_json::to_value(source),
             Self::Git(source) => serde_json::to_value(source),
             Self::Command(source) => serde_json::to_value(source),
+            Self::GitHub(source) => serde_json::to_value(source),
         }
     }
 
@@ -93,6 +135,7 @@ impl Typed {
             Self::File(_) => file::TYPE,
             Self::Git(_) => git::TYPE,
             Self::Command(_) => command::TYPE,
+            Self::GitHub(_) => github::TYPE,
         };
 
         let settings = match self.settings()? {
@@ -109,6 +152,7 @@ impl Typed {
             Self::File(_) => FileConfig::describe(stored),
             Self::Git(_) => GitConfig::describe(stored),
             Self::Command(_) => CommandConfig::describe(stored),
+            Self::GitHub(_) => GitHubConfig::describe(stored),
         }
     }
 }

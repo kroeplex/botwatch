@@ -12,6 +12,8 @@ use botwatch::config::Config;
 use botwatch::file;
 use botwatch::files;
 use botwatch::git;
+use botwatch::github;
+use botwatch::github::GitHubDefaults;
 use botwatch::registry::Registry;
 use botwatch::settings::LocalDefaults;
 use botwatch::yaml;
@@ -109,6 +111,7 @@ fn normalized(kind: &str, settings: &Value) -> anyhow::Result<Value> {
     let value = match kind {
         file::TYPE | git::TYPE => serde_json::to_value(LocalDefaults::read(Some(settings))?)?,
         command::TYPE => serde_json::to_value(CommandDefaults::read(Some(settings))?)?,
+        github::TYPE => serde_json::to_value(GitHubDefaults::read(Some(settings))?)?,
         other => bail!("{other} sources aren't supported yet"),
     };
 
