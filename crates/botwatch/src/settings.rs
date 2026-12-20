@@ -1,5 +1,5 @@
-//! What source configs share: local paths, and the checks on their settings that serde
-//! can't express.
+//! What source configs share: local paths, the defaults of the local source types, and the
+//! checks on their settings that serde can't express.
 
 use std::fmt;
 use std::path::Component;
@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde::Deserializer;
 use serde::Serialize;
 use serde::Serializer;
+use serde_json::Value;
 
 use crate::duration;
 use crate::duration::Span;
@@ -78,6 +79,37 @@ impl<'de> Deserialize<'de> for LocalPath {
         let text = String::deserialize(deserializer)?;
 
         Self::parse(&text).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Settings for every source of a local type, file or git. They have no defaults for which
+/// records to report: rules are OR'd, so a default would widen each source rather than
+/// narrow it.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalDefaults {
+    /// The poll interval of each source that doesn't set its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll_interval: Option<Span>,
+
+    /// The delay of each source that doesn't set its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay: Option<Span>,
+
+    /// The `quiet_after` of each source that doesn't set its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_after: Option<Span>,
+}
+
+impl LocalDefaults {
+    /// The defaults a config gives every source of a local type, read from `written`, as the
+    /// config writes them, or none without it.
+    pub fn read(written: Option<&Value>) -> Result<Self, serde_json::Error> {
+        let defaults: Option<Self> = written
+            .map(|written| serde_json::from_value(written.clone()))
+            .transpose()?;
+
+        Ok(defaults.unwrap_or_default())
     }
 }
 

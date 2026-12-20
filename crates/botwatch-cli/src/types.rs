@@ -10,6 +10,9 @@ use botwatch::config::SourceConfig;
 use botwatch::file;
 use botwatch::file::FileConfig;
 use botwatch::file::FileType;
+use botwatch::git;
+use botwatch::git::GitConfig;
+use botwatch::git::GitType;
 use botwatch::registry::Registry;
 use serde_json::Value;
 
@@ -19,12 +22,13 @@ pub const SOURCE_TYPES: [&str; 7] = [
 ];
 
 /// The source types this botwatch runs, and so can add.
-pub const PORTED_TYPES: [&str; 2] = [file::TYPE, command::TYPE];
+pub const PORTED_TYPES: [&str; 3] = [file::TYPE, git::TYPE, command::TYPE];
 
 /// The source types botwatch runs.
 pub fn registry() -> Registry {
     let mut registry = Registry::default();
     registry.register(Box::new(FileType));
+    registry.register(Box::new(GitType));
     registry.register(Box::new(CommandType));
 
     registry
@@ -34,6 +38,7 @@ pub fn registry() -> Registry {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Typed {
     File(FileConfig),
+    Git(GitConfig),
     Command(CommandConfig),
 }
 
@@ -42,6 +47,7 @@ impl Typed {
     pub fn parse(source: &SourceConfig) -> Result<Self, ConfigError> {
         let typed = match source.kind() {
             file::TYPE => Self::File(FileConfig::parse(source)?),
+            git::TYPE => Self::Git(GitConfig::parse(source)?),
             command::TYPE => Self::Command(CommandConfig::parse(source)?),
             other => return Err(ConfigError::Unregistered(other.to_owned())),
         };
@@ -55,6 +61,7 @@ impl Typed {
 
         let typed = match source.kind() {
             file::TYPE => Self::File(FileConfig::running(source, defaults)?),
+            git::TYPE => Self::Git(GitConfig::running(source, defaults)?),
             command::TYPE => Self::Command(CommandConfig::running(source, defaults)?),
             other => return Err(ConfigError::Unregistered(other.to_owned())),
         };
@@ -66,6 +73,7 @@ impl Typed {
     pub fn key(&self) -> String {
         match self {
             Self::File(source) => source.key(),
+            Self::Git(source) => source.key(),
             Self::Command(source) => source.key(),
         }
     }
@@ -74,6 +82,7 @@ impl Typed {
     pub fn settings(&self) -> Result<Value, serde_json::Error> {
         match self {
             Self::File(source) => serde_json::to_value(source),
+            Self::Git(source) => serde_json::to_value(source),
             Self::Command(source) => serde_json::to_value(source),
         }
     }
@@ -82,6 +91,7 @@ impl Typed {
     pub fn to_config(&self) -> Result<SourceConfig, serde_json::Error> {
         let kind = match self {
             Self::File(_) => file::TYPE,
+            Self::Git(_) => git::TYPE,
             Self::Command(_) => command::TYPE,
         };
 
@@ -97,6 +107,7 @@ impl Typed {
     pub fn describe(&self, stored: &Value) -> Option<String> {
         match self {
             Self::File(_) => FileConfig::describe(stored),
+            Self::Git(_) => GitConfig::describe(stored),
             Self::Command(_) => CommandConfig::describe(stored),
         }
     }

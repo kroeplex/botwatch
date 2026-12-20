@@ -23,7 +23,7 @@ use crate::config::ConfigError;
 use crate::config::SourceConfig;
 use crate::delay::Delay;
 use crate::delay::Held;
-use crate::driver::Driver;
+use crate::driver::Deferred;
 use crate::driver::Pacing;
 use crate::driver::PollError;
 use crate::driver::Polled;
@@ -43,13 +43,11 @@ use crate::service::Needs;
 use crate::service::Services;
 use crate::settings;
 use crate::settings::InvalidSetting;
+use crate::settings::LocalDefaults;
 use crate::settings::LocalPath;
 use crate::source;
 use crate::source::BoxSource;
-use crate::source::Next;
-use crate::source::Source;
 use crate::source::SourceError;
-use crate::source::Step;
 use crate::time::Time;
 
 /// The source type, as a config's `type` and a state's.
@@ -99,35 +97,6 @@ pub enum FileError {
         /// How the thread ended.
         error: tokio::task::JoinError,
     },
-}
-
-/// Settings for every file source.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct FileDefaults {
-    /// The poll interval of each source that doesn't set its own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub poll_interval: Option<Span>,
-
-    /// The delay of each source that doesn't set its own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delay: Option<Span>,
-
-    /// The `quiet_after` of each source that doesn't set its own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub quiet_after: Option<Span>,
-}
-
-impl FileDefaults {
-    /// The defaults a config gives every file source, read from `written`, as the config
-    /// writes them, or none without it.
-    pub fn read(written: Option<&Value>) -> Result<Self, ConfigError> {
-        let defaults: Option<Self> = written
-            .map(|written| serde_json::from_value(written.clone()))
-            .transpose()?;
-
-        Ok(defaults.unwrap_or_default())
-    }
 }
 
 /// Why a file was read again from its beginning.
@@ -761,66 +730,16 @@ impl Poller for FilePoller {
     }
 }
 
-/// A file source: it finds its starting state, off the event loop, as it first starts, and
-/// then drives its poller.
-struct FileSource {
-    settings: Arc<Settings>,
-    pacing: Pacing,
-    start: Option<FileState>,
-    driver: Option<Driver<FilePoller>>,
-}
+/// A fresh source's state, found off the event loop: at the end of the file at `path`, or at
+/// its beginning once it appears.
+async fn find_start(path: String) -> Result<FileState, SourceError> {
+    let reading = path.clone();
 
-impl FileSource {
-    /// The driver, from the state given, or else from the end of the file.
-    async fn start_driver(&mut self) -> Result<Driver<FilePoller>, SourceError> {
-        let start = match self.start.take() {
-            Some(start) => start,
-            None => {
-                let path = self.settings.path.clone();
-
-                tokio::task::spawn_blocking(move || start_at_end(&path))
-                    .await
-                    .map_err(|error| FileError::Join {
-                        path: self.settings.path.clone(),
-                        error,
-                    })
-                    .and_then(|start| start)
-                    .map_err(|error| SourceError::Failed(Box::new(error)))?
-            }
-        };
-
-        let poller = FilePoller {
-            settings: Arc::clone(&self.settings),
-            read: start.clone().with_held_since(None),
-            scan: None,
-            held: Vec::new(),
-        };
-
-        Ok(Driver::new(poller, self.pacing, start))
-    }
-}
-
-impl Source for FileSource {
-    type State = FileState;
-
-    type Event = FileEvent;
-
-    async fn next(&mut self) -> Next<FileState, FileEvent> {
-        if self.driver.is_none() {
-            self.driver = Some(self.start_driver().await?);
-        }
-
-        match self.driver.as_mut() {
-            Some(driver) => driver.next().await,
-            None => Ok(Step::Done),
-        }
-    }
-
-    fn saved(&mut self) {
-        if let Some(driver) = self.driver.as_mut() {
-            driver.saved();
-        }
-    }
+    tokio::task::spawn_blocking(move || start_at_end(&reading))
+        .await
+        .map_err(|error| FileError::Join { path, error })
+        .and_then(|start| start)
+        .map_err(|error| SourceError::Failed(Box::new(error)))
 }
 
 impl FileConfig {
@@ -835,7 +754,7 @@ impl FileConfig {
     /// A file source as it runs: its config, with `defaults`, its type's as written, applied
     /// to the settings it leaves unset, each checked.
     pub fn running(source: &SourceConfig, defaults: Option<&Value>) -> Result<Self, ConfigError> {
-        let running = Self::parse(source)?.resolve(&FileDefaults::read(defaults)?);
+        let running = Self::parse(source)?.resolve(&LocalDefaults::read(defaults)?);
         running.check()?;
 
         Ok(running)
@@ -859,7 +778,7 @@ impl FileConfig {
     }
 
     /// This source as it runs: with each setting it leaves unset that `defaults` gives.
-    pub fn resolve(&self, defaults: &FileDefaults) -> Self {
+    pub fn resolve(&self, defaults: &LocalDefaults) -> Self {
         Self {
             poll_interval: self.poll_interval.or(defaults.poll_interval),
             delay: self.delay.or(defaults.delay),
@@ -905,12 +824,17 @@ impl FileConfig {
             once: is_peek,
         };
 
-        let source = FileSource {
-            settings: Arc::new(settings),
-            pacing,
-            start,
-            driver: None,
+        let settings = Arc::new(settings);
+        let find = find_start(settings.path.clone());
+
+        let poller = move |start: &FileState| FilePoller {
+            settings,
+            read: start.clone().with_held_since(None),
+            scan: None,
+            held: Vec::new(),
         };
+
+        let source = Deferred::new(start, find, poller, pacing);
 
         Ok(source::erase(TYPE, source))
     }
@@ -954,7 +878,7 @@ impl SourceType for FileType {
     }
 
     fn check_defaults(&self, defaults: &Value) -> Result<(), ConfigError> {
-        FileDefaults::read(Some(defaults))?;
+        LocalDefaults::read(Some(defaults))?;
 
         Ok(())
     }
@@ -1004,6 +928,7 @@ mod tests {
     use std::path::Path;
 
     use crate::source::ErasedStep;
+    use crate::source::Step;
 
     const TIMEOUT: Duration = Duration::from_secs(5);
 

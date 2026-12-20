@@ -307,7 +307,7 @@ pub struct CommandDefaults {
 impl CommandDefaults {
     /// The defaults a config gives every command source, read from `written`, as the config
     /// writes them, or none without it.
-    pub fn read(written: Option<&Value>) -> Result<Self, ConfigError> {
+    pub fn read(written: Option<&Value>) -> Result<Self, serde_json::Error> {
         let defaults: Option<Self> = written
             .map(|written| serde_json::from_value(written.clone()))
             .transpose()?;

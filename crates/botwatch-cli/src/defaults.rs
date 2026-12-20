@@ -10,9 +10,10 @@ use botwatch::command;
 use botwatch::command::CommandDefaults;
 use botwatch::config::Config;
 use botwatch::file;
-use botwatch::file::FileDefaults;
 use botwatch::files;
+use botwatch::git;
 use botwatch::registry::Registry;
+use botwatch::settings::LocalDefaults;
 use botwatch::yaml;
 use serde_json::Map;
 use serde_json::Value;
@@ -106,7 +107,7 @@ fn merged(existing: &Value, given: Map<String, Value>, is_reset: bool) -> Value 
 /// The type `kind`'s defaults, from `settings`, which must fit it, as its type writes them.
 fn normalized(kind: &str, settings: &Value) -> anyhow::Result<Value> {
     let value = match kind {
-        file::TYPE => serde_json::to_value(FileDefaults::read(Some(settings))?)?,
+        file::TYPE | git::TYPE => serde_json::to_value(LocalDefaults::read(Some(settings))?)?,
         command::TYPE => serde_json::to_value(CommandDefaults::read(Some(settings))?)?,
         other => bail!("{other} sources aren't supported yet"),
     };

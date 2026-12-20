@@ -75,6 +75,16 @@ fn file_builtins() -> Value {
     })
 }
 
+/// The built-in settings of a git source, as `show --json` writes them.
+fn git_builtins() -> Value {
+    serde_json::json!({
+        "poll_interval": Span(botwatch::git::DEFAULT_POLL_INTERVAL).to_string(),
+        "delay": "0s",
+        "quiet_after": null,
+        "start_after": null,
+    })
+}
+
 /// The built-in settings of a command source, as `show --json` writes them.
 fn command_builtins() -> Value {
     serde_json::json!({
@@ -138,6 +148,7 @@ fn full_settings(source: &Typed) -> Map<String, Value> {
 
     let builtins = match source {
         Typed::File(_) => file_builtins(),
+        Typed::Git(_) => git_builtins(),
         Typed::Command(_) => command_builtins(),
     };
 
@@ -261,6 +272,10 @@ fn start_state(source: &Typed) -> Option<Value> {
         Typed::File(file) => file
             .start_after
             .map(|offset| serde_json::json!({"type": "file", "offset": offset})),
+        Typed::Git(git) => git
+            .start_after
+            .as_ref()
+            .map(|cursor| serde_json::json!({"type": "git", "cursor": cursor})),
         Typed::Command(command) => {
             let start_after = serde_json::to_value(&command.start_after).ok()?;
             let is_stream = command.mode == Some(command::Mode::Stream);
@@ -578,6 +593,36 @@ next_seq: 1785600200042
             "1 event awaiting acknowledgement, the oldest seq 1785600200041: file.record_appended from file:/var/log/app.jsonl at 2026-08-01 16:00:00 UTC"
         );
         assert_eq!(lines[6], "  file:/var/log/old.jsonl");
+    }
+
+    #[test]
+    fn table_starts_a_git_source_after_its_start_after() {
+        let config = types::registry()
+            .parse(
+                r#"{"sources": [{
+                    "type": "git",
+                    "repo": "/home/me/src/botwatch",
+                    "ref": "refs/heads/main",
+                    "start_after": "0123456789abcdef0123456789abcdef01234567"
+                }]}"#,
+                true,
+            )
+            .unwrap();
+        let listed = list(&config).unwrap();
+
+        let lines = table(
+            &config,
+            &listed,
+            &StateFile::default(),
+            Some(Path::new("/home/me/state.yaml")),
+        );
+        let shown = shown(&config, &listed, &StateFile::default());
+
+        assert_eq!(
+            lines[1],
+            "  git:/home/me/src/botwatch#refs/heads/main  every 5s  starts at 0123456789ab on its next run"
+        );
+        assert_eq!(shown["sources"][0]["config"]["delay"], "0s");
     }
 
     #[test]

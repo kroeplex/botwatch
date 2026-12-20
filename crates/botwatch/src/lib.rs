@@ -17,6 +17,7 @@ pub mod config;
 pub mod service;
 pub mod registry;
 pub mod file;
+pub mod git;
 pub mod command;
 pub mod record;
 pub mod quiet;
