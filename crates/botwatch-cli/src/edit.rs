@@ -10,6 +10,8 @@ use anyhow::Context;
 use botwatch::config::Config;
 use botwatch::config::SourceConfig;
 use botwatch::files;
+use botwatch::git;
+use botwatch::settings::LocalPath;
 use botwatch::yaml;
 use serde_json::Map;
 use serde_json::Value;
@@ -20,7 +22,7 @@ pub const SOURCE_TYPES: [&str; 7] = [
 ];
 
 /// The source types this botwatch can add.
-const PORTED_TYPES: [&str; 4] = ["file", "pubsub", "gcp_iam", "command"];
+const PORTED_TYPES: [&str; 5] = ["file", "git", "pubsub", "gcp_iam", "command"];
 
 /// Watch a source, creating the config if needed. For a source already watched, the options
 /// given replace its settings, and the rest are kept; --include and --field each replace the
@@ -31,13 +33,13 @@ pub struct AddArgs {
     #[arg(long)]
     pub config: PathBuf,
 
-    /// The kind of source: file, pubsub, gcp_iam or command.
+    /// The kind of source: file, git, pubsub, gcp_iam or command.
     #[arg(value_name = "TYPE", value_parser = SOURCE_TYPES)]
     pub kind: String,
 
-    /// For file, its path; for pubsub, the subscription's full name,
-    /// projects/PROJECT/subscriptions/NAME; for gcp_iam, the resource, projects/PROJECT or
-    /// buckets/BUCKET; for command, a name for it, such as app-log.
+    /// For file, its path; for git, the repository's path; for pubsub, the subscription's full
+    /// name, projects/PROJECT/subscriptions/NAME; for gcp_iam, the resource, projects/PROJECT
+    /// or buckets/BUCKET; for command, a name for it, such as app-log.
     pub target: String,
 
     /// Command only, and required for a new source: the command to run and its arguments,
@@ -45,6 +47,11 @@ pub struct AddArgs {
     /// its directory.
     #[arg(last = true, value_name = "COMMAND")]
     pub argv: Vec<String>,
+
+    /// Git only, and required: the ref to watch, such as main or refs/heads/main; a short name
+    /// is resolved to its full name.
+    #[arg(long = "ref", value_name = "REF")]
+    pub reference: Option<String>,
 
     /// Pubsub only: the topic's full name, projects/PROJECT/topics/NAME, to create a missing
     /// subscription on, which an existing one must then be attached to.
@@ -56,13 +63,13 @@ pub struct AddArgs {
     #[arg(long, value_name = "PRINCIPAL")]
     pub member: Option<String>,
 
-    /// Where it starts until it has saved state: a byte offset (file); a time such as
-    /// 2026-08-01T16:00:00Z, reporting the messages published since that the subscription
-    /// still holds (pubsub); the bindings already known of, as a YAML list of {role, member,
-    /// condition}, so '[]' reports every binding the first poll finds (gcp_iam); for command, the output
-    /// already known of, such as '' to report the first poll's, the ids as a JSON list for a
-    /// json poll, such as '[]', or the first cursor for a stream (default: the run that first
-    /// watches it).
+    /// Where it starts until it has saved state: a byte offset (file); the full SHA of a commit
+    /// (git); a time such as 2026-08-01T16:00:00Z, reporting the messages published since that
+    /// the subscription still holds (pubsub); the bindings already known of, as a YAML list of
+    /// {role, member, condition}, so '[]' reports every binding the first poll finds
+    /// (gcp_iam); for command, the output already known of, such as '' to report the first
+    /// poll's, the ids as a JSON list for a json poll, such as '[]', or the first cursor for a
+    /// stream (default: the run that first watches it).
     #[arg(long, value_name = "POSITION")]
     pub start_after: Option<String>,
 
@@ -116,14 +123,14 @@ pub struct AddArgs {
     #[arg(long, value_name = "BYTES")]
     pub max_message: Option<u64>,
 
-    /// How often to poll, e.g. 15s; not for pubsub (built in: 1s for file, 1m for gcp_iam
-    /// and command).
+    /// How often to poll, e.g. 15s; not for pubsub (built in: 1s for file, 5s for git, 1m for
+    /// gcp_iam and command).
     #[arg(long, value_name = "DURATION")]
     pub poll_interval: Option<String>,
 
-    /// File, pubsub and command only: hold what a source finds, and report it this long after
-    /// the first, with whatever it finds meanwhile, e.g. 60s; 0s reports at once (built in:
-    /// 0s).
+    /// File, git, pubsub and command only: hold what a source finds, and report it this long
+    /// after the first, with whatever it finds meanwhile, e.g. 60s; 0s reports at once (built
+    /// in: 0s).
     #[arg(long, value_name = "DURATION")]
     pub delay: Option<String>,
 
@@ -189,15 +196,37 @@ fn parse_include(options: &[String]) -> anyhow::Result<Map<String, Value>> {
     Ok(rule)
 }
 
+/// The repository at `path`, made absolute, and the full name of the ref `name` stands for
+/// there, as git resolves it.
+fn resolve_ref(path: &str, name: &str) -> anyhow::Result<(LocalPath, String)> {
+    let repo = LocalPath::parse(&absolute(Path::new(path))?)?;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("starting a runtime to run git")?;
+
+    let full_name = runtime.block_on(git::full_name(&repo, name))?;
+
+    Ok((repo, full_name))
+}
+
 /// The thing `add`'s arguments name, as the start of a source config: a file's path made
-/// absolute, or a command's name, with its `argv`, `cwd` and `env` if given. A command given
-/// runs in `--cwd`, or else the directory `add` runs in.
+/// absolute; a repository's, with the full name of its ref; a Pub/Sub subscription, with its
+/// topic; a resource, with its member; or a command's name, with its
+/// `argv`, `cwd` and `env` if given. A command given runs in `--cwd`, or else the directory
+/// `add` runs in.
 fn describe_target(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
     anyhow::ensure!(
         PORTED_TYPES.contains(&args.kind.as_str()),
-        "{} sources aren't supported yet: this botwatch adds file, pubsub, gcp_iam and command \
-         sources",
+        "{} sources aren't supported yet: this botwatch adds file, git, pubsub, gcp_iam and \
+         command sources",
         args.kind
+    );
+
+    anyhow::ensure!(
+        args.reference.is_some() == (args.kind == "git"),
+        "--ref is for git sources, and they need it"
     );
 
     anyhow::ensure!(
@@ -235,6 +264,11 @@ fn describe_target(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
         if !args.env.is_empty() {
             target.insert("env".to_owned(), Value::Object(parse_env(&args.env)?));
         }
+    } else if let Some(reference) = &args.reference {
+        let (repo, full_name) = resolve_ref(&args.target, reference)?;
+
+        target.insert("repo".to_owned(), Value::String(repo.to_string()));
+        target.insert("ref".to_owned(), Value::String(full_name));
     } else if args.kind == "pubsub" {
         target.insert(
             "subscription".to_owned(),
@@ -489,6 +523,39 @@ mod tests {
         Command::parse_from(argv).add
     }
 
+    /// A repository at `path`, with one commit on `main`, made without the machine's own git
+    /// settings.
+    fn create_repository(path: &Path) {
+        let git = |arguments: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(path)
+                .args([
+                    "-c",
+                    "user.name=Ada Lovelace",
+                    "-c",
+                    "user.email=ada@example.com",
+                ])
+                .args(arguments)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .status()
+                .unwrap();
+
+            assert!(status.success(), "git {arguments:?}");
+        };
+
+        std::fs::create_dir_all(path).unwrap();
+        git(&["init", "--quiet", "--initial-branch=main"]);
+        git(&[
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "--message",
+            "Start the project",
+        ]);
+    }
+
     fn written(config: &Path) -> Value {
         let config = Config::load(config).unwrap();
 
@@ -621,6 +688,60 @@ mod tests {
             written(&config)["sources"],
             serde_json::json!([{"type": "file", "path": "/var/log/web.jsonl"}])
         );
+    }
+
+    #[test]
+    fn add_watches_a_git_ref_by_its_full_name() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("watch.yaml");
+        let repo = directory.path().join("botwatch");
+        create_repository(&repo);
+        let target = format!("{}/./", repo.display());
+
+        let short = add_source(&args(&config, &["git", &target, "--ref", "main"])).unwrap();
+        let full = add_source(&args(
+            &config,
+            &[
+                "git",
+                &target,
+                "--ref",
+                "refs/heads/release",
+                "--delay",
+                "1m",
+            ],
+        ))
+        .unwrap();
+
+        let repo = repo.to_string_lossy();
+        assert_eq!(short, format!("added git:{repo}#refs/heads/main"));
+        assert_eq!(full, format!("added git:{repo}#refs/heads/release"));
+        assert_eq!(
+            written(&config)["sources"],
+            serde_json::json!([
+                {"type": "git", "repo": repo, "ref": "refs/heads/main"},
+                {"type": "git", "repo": repo, "ref": "refs/heads/release", "delay": "1m"},
+            ])
+        );
+    }
+
+    #[test]
+    fn add_refuses_a_git_source_without_its_ref_and_a_ref_that_isnt_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("watch.yaml");
+        let repo = directory.path().join("botwatch");
+        create_repository(&repo);
+        let repo = repo.to_string_lossy();
+
+        let without = add_source(&args(&config, &["git", &repo]));
+        let misplaced = add_source(&args(&config, &["file", &repo, "--ref", "main"]));
+        let missing = add_source(&args(&config, &["git", &repo, "--ref", "release"]));
+        let commit = add_source(&args(&config, &["git", &repo, "--ref", "HEAD~0"]));
+
+        assert!(without.is_err());
+        assert!(misplaced.is_err());
+        assert!(missing.is_err());
+        assert!(commit.is_err());
+        assert!(!config.exists());
     }
 
     #[test]

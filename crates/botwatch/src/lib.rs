@@ -16,6 +16,7 @@ pub mod adc;
 pub mod delay;
 pub mod driver;
 pub mod file;
+pub mod git;
 pub mod command;
 pub mod pubsub;
 pub mod gcp_iam;

@@ -21,6 +21,7 @@ use botwatch::engine::Service;
 use botwatch::engine::Watched;
 use botwatch::file;
 use botwatch::gcp_iam::GcpIamType;
+use botwatch::git;
 use botwatch::pubsub::PubsubType;
 use botwatch::pubsub::engine::Engine;
 use botwatch::pubsub::rings::RingConfig;
@@ -113,6 +114,7 @@ fn acknowledge(state: StateFile, seq: u64) -> StateFile {
 pub fn registry(clients: &Clients) -> Registry {
     let mut registry = Registry::default();
     registry.register(Box::new(Independent(file::TYPE)));
+    registry.register(Box::new(Independent(git::TYPE)));
     registry.register(Box::new(Independent(command::TYPE)));
 
     if let Some(engine) = &clients.engine {
