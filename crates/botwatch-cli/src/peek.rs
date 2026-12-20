@@ -108,11 +108,12 @@ async fn plan(
     config_path: &Path,
     state: &StateFile,
     timeout: Duration,
+    stop: &CancellationToken,
 ) -> anyhow::Result<Peek> {
     let directory = run::config_directory(config_path)?;
 
     let (services, built) = registry
-        .start(config, &directory, &state.sources, Policy::Peek)
+        .start(config, &directory, &state.sources, Policy::Peek, stop)
         .await
         .context("starting the sources")?;
 
@@ -167,7 +168,15 @@ async fn look_at(
     let state = StateFile::load(&args.state)
         .with_context(|| format!("bad state file {}", args.state.display()))?;
 
-    let plan = plan(registry, config, &args.config, &state, args.timeout.0).await?;
+    let plan = plan(
+        registry,
+        config,
+        &args.config,
+        &state,
+        args.timeout.0,
+        &stop,
+    )
+    .await?;
     let writer = Writer::spawn(run::open_output()?);
 
     let outcome = peek::peek(plan, &state.buffer, writer, stop).await?;

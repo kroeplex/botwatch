@@ -15,6 +15,7 @@ use futures::FutureExt;
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::FuturesUnordered;
+use futures::stream::SelectAll;
 use serde_json::Value;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -28,6 +29,7 @@ use crate::record::Record;
 use crate::record::RunEvent;
 use crate::registry::Keep;
 use crate::registry::Watched;
+use crate::service::Reports;
 use crate::service::Services;
 use crate::source;
 use crate::source::BoxSource;
@@ -534,12 +536,22 @@ async fn handle(
     Ok(resumed)
 }
 
+/// The next of what the services report, or never once they've reported all they will.
+pub(crate) async fn next_report(reports: &mut SelectAll<Reports>) -> (String, RunEvent) {
+    match reports.next().await {
+        Some(report) => report,
+        None => futures::future::pending().await,
+    }
+}
+
 /// Selects over `sources` until the run departs: up to the quiet timeout for an update with
 /// events, then exactly the linger more, counted from that update, or from the start if the
 /// caller is woken already. If every source ends first, it still lasts the quiet timeout.
+/// Beside them, it writes each of `reports` as it comes.
 async fn select(
     ledger: &mut Ledger,
     sources: Vec<(String, BoxSource)>,
+    mut reports: SelectAll<Reports>,
     policy: Policy,
     stop: &CancellationToken,
 ) -> Result<Departure, RunError> {
@@ -578,6 +590,7 @@ async fn select(
                     pending.push(pend(key, source));
                 }
             }
+            (key, event) = next_report(&mut reports) => ledger.report(&key, &event).await?,
         }
     }
 }
@@ -597,13 +610,14 @@ pub async fn run(
     let Run {
         policy,
         sources,
-        services,
+        mut services,
         ..
     } = run;
 
     ledger.replay();
 
-    let departure = select(&mut ledger, sources, policy, &stop).await;
+    let reports = services.reports();
+    let departure = select(&mut ledger, sources, reports, policy, &stop).await;
     services.close().await;
 
     let outcome = match departure? {
@@ -1214,5 +1228,38 @@ mod tests {
         assert_eq!(unstarted.active.len(), 2);
         assert_eq!(started.sources.keys().collect::<Vec<_>>(), [KEY]);
         assert_eq!(started.active.keys().collect::<Vec<_>>(), [KEY]);
+    }
+
+    #[tokio::test]
+    async fn run_writes_each_report_of_its_services_as_it_comes_and_never_buffers_it() {
+        let (mut plan, _) = plan(vec![], false, Ack::Explicit);
+        plan.policy.quiet_timeout = Duration::from_millis(50);
+        let down = RunEvent::SourceDown {
+            id: "4b0c7e1f".to_owned(),
+            time: Time::now(),
+            error: "HTTP 503: down".to_owned(),
+        };
+        let reports: Reports = Box::pin(futures::stream::iter([(KEY.to_owned(), down)]));
+        plan.services = Services::reporting(reports);
+        let out = Shared::default();
+
+        let outcome = run(
+            plan,
+            StateFile::default(),
+            None,
+            Writer::spawn(out.clone()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+        let records = out.records();
+        let Outcome::Finished(saved) = outcome else {
+            panic!("stopped");
+        };
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].event["type"], record::SOURCE_DOWN);
+        assert!(!records[0].wake);
+        assert_eq!(saved.buffer, []);
     }
 }

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
+use futures::stream::SelectAll;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::time::Instant;
@@ -16,6 +17,7 @@ use crate::engine;
 use crate::engine::Pending;
 use crate::record;
 use crate::record::RunEvent;
+use crate::service::Reports;
 use crate::service::Services;
 use crate::source;
 use crate::source::BoxSource;
@@ -230,10 +232,11 @@ fn handle(
 
 /// Looks once at every source, all at once, until one would wake the caller, every one has
 /// finished, `stop` is cancelled, or `timeout` passes, when each source still looking is
-/// reported unchecked.
+/// reported unchecked. Beside them, it writes each of `reports` as it comes.
 async fn look_at_sources(
     look: &mut Look,
     sources: Vec<(String, BoxSource)>,
+    mut reports: SelectAll<Reports>,
     timeout: Duration,
     stop: &CancellationToken,
 ) {
@@ -267,6 +270,7 @@ async fn look_at_sources(
                     }
                 }
             }
+            (key, event) = engine::next_report(&mut reports) => look.report(&key, event.to_value()),
         }
     }
 }
@@ -289,11 +293,14 @@ pub async fn peek(
 
     look.replay(buffer);
 
+    let mut services = peek.services;
+    let reports = services.reports();
+
     if !look.is_woken {
-        look_at_sources(&mut look, peek.sources, peek.timeout, &stop).await;
+        look_at_sources(&mut look, peek.sources, reports, peek.timeout, &stop).await;
     }
 
-    peek.services.close().await;
+    services.close().await;
 
     let drained = tokio::select! {
         () = stop.cancelled() => None,
@@ -508,5 +515,39 @@ mod tests {
             .unwrap();
 
         assert_eq!(outcome, PeekOutcome::Stopped);
+    }
+
+    #[tokio::test]
+    async fn peek_writes_what_its_services_report_while_it_looks() {
+        let source: BoxSource = Box::new(Script {
+            steps: vec![Ok(checkpoint())].into(),
+        });
+        let down = RunEvent::SourceDown {
+            id: "4b0c7e1f".to_owned(),
+            time: Time::now(),
+            error: "HTTP 503: down".to_owned(),
+        };
+        let reports: Reports = Box::pin(futures::stream::iter([(KEY.to_owned(), down)]));
+        let plan = Peek {
+            sources: vec![(KEY.to_owned(), source)],
+            services: Services::reporting(reports),
+            timeout: Duration::from_millis(100),
+        };
+        let out = Shared::default();
+
+        let outcome = peek(
+            plan,
+            &[],
+            Writer::spawn(out.clone()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+        let lines = out.lines();
+        let kinds: Vec<&Value> = lines.iter().map(|line| &line["event"]["type"]).collect();
+        assert_eq!(outcome, PeekOutcome::Incomplete);
+        assert_eq!(kinds, [record::SOURCE_DOWN, SOURCE_UNCHECKED]);
+        assert_eq!(lines[0]["wake"], false);
     }
 }

@@ -12,6 +12,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
 
 use crate::config;
 use crate::config::Config;
@@ -599,15 +600,16 @@ impl Registry {
     }
 
     /// Starts every source `config` watches, from `stored`, for `policy`: first the services
-    /// their types need, then the sources, type by type, in the config's order. A command
-    /// runs in `directory`, the config file's, unless it sets its own. If a source can't be
-    /// built, the services are closed again.
+    /// their types need, ending any start's wait once `stop` is cancelled, then the sources,
+    /// type by type, in the config's order. A command runs in `directory`, the config file's,
+    /// unless it sets its own. If a source can't be built, the services are closed again.
     pub async fn start(
         &self,
         config: &Config,
         directory: &Path,
         stored: &Stored,
         policy: Policy,
+        stop: &CancellationToken,
     ) -> Result<(Services, Built), StartError> {
         self.check(config)?;
 
@@ -618,7 +620,7 @@ impl Registry {
             .flat_map(|(source_type, configs)| source_type.needs(configs))
             .collect();
 
-        let services = service::start(&self.services, &needs).await?;
+        let services = service::start(&self.services, &needs, stop).await?;
 
         match self.build(config, by_type, stored, policy, &services) {
             Ok(built) => Ok((services, built)),
@@ -643,6 +645,7 @@ mod tests {
 
     use crate::duration::Span;
     use crate::service::Service;
+    use crate::service::Started;
     use crate::source::BoxError;
     use crate::source::ErasedSource;
     use crate::source::ErasedStep;
@@ -681,10 +684,19 @@ mod tests {
             Needs::new()
         }
 
-        fn start(&self, _services: &Services) -> Result<Box<dyn Service>, BoxError> {
-            self.0.lock().unwrap().push("started clock".to_owned());
+        fn start<'a>(
+            &'a self,
+            _services: &'a Services,
+            _stop: &'a CancellationToken,
+        ) -> BoxFuture<'a, Result<Started, BoxError>> {
+            Box::pin(async move {
+                self.0.lock().unwrap().push("started clock".to_owned());
 
-            Ok(Box::new(Clock(Arc::clone(&self.0))))
+                Ok(Started {
+                    service: Box::new(Clock(Arc::clone(&self.0))),
+                    reports: None,
+                })
+            })
         }
     }
 
@@ -918,6 +930,7 @@ mod tests {
                 Policy::Run {
                     has_state_file: true,
                 },
+                &CancellationToken::new(),
             )
             .await
             .unwrap();
@@ -955,7 +968,13 @@ mod tests {
             .unwrap();
 
         let started = registry
-            .start(&config, Path::new("/home/me"), &Stored::new(), Policy::Peek)
+            .start(
+                &config,
+                Path::new("/home/me"),
+                &Stored::new(),
+                Policy::Peek,
+                &CancellationToken::new(),
+            )
             .await;
 
         assert!(matches!(started, Err(StartError::Sources(_))));
@@ -972,7 +991,8 @@ mod tests {
             )
             .unwrap();
         let stored = Stored::new();
-        let start = |policy| registry.start(&config, Path::new("/home/me"), &stored, policy);
+        let stop = CancellationToken::new();
+        let start = |policy| registry.start(&config, Path::new("/home/me"), &stored, policy, &stop);
 
         let stateless = start(Policy::Run {
             has_state_file: false,
@@ -1012,7 +1032,9 @@ mod tests {
             )
             .unwrap();
         let stored = Stored::new();
-        let start = |config| registry.start(config, Path::new("/home/me"), &stored, Policy::Peek);
+        let stop = CancellationToken::new();
+        let start =
+            |config| registry.start(config, Path::new("/home/me"), &stored, Policy::Peek, &stop);
 
         let refused = start(&twice).await;
         let other = start(&misnamed).await;
