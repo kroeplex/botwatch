@@ -549,6 +549,7 @@ fn report(
             held_since: None,
         },
         events,
+        active_at: None,
     }
 }
 
@@ -650,6 +651,7 @@ impl Poller for GitPoller {
             (_, new) => Polled {
                 state: seen(saved, new),
                 events: Vec::new(),
+                active_at: None,
             },
         };
 
@@ -786,6 +788,7 @@ impl GitConfig {
             poll_interval: self
                 .poll_interval
                 .map_or(DEFAULT_POLL_INTERVAL, |span| span.0),
+            active: None,
             delay: Delay(delay),
             once: is_peek,
         };

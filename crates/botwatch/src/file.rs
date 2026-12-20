@@ -679,6 +679,7 @@ impl FilePoller {
                 .into_iter()
                 .chain(self.held.iter().cloned())
                 .collect(),
+            active_at: None,
         }
     }
 }
@@ -820,6 +821,7 @@ impl FileConfig {
             poll_interval: self
                 .poll_interval
                 .map_or(DEFAULT_POLL_INTERVAL, |span| span.0),
+            active: None,
             delay: Delay(delay),
             once: is_peek,
         };

@@ -573,6 +573,7 @@ impl Poller for GitHubPoller {
         Ok(Polled {
             state: update.state,
             events,
+            active_at: None,
         })
     }
 }
@@ -765,6 +766,7 @@ impl GitHubConfig {
             poll_interval: self
                 .poll_interval
                 .map_or(DEFAULT_POLL_INTERVAL, |span| span.0),
+            active: None,
             delay: Delay(Duration::ZERO),
             once: policy == Policy::Peek,
         };
@@ -945,6 +947,7 @@ mod tests {
 
         let pacing = Pacing {
             poll_interval: Duration::ZERO,
+            active: None,
             delay: Delay(Duration::ZERO),
             once,
         };

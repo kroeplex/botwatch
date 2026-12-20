@@ -228,7 +228,7 @@ pub async fn run(args: RunArgs) -> anyhow::Result<i32> {
         bail!("--ack needs --state, which holds what it acknowledges");
     }
 
-    let registry = types::registry();
+    let registry = types::registry()?;
 
     let config = registry
         .load(&args.config)
