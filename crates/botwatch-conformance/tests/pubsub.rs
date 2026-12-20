@@ -3,8 +3,6 @@
 //! `fields`, its delay, going down, the errors that fail it, creating its subscription, a
 //! newer run's takeover, and what a peek makes of it.
 
-use std::time::Duration;
-
 use botwatch_conformance::adc;
 use botwatch_conformance::adc::TokenEndpoint;
 use botwatch_conformance::clock;
@@ -20,6 +18,7 @@ use botwatch_conformance::pubsub::PubSub;
 use botwatch_conformance::record;
 use botwatch_conformance::record::Record;
 use chrono::DateTime;
+use chrono::Utc;
 use nix::sys::signal::Signal;
 
 /// The subscription each test watches.
@@ -51,7 +50,7 @@ fn serve_google(harness: &Harness) -> Google {
 
     tokens.authorize(harness);
     harness.set_env("BOTWATCH_PUBSUB_API_URL", pubsub.url());
-    pubsub.create(SUBSCRIPTION, TOPIC);
+    pubsub.serve(SUBSCRIPTION, TOPIC);
 
     Google { tokens, pubsub }
 }
@@ -107,18 +106,6 @@ fn reasons(records: &[Record]) -> Vec<(&str, &str)> {
         .collect()
 }
 
-/// Each record's event type and source key, sorted.
-fn failures(records: &[Record]) -> Vec<(&str, &str)> {
-    let mut failures: Vec<_> = records
-        .iter()
-        .map(|record| (record.kind(), record.source.as_str()))
-        .collect();
-
-    failures.sort_unstable();
-
-    failures
-}
-
 /// The authorization each request to `pubsub` carried.
 fn authorizations(pubsub: &PubSub) -> Vec<Option<String>> {
     pubsub
@@ -129,11 +116,29 @@ fn authorizations(pubsub: &PubSub) -> Vec<Option<String>> {
 }
 
 /// The `started` of the source on [`SUBSCRIPTION`] in the state file.
-fn started(harness: &Harness) -> DateTime<chrono::FixedOffset> {
+fn started(harness: &Harness) -> DateTime<Utc> {
     let started = harness.source_state(KEY)["started"].clone();
     let started = started.as_str().expect("a time is a string");
 
-    DateTime::parse_from_rfc3339(started).expect("a source's start is RFC 3339")
+    DateTime::parse_from_rfc3339(started)
+        .expect("a source's start is RFC 3339")
+        .to_utc()
+}
+
+/// Asserts that a peek prints the pending message `1001` alone, as a record that would wake
+/// the caller, without a `seq`, and exits 0.
+fn assert_peek_prints_the_pending_message(harness: &Harness) {
+    let finished = peek(harness, "10s");
+
+    finished.assert_code(0);
+    let records = finished.records();
+
+    assert_eq!(
+        record::kinds_and_ids(&records),
+        [("pubsub.message_received", "1001")]
+    );
+    assert!(records[0].wake);
+    assert_eq!(records[0].seq, None);
 }
 
 #[test]
@@ -218,7 +223,10 @@ fn pubsub_fails_after_three_tries_find_no_credentials() {
         );
         let records = report(harness, &source(), FAILING);
 
-        assert_eq!(failures(&records), [("botwatch.source_failed", KEY)]);
+        assert_eq!(
+            record::kinds_and_sources(&records),
+            [("botwatch.source_failed", KEY)]
+        );
         assert!(!records[0].wake);
         assert_eq!(google.tokens.grants().len(), 0);
         assert_eq!(google.pubsub.exchanges().len(), 0);
@@ -260,7 +268,7 @@ fn pubsub_reports_json_number_text_and_empty_payloads() {
             Message::new("1001", 61, br#"{"level": "error"}"#).with_attribute("severity", "high"),
             Message::new("1002", 62, b"123"),
             Message::new("1003", 63, b"disk full on web-1"),
-            Message::new("1004", 64, b""),
+            Message::new("1004", 64, b"").with_attribute("severity", "low"),
         ];
 
         for message in messages {
@@ -400,7 +408,7 @@ fn pubsub_include_and_fields_cut_the_view_acknowledging_the_rest_at_once() {
         );
         assert_eq!(
             google.pubsub.acknowledged(SUBSCRIPTION),
-            ["1002", "1001", "1003"]
+            ["1001", "1002", "1003"]
         );
     });
 }
@@ -411,25 +419,39 @@ fn pubsub_holds_messages_for_its_delay_from_held_since_across_a_hand_back() {
     Harness::test(|harness| {
         let google = serve_google(harness);
         let mut delayed = source();
-        delayed["delay"] = serde_json::json!("3s");
+        delayed["delay"] = serde_json::json!("10m");
 
         google.pubsub.publish(
             SUBSCRIPTION,
             json_message("1001", 90, &serde_json::json!({"alert": "disk-full"})),
         );
-        let held = report(harness, &delayed, config::ASLEEP);
+        harness.configure(&config::watching(&[delayed.clone()], config::AWAKE));
+        let holding = harness.start_watch(&[]);
 
-        assert_eq!(held, []);
-        assert!(harness.source_state(KEY)["held_since"].is_string());
+        process::wait_for("the run to hold the message", || {
+            harness.source_state(KEY)["held_since"].is_string()
+        });
+        holding.signal(Signal::SIGTERM);
+
+        let held = holding.wait();
+
+        held.assert_code(143);
+        assert_eq!(held.records(), []);
         assert_eq!(google.pubsub.handed_back(SUBSCRIPTION), ["1001"]);
 
-        let finished = harness.watch_alone(&delayed, config::AWAKE);
+        // A day before Pub/Sub's clock starts is past by either clock, so a run that keeps the
+        // saved deadline reports at once, and one that starts a new delay holds until the test
+        // times out.
+        let mut state = harness.state();
+        state["sources"][KEY]["held_since"] = serde_json::json!("2026-07-31T16:00:00Z");
+
+        harness.replace_state(&state);
+        let records = report(harness, &delayed, config::AWAKE);
 
         assert_eq!(
-            record::kinds_and_ids(&finished.records()),
+            record::kinds_and_ids(&records),
             [("pubsub.message_received", "1001")]
         );
-        assert!(finished.elapsed >= Duration::from_secs(1));
         assert!(harness.source_state(KEY)["held_since"].is_null());
         assert_eq!(google.pubsub.acknowledged(SUBSCRIPTION), ["1001"]);
     });
@@ -478,9 +500,9 @@ fn pubsub_fails_a_source_on_a_400_403_or_404() {
             .collect();
 
         google.pubsub.fail(SUBSCRIPTION, Call::Pull, 400, None);
-        google.pubsub.create(forbidden, TOPIC);
+        google.pubsub.serve(forbidden, TOPIC);
         google.pubsub.fail(forbidden, Call::Get, 403, None);
-        google.pubsub.expect(missing);
+        google.pubsub.serve_missing(missing);
         harness.configure(&config::watching(&sources, config::ASLEEP));
         let finished = harness.watch(&[]);
 
@@ -488,7 +510,7 @@ fn pubsub_fails_a_source_on_a_400_403_or_404() {
         let records = finished.records();
 
         assert_eq!(
-            failures(&records),
+            record::kinds_and_sources(&records),
             [
                 ("botwatch.source_failed", KEY),
                 (
@@ -517,19 +539,12 @@ fn pubsub_creates_a_missing_subscription_on_its_topic() {
             "topic": TOPIC,
         });
 
-        google.pubsub.expect(missing);
+        google.pubsub.serve_missing(missing);
         let records = report(harness, &created, config::ASLEEP);
-        let creations: Vec<_> = google
-            .pubsub
-            .requests_to(missing, "")
-            .into_iter()
-            .filter(|request| request.method == "PUT")
-            .map(|request| request.json())
-            .collect();
 
         assert_eq!(records, []);
         assert_eq!(
-            creations,
+            google.pubsub.creations(missing),
             [serde_json::json!({
                 "topic": TOPIC,
                 "ackDeadlineSeconds": 60,
@@ -550,7 +565,10 @@ fn pubsub_fails_on_a_subscription_attached_to_another_topic() {
 
         let records = report(harness, &elsewhere, config::ASLEEP);
 
-        assert_eq!(failures(&records), [("botwatch.source_failed", KEY)]);
+        assert_eq!(
+            record::kinds_and_sources(&records),
+            [("botwatch.source_failed", KEY)]
+        );
     });
 }
 
@@ -597,19 +615,8 @@ fn pubsub_peek_prints_a_pending_message_and_hands_it_back() {
         );
         harness.configure(&config::watching(&[source()], config::AWAKE));
 
-        for _ in 0..2 {
-            let finished = peek(harness, "10s");
-
-            finished.assert_code(0);
-            let records = finished.records();
-
-            assert_eq!(
-                record::kinds_and_ids(&records),
-                [("pubsub.message_received", "1001")]
-            );
-            assert!(records[0].wake);
-            assert_eq!(records[0].seq, None);
-        }
+        assert_peek_prints_the_pending_message(harness);
+        assert_peek_prints_the_pending_message(harness);
 
         let pulls = google.pubsub.requests_to(SUBSCRIPTION, ":pull");
 
@@ -652,7 +659,7 @@ fn pubsub_peek_never_creates_a_missing_subscription() {
             "topic": TOPIC,
         });
 
-        google.pubsub.expect(missing);
+        google.pubsub.serve_missing(missing);
         harness.configure(&config::watching(&[created], config::AWAKE));
         let finished = peek(harness, "10s");
         let lookups = google.pubsub.requests_to(missing, "");

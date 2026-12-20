@@ -361,6 +361,25 @@ fn report(harness: &Harness, source: &serde_json::Value, quiet_timeout: &str) ->
     harness.watch_alone(source, quiet_timeout).records()
 }
 
+/// Runs `source` alone until it has saved the state it starts from, its baseline, then stops
+/// the run, which reports nothing. Starting takes several calls, so a quiet timeout could end
+/// the run first on a loaded machine.
+fn start(harness: &Harness, source: &serde_json::Value) {
+    harness.configure(&config::watching(
+        std::slice::from_ref(source),
+        config::AWAKE,
+    ));
+    let running = harness.start_watch(&[]);
+
+    process::wait_for("the source to start", || harness.has_state_for(KEY));
+    running.signal(Signal::SIGTERM);
+
+    let finished = running.wait();
+
+    finished.assert_code(143);
+    assert_eq!(finished.records(), []);
+}
+
 /// Each of `review`'s comments on the diff, as its id, path and line.
 fn diff_locations(review: &serde_json::Value) -> serde_json::Value {
     review["comments"]
@@ -413,9 +432,8 @@ fn github_reports_the_comments_posted_after_a_fresh_source_starts() {
             .push(comment(1001, 30, "octocat", "Opening this for early eyes."));
         let fake = serve_github(harness, &pull);
 
-        let started = report(harness, &source(), config::ASLEEP);
+        start(harness, &source());
 
-        assert_eq!(started, []);
         assert_eq!(harness.source_state(KEY)["type"], "github");
         assert_eq!(harness.source_state(KEY)["head"], HEAD);
 
@@ -528,7 +546,7 @@ fn github_reports_a_push_as_a_head_change() {
         let mut pull = Pull::opened();
         let fake = serve_github(harness, &pull);
 
-        report(harness, &source(), config::ASLEEP);
+        start(harness, &source());
         pull.now = 180;
         pull.head = PUSHED.to_owned();
         pull.commits.insert(
@@ -642,10 +660,7 @@ fn github_reports_checks_succeeding_once_every_check_finishes() {
             .push(check_suite("in_progress", None, 1, 30));
         let fake = serve_github(harness, &pull);
 
-        let running = report(harness, &source(), config::ASLEEP);
-
-        assert_eq!(running, []);
-
+        start(harness, &source());
         pull.now = 180;
         pull.check_runs = vec![completed(&test, 150, "success")];
         pull.check_suites = vec![check_suite("completed", Some("success"), 1, 150)];
@@ -686,7 +701,7 @@ fn github_reports_a_failing_check_before_the_others_finish() {
             .push(commit_status("deploy/preview", "pending", 30));
         let fake = serve_github(harness, &pull);
 
-        report(harness, &source(), config::ASLEEP);
+        start(harness, &source());
         pull.now = 180;
         pull.check_runs = vec![completed(&lint, 130, "failure"), test];
         serve(&fake, &pull);
@@ -846,9 +861,8 @@ fn github_reads_a_new_pull_requests_head_from_the_pull_request() {
             &repo_path(&format!("pulls/{PULL}")),
             Response::json(&opened),
         );
-        let records = report(harness, &source(), config::ASLEEP);
+        start(harness, &source());
 
-        assert_eq!(records, []);
         assert_eq!(harness.source_state(KEY)["head"], HEAD);
     });
 }

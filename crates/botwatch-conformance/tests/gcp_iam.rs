@@ -11,10 +11,13 @@ use botwatch_conformance::adc::TokenEndpoint;
 use botwatch_conformance::clock;
 use botwatch_conformance::config;
 use botwatch_conformance::fake::Fake;
+use botwatch_conformance::fake::Request;
 use botwatch_conformance::fake::Response;
 use botwatch_conformance::harness::Harness;
+use botwatch_conformance::process;
 use botwatch_conformance::record;
 use botwatch_conformance::record::Record;
+use nix::sys::signal::Signal;
 
 /// The project whose policy tests watch.
 const PROJECT: &str = "projects/my-project";
@@ -117,16 +120,33 @@ fn report(harness: &Harness, source: &serde_json::Value, quiet_timeout: &str) ->
     harness.watch_alone(source, quiet_timeout).records()
 }
 
-/// Each record's event type and source key, sorted.
-fn failures(records: &[Record]) -> Vec<(&str, &str)> {
-    let mut failures: Vec<_> = records
-        .iter()
-        .map(|record| (record.kind(), record.source.as_str()))
-        .collect();
+/// Runs `source` alone until it has saved the bindings it starts from under `key`, its
+/// baseline, then stops the run, which reports nothing.
+fn start(harness: &Harness, source: &serde_json::Value, key: &str) {
+    harness.configure(&config::watching(
+        std::slice::from_ref(source),
+        config::AWAKE,
+    ));
+    let running = harness.start_watch(&[]);
 
-    failures.sort_unstable();
+    process::wait_for("the source to start", || harness.has_state_for(key));
+    running.signal(Signal::SIGTERM);
 
-    failures
+    let finished = running.wait();
+
+    finished.assert_code(143);
+    assert_eq!(finished.records(), []);
+}
+
+/// Asserts that `request` reads [`PROJECT`]'s policy at version 3, authorized by `bearer`.
+fn assert_policy_call(request: &Request, bearer: &str) {
+    assert_eq!(request.method, "POST");
+    assert_eq!(request.path, PROJECT_POLICY);
+    assert_eq!(
+        request.json(),
+        serde_json::json!({"options": {"requestedPolicyVersion": 3}})
+    );
+    assert_eq!(request.header("authorization"), Some(bearer));
 }
 
 /// Each binding event's role, member and condition.
@@ -169,9 +189,8 @@ fn gcp_iam_baselines_silently_then_reports_removals_before_additions() {
         );
 
         google.iam.serve(PROJECT_POLICY, answered(&first, 60));
-        let baseline = report(harness, &source(PROJECT), config::ASLEEP);
+        start(harness, &source(PROJECT), PROJECT_KEY);
 
-        assert_eq!(baseline, []);
         assert_eq!(
             harness.source_state(PROJECT_KEY)["bindings"]
                 .as_array()
@@ -232,13 +251,7 @@ fn gcp_iam_reads_a_projects_policy_at_version_3_with_a_token_for_its_scope() {
         assert_eq!(adc::claims(&grants[0])["scope"], SCOPE);
 
         for request in &requests {
-            assert_eq!(request.method, "POST");
-            assert_eq!(request.path, PROJECT_POLICY);
-            assert_eq!(
-                request.json(),
-                serde_json::json!({"options": {"requestedPolicyVersion": 3}})
-            );
-            assert_eq!(request.header("authorization"), Some(bearer.as_str()));
+            assert_policy_call(request, &bearer);
         }
     });
 }
@@ -314,7 +327,7 @@ fn gcp_iam_fails_on_a_403_or_404() {
         let records = finished.records();
 
         assert_eq!(
-            failures(&records),
+            record::kinds_and_sources(&records),
             [
                 ("botwatch.source_failed", BUCKET_KEY),
                 ("botwatch.source_failed", PROJECT_KEY),
@@ -383,7 +396,7 @@ fn gcp_iam_fails_on_a_third_401_in_a_row_refreshing_its_token_after_each() {
             .collect();
 
         assert_eq!(
-            failures(&records),
+            record::kinds_and_sources(&records),
             [("botwatch.source_failed", PROJECT_KEY)]
         );
         assert_eq!(google.tokens.grants().len(), 3);

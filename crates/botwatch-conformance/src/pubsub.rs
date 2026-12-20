@@ -56,17 +56,23 @@ impl Message {
         self
     }
 
-    /// The message as a pull delivers it, under `ack_id`.
+    /// The message as a pull delivers it, under `ack_id`, leaving out `data` and `attributes`
+    /// while they're empty, as Pub/Sub leaves out a field at its default.
     fn received(&self, ack_id: &str) -> serde_json::Value {
-        serde_json::json!({
-            "ackId": ack_id,
-            "message": {
-                "messageId": self.id,
-                "publishTime": clock::at(self.published),
-                "data": STANDARD.encode(&self.data),
-                "attributes": self.attributes,
-            },
-        })
+        let mut message = serde_json::json!({
+            "messageId": self.id,
+            "publishTime": clock::at(self.published),
+        });
+
+        if !self.data.is_empty() {
+            message["data"] = serde_json::json!(STANDARD.encode(&self.data));
+        }
+
+        if !self.attributes.is_empty() {
+            message["attributes"] = serde_json::json!(self.attributes);
+        }
+
+        serde_json::json!({"ackId": ack_id, "message": message})
     }
 }
 
@@ -270,16 +276,18 @@ fn ack_ids(request: &Request) -> BTreeSet<String> {
 }
 
 /// The subscription `name` as a GET of it, or a PUT creating it on the topic `request` names,
-/// finds it, or the status of the error it gets.
+/// finds it, or the status of the error it gets: 404 for a GET of one that doesn't exist, and
+/// 409 for a PUT of one that does, which leaves it as it was.
 fn look_up(
     subscription: &mut Subscription,
     name: &str,
     request: &Request,
 ) -> Result<serde_json::Value, u16> {
     let is_create = request.method == "PUT";
+    let existed = subscription.exists;
     let failed = subscription.fail(if is_create { Call::Create } else { Call::Get });
 
-    if failed.is_none() && is_create {
+    if failed.is_none() && is_create && !existed {
         subscription.exists = true;
         subscription.topic = request.json()["topic"]
             .as_str()
@@ -289,6 +297,7 @@ fn look_up(
 
     match failed {
         Some(status) => Err(status),
+        None if is_create && existed => Err(409),
         None if subscription.exists => Ok(subscription.describe(name)),
         None => Err(404),
     }
@@ -448,8 +457,20 @@ impl PubSub {
             .collect()
     }
 
-    /// Serves the subscription `name` on `topic`, existing or not.
-    fn serve(&self, name: &str, topic: &str, exists: bool) {
+    /// Answers `call` to the subscription `name` at its path, `suffix` after the
+    /// subscription's own, or for `None`, GETs and PUTs of the subscription itself.
+    fn route(&self, name: &str, suffix: &str, call: Option<Call>) {
+        let model = Arc::clone(&self.model);
+        let owned = name.to_owned();
+
+        self.fake
+            .serve_with(&format!("/{name}{suffix}"), move |request| {
+                answer(Arc::clone(&model), owned.clone(), call, request)
+            });
+    }
+
+    /// Adds the subscription `name` on `topic`, existing or not, and answers its calls.
+    fn add(&self, name: &str, topic: &str, exists: bool) {
         let subscription = Subscription {
             topic: topic.to_owned(),
             exists,
@@ -459,33 +480,29 @@ impl PubSub {
         lock(&self.model)
             .subscriptions
             .insert(name.to_owned(), subscription);
-
-        let responders: [(&str, Option<Call>); 4] = [
-            ("", None),
-            (":pull", Some(Call::Pull)),
-            (":acknowledge", Some(Call::Acknowledge)),
-            (":modifyAckDeadline", Some(Call::ModifyAckDeadline)),
-        ];
-
-        for (suffix, call) in responders {
-            let model = Arc::clone(&self.model);
-            let name = name.to_owned();
-
-            self.fake
-                .serve_with(&format!("/{name}{suffix}"), move |request| {
-                    answer(Arc::clone(&model), name.clone(), call, request)
-                });
-        }
+        self.route(name, "", None);
+        self.route(name, ":pull", Some(Call::Pull));
+        self.route(name, ":acknowledge", Some(Call::Acknowledge));
+        self.route(name, ":modifyAckDeadline", Some(Call::ModifyAckDeadline));
     }
 
     /// Serves the subscription `name`, attached to `topic`.
-    pub fn create(&self, name: &str, topic: &str) {
-        self.serve(name, topic, true);
+    pub fn serve(&self, name: &str, topic: &str) {
+        self.add(name, topic, true);
     }
 
     /// Serves the subscription `name` as missing until it's created.
-    pub fn expect(&self, name: &str) {
-        self.serve(name, "", false);
+    pub fn serve_missing(&self, name: &str) {
+        self.add(name, "", false);
+    }
+
+    /// The body of each PUT of the subscription `name`, asking to create it, in order.
+    pub fn creations(&self, name: &str) -> Vec<serde_json::Value> {
+        self.requests_to(name, "")
+            .into_iter()
+            .filter(|request| request.method == "PUT")
+            .map(|request| request.json())
+            .collect()
     }
 
     /// Runs `change` on the subscription `name`.
@@ -505,8 +522,14 @@ impl PubSub {
         self.change(name, |subscription| subscription.dead_letter = true);
     }
 
-    /// Publishes `message` to the subscription `name`.
+    /// Publishes `message` to the subscription `name`. It needs data or an attribute, as
+    /// Pub/Sub publishes no message without either.
     pub fn publish(&self, name: &str, message: Message) {
+        assert!(
+            !message.data.is_empty() || !message.attributes.is_empty(),
+            "Pub/Sub publishes a message only with data or an attribute",
+        );
+
         self.change(name, |subscription| {
             subscription.pending.push(Pending {
                 message,
@@ -561,9 +584,14 @@ impl PubSub {
         lock(&self.model).now = seconds;
     }
 
-    /// The IDs of the messages acknowledged on the subscription `name`, in order.
+    /// The IDs of the messages acknowledged on the subscription `name`, sorted, since separate
+    /// acknowledgements land in no set order.
     pub fn acknowledged(&self, name: &str) -> Vec<String> {
-        lock(&self.model).subscriptions[name].acknowledged.clone()
+        let mut acknowledged = lock(&self.model).subscriptions[name].acknowledged.clone();
+
+        acknowledged.sort_unstable();
+
+        acknowledged
     }
 
     /// The IDs of the messages handed back on the subscription `name`, in order.

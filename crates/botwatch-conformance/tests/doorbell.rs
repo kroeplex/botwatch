@@ -49,7 +49,7 @@ fn serve(harness: &Harness) -> Services {
     harness.set_env("BOTWATCH_PUBSUB_API_URL", pubsub.url());
     harness.set_env("BOTWATCH_SLACK_API_URL", slack.url());
     harness.set_env("SLACK_TOKEN", "xoxb-test");
-    pubsub.create(RINGS, RING_TOPIC);
+    pubsub.serve(RINGS, RING_TOPIC);
 
     Services {
         pubsub,
@@ -118,22 +118,15 @@ fn doorbell_creates_its_ring_subscription_with_its_retention_and_ttl() {
     Harness::test(|harness| {
         let services = serve(harness);
 
-        services.pubsub.expect(RINGS);
+        services.pubsub.serve_missing(RINGS);
         serve_history(&services.slack, RUNG, &[EARLIER]);
         harness.configure(&ringing(&[top_level(RUNG)], config::ASLEEP));
         let finished = harness.watch(&[]);
-        let creations: Vec<_> = services
-            .pubsub
-            .requests_to(RINGS, "")
-            .into_iter()
-            .filter(|request| request.method == "PUT")
-            .map(|request| request.json())
-            .collect();
 
         finished.assert_code(0);
         assert_eq!(finished.records(), []);
         assert_eq!(
-            creations,
+            services.pubsub.creations(RINGS),
             [serde_json::json!({
                 "topic": RING_TOPIC,
                 "ackDeadlineSeconds": 60,
