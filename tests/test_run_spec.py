@@ -687,10 +687,13 @@ def _check_edits(watched: _Watched) -> None:
         (timedelta(seconds=0.03), None, 'exit'),
         (timedelta(seconds=0.3), None, 'prefix'),
         (timedelta(seconds=0.03), None, 'none'),
-        (timedelta(seconds=0.03), timedelta(seconds=0.05), 'all'),
-        (timedelta(seconds=0.03), timedelta(seconds=0.05), 'exit'),
-        (timedelta(seconds=0.03), timedelta(seconds=0.05), 'prefix'),
-        (timedelta(seconds=0.03), timedelta(seconds=0.05), 'none'),
+        # Lingering past `crash_after`, a crashing run that writes anything is
+        # killed before it departs, even one that starts with replays that
+        # wake, whose linger starts with the select.
+        (timedelta(seconds=0.08), timedelta(seconds=0.05), 'all'),
+        (timedelta(seconds=0.08), timedelta(seconds=0.05), 'exit'),
+        (timedelta(seconds=0.08), timedelta(seconds=0.05), 'prefix'),
+        (timedelta(seconds=0.08), timedelta(seconds=0.05), 'none'),
     ],
 )
 @pytest.mark.timeout(30)  # runs botwatch dozens of times, with git
