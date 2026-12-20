@@ -1216,10 +1216,13 @@ mod tests {
         source.saved();
         fake.expire_leases();
         let reported = update(step(&mut source).await);
+        settle().await;
+        let before = fake.state().acked.clone();
         source.saved();
         settle().await;
 
         assert_eq!(reported.events.len(), 1);
+        assert_eq!(before, Vec::<String>::new());
         assert_eq!(fake.state().acked, ["ack-1", "ack-1.1"]);
     }
 
@@ -1318,6 +1321,57 @@ mod tests {
         assert_eq!(pruned.len(), MAX_SEEN);
         assert!(pruned.contains_key("00000"));
         assert!(!pruned.contains_key(&format!("{:05}", MAX_SEEN + 4)));
+    }
+
+    /// The message `message_id`, held under its first delivery.
+    fn held_message(message_id: &str) -> Held {
+        Held {
+            message_id: message_id.to_owned(),
+            event: PubsubEvent::MessageReceived {
+                id: message_id.to_owned(),
+                time: Time::parse(STARTED).unwrap(),
+                attributes: Object::new(),
+                data: Value::String("disk almost full".to_owned()),
+                error: None,
+            },
+            ack_ids: vec!["ack-3".to_owned()],
+        }
+    }
+
+    #[test]
+    fn choose_update_records_a_report_as_made_now_and_prunes_seen_as_it_reports_or_holds() {
+        let time = |text: &str| Time::parse(text).unwrap();
+        let now = time("2026-08-01T16:30:00Z");
+        let recent = ("17284711290002".to_owned(), time("2026-08-01T16:25:00Z"));
+        let saved = PubsubState {
+            started: time(STARTED),
+            held_since: None,
+            seen: BTreeMap::from([
+                ("17284711290001".to_owned(), time("2026-08-01T16:19:00Z")),
+                recent.clone(),
+            ]),
+        };
+        let held = [held_message("17284711290003")];
+
+        // A run that opened its subscription 15 minutes ago, without a delay or with one.
+        let moment = |delay: Duration| Moment {
+            now,
+            opened: time("2026-08-01T16:15:00Z"),
+            delay: Delay(delay),
+            is_full: false,
+        };
+
+        let reported = choose_update(&saved, &held, &moment(Duration::ZERO)).unwrap();
+        let holding = choose_update(&saved, &held, &moment(Duration::from_secs(60))).unwrap();
+
+        assert_eq!(reported.events.len(), 1);
+        assert_eq!(
+            reported.state.seen,
+            BTreeMap::from([recent.clone(), ("17284711290003".to_owned(), now)])
+        );
+        assert_eq!(holding.events, Vec::<PubsubEvent>::new());
+        assert_eq!(holding.state.held_since, Some(now));
+        assert_eq!(holding.state.seen, BTreeMap::from([recent]));
     }
 
     #[test]

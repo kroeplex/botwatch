@@ -326,6 +326,21 @@ impl Fake {
         self.route(path, query, Answer::Scripted(response));
     }
 
+    /// Answers requests to `path` whose query holds every one of `query` with what `responder`
+    /// computes from each, as [`Fake::serve_where`] does with a scripted response.
+    pub fn serve_where_with<Computed>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        responder: impl Fn(Request) -> Computed + Send + Sync + 'static,
+    ) where
+        Computed: Future<Output = Response> + Send + 'static,
+    {
+        let responder: Responder = Arc::new(move |request| Box::pin(responder(request)));
+
+        self.route(path, query, Answer::Computed(responder));
+    }
+
     /// Answers each request to `path` with what `responder` computes from it, in place of
     /// what it answered them with before, as [`Fake::serve`] does with a scripted response.
     pub fn serve_with<Computed>(
@@ -335,9 +350,7 @@ impl Fake {
     ) where
         Computed: Future<Output = Response> + Send + 'static,
     {
-        let responder: Responder = Arc::new(move |request| Box::pin(responder(request)));
-
-        self.route(path, &[], Answer::Computed(responder));
+        self.serve_where_with(path, &[], responder);
     }
 
     /// Answers requests to `path` whose query holds every one of `query` with `answer`.

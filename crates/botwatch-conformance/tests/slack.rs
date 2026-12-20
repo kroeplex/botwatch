@@ -125,19 +125,42 @@ fn serve_history(fake: &Fake, conversation: &str, messages: &[serde_json::Value]
     );
 }
 
+/// The page `conversations.replies` answers `request` with, for a thread whose first message
+/// is `first`, with `replies`, oldest first: the first message, atop every page, then the
+/// replies after the call's `oldest`, or from it when the call is `inclusive`. A `ts` is
+/// fixed-width, so string order is time order.
+fn replies_page(
+    first: &serde_json::Value,
+    replies: &[serde_json::Value],
+    request: &Request,
+) -> serde_json::Value {
+    let oldest = request.parameter("oldest").unwrap_or_default();
+    let is_inclusive = request.parameter("inclusive") == Some("true");
+
+    let listed = replies.iter().filter(|reply| {
+        let ts = reply["ts"].as_str().expect("a message has a ts");
+
+        ts > oldest || (is_inclusive && ts == oldest)
+    });
+
+    let messages: Vec<_> = std::iter::once(first).chain(listed).cloned().collect();
+
+    page(&messages, None)
+}
+
 /// Serves the thread that `parent` starts in [`CONVERSATION`], with `replies`, oldest first,
-/// as Slack lists one: its first message, then its replies.
+/// as Slack lists one: its first message, then the replies a call asks for.
 fn serve_replies(fake: &Fake, parent: &serde_json::Value, replies: &[serde_json::Value]) {
     let thread_ts = parent["ts"].as_str().expect("a message has a ts");
-    let messages: Vec<_> = [with_replies(parent, replies)]
-        .into_iter()
-        .chain(replies.to_vec())
-        .collect();
+    let first = with_replies(parent, replies);
+    let replies = replies.to_vec();
 
-    fake.serve_where(
+    fake.serve_where_with(
         "/conversations.replies",
         &[("channel", CONVERSATION), ("ts", thread_ts)],
-        Response::json(&page(&messages, None)),
+        move |request| {
+            std::future::ready(Response::json(&replies_page(&first, &replies, &request)))
+        },
     );
 }
 
@@ -395,6 +418,114 @@ fn slack_reports_an_edit_only_within_its_edit_window() {
         let again = report_after(harness, &source, config::ASLEEP, &records);
 
         assert_eq!(again, []);
+    });
+}
+
+/// A source on the thread that `thread_ts` starts, from its first message, reporting an edit
+/// made within 10m of its reply's posting.
+fn thread_within_ten_minutes(thread_ts: &str) -> serde_json::Value {
+    let mut source = starting_after(thread(thread_ts), thread_ts);
+    source["edit_window"] = serde_json::json!("10m");
+
+    source
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_reads_a_threads_reported_replies_again_to_report_an_edit_once() {
+    Harness::test(|harness| {
+        let fake = serve_slack(harness);
+        let posted_at = now() - 120;
+        let thread_ts = ts_at(posted_at);
+        let parent = message(&thread_ts, "U0GRACE", "Can someone review #26?");
+        let typo = reply(&ts_at(posted_at + 60), &thread_ts, "U0ADA", "Lookng now.");
+        let approval = reply(&ts_at(posted_at + 70), &thread_ts, "U0ADA", "Approved.");
+        let replies = [typo.clone(), approval.clone()];
+        let source = thread_within_ten_minutes(&thread_ts);
+
+        serve_history(&fake, CONVERSATION, &[with_replies(&parent, &replies)]);
+        serve_replies(&fake, &parent, &replies);
+        let posts = report(harness, std::slice::from_ref(&source), config::AWAKE);
+
+        assert_eq!(posts.len(), 2);
+
+        // The page still shows the newest reply as the one reported, so only reading the
+        // replies again, from the oldest reported, finds the edit to the older one.
+        let edited_ts = ts_at(posted_at + 90);
+
+        serve_replies(
+            &fake,
+            &parent,
+            &[edited(&typo, &edited_ts, "Looking now."), approval],
+        );
+        let records = report_after(harness, &source, config::AWAKE, &posts);
+
+        assert_eq!(
+            record::kinds_and_ids(&records),
+            [(
+                "slack.message_edited",
+                format!("{}@{edited_ts}", ts_at(posted_at + 60)).as_str()
+            )],
+        );
+
+        let edit = &records[0].event;
+
+        assert_eq!(records[0].source, format!("{KEY}/{thread_ts}"));
+        assert_eq!(edit["ts"], ts_at(posted_at + 60));
+        assert_eq!(edit["thread_ts"], thread_ts);
+        assert_eq!(edit["edited_ts"], edited_ts);
+        assert_eq!(edit["text"], "Looking now.");
+        assert_eq!(edit["user"], "U0ADA");
+        assert_eq!(records[0].time(), time_of(&edited_ts));
+
+        let again = report_after(harness, &source, config::ASLEEP, &records);
+
+        assert_eq!(again, []);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_records_but_never_reports_a_thread_reply_edited_outside_its_window() {
+    Harness::test(|harness| {
+        let fake = serve_slack(harness);
+        let posted_at = now() - 120;
+        let thread_ts = ts_at(posted_at);
+        let parent = message(&thread_ts, "U0GRACE", "Can someone review #26?");
+        let note = reply(
+            &ts_at(posted_at + 60),
+            &thread_ts,
+            "U0ADA",
+            "Merging after lunch.",
+        );
+        let source = thread_within_ten_minutes(&thread_ts);
+
+        serve_history(
+            &fake,
+            CONVERSATION,
+            &[with_replies(&parent, std::slice::from_ref(&note))],
+        );
+        serve_replies(&fake, &parent, std::slice::from_ref(&note));
+        let posts = report(harness, std::slice::from_ref(&source), config::AWAKE);
+
+        assert_eq!(posts.len(), 1);
+
+        // An edit's time is Slack's, so one made after the window can be scripted now.
+        let after_window = ts_at(posted_at + 60 + 11 * 60);
+
+        serve_replies(
+            &fake,
+            &parent,
+            &[edited(&note, &after_window, "Merging tomorrow.")],
+        );
+        let records = report_after(harness, &source, config::ASLEEP, &posts);
+
+        assert_eq!(records, []);
+
+        // Recording the edit shows the run read the reply again, rather than missing it.
+        let reported = &harness.source_state(&format!("{KEY}/{thread_ts}"))["reported"];
+
+        assert_eq!(reported[ts_at(posted_at + 60)], after_window);
     });
 }
 
