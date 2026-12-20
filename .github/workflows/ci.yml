@@ -25,6 +25,21 @@ jobs:
       - name: Run ${{ matrix.name }}
         run: ${{ matrix.run }}
 
+  # The code for Apple platforms only, such as the state file's sync, compiles only here.
+  macos:
+    name: macOS
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Run cargo clippy
+        run: cargo clippy --workspace --all-targets -- --deny warnings
+      - name: Run cargo test
+        run: cargo test --workspace
+
   conformance:
     name: conformance
     runs-on: ubuntu-24.04

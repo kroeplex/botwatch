@@ -663,9 +663,10 @@ down; and for
 when a run first saw it, if it has had none since, and `due`, when the report
 fell due, which is also its `id` and `time`. Diagnostics go to stderr. The
 exit status is 0 after a normal run, 2 for a bad config, state file or
-environment, a state file another run saved or held on to, or an output nobody
-reads any more, and 130 or 143 after SIGINT or SIGTERM, which is how a newer
-run on the same state file ends an older one. See the
+environment, a state file that changed while the run used it, as by another
+run's save or an edit, or whose lock another run held on to, or an output
+nobody reads any more, and 130 or 143 after SIGINT or SIGTERM, which is how a
+newer run on the same state file ends an older one. See the
 [CLI reference](docs/cli.md).
 
 ## Learn more

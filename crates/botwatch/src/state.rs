@@ -1,7 +1,7 @@
 //! The state file: how far each source has got, when each was last active, and the events
 //! written but not yet acknowledged, kept between runs, under the `version` of its format; the
-//! store that saves it with its generation check, and migrates a file 0.x wrote; and the lock
-//! on it that one run holds.
+//! store that saves it once the file is unchanged since the run last read or wrote it, and
+//! migrates a file 0.x wrote; and the lock on it that one run holds.
 
 pub mod migration;
 
@@ -146,9 +146,10 @@ pub enum StateError {
     #[error("{}", path.display())]
     Parse { path: PathBuf, source: ParseError },
 
-    /// It has changed since this run last read or wrote it, as when another run has saved it.
+    /// It has changed since this run last read or wrote it, as when another run has saved it
+    /// or it has been edited.
     #[error(
-        "{} has changed since this run last read or wrote it: only one run may use a state file at a time",
+        "{} has changed since this run last read or wrote it: another run has saved it, or it has been edited, while this run was using it",
         path.display()
     )]
     Conflict { path: PathBuf },
@@ -259,7 +260,8 @@ fn read_bytes(path: &Path) -> Result<Vec<u8>, StateError> {
     }
 }
 
-/// A state file that one run saves as it goes, refusing to save over another run's save.
+/// A state file that one run saves as it goes, refusing to save over a change it didn't
+/// make, such as another run's save or an edit.
 #[derive(Clone, Debug)]
 pub struct StateStore {
     path: PathBuf,

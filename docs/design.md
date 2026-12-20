@@ -185,7 +185,7 @@ command sources need.
 `botwatch [run] --config watch.yaml [--state state.yaml] [--ack SEQ]`:
 
 1. **Load.** It loads and validates the config. Given a state file, it takes
-   its [lock](#the-lock), and then loads it, noting its generation, having
+   its [lock](#the-lock), and then loads it, keeping the text it read, having
    [migrated](#migrating-from-0x) a file 0.x wrote. Any of these failing
    exits 2 before anything starts. So does a state file in a
    directory botwatch can't write to, `--ack` without `--state`, a token a
@@ -278,15 +278,16 @@ a source's own update moves its saved state.
   once; elsewhere, it syncs the file's data.
 
 Before each save, the store checks that the file still holds, byte for byte,
-what it last read or wrote, which holds the generation. If it doesn't,
-another run has saved it, and the run exits 2 before any further save or
-acknowledgement. The check and the rename aren't atomic, so two saves moments
-apart can both pass, and the loser is caught at its next save. The
-[lock](#the-lock) keeps two runs from saving at all; the check
-stays for filesystems where `flock` doesn't hold. A save drops the state and
-activity of sources no longer configured, except those a source type keeps: a
-removed thread's are kept until its conversation's discovering top level,
-which it seeds, has saved its starting checkpoint. A save that fails exits 2.
+what it last read or wrote, which holds the generation. If it doesn't, the
+file has changed under the run, as when another run has saved it or it has
+been edited, and the run exits 2 before any further save or acknowledgement.
+The check and the rename aren't atomic, so two saves moments apart can both
+pass, and the loser is caught at its next save. The [lock](#the-lock) keeps
+two runs from saving at all; the check stays for filesystems where `flock`
+doesn't hold. A save drops the state and activity of sources no longer
+configured, except those a source type keeps: a removed thread's are kept
+until its conversation's discovering top level, which it seeds, has saved its
+starting checkpoint. A save that fails exits 2.
 
 **The writer** (`writer.rs`) drains records to stdout from a thread of its
 own, flushing each line, so a reader that stops draining a pipe holds up only
@@ -1573,7 +1574,7 @@ everything a run does, in `crates/botwatch/src/`:
 | `yaml.rs` | YAML 1.2, as the config and the state file are read and written, through `serde_norway`, with a config's merge keys applied |
 | `duration.rs` | Durations as a config writes them |
 | `time.rs` | Times to the millisecond, written in RFC 3339 |
-| `state.rs`, `state/` | `StateFile`, with each source's activity and the buffer, under its format's `version`, `StateStore`, which saves it with the generation check, and its `Lock`, for a run and for a peek; and the migration from 0.x, with its YAML 1.1 reader (`migration.rs`) |
+| `state.rs`, `state/` | `StateFile`, with each source's activity and the buffer, under its format's `version`, `StateStore`, which saves it once the file is unchanged since the run last read or wrote it, and its `Lock`, for a run and for a peek; and the migration from 0.x, with its YAML 1.1 reader (`migration.rs`) |
 | `quiet.rs` | `Activity`, when a source was last active and reported, and the quiet report |
 | `record.rs` | The output `Record`, and the events a run writes itself |
 | `writer.rs` | The output's writer thread |

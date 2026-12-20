@@ -55,23 +55,52 @@ fn resolve_target(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// Syncs `file` with a barrier (`F_BARRIERFSYNC`): its data goes to the drive, and nothing
+/// written after it reaches the disk before it. A signal's interruption is retried.
+#[cfg(target_vendor = "apple")]
+fn barrier(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    loop {
+        // SAFETY: the descriptor is open for the duration of the call, and the command takes
+        // no argument.
+        let status = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) };
+
+        let synced = if status == -1 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        };
+
+        match synced {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            synced => break synced,
+        }
+    }
+}
+
+/// Whether a barrier failed because the file system refused it, as one without barriers
+/// does, rather than because its sync failed. Neither `ENOTSUP` nor `ENOTTY` has an
+/// [`io::ErrorKind`] of its own, so this reads the raw error.
+#[cfg(target_vendor = "apple")]
+fn is_refused(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::ENOTTY | libc::EINVAL)
+    )
+}
+
 /// Syncs `file`, written to be renamed into place, as far as the rename needs: a barrier, so
 /// that nothing written after it, the rename included, reaches the disk before it. The
 /// directory's sync after the rename, an `F_FULLFSYNC`, flushes the drive's whole cache, so a
 /// full sync here too would flush it twice. A file system that refuses a barrier gets the
-/// full sync instead.
+/// full sync instead; a barrier that fails otherwise fails the save, since a sync retried
+/// after a failed write can succeed without the data written.
 #[cfg(target_vendor = "apple")]
 fn sync_for_rename(file: &File) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
-
-    // SAFETY: the descriptor is open for the duration of the call, and the command takes no
-    // argument.
-    let status = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) };
-
-    if status == -1 {
-        file.sync_all()
-    } else {
-        Ok(())
+    match barrier(file) {
+        Err(error) if is_refused(&error) => file.sync_all(),
+        synced => synced,
     }
 }
 
@@ -243,5 +272,33 @@ mod tests {
 
         assert_eq!(id.len(), 32);
         assert!(id.chars().all(|digit| digit.is_ascii_hexdigit()));
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn barrier_syncs_a_written_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut file = File::create(directory.path().join("state.yaml")).unwrap();
+        file.write_all(b"new\n").unwrap();
+
+        barrier(&file).unwrap();
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn is_refused_takes_an_unsupported_barrier_but_not_a_failed_sync() {
+        let refused = [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOTTY, libc::EINVAL];
+        let failed = [libc::EIO, libc::ENOSPC, libc::EBADF];
+
+        assert!(
+            refused
+                .into_iter()
+                .all(|errno| is_refused(&io::Error::from_raw_os_error(errno)))
+        );
+        assert!(
+            !failed
+                .into_iter()
+                .any(|errno| is_refused(&io::Error::from_raw_os_error(errno)))
+        );
     }
 }
