@@ -9,6 +9,13 @@
 
 ## [Unreleased]
 
+## <span id="1-0-0-beta-2" /> [1.0.0-beta.2](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.1...1.0.0-beta.2) - 2026-12-20
+
+### Changes
+
+* Install the 1.0 betas from source with cargo (RFC 0026) ([#97](https://github.com/kroeplex/botwatch/pull/97))
+* Keep the doorbell up through a pull the OS times out, as after the machine sleeps ([#98](https://github.com/kroeplex/botwatch/pull/98))
+
 ## <span id="1-0-0-beta-1" /> [1.0.0-beta.1](https://github.com/kroeplex/botwatch/compare/0.16.0...1.0.0-beta.1) - 2026-12-20
 
 ### Changes
