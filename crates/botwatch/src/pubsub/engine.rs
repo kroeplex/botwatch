@@ -609,6 +609,18 @@ impl FeedShared {
     }
 }
 
+/// What acknowledges a feed's messages apart from the feed, as the ring source's listeners
+/// do while its runner pulls.
+#[derive(Clone)]
+pub(crate) struct Acknowledger(Arc<FeedShared>);
+
+impl Acknowledger {
+    /// Acknowledges messages in the background, never waiting.
+    pub(crate) fn acknowledge(&self, ack_ids: Vec<String>) {
+        self.0.acknowledge(ack_ids);
+    }
+}
+
 /// What a pull's task comes to.
 type Pulling = JoinHandle<Result<Vec<ReceivedMessage>, PubSubError>>;
 
@@ -688,6 +700,11 @@ impl Feed {
     /// Whether it holds as many messages leased as it may.
     pub fn is_full(&self) -> bool {
         self.shared.lock().leased.len() >= MAX_OUTSTANDING
+    }
+
+    /// What acknowledges its messages apart from it.
+    pub(crate) fn acknowledger(&self) -> Acknowledger {
+        Acknowledger(self.shared.clone())
     }
 }
 
@@ -820,6 +837,17 @@ impl Engine {
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .any(|feed| feed.subscription == subscription && feed.lock().is_cut_off)
+    }
+
+    /// Runs `runner` in the background until the engine closes, ahead of closing the feeds.
+    pub(crate) fn run(&self, runner: impl Future<Output = ()> + Send + 'static) {
+        let task = tokio::spawn(runner);
+
+        self.shared
+            .runners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(task);
     }
 
     /// Stops what it runs, closes every feed, and waits up to [`DRAIN_TIMEOUT`] for the

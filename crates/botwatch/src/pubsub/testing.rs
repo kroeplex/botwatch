@@ -110,6 +110,15 @@ pub struct FakeState {
     next_number: u64,
 }
 
+impl FakeState {
+    /// Whether `message_id` is still waiting to be acknowledged.
+    pub fn messages_contain(&self, message_id: &str) -> bool {
+        self.messages
+            .iter()
+            .any(|stored| stored.message_id == message_id)
+    }
+}
+
 /// In-memory subscriptions, served through [`PubSubApi`].
 pub struct FakePubSub {
     state: Mutex<FakeState>,

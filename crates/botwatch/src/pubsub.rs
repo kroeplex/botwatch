@@ -5,6 +5,7 @@
 
 pub mod api;
 pub mod engine;
+pub mod rings;
 
 #[cfg(test)]
 mod testing;
@@ -89,16 +90,20 @@ pub fn deserialize_subscription<'de, D: Deserializer<'de>>(
     )
 }
 
-/// A topic's full name, if given.
-pub fn deserialize_topic<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<String>, D::Error> {
+/// A topic's full name.
+pub fn deserialize_topic<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     deserialize_name(
         deserializer,
         &TOPIC_NAME,
         "projects/app-project/topics/alerts",
     )
-    .map(Some)
+}
+
+/// A topic's full name, where one is optional.
+pub fn deserialize_optional_topic<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    deserialize_topic(deserializer).map(Some)
 }
 
 /// The key of the Pub/Sub source on `subscription`.
@@ -134,7 +139,7 @@ pub struct PubsubConfig {
     /// attached to; without it, a missing subscription fails the source.
     #[serde(
         default,
-        deserialize_with = "deserialize_topic",
+        deserialize_with = "deserialize_optional_topic",
         skip_serializing_if = "Option::is_none"
     )]
     pub topic: Option<String>,
