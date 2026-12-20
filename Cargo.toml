@@ -1,5 +1,4 @@
-# The Rust implementation of botwatch 1.0 (docs/issues/0026.md). It lives beside
-# the Python package until it replaces it.
+# botwatch 1.0, in Rust (docs/issues/0026.md).
 [workspace]
 resolver = "3"
 members = ["crates/*"]
