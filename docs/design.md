@@ -1279,10 +1279,12 @@ differs only where this section says.
   closes, stops the doorbell's pulling and closes every feed left. Closing a
   feed hands back every message leased and not acknowledged, rings included,
   with a deadline of 0, once any call leasing or renewing it has landed, so
-  none lands after the hand-back. The engine waits up to 5s for the
-  hand-backs and the acknowledgements in flight. The next run gets the
-  handed-back messages at once. A pull still in flight is abandoned, and its
-  messages lapse with the subscription's own deadline.
+  none lands after the hand-back. A pull answered as its feed closes, before
+  it has leased what it got, hands that back itself. The engine waits for its
+  pulls to end, and up to 5s for the hand-backs and the acknowledgements in
+  flight. The next run gets the handed-back messages at once. A pull request
+  still in flight is abandoned, and its messages lapse with the subscription's
+  own deadline.
 - **Down isn't failed.** A feed is down when it can't open within 10s, or
   when pulls have failed for 30s in a row; a hung pull was failing from when
   it began. Until then, a failed call is tried again after 1s. It reopens
@@ -1690,9 +1692,10 @@ delivered like events without ever waking the caller. Its file, git and Pub/Sub
 sources have a delay, so holds are saved, and resumed, across runs that end and
 runs that are killed, and its git history has a merge. Its subscription holds a
 message published before the source started, which is never reported, and
-delivers what's leased again twice along the way; its leases lapse between
-runs. Its IAM source watches one member on a bucket whose bindings are granted,
-revoked, retitled and changed for that member and another. Its command sources
+delivers what's leased again twice along the way; what a run killed hard
+leased lapses before the next run. Its IAM source watches one member on a
+bucket whose bindings are granted, revoked, retitled and changed for that
+member and another. Its command sources
 poll a status file's text, with a delay, and a file of jobs as JSON lines,
 which come and go, one of them coming back, and stream a JSON-lines file
 through `tail`, with a delay, from a cursor it resumes inclusively, each step
