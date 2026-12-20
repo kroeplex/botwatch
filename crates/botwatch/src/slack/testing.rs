@@ -1,0 +1,298 @@
+//! An in-memory Slack conversation for tests, answering `conversations.history` and
+//! `conversations.replies` as Slack does: history newest first, replies oldest first with the
+//! first message atop every page, both in pages of `page_size`.
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+
+use futures::future::BoxFuture;
+use serde_json::Value;
+
+use crate::slack::api::Method;
+use crate::slack::api::Params;
+use crate::slack::api::SlackApi;
+use crate::slack::api::SlackError;
+use crate::slack::ts::Ts;
+
+/// The conversation the fake holds.
+pub const CONVERSATION: &str = "C0123456789";
+
+/// The author of the fake's messages, unless a test names another.
+pub const USER: &str = "U0456ABC";
+
+/// A message the fake holds.
+#[derive(Clone, Debug)]
+struct Held {
+    ts: Ts,
+    thread_ts: Option<Ts>,
+    user: String,
+    text: String,
+    edited: Option<Ts>,
+}
+
+/// A call the fake answered.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Call {
+    pub method: Method,
+    pub params: BTreeMap<String, String>,
+}
+
+impl Call {
+    /// The value of the parameter `name`, if it was sent.
+    pub fn param(&self, name: &str) -> Option<&str> {
+        self.params.get(name).map(String::as_str)
+    }
+}
+
+#[derive(Debug, Default)]
+struct Conversation {
+    page_size: usize,
+
+    /// Top-level messages, oldest first.
+    history: Vec<Held>,
+
+    /// Each thread's replies, oldest first, by its first message's `ts`.
+    replies: BTreeMap<Ts, Vec<Held>>,
+
+    calls: Vec<Call>,
+}
+
+/// `text` as a `ts`, for a test's literal.
+pub fn ts(text: &str) -> Ts {
+    Ts::parse(text).expect("a test's ts is well formed")
+}
+
+/// A `ts` `seconds` before now, so that it counts as recent or old by the local clock.
+pub fn ago(seconds: u64) -> Ts {
+    let now = u64::try_from(crate::time::Time::now().millis()).unwrap_or_default() * 1000;
+
+    Ts::parse(&format!(
+        "{:010}.{:06}",
+        (now / 1_000_000).saturating_sub(seconds),
+        now % 1_000_000,
+    ))
+    .expect("a ts from the clock is well formed")
+}
+
+/// A message as Slack writes it.
+fn to_json(message: &Held, latest_reply: Option<Ts>) -> Value {
+    let mut json = serde_json::json!({
+        "ts": message.ts,
+        "user": message.user,
+        "text": message.text,
+    });
+
+    if let Some(thread_ts) = message.thread_ts.or(latest_reply.map(|_| message.ts)) {
+        json["thread_ts"] = Value::String(thread_ts.to_string());
+    }
+
+    if let Some(latest_reply) = latest_reply {
+        json["latest_reply"] = Value::String(latest_reply.to_string());
+    }
+
+    if let Some(edited) = message.edited {
+        json["edited"] = serde_json::json!({"user": message.user, "ts": edited});
+    }
+
+    json
+}
+
+impl Conversation {
+    /// The newest reply in the thread `thread_ts`, if it has any.
+    fn latest_reply(&self, thread_ts: Ts) -> Option<Ts> {
+        self.replies
+            .get(&thread_ts)
+            .and_then(|replies| replies.last())
+            .map(|reply| reply.ts)
+    }
+
+    /// The messages a call matches, in the order Slack pages them, as JSON.
+    fn matching(&self, method: Method, params: &BTreeMap<String, String>) -> Vec<Value> {
+        let bound = |name: &str, default: Ts| {
+            params
+                .get(name)
+                .map_or(default, |text| Ts::parse(text).unwrap_or(default))
+        };
+
+        let oldest = bound("oldest", Ts::EPOCH);
+        let latest = bound("latest", ts("9999999999.999999"));
+        let is_inclusive = params.get("inclusive").map(String::as_str) == Some("true");
+
+        let is_between = |message: &&Held| {
+            if is_inclusive {
+                oldest <= message.ts && message.ts <= latest
+            } else {
+                oldest < message.ts && message.ts < latest
+            }
+        };
+
+        match method {
+            Method::History => self
+                .history
+                .iter()
+                .rev()
+                .filter(is_between)
+                .map(|message| to_json(message, self.latest_reply(message.ts)))
+                .collect(),
+            Method::Replies => {
+                let thread_ts = params.get("ts").and_then(|text| Ts::parse(text).ok());
+
+                thread_ts
+                    .and_then(|thread_ts| self.replies.get(&thread_ts))
+                    .map(|replies| {
+                        replies
+                            .iter()
+                            .filter(is_between)
+                            .map(|reply| to_json(reply, None))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }
+        }
+    }
+
+    /// The first message of the thread `thread_ts`, as Slack puts it atop a replies page.
+    fn first_message(&self, thread_ts: Ts) -> Option<Value> {
+        self.history
+            .iter()
+            .find(|message| message.ts == thread_ts)
+            .map(|message| to_json(message, self.latest_reply(thread_ts)))
+    }
+
+    /// One page of the messages a call matches, after any first message.
+    fn page(
+        &self,
+        method: Method,
+        params: &BTreeMap<String, String>,
+        first: Option<Value>,
+    ) -> Value {
+        let matching = self.matching(method, params);
+
+        let offset: usize = params
+            .get("cursor")
+            .and_then(|cursor| cursor.parse().ok())
+            .unwrap_or_default();
+        let limit: usize = params
+            .get("limit")
+            .and_then(|limit| limit.parse().ok())
+            .unwrap_or(self.page_size);
+
+        let end = (offset + self.page_size.min(limit)).min(matching.len());
+        let has_more = end < matching.len();
+        let next_cursor = if has_more {
+            end.to_string()
+        } else {
+            String::new()
+        };
+
+        let messages: Vec<Value> = first
+            .into_iter()
+            .chain(
+                matching
+                    .into_iter()
+                    .skip(offset)
+                    .take(end.saturating_sub(offset)),
+            )
+            .collect();
+
+        serde_json::json!({
+            "ok": true,
+            "messages": messages,
+            "has_more": has_more,
+            "response_metadata": {"next_cursor": next_cursor},
+        })
+    }
+
+    /// The answer to a call, which it records.
+    fn answer(&mut self, method: Method, params: Params) -> Value {
+        let params: BTreeMap<String, String> = params
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect();
+
+        self.calls.push(Call {
+            method,
+            params: params.clone(),
+        });
+
+        let thread_ts = params.get("ts").and_then(|text| Ts::parse(text).ok());
+        let first = thread_ts.and_then(|thread_ts| self.first_message(thread_ts));
+
+        if params.get("channel").map(String::as_str) != Some(CONVERSATION) {
+            serde_json::json!({"ok": false, "error": "channel_not_found"})
+        } else if method == Method::Replies && first.is_none() {
+            serde_json::json!({"ok": false, "error": "thread_not_found"})
+        } else {
+            self.page(method, &params, first.filter(|_| method == Method::Replies))
+        }
+    }
+}
+
+/// One conversation's history and threads.
+#[derive(Debug)]
+pub struct FakeSlack(Mutex<Conversation>);
+
+impl FakeSlack {
+    /// An empty conversation, answering in pages of `page_size`.
+    pub fn new(page_size: usize) -> Self {
+        Self(Mutex::new(Conversation {
+            page_size,
+            ..Conversation::default()
+        }))
+    }
+
+    fn conversation(&self) -> std::sync::MutexGuard<'_, Conversation> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Posts a message at `ts` to the top level, or to the thread `thread_ts`.
+    pub fn post(&self, ts: Ts, thread_ts: Option<Ts>, user: &str, text: &str) {
+        let message = Held {
+            ts,
+            thread_ts,
+            user: user.to_owned(),
+            text: text.to_owned(),
+            edited: None,
+        };
+
+        let mut conversation = self.conversation();
+
+        match thread_ts {
+            Some(thread_ts) => conversation
+                .replies
+                .entry(thread_ts)
+                .or_default()
+                .push(message),
+            None => conversation.history.push(message),
+        }
+    }
+
+    /// Edits the message at `ts`, as of `edited_ts`, to `edited at <edited_ts>`.
+    pub fn edit(&self, ts: Ts, thread_ts: Option<Ts>, edited_ts: Ts) {
+        let mut conversation = self.conversation();
+
+        let messages = match thread_ts {
+            Some(thread_ts) => conversation.replies.entry(thread_ts).or_default(),
+            None => &mut conversation.history,
+        };
+
+        if let Some(message) = messages.iter_mut().find(|message| message.ts == ts) {
+            message.text = format!("edited at {edited_ts}");
+            message.edited = Some(edited_ts);
+        }
+    }
+
+    /// The calls answered so far, and forgets them.
+    pub fn take_calls(&self) -> Vec<Call> {
+        std::mem::take(&mut self.conversation().calls)
+    }
+}
+
+impl SlackApi for FakeSlack {
+    fn call(&self, method: Method, params: Params) -> BoxFuture<'_, Result<Value, SlackError>> {
+        let answer = self.conversation().answer(method, params);
+
+        Box::pin(async move { Ok(answer) })
+    }
+}

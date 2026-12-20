@@ -1,0 +1,777 @@
+//! The parts of the Slack Web API botwatch reads, `conversations.history` and
+//! `conversations.replies`, behind a trait a test can fake, and the client a run's Slack
+//! sources share. The client follows pagination, and shares each conversation's newest page
+//! among the sources watching it.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+use std::time::Duration;
+
+use futures::future::BoxFuture;
+use serde::Deserialize;
+use serde_json::Value;
+use tokio::time::Instant;
+
+use crate::slack::ts::Ts;
+use crate::time::Time;
+
+/// The most messages a page asks for: as many as Slack gives.
+const PAGE_SIZE: &str = "200";
+
+/// A Web API method botwatch calls.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum Method {
+    /// `conversations.history`: a conversation's top-level messages, newest first.
+    History,
+
+    /// `conversations.replies`: a thread's messages, oldest first, its first message atop
+    /// every page.
+    Replies,
+}
+
+impl Method {
+    /// Its name, as its URL ends.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::History => "conversations.history",
+            Self::Replies => "conversations.replies",
+        }
+    }
+}
+
+/// A call's query parameters, in the order they're sent.
+pub type Params = Vec<(&'static str, String)>;
+
+/// Why a call to Slack failed.
+#[derive(Debug, thiserror::Error)]
+pub enum SlackError {
+    /// Slack answered `"ok": false`, with an error such as `channel_not_found`.
+    #[error("{method}: {error}")]
+    Answered { method: &'static str, error: String },
+
+    /// The answer isn't a page of messages.
+    #[error("{method}: not a page of messages: {error}")]
+    Malformed {
+        method: &'static str,
+        error: serde_json::Error,
+    },
+
+    /// A thread's replies came back without its first message.
+    #[error("{method}: no first message in thread {thread_ts}")]
+    NoFirstMessage { method: &'static str, thread_ts: Ts },
+}
+
+/// Calls the Slack Web API, retrying what fails transiently.
+pub trait SlackApi: Send + Sync {
+    /// Calls `method` with `params`, and returns Slack's answer.
+    fn call(&self, method: Method, params: Params) -> BoxFuture<'_, Result<Value, SlackError>>;
+}
+
+/// Slack's record of a message's last edit.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct Edited {
+    /// The edit's own `ts`.
+    pub ts: Ts,
+}
+
+/// A message as `conversations.history` and `conversations.replies` return it, reduced to the
+/// fields botwatch reads.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+pub struct Message {
+    pub ts: Ts,
+
+    #[serde(default)]
+    pub thread_ts: Option<Ts>,
+
+    /// The `ts` of the thread's newest reply, on a first message with replies.
+    #[serde(default)]
+    pub latest_reply: Option<Ts>,
+
+    #[serde(default)]
+    pub user: Option<String>,
+
+    #[serde(default)]
+    pub bot_id: Option<String>,
+
+    #[serde(default)]
+    pub username: Option<String>,
+
+    #[serde(default)]
+    pub subtype: Option<String>,
+
+    #[serde(default)]
+    pub text: String,
+
+    /// Its last edit, if it has been edited.
+    #[serde(default)]
+    pub edited: Option<Edited>,
+}
+
+impl Message {
+    /// The `ts` of its last edit, if it has been edited.
+    pub fn edited_ts(&self) -> Option<Ts> {
+        self.edited.as_ref().map(|edited| edited.ts)
+    }
+
+    /// The `ts` of its thread's newest reply, or its own when it has none.
+    pub fn latest_ts(&self) -> Ts {
+        self.latest_reply.unwrap_or(self.ts)
+    }
+}
+
+/// Where the next page starts.
+#[derive(Debug, Default, Deserialize)]
+struct Metadata {
+    #[serde(default)]
+    next_cursor: String,
+}
+
+/// Slack assumes more remain when it doesn't say, so a page is never mistaken for the whole
+/// history.
+fn assume_more() -> bool {
+    true
+}
+
+/// One page of a `conversations.history` or `conversations.replies` answer.
+#[derive(Debug, Deserialize)]
+struct Page {
+    ok: bool,
+
+    #[serde(default)]
+    error: String,
+
+    #[serde(default)]
+    messages: Vec<Message>,
+
+    #[serde(default = "assume_more")]
+    has_more: bool,
+
+    #[serde(default)]
+    response_metadata: Metadata,
+}
+
+/// A conversation's newest top-level messages, from one history page.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RecentHistory {
+    /// Oldest first.
+    pub messages: Vec<Message>,
+
+    /// Whether these are all of the conversation's top-level messages.
+    pub is_complete: bool,
+
+    /// When its fetch began, by the local clock; `None` for one not fetched.
+    pub fetched_at: Option<Time>,
+}
+
+impl RecentHistory {
+    /// What a thread reads in place of the shared page once a page has shown its first
+    /// message to be older than the page: nothing, so the thread reads its replies itself.
+    pub const OUT_OF_VIEW: Self = Self {
+        messages: Vec::new(),
+        is_complete: false,
+        fetched_at: None,
+    };
+
+    /// Whether every top-level message after `after` is here.
+    pub fn covers(&self, after: Ts) -> bool {
+        self.is_complete
+            || self
+                .messages
+                .first()
+                .is_some_and(|oldest| oldest.ts <= after)
+    }
+
+    /// The message with `ts`, if it's here.
+    pub fn find(&self, ts: Ts) -> Option<&Message> {
+        self.messages.iter().find(|message| message.ts == ts)
+    }
+}
+
+/// A thread's first message, and the replies after a position that one
+/// `conversations.replies` page shows.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ThreadStart {
+    pub first: Message,
+
+    /// Oldest first.
+    pub replies: Vec<Message>,
+}
+
+/// A conversation's newest page, as last fetched.
+struct Cached {
+    /// When its fetch began.
+    fetched_at: Instant,
+
+    history: Arc<RecentHistory>,
+}
+
+/// Each conversation's newest page, behind a lock of its own, so that sources asking while
+/// it's fetched wait to share it.
+type Recent = BTreeMap<String, Arc<tokio::sync::Mutex<Option<Cached>>>>;
+
+/// Pages merged into one list, oldest first, without duplicates: Slack pages history newest
+/// first, and a message can appear on both sides of a page boundary.
+fn combine(pages: Vec<Vec<Message>>) -> Vec<Message> {
+    let by_ts: BTreeMap<Ts, Message> = pages
+        .into_iter()
+        .flatten()
+        .map(|message| (message.ts, message))
+        .collect();
+
+    by_ts.into_values().collect()
+}
+
+/// `params` with `name` set to `value` after them.
+fn with(params: &Params, name: &'static str, value: String) -> Params {
+    let mut extended = params.clone();
+    extended.push((name, value));
+
+    extended
+}
+
+/// The client a run's Slack sources share.
+pub struct Client {
+    api: Arc<dyn SlackApi>,
+    recent: Mutex<Recent>,
+}
+
+impl Client {
+    pub fn new(api: Arc<dyn SlackApi>) -> Self {
+        Self {
+            api,
+            recent: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// Calls `method` once, and parses its page.
+    async fn fetch_page(&self, method: Method, params: Params) -> Result<Page, SlackError> {
+        let answer = self.api.call(method, params).await?;
+
+        let page: Page = serde_json::from_value(answer).map_err(|error| SlackError::Malformed {
+            method: method.as_str(),
+            error,
+        })?;
+
+        if !page.ok {
+            return Err(SlackError::Answered {
+                method: method.as_str(),
+                error: page.error,
+            });
+        }
+
+        Ok(page)
+    }
+
+    /// Calls a paged method, following its cursor to the end.
+    async fn fetch_messages(
+        &self,
+        method: Method,
+        params: Params,
+    ) -> Result<Vec<Message>, SlackError> {
+        let first_params = with(&params, "limit", PAGE_SIZE.to_owned());
+        let mut page = self.fetch_page(method, first_params.clone()).await?;
+        let mut pages = Vec::new();
+
+        while !page.response_metadata.next_cursor.is_empty() {
+            let cursor = std::mem::take(&mut page.response_metadata.next_cursor);
+            let next = self
+                .fetch_page(method, with(&first_params, "cursor", cursor))
+                .await?;
+
+            pages.push(std::mem::replace(&mut page, next).messages);
+        }
+
+        pages.push(page.messages);
+
+        Ok(combine(pages))
+    }
+
+    /// A conversation's top-level messages after `oldest`, oldest first.
+    pub async fn fetch_history(
+        &self,
+        conversation: &str,
+        oldest: Ts,
+    ) -> Result<Vec<Message>, SlackError> {
+        let params = vec![
+            ("channel", conversation.to_owned()),
+            ("oldest", oldest.to_string()),
+        ];
+
+        self.fetch_messages(Method::History, params).await
+    }
+
+    /// A thread's replies after `oldest`, or from it when `is_inclusive`, oldest first,
+    /// without the first message Slack puts atop every page.
+    pub async fn fetch_replies(
+        &self,
+        conversation: &str,
+        thread_ts: Ts,
+        oldest: Ts,
+        is_inclusive: bool,
+    ) -> Result<Vec<Message>, SlackError> {
+        let mut params = vec![
+            ("channel", conversation.to_owned()),
+            ("ts", thread_ts.to_string()),
+            ("oldest", oldest.to_string()),
+        ];
+
+        if is_inclusive {
+            params.push(("inclusive", "true".to_owned()));
+        }
+
+        let messages = self.fetch_messages(Method::Replies, params).await?;
+
+        Ok(messages
+            .into_iter()
+            .filter(|message| message.ts != thread_ts)
+            .collect())
+    }
+
+    /// A thread's first message and its replies after `oldest`, from one
+    /// `conversations.replies` call, which is enough to confirm a reply, or `None` if the
+    /// thread is gone.
+    pub async fn fetch_thread_start(
+        &self,
+        conversation: &str,
+        thread_ts: Ts,
+        oldest: Ts,
+    ) -> Result<Option<ThreadStart>, SlackError> {
+        let params = vec![
+            ("channel", conversation.to_owned()),
+            ("ts", thread_ts.to_string()),
+            ("oldest", oldest.to_string()),
+            ("limit", PAGE_SIZE.to_owned()),
+        ];
+
+        let messages = match self.fetch_page(Method::Replies, params).await {
+            Ok(page) => combine(vec![page.messages]),
+            Err(SlackError::Answered { error, .. }) if error == "thread_not_found" => Vec::new(),
+            Err(error) => return Err(error),
+        };
+
+        let (firsts, rest): (Vec<Message>, Vec<Message>) = messages
+            .into_iter()
+            .partition(|message| message.ts == thread_ts);
+
+        let start = firsts.into_iter().next().map(|first| ThreadStart {
+            first,
+            replies: rest
+                .into_iter()
+                .filter(|message| message.ts > oldest)
+                .collect(),
+        });
+
+        Ok(start)
+    }
+
+    /// One top-level message, by its `ts`, or `None` if it's gone.
+    pub async fn fetch_message(
+        &self,
+        conversation: &str,
+        ts: Ts,
+    ) -> Result<Option<Message>, SlackError> {
+        let params = vec![
+            ("channel", conversation.to_owned()),
+            ("latest", ts.to_string()),
+            ("inclusive", "true".to_owned()),
+            ("limit", "1".to_owned()),
+        ];
+
+        let page = self.fetch_page(Method::History, params).await?;
+
+        Ok(page.messages.into_iter().find(|message| message.ts == ts))
+    }
+
+    /// The conversation's newest page, fetched now.
+    async fn fetch_recent_page(&self, conversation: &str) -> Result<Cached, SlackError> {
+        let fetched_at = Instant::now();
+        let fetched_at_locally = Time::now();
+
+        let params = vec![
+            ("channel", conversation.to_owned()),
+            ("limit", PAGE_SIZE.to_owned()),
+        ];
+
+        let page = self.fetch_page(Method::History, params).await?;
+
+        let history = RecentHistory {
+            messages: combine(vec![page.messages]),
+            is_complete: !page.has_more,
+            fetched_at: Some(fetched_at_locally),
+        };
+
+        Ok(Cached {
+            fetched_at,
+            history: Arc::new(history),
+        })
+    }
+
+    /// The lock on `conversation`'s newest page.
+    fn recent_slot(&self, conversation: &str) -> Arc<tokio::sync::Mutex<Option<Cached>>> {
+        let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+
+        Arc::clone(recent.entry(conversation.to_owned()).or_default())
+    }
+
+    /// The conversation's newest top-level messages, fetched at most once per `max_age`
+    /// however many sources ask, and, given `fetched_after`, by a fetch that began no
+    /// earlier. The sources watching one conversation and its threads share this one call:
+    /// a thread's first message carries `latest_reply`, so a thread with no new replies costs
+    /// no call of its own.
+    pub async fn fetch_recent_history(
+        &self,
+        conversation: &str,
+        max_age: Duration,
+        fetched_after: Option<Instant>,
+    ) -> Result<Arc<RecentHistory>, SlackError> {
+        // Judged from when the caller asked, so that callers queued behind a slow fetch share
+        // it rather than each fetching again.
+        let requested_at = Instant::now();
+
+        let slot = self.recent_slot(conversation);
+        let mut cached = slot.lock().await;
+
+        let fresh = cached
+            .as_ref()
+            .filter(|cached| {
+                requested_at.saturating_duration_since(cached.fetched_at) <= max_age
+                    && fetched_after.is_none_or(|after| cached.fetched_at >= after)
+            })
+            .map(|cached| Arc::clone(&cached.history));
+
+        let history = match fresh {
+            Some(history) => history,
+            None => {
+                let fetched = self.fetch_recent_page(conversation).await?;
+                let history = Arc::clone(&fetched.history);
+                *cached = Some(fetched);
+
+                history
+            }
+        };
+
+        Ok(history)
+    }
+
+    /// The `ts` of the conversation's newest top-level message, or [`Ts::EPOCH`] when it has
+    /// none. Slack can return an empty page while more remain, so this follows the cursor
+    /// until a page holds a message.
+    pub async fn fetch_latest_ts(&self, conversation: &str) -> Result<Ts, SlackError> {
+        let params = vec![
+            ("channel", conversation.to_owned()),
+            ("limit", PAGE_SIZE.to_owned()),
+        ];
+
+        let mut page = self.fetch_page(Method::History, params.clone()).await?;
+
+        while page.messages.is_empty() && !page.response_metadata.next_cursor.is_empty() {
+            let cursor = std::mem::take(&mut page.response_metadata.next_cursor);
+
+            page = self
+                .fetch_page(Method::History, with(&params, "cursor", cursor))
+                .await?;
+        }
+
+        let latest = page.messages.iter().map(|message| message.ts).max();
+
+        Ok(latest.unwrap_or(Ts::EPOCH))
+    }
+
+    /// The `ts` of a thread's newest reply, or its first message's when it has none.
+    pub async fn fetch_latest_reply_ts(
+        &self,
+        conversation: &str,
+        thread_ts: Ts,
+    ) -> Result<Ts, SlackError> {
+        let params = vec![
+            ("channel", conversation.to_owned()),
+            ("ts", thread_ts.to_string()),
+            ("limit", "1".to_owned()),
+        ];
+
+        let page = self.fetch_page(Method::Replies, params).await?;
+
+        page.messages
+            .first()
+            .map(Message::latest_ts)
+            .ok_or(SlackError::NoFirstMessage {
+                method: Method::Replies.as_str(),
+                thread_ts,
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::slack::testing;
+    use crate::slack::testing::CONVERSATION;
+    use crate::slack::testing::FakeSlack;
+    use crate::slack::testing::USER;
+
+    /// A client of a fake answering in pages of two, and the fake.
+    fn client() -> (Client, Arc<FakeSlack>) {
+        let fake = Arc::new(FakeSlack::new(2));
+        let api: Arc<dyn SlackApi> = fake.clone();
+
+        (Client::new(api), fake)
+    }
+
+    fn tss(messages: &[Message]) -> Vec<String> {
+        messages
+            .iter()
+            .map(|message| message.ts.to_string())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn fetch_history_follows_pages_oldest_first() {
+        let (client, fake) = client();
+
+        for second in 1..=5 {
+            fake.post(
+                testing::ts(&format!("178560000{second}.000000")),
+                None,
+                USER,
+                "hello",
+            );
+        }
+
+        let messages = client
+            .fetch_history(CONVERSATION, testing::ts("1785600001.000000"))
+            .await
+            .unwrap();
+
+        let calls = fake.take_calls();
+        assert_eq!(
+            tss(&messages),
+            [
+                "1785600002.000000",
+                "1785600003.000000",
+                "1785600004.000000",
+                "1785600005.000000"
+            ]
+        );
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].param("limit"), Some("200"));
+        assert_eq!(calls[1].param("cursor"), Some("2"));
+    }
+
+    #[tokio::test]
+    async fn fetch_replies_omits_the_first_message_and_can_be_inclusive() {
+        let (client, fake) = client();
+        let thread_ts = testing::ts("1785600000.000100");
+        fake.post(thread_ts, None, USER, "deploy?");
+        fake.post(
+            testing::ts("1785600001.000000"),
+            Some(thread_ts),
+            USER,
+            "on it",
+        );
+        fake.post(
+            testing::ts("1785600002.000000"),
+            Some(thread_ts),
+            USER,
+            "done",
+        );
+
+        let after = client
+            .fetch_replies(
+                CONVERSATION,
+                thread_ts,
+                testing::ts("1785600001.000000"),
+                false,
+            )
+            .await
+            .unwrap();
+        let from = client
+            .fetch_replies(
+                CONVERSATION,
+                thread_ts,
+                testing::ts("1785600001.000000"),
+                true,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(tss(&after), ["1785600002.000000"]);
+        assert_eq!(tss(&from), ["1785600001.000000", "1785600002.000000"]);
+    }
+
+    #[tokio::test]
+    async fn fetch_thread_start_returns_the_first_message_or_none_for_a_thread_gone() {
+        let (client, fake) = client();
+        let thread_ts = testing::ts("1785600000.000100");
+        fake.post(thread_ts, None, USER, "deploy?");
+        fake.post(
+            testing::ts("1785600001.000000"),
+            Some(thread_ts),
+            USER,
+            "on it",
+        );
+
+        let start = client
+            .fetch_thread_start(CONVERSATION, thread_ts, Ts::EPOCH)
+            .await
+            .unwrap()
+            .unwrap();
+        let gone = client
+            .fetch_thread_start(CONVERSATION, testing::ts("1785500000.000000"), Ts::EPOCH)
+            .await
+            .unwrap();
+
+        assert_eq!(start.first.text, "deploy?");
+        assert_eq!(
+            start.first.latest_reply,
+            Some(testing::ts("1785600001.000000"))
+        );
+        assert_eq!(tss(&start.replies), ["1785600001.000000"]);
+        assert_eq!(gone, None);
+    }
+
+    #[tokio::test]
+    async fn fetch_message_finds_one_message_or_none() {
+        let (client, fake) = client();
+        fake.post(testing::ts("1785600000.000100"), None, USER, "deploy?");
+        fake.post(testing::ts("1785600002.000000"), None, USER, "done");
+
+        let found = client
+            .fetch_message(CONVERSATION, testing::ts("1785600000.000100"))
+            .await
+            .unwrap();
+        let missing = client
+            .fetch_message(CONVERSATION, testing::ts("1785600001.000000"))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            found.map(|message| message.text),
+            Some("deploy?".to_owned())
+        );
+        assert_eq!(missing, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fetch_recent_history_shares_a_page_within_its_max_age() {
+        let (client, fake) = client();
+        fake.post(testing::ts("1785600000.000100"), None, USER, "deploy?");
+        let max_age = Duration::from_secs(15);
+
+        let first = client
+            .fetch_recent_history(CONVERSATION, max_age, None)
+            .await
+            .unwrap();
+        tokio::time::advance(Duration::from_secs(10)).await;
+        let shared = client
+            .fetch_recent_history(CONVERSATION, max_age, None)
+            .await
+            .unwrap();
+        tokio::time::advance(Duration::from_secs(10)).await;
+        let stale = client
+            .fetch_recent_history(CONVERSATION, max_age, None)
+            .await
+            .unwrap();
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let fresh = client
+            .fetch_recent_history(CONVERSATION, max_age, Some(Instant::now()))
+            .await
+            .unwrap();
+
+        assert!(Arc::ptr_eq(&first, &shared));
+        assert!(!Arc::ptr_eq(&shared, &stale));
+        assert!(!Arc::ptr_eq(&stale, &fresh));
+        assert_eq!(fake.take_calls().len(), 3);
+        assert!(first.is_complete);
+        assert!(first.fetched_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn fetch_latest_ts_is_the_epoch_in_an_empty_conversation() {
+        let (client, fake) = client();
+
+        let empty = client.fetch_latest_ts(CONVERSATION).await.unwrap();
+        fake.post(testing::ts("1785600000.000100"), None, USER, "deploy?");
+        fake.post(testing::ts("1785600002.000000"), None, USER, "done");
+        let latest = client.fetch_latest_ts(CONVERSATION).await.unwrap();
+
+        assert_eq!(empty, Ts::EPOCH);
+        assert_eq!(latest, testing::ts("1785600002.000000"));
+    }
+
+    #[tokio::test]
+    async fn fetch_page_fails_on_an_error_answer() {
+        let (client, _fake) = client();
+
+        let error = client
+            .fetch_history("C0999999999", Ts::EPOCH)
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "conversations.history: channel_not_found"
+        );
+    }
+
+    #[test]
+    fn covers_reaches_back_to_the_oldest_message_or_is_complete() {
+        let message = |ts: &str| Message {
+            ts: testing::ts(ts),
+            thread_ts: None,
+            latest_reply: None,
+            user: None,
+            bot_id: None,
+            username: None,
+            subtype: None,
+            text: String::new(),
+            edited: None,
+        };
+        let page = RecentHistory {
+            messages: vec![message("1785600100.000000"), message("1785600200.000000")],
+            is_complete: false,
+            fetched_at: None,
+        };
+        let complete = RecentHistory {
+            is_complete: true,
+            ..page.clone()
+        };
+
+        assert!(page.covers(testing::ts("1785600100.000000")));
+        assert!(!page.covers(testing::ts("1785600099.000000")));
+        assert!(complete.covers(Ts::EPOCH));
+        assert!(!RecentHistory::OUT_OF_VIEW.covers(testing::ts("1785600100.000000")));
+    }
+
+    #[test]
+    fn page_parses_slacks_answer() {
+        let answer = serde_json::json!({
+            "ok": true,
+            "messages": [{
+                "type": "message",
+                "ts": "1785600000.000100",
+                "user": USER,
+                "text": "deploy?",
+                "thread_ts": "1785600000.000100",
+                "latest_reply": "1785600001.000000",
+                "reply_count": 1,
+                "edited": {"user": USER, "ts": "1785600000.500000"},
+                "blocks": [],
+            }],
+        });
+
+        let page: Page = serde_json::from_value(answer).unwrap();
+
+        assert!(page.has_more);
+        assert_eq!(
+            page.messages[0].edited_ts(),
+            Some(testing::ts("1785600000.500000"))
+        );
+        assert_eq!(
+            page.messages[0].latest_ts(),
+            testing::ts("1785600001.000000")
+        );
+    }
+}
