@@ -1,5 +1,6 @@
 //! The command source in stream mode: one long-running command printing JSON records,
-//! resumed from `BOTWATCH_CURSOR`, restarted when it exits, and ended with the run.
+//! resumed from `BOTWATCH_CURSOR`, restarted when it exits, and ended with the run, or on
+//! Linux with a botwatch that's killed.
 
 use botwatch_conformance::config;
 use botwatch_conformance::harness::Harness;
@@ -7,6 +8,8 @@ use botwatch_conformance::process;
 use botwatch_conformance::record;
 use botwatch_conformance::record::Record;
 use botwatch_conformance::transcript;
+#[cfg(target_os = "linux")]
+use nix::sys::signal::Signal;
 
 /// A stream that notes its cursor in `cursors.txt`, prints the record at it again, as a
 /// command that resumes inclusively does, then prints `new.jsonl` and stays up, for at most
@@ -39,6 +42,13 @@ while [ "$i" -lt 90 ]; do
     sleep 1
     i=$((i + 1))
 done
+"#;
+
+/// A stream that notes its PID in `stream.pid` and stays up printing nothing, for at most 90s.
+#[cfg(target_os = "linux")]
+const SILENT: &str = r#"
+echo $$ > stream.pid
+exec sleep 90
 "#;
 
 /// A stream source named `log` running `script` with `sh`, from the scratch directory.
@@ -84,6 +94,13 @@ fn gap(earlier: &Record, later: &Record) -> i64 {
 /// The cursors a [`RESUMING`] stream was started from, one to a line.
 fn cursors(harness: &Harness) -> String {
     std::fs::read_to_string(harness.path("cursors.txt")).expect("the stream noted its cursor")
+}
+
+/// The PID a stream noted in `stream.pid`, once it has.
+fn noted_pid(harness: &Harness) -> Option<i32> {
+    std::fs::read_to_string(harness.path("stream.pid"))
+        .ok()
+        .and_then(|pid| pid.trim().parse().ok())
 }
 
 #[test]
@@ -211,10 +228,27 @@ fn stream_that_ignores_sigterm_is_still_ended_with_the_run() {
         let records = report(harness, &source, config::LINGER, &[]);
 
         assert_eq!(record::kinds_and_ids(&records), [("command.record", "a")]);
-        let pid =
-            std::fs::read_to_string(harness.path("stream.pid")).expect("the stream noted its PID");
-        let pid: i32 = pid.trim().parse().expect("a PID is a number");
+        let pid = noted_pid(harness).expect("the stream noted its PID");
 
+        process::wait_for("the stream to be gone", || !process::is_running(pid));
+    });
+}
+
+/// The stream outlives `process::wait_for`'s bound unless the kernel sends it its parent-death
+/// signal.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn stream_is_sent_sigterm_when_botwatch_is_killed() {
+    Harness::test(|harness| {
+        harness.configure(&config::watching(&[stream(harness, SILENT)], config::AWAKE));
+        let running = harness.start_watch(&[]);
+
+        process::wait_for("the stream to start", || noted_pid(harness).is_some());
+        let pid = noted_pid(harness).expect("the stream noted its PID");
+        running.signal(Signal::SIGKILL);
+
+        running.wait().assert_code(137);
         process::wait_for("the stream to be gone", || !process::is_running(pid));
     });
 }
