@@ -171,10 +171,11 @@ impl FakePubSub {
         self.lease_gate.send_replace(is_open);
     }
 
-    /// Adds a message for the next pull on `SUBSCRIPTION`, published at `publish_time`, and
+    /// Adds a message for the next pull on `subscription`, published at `publish_time`, and
     /// returns its ID.
-    pub fn publish_at(
+    pub fn publish_to(
         &self,
+        subscription: &str,
         data: &[u8],
         attributes: &[(&str, &str)],
         publish_time: Time,
@@ -186,7 +187,7 @@ impl FakePubSub {
         let message_id = format!("{}", 17_284_711_290_000 + number);
 
         state.messages.push(Stored {
-            subscription: SUBSCRIPTION.to_owned(),
+            subscription: subscription.to_owned(),
             number,
             message_id: message_id.clone(),
             publish_time,
@@ -203,6 +204,17 @@ impl FakePubSub {
         self.changed.notify_waiters();
 
         message_id
+    }
+
+    /// Adds a message for the next pull on `SUBSCRIPTION`, published at `publish_time`, and
+    /// returns its ID.
+    pub fn publish_at(
+        &self,
+        data: &[u8],
+        attributes: &[(&str, &str)],
+        publish_time: Time,
+    ) -> String {
+        self.publish_to(SUBSCRIPTION, data, attributes, publish_time)
     }
 
     /// Adds a message published now.
@@ -222,6 +234,15 @@ impl FakePubSub {
     /// How many messages are not yet acknowledged.
     pub fn count_unacknowledged(&self) -> usize {
         self.state().messages.len()
+    }
+
+    /// How many messages on `subscription` are not yet acknowledged.
+    pub fn count_unacknowledged_on(&self, subscription: &str) -> usize {
+        self.state()
+            .messages
+            .iter()
+            .filter(|stored| stored.subscription == subscription)
+            .count()
     }
 
     /// Whether this call fails, counting a blip down.

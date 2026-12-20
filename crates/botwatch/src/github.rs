@@ -7,7 +7,7 @@ mod checks;
 pub mod exclude;
 
 #[cfg(test)]
-mod fake;
+pub(crate) mod fake;
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;

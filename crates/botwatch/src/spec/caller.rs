@@ -1,0 +1,581 @@
+//! Running botwatch as its caller does, in-process: run after run, each in a runtime of its
+//! own, as a process of its own would be, carrying the state file from run to run,
+//! acknowledging what it read, and killing some runs once they've written something.
+
+use std::collections::BTreeSet;
+use std::io;
+use std::io::Write;
+use std::panic::AssertUnwindSafe;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
+use std::time::Duration;
+
+use futures::future::BoxFuture;
+use serde_json::Value;
+use tokio_util::sync::CancellationToken;
+
+use crate::command::CommandType;
+use crate::config::Config;
+use crate::engine;
+use crate::engine::Outcome;
+use crate::file::FileType;
+use crate::gcp_iam::GcpIamType;
+use crate::gcp_iam::api::IamApi;
+use crate::git::GitType;
+use crate::github::GitHubType;
+use crate::pubsub::PubsubType;
+use crate::pubsub::api::PubSubApi;
+use crate::pubsub::engine::EngineType;
+use crate::pubsub::rings;
+use crate::pubsub::rings::DoorbellType;
+use crate::pubsub::testing::FakePubSub;
+use crate::record::Record;
+use crate::registry::Policy;
+use crate::registry::Registry;
+use crate::slack::SlackType;
+use crate::slack::api::SlackApi;
+use crate::slack::testing::FakeSlack;
+use crate::source::BoxSource;
+use crate::source::ErasedSource;
+use crate::source::ErasedStep;
+use crate::source::SourceError;
+use crate::source::Step;
+use crate::spec::iam::FakeIam;
+use crate::state::Buffered;
+use crate::state::StateFile;
+use crate::state::StateStore;
+use crate::writer::Writer;
+
+/// How long after it starts each run that's killed is killed, in turn, once it has written
+/// something: early, as it starts its sources, and later, among their updates, wherever those
+/// fall on a machine fast or slow. Each is taken once hard and once soft.
+pub const KILL_TIMES: [Duration; 3] = [
+    Duration::from_millis(50),
+    Duration::from_millis(150),
+    Duration::from_millis(250),
+];
+
+/// How often a run that's to be killed is checked for output.
+const OUTPUT_POLL: Duration = Duration::from_millis(1);
+
+/// The token GitHub sources read with, which the fake ignores.
+const GITHUB_TOKEN: &str = "ghp-0123456789abcdef";
+
+/// How a simulated caller acknowledges: by the run's normal end, under `ack: exit`; or with
+/// `--ack`, nothing, everything it read, or the first half of it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Acking {
+    Exit,
+    Nothing,
+    All,
+    Prefix,
+}
+
+/// How a run is killed: hard, as by SIGKILL, dropped wherever it is, even inside a save; or
+/// soft, as by SIGTERM, through its stop token.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Kill {
+    Hard,
+    Soft,
+}
+
+/// One run's output, as the caller read it.
+#[derive(Debug)]
+pub struct Run {
+    /// The buffer the run started with, which it replays first.
+    pub replays: Vec<Buffered>,
+
+    /// Each record written, as the caller read it.
+    pub lines: Vec<Record>,
+
+    pub is_killed: bool,
+
+    /// Whether it ended normally, its last save marking what it replayed as replayed, as one
+    /// killed only after that save did.
+    pub is_ended: bool,
+}
+
+/// The fakes of the APIs the sources read, which every run shares.
+#[derive(Clone)]
+pub struct Apis {
+    pub slack: Arc<FakeSlack>,
+
+    /// The fake GitHub's base URL.
+    pub github_url: String,
+
+    pub pubsub: Arc<FakePubSub>,
+    pub iam: Arc<FakeIam>,
+}
+
+impl Apis {
+    /// The source types a run of the spec's config needs, each on its fake, and the Pub/Sub
+    /// engine on its own.
+    fn registry(&self) -> Registry {
+        let github = GitHubType::new(GITHUB_TOKEN.to_owned(), Some(self.github_url.clone()));
+        let slack: Arc<dyn SlackApi> = self.slack.clone();
+        let iam: Arc<dyn IamApi> = self.iam.clone();
+        let pubsub: Arc<dyn PubSubApi> = self.pubsub.clone();
+
+        let mut registry = Registry::default();
+        registry.register(Box::new(SlackType::new(slack)));
+        registry.register(Box::new(github));
+        registry.register(Box::new(FileType));
+        registry.register(Box::new(GitType));
+        registry.register(Box::new(PubsubType));
+        registry.register(Box::new(GcpIamType(iam)));
+        registry.register(Box::new(CommandType));
+        registry.register_service(Box::new(EngineType::new(pubsub)));
+
+        registry
+    }
+}
+
+/// An output that keeps what's written, which the caller reads as it stands.
+#[derive(Clone, Default)]
+struct Output(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.bytes().extend_from_slice(bytes);
+
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Output {
+    fn bytes(&self) -> MutexGuard<'_, Vec<u8>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.bytes().is_empty()
+    }
+
+    /// Each record written so far.
+    fn records(&self) -> Vec<Record> {
+        let text = String::from_utf8(self.bytes().clone()).expect("the output is UTF-8");
+
+        text.lines()
+            .map(|line| serde_json::from_str(line).expect("each line is a record"))
+            .collect()
+    }
+}
+
+/// The states a run has saved for its sources, as it tells each its update is saved.
+type Saves = Arc<Mutex<Vec<Value>>>;
+
+/// A source whose saved states are noted, as the run tells it each update is saved, so that
+/// the caller learns what each source saved.
+struct Observed {
+    source: BoxSource,
+
+    /// The state of the update it delivered last, until it's saved.
+    delivered: Option<Value>,
+
+    saves: Saves,
+}
+
+impl ErasedSource for Observed {
+    fn next(&mut self) -> BoxFuture<'_, Result<ErasedStep, SourceError>> {
+        Box::pin(async move {
+            let step = self.source.next().await;
+
+            if let Ok(Step::Update(update)) = &step {
+                self.delivered = Some(update.state.clone());
+            }
+
+            step
+        })
+    }
+
+    fn saved(&mut self) {
+        if let Some(state) = self.delivered.take() {
+            self.saves
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(state);
+        }
+
+        self.source.saved();
+    }
+}
+
+/// `source`, observed, its saved states noted in `saves`.
+fn observe(source: BoxSource, saves: &Saves) -> BoxSource {
+    Box::new(Observed {
+        source,
+        delivered: None,
+        saves: Arc::clone(saves),
+    })
+}
+
+/// Waits `after`, and then until `output` holds something, so that a killed run has always
+/// written something, however long a loaded machine takes to start one.
+async fn wait_for_output(after: Duration, output: &Output) {
+    tokio::time::sleep(after).await;
+
+    while output.is_empty() {
+        tokio::time::sleep(OUTPUT_POLL).await;
+    }
+}
+
+/// Runs `running`, and kills it as `kill` says `after` it starts, or later, once `output`
+/// holds something, unless it ends first. Returns whether it was killed.
+async fn run_until_killed(
+    running: impl Future<Output = Outcome>,
+    after: Duration,
+    kill: Kill,
+    output: &Output,
+    stop: &CancellationToken,
+) -> bool {
+    tokio::pin!(running);
+
+    let ended = tokio::select! {
+        biased;
+
+        outcome = &mut running => Some(outcome),
+        () = wait_for_output(after, output) => None,
+    };
+
+    match (ended, kill) {
+        (Some(_outcome), _kill) => false,
+        (None, Kill::Hard) => true,
+        (None, Kill::Soft) => {
+            stop.cancel();
+
+            running.await == Outcome::Stopped
+        }
+    }
+}
+
+/// A run as it's about to start: its sources' types, its config, its state file, and the
+/// state it starts from, with the caller's `--ack` applied.
+struct Opened {
+    registry: Registry,
+    config: Config,
+    store: StateStore,
+    state: StateFile,
+}
+
+/// What a run left: the buffer it started with, its output, whether it was killed, its last
+/// save, and the states it saved for its sources.
+struct Left {
+    replays: Vec<Buffered>,
+    lines: Vec<Record>,
+    is_killed: bool,
+    saved: StateFile,
+    saves: Vec<Value>,
+}
+
+/// One run, as its own thread takes it.
+struct Job {
+    apis: Apis,
+
+    /// The config, as JSON.
+    config: String,
+
+    /// The config's directory, which the commands run in.
+    directory: PathBuf,
+
+    state_path: PathBuf,
+
+    /// The `--ack` the caller passes.
+    acked: u64,
+
+    /// When and how the run is killed, if it is.
+    kill: Option<(Duration, Kill)>,
+}
+
+impl Job {
+    /// Reads the config and the state file, as `botwatch run` does, with the doorbell the
+    /// config sets, if any.
+    fn open(&self) -> Opened {
+        let mut registry = self.apis.registry();
+        let config = registry
+            .parse(&self.config, true)
+            .expect("the spec's config checks");
+        let ring = rings::ring(&config).expect("the spec's doorbell reads");
+
+        if let Some(ring) = ring {
+            registry.register_service(Box::new(DoorbellType::new(ring)));
+        }
+
+        let (store, state) = StateStore::open(&self.state_path).expect("the state file reads");
+
+        Opened {
+            registry,
+            config,
+            store,
+            state: state.acknowledge(self.acked),
+        }
+    }
+
+    /// Starts the run's services and sources, each source observed as `saves` notes, and
+    /// runs the engine until it departs, or `stop` ends it, writing to `output`.
+    async fn start(
+        &self,
+        opened: Opened,
+        output: Output,
+        saves: Saves,
+        stop: CancellationToken,
+    ) -> Outcome {
+        let Opened {
+            registry,
+            config,
+            store,
+            state,
+        } = opened;
+
+        let watched = registry
+            .watched(&config)
+            .expect("the spec's sources are watched");
+
+        let policy = Policy::Run {
+            has_state_file: true,
+        };
+
+        let (services, built) = registry
+            .start(&config, &self.directory, &state.sources, policy, &stop)
+            .await
+            .expect("the spec's sources start");
+
+        let sources = built
+            .sources
+            .into_iter()
+            .map(|(key, source)| (key, observe(source, &saves)))
+            .collect();
+
+        let run = engine::Run {
+            policy: engine::Policy {
+                quiet_timeout: config.quiet_timeout(),
+                linger: config.linger(),
+                ack: config.ack(),
+            },
+            watched,
+            sources,
+            keep: built.keep,
+            services,
+        };
+
+        engine::run(run, state, Some(store), Writer::spawn(output), stop)
+            .await
+            .expect("a run saves its state and writes its output")
+    }
+
+    /// Runs, killing the run as the job says, if it does, returning the buffer it started
+    /// with and whether it was killed.
+    async fn watch(&self, output: &Output, saves: &Saves) -> (Vec<Buffered>, bool) {
+        let opened = self.open();
+        let replays = opened.state.buffer.clone();
+        let stop = CancellationToken::new();
+
+        let running = self.start(opened, output.clone(), Arc::clone(saves), stop.clone());
+
+        let is_killed = match self.kill {
+            Some((after, kill)) => run_until_killed(running, after, kill, output, &stop).await,
+            None => {
+                let outcome = running.await;
+
+                assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
+
+                false
+            }
+        };
+
+        (replays, is_killed)
+    }
+
+    /// Runs in a runtime of its own, as a process does, and returns what it left once the
+    /// runtime is gone.
+    fn run(self) -> Left {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("a run's runtime starts");
+
+        let output = Output::default();
+        let saves = Saves::default();
+
+        let (replays, is_killed) = runtime.block_on(self.watch(&output, &saves));
+
+        // Dropping the runtime waits for a save a killed run left in flight, so the next run
+        // reads the file as the killed one left it.
+        drop(runtime);
+
+        let saved = StateFile::load(&self.state_path).expect("the state file reads");
+        let saves = std::mem::take(&mut *saves.lock().unwrap_or_else(PoisonError::into_inner));
+
+        Left {
+            replays,
+            lines: output.records(),
+            is_killed,
+            saved,
+            saves,
+        }
+    }
+}
+
+/// Runs `job` on a thread of its own, and returns what it left once it's done, passing on a
+/// panic from it.
+async fn spawn(job: Job) -> Left {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+
+    std::thread::Builder::new()
+        .name("botwatch-spec-run".to_owned())
+        .spawn(move || {
+            let left = std::panic::catch_unwind(AssertUnwindSafe(|| job.run()));
+            let _ = sender.send(left);
+        })
+        .expect("a run's thread starts");
+
+    match receiver.await.expect("a run's thread says how it went") {
+        Ok(left) => left,
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
+/// The `--ack` a caller passes after reading `lines`, as `acking` says: the last `seq` it
+/// handled, or `previous` again if it handled none.
+fn choose_ack(acking: Acking, lines: &[Record], previous: u64) -> u64 {
+    let handled = match acking {
+        Acking::All => lines,
+        Acking::Prefix => &lines[..lines.len().div_ceil(2)],
+        Acking::Exit | Acking::Nothing => &[],
+    };
+
+    handled.last().map_or(previous, |line| line.seq)
+}
+
+/// Whether a run that started with `replays` ended normally, as `left` says: not killed, or
+/// killed only once its last save marked what it replayed as replayed.
+fn is_ended(left: &Left) -> bool {
+    let replayed: BTreeSet<u64> = left.replays.iter().map(|entry| entry.seq).collect();
+
+    !left.is_killed
+        || left
+            .saved
+            .buffer
+            .iter()
+            .filter(|entry| replayed.contains(&entry.seq))
+            .all(|entry| entry.replayed)
+}
+
+/// Runs botwatch as a caller does, carrying the state file from run to run, and acknowledging
+/// as `acking` says. When it kills runs, every other run is killed, after each of
+/// [`KILL_TIMES`] in turn, or later, once it has written something, leaving the state file as
+/// its last save left it; the killings alternate between hard and soft.
+pub struct Caller {
+    apis: Apis,
+    directory: PathBuf,
+    state_path: PathBuf,
+    acking: Acking,
+
+    /// Whether it kills runs.
+    is_killer: bool,
+
+    /// Every run so far.
+    pub runs: Vec<Run>,
+
+    /// Whether the next run is killed.
+    pub is_killing: bool,
+
+    /// How many runs it has set out to kill.
+    kills: usize,
+
+    /// The `--ack` it passes next.
+    acked: u64,
+
+    /// Every state a run has saved for a source, in order.
+    pub saves: Vec<Value>,
+}
+
+impl Caller {
+    /// A caller of botwatch on `apis`, with its config and state file in `directory`.
+    pub fn new(apis: Apis, directory: &Path, acking: Acking, is_killer: bool) -> Self {
+        Self {
+            apis,
+            directory: directory.to_path_buf(),
+            state_path: directory.join("state.yaml"),
+            acking,
+            is_killer,
+            runs: Vec::new(),
+            is_killing: is_killer,
+            kills: 0,
+            acked: 0,
+            saves: Vec::new(),
+        }
+    }
+
+    /// Where the state file is.
+    pub fn state_path(&self) -> &Path {
+        &self.state_path
+    }
+
+    /// Saves `state` as the state file the first run starts from.
+    pub fn save(&self, state: &StateFile) {
+        let (mut store, _state) = StateStore::open(&self.state_path).expect("the state file reads");
+
+        store.save(state).expect("the state file saves");
+    }
+
+    /// How the next run is killed, if it is.
+    fn take_kill(&mut self) -> Option<(Duration, Kill)> {
+        let kill = if self.kills.is_multiple_of(2) {
+            Kill::Hard
+        } else {
+            Kill::Soft
+        };
+
+        let after = KILL_TIMES[self.kills / 2 % KILL_TIMES.len()];
+
+        self.kills += usize::from(self.is_killing);
+
+        self.is_killing.then_some((after, kill))
+    }
+
+    /// One run of `config`, from the state file with the last `--ack` applied, returning its
+    /// last save.
+    pub async fn run(&mut self, config: &Value) -> StateFile {
+        let kill = self.take_kill();
+
+        let job = Job {
+            apis: self.apis.clone(),
+            config: config.to_string(),
+            directory: self.directory.clone(),
+            state_path: self.state_path.clone(),
+            acked: self.acked,
+            kill,
+        };
+
+        let left = spawn(job).await;
+
+        // A run killed hard never hands its leases back, so they lapse, as they would in
+        // Pub/Sub before a caller ran botwatch again.
+        if left.is_killed && kill.is_some_and(|(_after, kill)| kill == Kill::Hard) {
+            self.apis.pubsub.expire_leases();
+        }
+
+        self.acked = choose_ack(self.acking, &left.lines, self.acked);
+        self.is_killing = self.is_killer && !self.is_killing;
+
+        self.runs.push(Run {
+            is_ended: is_ended(&left),
+            replays: left.replays,
+            lines: left.lines,
+            is_killed: left.is_killed,
+        });
+
+        self.saves.extend(left.saves);
+
+        left.saved
+    }
+}
