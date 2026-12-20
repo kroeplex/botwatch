@@ -76,10 +76,10 @@ struct Case {
 /// Where the spec's sources start.
 #[derive(Clone, Copy, Debug)]
 enum Start {
-    /// From a saved state, with the doorbell set through the `doorbell` key.
+    /// From a saved state.
     SavedState,
 
-    /// From each one's `start_after`, with the doorbell a ring source among them.
+    /// From each one's `start_after`.
     StartAfter,
 }
 
@@ -87,9 +87,6 @@ enum Start {
 struct Settings {
     case: Case,
     sources: Vec<Value>,
-
-    /// The doorbell, if the `doorbell` key sets it.
-    doorbell: Option<Value>,
 }
 
 impl Settings {
@@ -107,7 +104,7 @@ impl Settings {
 
         sources.extend(local.sources(is_started_after));
 
-        let (doorbell, state) = match start {
+        let state = match start {
             Start::SavedState => {
                 let mut states = BTreeMap::from([
                     (conversation::top_key(), conversation::saved_state()),
@@ -117,27 +114,15 @@ impl Settings {
 
                 states.extend(local.saved_states());
 
-                let state = StateFile {
+                StateFile {
                     sources: states,
                     ..StateFile::default()
-                };
-
-                (Some(conversation::doorbell()), state)
+                }
             }
-            Start::StartAfter => {
-                sources.push(conversation::ring_source());
-
-                (None, StateFile::default())
-            }
+            Start::StartAfter => StateFile::default(),
         };
 
-        let settings = Self {
-            case,
-            sources,
-            doorbell,
-        };
-
-        (settings, state)
+        (Self { case, sources }, state)
     }
 
     /// The config, each run of which waits up to `quiet_timeout` for an event.
@@ -150,7 +135,7 @@ impl Settings {
 
         let quiet_after = Span(QUIET_AFTER).to_string();
 
-        let mut config = json!({
+        json!({
             "quiet_timeout": Span(quiet_timeout).to_string(),
             "linger": Span(self.case.linger).to_string(),
             "ack": ack,
@@ -158,14 +143,9 @@ impl Settings {
                 "slack": {"quiet_after": quiet_after},
                 "github": {"quiet_after": quiet_after},
             },
+            "doorbell": conversation::doorbell(),
             "sources": self.sources,
-        });
-
-        if let Some(doorbell) = &self.doorbell {
-            config["doorbell"] = doorbell.clone();
-        }
-
-        config
+        })
     }
 }
 

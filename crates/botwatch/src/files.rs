@@ -1,5 +1,6 @@
-//! Local files: the atomic write a config and a state file are saved with, the lock on a
-//! config's directory, and random text for temporary names and fresh ids.
+//! Local files: the atomic write a config and a state file are saved with, the files named
+//! beside them, the lock on a config's directory, and random text for temporary names and
+//! fresh ids.
 
 use std::fs::File;
 use std::fs::OpenOptions;
@@ -10,8 +11,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::path::PathBuf;
 
-/// The permissions a new file gets, before the umask.
-const NEW_FILE_MODE: u32 = 0o644;
+/// The permissions a new config or state file gets, before the umask.
+pub const NEW_FILE_MODE: u32 = 0o644;
 
 /// `count` random bytes, from the system's source of randomness.
 pub fn random_bytes(count: usize) -> io::Result<Vec<u8>> {
@@ -38,6 +39,14 @@ pub fn fresh_id() -> io::Result<String> {
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
 
     Ok(to_hex(&bytes))
+}
+
+/// `path` with `suffix` after its file name, such as `state.yaml.lock` beside `state.yaml`.
+pub fn suffixed(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+
+    path.with_file_name(name)
 }
 
 /// `path` with a symlink followed to its target, so that a write goes through it. A path
@@ -73,8 +82,9 @@ fn write_temporary(directory: &Path, name: &str, text: &str, mode: u32) -> io::R
 /// Writes `text` to a temporary file beside `path`, then renames it over `path`, so a reader
 /// sees the old file or the new one, never a torn one. Both the file and the rename are
 /// synced to disk, the rename by syncing the directory. An existing file's permissions carry
-/// over, and a symlink is written through, to its target.
-pub fn write_atomically(path: &Path, text: &str) -> io::Result<()> {
+/// over; a new file is created with `new_mode`, as the umask narrows it. A symlink is written
+/// through, to its target.
+pub fn write_atomically(path: &Path, text: &str, new_mode: u32) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
     let target = std::path::absolute(resolve_target(path))?;
@@ -83,15 +93,17 @@ pub fn write_atomically(path: &Path, text: &str) -> io::Result<()> {
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
 
-    let mode = std::fs::metadata(&target)
+    let existing = std::fs::metadata(&target)
         .map(|metadata| metadata.permissions().mode())
-        .unwrap_or(NEW_FILE_MODE);
+        .ok();
 
-    let temporary = write_temporary(directory, &name, text, mode)?;
+    let temporary = write_temporary(directory, &name, text, existing.unwrap_or(new_mode))?;
 
     // An existing file's mode is set again, since the umask may have narrowed it.
-    let renamed = std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(mode))
-        .and_then(|()| std::fs::rename(&temporary, &target));
+    let restored = existing.map_or(Ok(()), |mode| {
+        std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(mode))
+    });
+    let renamed = restored.and_then(|()| std::fs::rename(&temporary, &target));
 
     if let Err(error) = renamed {
         let _ = std::fs::remove_file(&temporary);
@@ -125,11 +137,37 @@ mod tests {
         let path = directory.path().join("state.yaml");
         std::fs::write(&path, "old\n").unwrap();
 
-        write_atomically(&path, "new\n").unwrap();
+        write_atomically(&path, "new\n", NEW_FILE_MODE).unwrap();
 
         let names: Vec<_> = std::fs::read_dir(directory.path()).unwrap().collect();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
         assert_eq!(names.len(), 1);
+    }
+
+    #[test]
+    fn write_atomically_keeps_an_existing_files_mode_and_gives_a_new_one_its_own() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let existing = directory.path().join("state.yaml");
+        let new = directory.path().join("state.yaml.0x");
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        std::fs::write(&existing, "old\n").unwrap();
+        std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o640)).unwrap();
+
+        write_atomically(&existing, "new\n", 0o600).unwrap();
+        write_atomically(&new, "new\n", 0o600).unwrap();
+
+        assert_eq!(mode(&existing), 0o640);
+        assert_eq!(mode(&new) & !0o600, 0);
+    }
+
+    #[test]
+    fn suffixed_puts_the_suffix_after_the_file_name() {
+        assert_eq!(
+            suffixed(Path::new("/home/me/.botwatch/state.yaml"), ".lock"),
+            Path::new("/home/me/.botwatch/state.yaml.lock")
+        );
     }
 
     #[test]
@@ -140,7 +178,7 @@ mod tests {
         std::fs::write(&target, "old\n").unwrap();
         std::os::unix::fs::symlink(&target, &link).unwrap();
 
-        write_atomically(&link, "new\n").unwrap();
+        write_atomically(&link, "new\n", NEW_FILE_MODE).unwrap();
 
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\n");
         assert!(
@@ -157,7 +195,7 @@ mod tests {
         let path = directory.path().join("state.yaml");
         let relative = pathdiff(&path);
 
-        write_atomically(&relative, "new\n").unwrap();
+        write_atomically(&relative, "new\n", NEW_FILE_MODE).unwrap();
 
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new\n");
     }

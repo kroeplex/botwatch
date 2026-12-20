@@ -200,3 +200,27 @@ fn doorbell_reports_doorbell_failed_when_it_goes_down() {
         assert!(reads_of(&services.slack, RUNG) >= 1);
     });
 }
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn config_refuses_a_pubsub_source_that_rings() {
+    Harness::test(|harness| {
+        let ring_entry = serde_json::json!({
+            "type": "pubsub",
+            "subscription": RINGS,
+            "topic": RING_TOPIC,
+            "rings": "slack",
+            "safety_net": "10m",
+        });
+        harness.configure(&config::watching(
+            &[top_level(RUNG), ring_entry],
+            config::AWAKE,
+        ));
+
+        let finished = harness.watch(&[]);
+
+        finished.assert_code(2);
+        assert_eq!(finished.records(), []);
+        assert!(finished.stderr.contains("rings"), "{}", finished.stderr);
+    });
+}

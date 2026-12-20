@@ -320,9 +320,9 @@ In state.yaml but no longer configured, dropped on the next run:
 ```
 
 Validates the config, and the state file if given, and lists the defaults set
-and the doorbell, if any, set through the `doorbell` key or as a ring source,
-with its subscription, its topic, if any, and its safety net, then each
-source with the poll interval it runs at, or for a Pub/Sub source `pulled`
+and the doorbell, if any, with its subscription, its topic and its safety
+net, then each source with the poll interval it runs at, or for a Pub/Sub
+source `pulled`
 and the topic it's created on, if any, or for a command stream `streamed`, how long it reports edits, whether
 it discovers threads, its delay, and after how long it's reported quiet, its
 type's defaults applied, and, given the state, how far it has got, such as
@@ -356,7 +356,6 @@ With `--json` it prints one JSON object instead:
     "command": {"poll_interval": null, "timeout": null, "delay": null, "quiet_after": null}
   },
   "doorbell": null,
-  "ring": null,
   "sources": [
     {
       "key": "slack:C0123456789",
@@ -371,9 +370,8 @@ With `--json` it prints one JSON object instead:
 }
 ```
 
-`doorbell` is the `doorbell` key as written, and `ring` the doorbell as it
-runs, a ring source with `type`, `subscription`, `topic`, `rings` and
-`safety_net`, from either form, or `null` without one. A source's `config` is
+`doorbell` is the `doorbell` key as it runs, with its built-in
+`poll_interval`, or `null` without one. A source's `config` is
 as it runs, so its `exclude` leads with its type's default rules; don't
 repeat those in `add --exclude`. `state` is `null` for a source with no saved
 state, or when no `--state` is given. A Slack state's

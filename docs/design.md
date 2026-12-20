@@ -81,8 +81,9 @@ when sources are added or removed.
 `botwatch --config watch.yaml [--state state.yaml] [--ack SEQ]`:
 
 1. **Load.** It loads and validates the config. Given a state file, it takes
-   its [lock](#the-lock), and then loads it, noting its generation. Any of
-   these failing exits 2 before anything starts. So does a state file in a
+   its [lock](#the-lock), and then loads it, noting its generation, having
+   [migrated](#migrating-from-0x) a file 0.x wrote. Any of these failing
+   exits 2 before anything starts. So does a state file in a
    directory botwatch can't write to, `--ack` without `--state`, and a Pub/Sub
    source without `--state`, since it consumes what it reports and needs a
    durable record of it. It applies `--ack`, dropping the buffered events up
@@ -245,6 +246,24 @@ replayed, so a buffered one never starts the linger.
 **Delivery** is at-least-once, with acknowledgement. Every run writes the
 unacknowledged events again, first, until they are acknowledged. A replayed
 event keeps its `seq` and `id`, and callers dedupe on `(source, id)`.
+
+### Migrating from 0.x
+
+A state file starts with `version: 1`, its format's. One without a `version`
+is 0.x's, which a run migrates as it loads it, under its lock:
+- It reads the file by YAML 1.1's rules, as 0.x's PyYAML wrote it, so that a
+  scalar 0.x writes plain, such as a command id `2e5`, reads as the text it
+  was. Everything else botwatch reads is YAML 1.2.
+- It carries every stored state, configured or not, so a thread removed
+  before the upgrade still seeds its top level; when each source was last
+  active; and the buffer, each event with its `seq`, `id` and `replayed`
+  mark, and `next_seq`, so an `--ack` from 0.x's output acknowledges the
+  same events.
+- It keeps the 0.x file beside the new one, as `state.yaml.0x`, for 0.x to
+  pick up from where it left off, and saves the state in 1.0's form.
+
+A peek, or `show`, reads a 0.x file the same way and leaves it as it is. A
+state file of another `version` fails to load.
 
 ### Quiet sources
 
@@ -616,18 +635,17 @@ channel rings both views, edited or new. botwatch itself never publishes.
 test vectors.
 
 - **A ring source.** The doorbell is a Pub/Sub subscription that rings rather
-  than reports: a `pubsub` entry in `sources` with `rings: slack`, which takes
-  only `subscription`, `topic`, `rings` and `safety_net`, its sources' poll
-  interval while it's up. It configures the [Pub/Sub
-  engine](#the-pubsub-engine) rather than being a source in the select: it
-  has no key, state, activity or quiet reports, `defaults.pubsub` doesn't
-  apply to it, a run needs no `--state` for it, and `botwatch show` gives it a
-  line of its own. A config has at most one, since a Slack source takes one
-  doorbell, and a ring source and a Pub/Sub source can't share a
-  subscription, since they'd split its messages. The top-level `doorbell` key
-  is shorthand for one: `doorbell.pubsub` gives its `topic` and
-  `subscription`, and `doorbell.poll_interval` its `safety_net`, so both
-  forms run alike. The ring contract is Slack's alone.
+  than reports, set by the config's top-level `doorbell` key:
+  `doorbell.pubsub` gives its `topic` and `subscription`, and
+  `doorbell.poll_interval` its safety net, its sources' poll interval while
+  it's up. It's a service on the [Pub/Sub engine](#the-pubsub-engine) rather
+  than a source in the select: it has no key, state, activity or quiet
+  reports, `defaults.pubsub` doesn't apply to it, a run needs no `--state`
+  for it, and `botwatch show` gives it a line of its own. A `pubsub` entry in
+  `sources` is always a Pub/Sub source, and a config has at most one
+  doorbell, since a Slack source takes one. The doorbell and a Pub/Sub source
+  can't share a subscription, since they'd split its messages. The ring
+  contract is Slack's alone.
 - **The subscription.** Before any source starts, the run opens the
   subscription, through the engine, within 10s, creating it on `topic` if
   it's missing, with no filter, an acknowledgement deadline of 60s, 3 days'
@@ -832,8 +850,8 @@ symlinks, and polling follows a symlinked one.
 - **Include rules** (`filter.rs`, shared with the Pub/Sub and command
   sources). A rule maps field paths to patterns.
   A record matches a rule when every path exists in it and its value matches
-  the pattern in full, as a regular expression; it's reported when it matches
-  any rule, or always without any.
+  the pattern in full, as a regular expression in the `regex` crate's syntax;
+  it's reported when it matches any rule, or always without any.
   - A path is dotted object keys, such as `message.stop_reason`. It doesn't go
     into arrays, and a key that contains `.` can't be addressed.
   - A string value is matched as it is, and a number, boolean or null as its
@@ -1261,17 +1279,16 @@ everything a run does, in `crates/botwatch/src/`:
 | `peek.rs` | The peek policy, its `PeekRecord`, and `botwatch.source_unchecked` |
 | `config.rs` | The config: its sources, the run's two clocks and `ack`, kept as written, so that a config a command edits is written back as it was |
 | `settings.rs` | What source configs share: local paths, the local types' defaults, and the checks serde can't express |
-| `yaml.rs` | YAML as the config and the state file are read, every plain scalar by YAML 1.1's rules, and written |
-| `lax.rs` | Integers and booleans read as 0.x read them |
+| `yaml.rs` | YAML 1.2, as the config and the state file are read and written, through `serde_norway`, with a config's merge keys applied |
 | `duration.rs` | Durations as a config writes them |
 | `time.rs` | Times to the millisecond, written in RFC 3339 |
-| `state.rs` | `StateFile`, with each source's activity and the buffer, `StateStore`, which saves it with the generation check, and its `Lock`, for a run and for a peek |
+| `state.rs`, `state/` | `StateFile`, with each source's activity and the buffer, under its format's `version`, `StateStore`, which saves it with the generation check, and its `Lock`, for a run and for a peek; and the migration from 0.x, with its YAML 1.1 reader (`migration.rs`) |
 | `quiet.rs` | `Activity`, when a source was last active and reported, and the quiet report |
 | `record.rs` | The output `Record`, and the events a run writes itself |
 | `writer.rs` | The output's writer thread |
 | `delay.rs` | The capped delay's timing, shared by the file, git, Pub/Sub and command sources |
 | `filter.rs` | Include rules and fields, for the file, Pub/Sub and command sources |
-| `pattern.rs` | A config's regular expressions, translated where Rust's syntax reads them differently from Python's `re` |
+| `pattern.rs` | A config's regular expressions, in the `regex` crate's syntax, refusing a lookaround or a backreference by name |
 | `files.rs` | The atomic file write, the lock on a config's directory, and random names |
 | `http.rs` | HTTP calls for the API clients, retried by each service's rules |
 | `gcp.rs` | What the Google Cloud clients share: their authorization, its errors, `MAX_AUTH_FAILURES`, and reading Google's responses and the `Date` header |

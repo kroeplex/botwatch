@@ -219,11 +219,12 @@ mod tests {
     }
 
     #[test]
-    fn matches_by_a_lookahead() {
-        let not_tagged = rule(r"{text: '^(?!\[_Operator_ )'}");
+    fn deserialize_refuses_a_lookahead_saying_so() {
+        let error = crate::yaml::from_str::<ExcludeRule>(r"{text: '^(?!\[_Operator_ )'}")
+            .unwrap_err()
+            .to_string();
 
-        assert!(not_tagged.matches(&comment("kroebot", "Deploying 2.225.0 to stage")));
-        assert!(!not_tagged.matches(&comment("kroebot", "[_Operator_ o5xzj_] Deploying")));
+        assert!(error.contains("lookarounds aren't supported"), "{error}");
     }
 
     #[test]

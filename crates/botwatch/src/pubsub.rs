@@ -746,7 +746,7 @@ const NEEDS_STATE: &str = "a Pub/Sub source needs --state: it consumes the messa
                            needs a durable record of them";
 
 /// The Pub/Sub source type, whose sources take their feeds from the run's engine. It reads
-/// the config's ring source, the doorbell, too, which the doorbell's service runs.
+/// the config's doorbell, too, which the doorbell's service runs.
 pub struct PubsubType;
 
 impl TypedSourceType for PubsubType {
@@ -754,23 +754,25 @@ impl TypedSourceType for PubsubType {
 
     const KIND: &'static str = TYPE;
 
-    /// Checks the ring source, and that no source shares its subscription, since they'd split
-    /// its messages.
+    /// Checks the doorbell, and that no source shares its subscription, since they'd split its
+    /// messages.
     fn check_config(&self, config: &Config) -> Result<(), ConfigError> {
-        let ring = rings::ring(config)?;
-        let ring_key = ring.as_ref().map(|ring| key(&ring.subscription));
+        let doorbell = rings::doorbell(config)?;
+        let doorbell_key = doorbell
+            .as_ref()
+            .map(|doorbell| key(&doorbell.pubsub.subscription));
 
         let is_shared = config
             .sources()
             .iter()
             .filter(|source| source.kind() == TYPE)
             .filter_map(|source| PubsubConfig::parse(source).ok())
-            .any(|source| Some(source.key()) == ring_key);
+            .any(|source| Some(source.key()) == doorbell_key);
 
-        match ring {
-            Some(ring) if is_shared => Err(InvalidSetting(format!(
+        match doorbell {
+            Some(doorbell) if is_shared => Err(InvalidSetting(format!(
                 "{} is both the doorbell and a source: each needs a subscription of its own",
-                ring.subscription
+                doorbell.pubsub.subscription
             ))
             .into()),
             _ => Ok(()),
@@ -1351,22 +1353,22 @@ doorbell:
 "#;
 
     #[test]
-    fn check_config_reads_the_ring_and_refuses_one_sharing_a_sources_subscription() {
+    fn check_config_reads_the_doorbell_and_refuses_one_sharing_a_sources_subscription() {
         let shared = format!(
             "{DOORBELL}sources:\n  - {{type: pubsub, subscription: projects/my-project/subscriptions/botwatch-me}}\n"
         );
-        let entry = r#"{"sources": [{"type": "pubsub", "subscription": "projects/my-project/subscriptions/botwatch-me", "rings": "slack", "safety_net": "0s"}]}"#;
+        let ring_entry = r#"{"sources": [{"type": "pubsub", "subscription": "projects/my-project/subscriptions/botwatch-me", "rings": "slack"}]}"#;
 
         let config = registry().parse(DOORBELL, false).unwrap();
-        let ring = rings::ring(&config).unwrap().unwrap();
+        let doorbell = rings::doorbell(&config).unwrap().unwrap();
 
         assert_eq!(
-            ring.topic.as_deref(),
-            Some("projects/app-project/topics/slack-doorbells")
+            doorbell.pubsub.topic,
+            "projects/app-project/topics/slack-doorbells"
         );
-        assert_eq!(ring.safety_net, Some(Span(Duration::from_secs(600))));
+        assert_eq!(doorbell.safety_net(), Duration::from_secs(600));
         assert!(registry().parse(&shared, false).is_err());
-        assert!(registry().parse(entry, true).is_err());
+        assert!(registry().parse(ring_entry, true).is_err());
     }
 
     #[test]

@@ -5,7 +5,6 @@
 
 pub mod time;
 pub mod duration;
-pub mod lax;
 pub mod source;
 pub mod filter;
 pub mod pattern;

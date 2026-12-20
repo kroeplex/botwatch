@@ -323,7 +323,8 @@ impl Snapshot {
     }
 
     fn restore(&self, path: &Path) {
-        files::write_atomically(path, &self.0).expect("the state file is put back");
+        files::write_atomically(path, &self.0, files::NEW_FILE_MODE)
+            .expect("the state file is put back");
     }
 }
 
@@ -436,10 +437,10 @@ impl Job {
         let config = registry
             .parse(&self.config, true)
             .expect("the spec's config checks");
-        let ring = rings::ring(&config).expect("the spec's doorbell reads");
+        let doorbell = rings::doorbell(&config).expect("the spec's doorbell reads");
 
-        if let Some(ring) = ring {
-            registry.register_service(Box::new(DoorbellType::new(ring)));
+        if let Some(doorbell) = doorbell {
+            registry.register_service(Box::new(DoorbellType::new(doorbell)));
         }
 
         let (store, state) = StateStore::open(&self.state_path).expect("the state file reads");

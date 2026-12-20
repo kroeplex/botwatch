@@ -147,23 +147,12 @@ pub fn saved_state() -> Value {
     json!({"type": "slack", "after": PARENT})
 }
 
-/// The doorbell, as the `doorbell` key sets it, its safety net as short as the Slack sources'
-/// own poll interval, so that a ring changes only when they poll.
+/// The doorbell, its safety net as short as the Slack sources' own poll interval, so that a
+/// ring changes only when they poll.
 pub fn doorbell() -> Value {
     json!({
         "poll_interval": Span(POLL).to_string(),
         "pubsub": {"topic": RING_TOPIC, "subscription": RINGS},
-    })
-}
-
-/// The doorbell, as a ring source among the sources, with the same safety net.
-pub fn ring_source() -> Value {
-    json!({
-        "type": "pubsub",
-        "subscription": RINGS,
-        "topic": RING_TOPIC,
-        "rings": "slack",
-        "safety_net": Span(POLL).to_string(),
     })
 }
 

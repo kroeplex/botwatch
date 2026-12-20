@@ -179,7 +179,14 @@ output, acts on it, and starts its next wait with `--ack` set to the last
 
 ## Configuration
 
-A config is YAML, and JSON works too, since JSON is YAML.
+A config is YAML 1.2, so `yes`, `off`, `0777` and `1_000` are strings, and JSON
+works too, since JSON is YAML. Anchors and merge keys, `<<: *anchor`, share
+settings between mappings, though `add`, `remove` and `defaults` write the config
+back with them expanded. A setting reads only a value of its own type, so
+`discover_threads: yes` or `pull: '26'` fails the config. Patterns, such as an
+exclude rule's `text` and an include rule's, use the
+[`regex` crate's syntax](https://docs.rs/regex/latest/regex/#syntax), which has
+no lookarounds or backreferences: a pattern with either fails the config.
 
 ```yaml
 quiet_timeout: 55m   # how long to wait for the first event (default 20m)
@@ -264,23 +271,9 @@ doorbell:
     subscription: projects/my-project/subscriptions/botwatch-me  # yours alone
 ```
 
-The `doorbell` key is shorthand for a Pub/Sub entry in `sources` that rings
-Slack sources rather than reporting its messages, a ring source, and this
-does the same:
-
-```yaml
-sources:
-  - type: pubsub
-    subscription: projects/my-project/subscriptions/botwatch-me  # yours alone
-    topic: projects/app-project/topics/slack-doorbells   # optional: create the subscription on it
-    rings: slack
-    safety_net: 5m    # the rung sources' poll interval while it's up (default 5m)
-```
-
-A ring source takes only those settings, and `defaults.pubsub` doesn't apply
-to it. It isn't a source itself: it has no key, state or quiet reports, and a
-run needs no `--state` for it. A config has at most one, counting the
-`doorbell` key, and it can't share its subscription with a Pub/Sub source.
+The doorbell isn't a source itself: it has no key, state or quiet reports,
+`defaults.pubsub` doesn't apply to it, and a run needs no `--state` for it. It
+can't share its subscription with a Pub/Sub source.
 
 It needs three things:
 - **A publisher**, run by whoever runs the Slack app. It takes the app's
@@ -295,9 +288,9 @@ It needs three things:
   and `pubsub.subscriptions.consume` in the subscription's project, and
   Pub/Sub Subscriber on the topic. The first run creates the subscription. It
   keeps rings for 3 days while no run is listening, and expires after 4 days
-  without use. A ring source without `topic` takes the subscription as your
-  infrastructure made it, and needs only `pubsub.subscriptions.get` and
-  `pubsub.subscriptions.consume` on it.
+  without use. A subscription your infrastructure made needs only
+  `pubsub.subscriptions.get` and `pubsub.subscriptions.consume`, with `topic`
+  naming the topic it's attached to.
 
 Each caller needs a subscription of its own: callers sharing one split its
 doorbells. Polling stays the source of truth, so a doorbell that's down, or
