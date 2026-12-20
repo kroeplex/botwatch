@@ -23,7 +23,7 @@ jobs:
       ASSET: botwatch-${{ github.ref_name }}-${{ matrix.target }}
       TAG: ${{ github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
       - name: Build the botwatch binary
         run: cargo build --release --locked -p botwatch-cli
@@ -39,7 +39,7 @@ jobs:
           mkdir -p "dist/${ASSET}"
           cp target/release/botwatch LICENSE "dist/${ASSET}/"
           tar -czf "dist/${ASSET}.tar.gz" -C dist "${ASSET}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: ${{ env.ASSET }}
           path: dist/${{ env.ASSET }}.tar.gz
@@ -52,7 +52,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
