@@ -29,6 +29,7 @@ use crate::github::fake::at;
 use crate::slack::testing;
 use crate::slack::testing::FakeSlack;
 use crate::slack::testing::USER;
+use crate::spec::activity::Gates;
 use crate::spec::activity::QUIET_AFTER;
 use crate::spec::caller::Acking;
 use crate::spec::caller::Apis;
@@ -160,19 +161,25 @@ struct Made {
 
 /// The activity at every source, started: messages, edits and rings, comments and reviews,
 /// records, commits, Pub/Sub messages, IAM changes and command output, a step at a time; the
-/// posts and the push waiting on the state file at `state_path` as theirs say.
+/// posts and the push waiting at `gates` on the state file at `state_path`, as theirs say.
 fn start_activity(
     slack: &Arc<FakeSlack>,
     github: &FakeGitHub,
     local: &Local,
     state_path: &Path,
+    gates: &Gates,
 ) -> JoinHandle<Made> {
     let posting = conversation::post_over_time(
         Arc::clone(slack),
         Arc::clone(&local.pubsub),
         state_path.to_path_buf(),
+        gates.clone(),
     );
-    let reviewing = pull::post_over_time(Arc::clone(&github.pull), state_path.to_path_buf());
+    let reviewing = pull::post_over_time(
+        Arc::clone(&github.pull),
+        state_path.to_path_buf(),
+        gates.clone(),
+    );
     let appending = local::append_over_time(local.path.clone());
     let committing = local.commit_over_time();
     let publishing = local::publish_over_time(Arc::clone(&local.pubsub));
@@ -192,6 +199,28 @@ fn start_activity(
             streamed,
         }
     })
+}
+
+/// Runs again and again until `activity` is over. While a step waits at `gates` for a run to
+/// save what it needs, the runs wait [`PATIENT_QUIET_TIMEOUT`] and none is killed, so that one
+/// lasts long enough for every source to start, however slowly they do.
+async fn run_through(
+    activity: &JoinHandle<Made>,
+    gates: &Gates,
+    caller: &mut Caller,
+    settings: &Settings,
+) {
+    let config = settings.config(QUIET_TIMEOUT);
+    let patient = settings.config(PATIENT_QUIET_TIMEOUT);
+
+    while !activity.is_finished() {
+        if gates.is_waiting() {
+            caller.is_killing = false;
+            caller.run(&patient).await;
+        } else {
+            caller.run(&config).await;
+        }
+    }
 }
 
 /// Whether the sources have caught up with the activity, as `state` says: the top level and
@@ -342,12 +371,10 @@ async fn watch_in_runs(start: Start, case: Case) -> Watched {
     let mut caller = Caller::new(apis, directory.path(), case.acking, case.is_killing);
     caller.save(&state);
 
-    let config = settings.config(QUIET_TIMEOUT);
-    let activity = start_activity(&slack, &github, &local, caller.state_path());
+    let gates = Gates::default();
+    let activity = start_activity(&slack, &github, &local, caller.state_path(), &gates);
 
-    while !activity.is_finished() {
-        caller.run(&config).await;
-    }
+    run_through(&activity, &gates, &mut caller, &settings).await;
 
     let made = activity.await.expect("the activity finishes");
 

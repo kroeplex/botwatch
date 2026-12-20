@@ -19,6 +19,7 @@ use crate::github::fake::Pull;
 use crate::github::fake::REPO;
 use crate::github::fake::at;
 use crate::spec::activity;
+use crate::spec::activity::Gates;
 use crate::spec::activity::POLL;
 use crate::spec::activity::STEPS;
 use crate::state::StateFile;
@@ -113,19 +114,16 @@ fn is_head_saved(path: &Path) -> bool {
     })
 }
 
-/// Waits until the state file at `path` holds the pull request's head, since until a state
-/// with its head is first saved, a run measures pushes from the head at its start.
-async fn wait_for_saved_head(path: &Path) {
-    while !is_head_saved(path) {
-        tokio::time::sleep(POLL).await;
-    }
-}
-
 /// Posts a comment or a review every step, as GitHub's clock moves on, and the rest of
 /// [`post_step`]'s activity, after starting a review that it submits last, pushing once the
-/// state file at `state_path` holds the head it replaces. Returns the IDs of the events it
-/// makes.
-pub async fn post_over_time(pull: Arc<Mutex<Pull>>, state_path: PathBuf) -> Vec<String> {
+/// state file at `state_path` holds the head it replaces, waiting at `gates` till then, since
+/// until a state with its head is first saved, a run measures pushes from the head at its
+/// start. Returns the IDs of the events it makes.
+pub async fn post_over_time(
+    pull: Arc<Mutex<Pull>>,
+    state_path: PathBuf,
+    gates: Gates,
+) -> Vec<String> {
     let early = {
         let mut pull = lock(&pull);
         let early = pull.start_review("reviewer");
@@ -140,7 +138,7 @@ pub async fn post_over_time(pull: Arc<Mutex<Pull>>, state_path: PathBuf) -> Vec<
         activity::step().await;
 
         if number == PUSH_STEP {
-            wait_for_saved_head(&state_path).await;
+            gates.wait_until(|| is_head_saved(&state_path)).await;
         }
 
         ids.extend(post_step(&mut lock(&pull), number));

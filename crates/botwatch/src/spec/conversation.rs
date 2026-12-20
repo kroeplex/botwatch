@@ -16,6 +16,7 @@ use crate::slack::testing::CONVERSATION;
 use crate::slack::testing::FakeSlack;
 use crate::slack::testing::USER;
 use crate::spec::activity;
+use crate::spec::activity::Gates;
 use crate::spec::activity::POLL;
 use crate::spec::activity::STEPS;
 use crate::state::StateFile;
@@ -101,13 +102,13 @@ fn scrolled_out_by(number: u64) -> Option<u64> {
         .filter(|scrolled| *scrolled > 0)
 }
 
-/// Waits until the state file at `path` shows top-level message `number` read at its last
-/// edit: the spec holds a message's edits to being reported while it's in the shared page,
-/// so the activity scrolls it out only once a poll has read it there.
-async fn wait_for_read(path: &Path, number: u64) {
-    while !StateFile::load(path).is_ok_and(|state| has_read_last_edit(&state, number)) {
-        tokio::time::sleep(POLL).await;
-    }
+/// Waits at `gates` until the state file at `path` shows top-level message `number` read at
+/// its last edit: the spec holds a message's edits to being reported while it's in the
+/// shared page, so the activity scrolls it out only once a poll has read it there.
+async fn wait_for_read(gates: &Gates, path: &Path, number: u64) {
+    let is_read = || StateFile::load(path).is_ok_and(|state| has_read_last_edit(&state, number));
+
+    gates.wait_until(is_read).await;
 }
 
 /// A source watching edits to the conversation's top level, discovering threads, or with
@@ -210,11 +211,13 @@ fn post_step(slack: &FakeSlack, pubsub: &FakePubSub, number: u64) -> Vec<String>
 /// Posts a message every step, alternating between the thread and the top level, and edits
 /// each at each of the next two steps, ringing the doorbell for each, as a publisher would.
 /// It posts a top-level message only once the state file at `state_path` shows the one it
-/// scrolls out of the shared page read at its last edit. Returns the rings' message IDs.
+/// scrolls out of the shared page read at its last edit, waiting at `gates` till then.
+/// Returns the rings' message IDs.
 pub async fn post_over_time(
     slack: Arc<FakeSlack>,
     pubsub: Arc<FakePubSub>,
     state_path: PathBuf,
+    gates: Gates,
 ) -> Vec<String> {
     let mut rings = Vec::new();
 
@@ -222,7 +225,7 @@ pub async fn post_over_time(
         activity::step().await;
 
         if let Some(scrolled) = scrolled_out_by(number).filter(|_| thread_of(number).is_none()) {
-            wait_for_read(&state_path, scrolled).await;
+            wait_for_read(&gates, &state_path, scrolled).await;
         }
 
         rings.extend(post_step(&slack, &pubsub, number));
