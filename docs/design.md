@@ -1678,16 +1678,17 @@ Checked by `crates/botwatch/src/spec.rs`, which runs the engine in-process
 again and again, as a caller does, from a saved state in some cases and from
 each source's `start_after` in the others. Its cases acknowledge none, all, or
 a prefix of each run's output, or acknowledge by `ack: exit`, and some kill
-every other run once it has written something and before it departs: as
-SIGKILL does, a save in flight landing or lost, at times just as a Pub/Sub
-source hands an update over; or as SIGTERM does, through the stop token. The
-kills follow a fixed rotation, so that a failure reproduces. Each run's
-replays are checked against what the caller acknowledged, by its own account.
-Its thread and pull request have a
-`quiet_after`, so quiet reports ride along, and it checks they are delivered
-like events without ever waking the caller. Its file, git and Pub/Sub sources
-have a delay, so holds are saved, and resumed, across runs that end and runs
-that are killed, and its git history has a merge. Its subscription holds a
+every other run before it departs. The first two kills come as SIGKILL does, at
+a Pub/Sub source's update: as it's handed over, its save lost, and as its save
+lands, before the source is told. The rest come once the run has written
+something: as SIGKILL does, a save in flight landing, or lost just after a
+write; or as SIGTERM does, through the stop token. The kills follow a fixed
+rotation, so that a failure reproduces. Each run's replays are checked against
+what the caller acknowledged, by its own account. Its thread and pull request
+have a `quiet_after`, so quiet reports ride along, and it checks they are
+delivered like events without ever waking the caller. Its file, git and Pub/Sub
+sources have a delay, so holds are saved, and resumed, across runs that end and
+runs that are killed, and its git history has a merge. Its subscription holds a
 message published before the source started, which is never reported, and
 delivers what's leased again twice along the way. Its IAM source watches one
 member on a bucket whose bindings are granted, revoked, retitled and changed
@@ -1698,5 +1699,5 @@ cursor it resumes inclusively, each step ending on a record it reports. Its
 Slack sources have a doorbell, rung for each post and edit, on the engine the
 Pub/Sub source uses. Where the spec's form rests on a saved state, the activity
 waits for a run to leave it, as no later kill can undo: a top-level post that
-scrolls a message out of the shared page waits until the message is read at
-its last edit, and the push waits until the pull request's head is saved.
+scrolls a message out of the shared page waits until the message is read at its
+last edit, and the push waits until the pull request's head is saved.

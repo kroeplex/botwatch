@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -63,14 +64,11 @@ pub const KILL_TIMES: [Duration; 3] = [
     Duration::from_millis(250),
 ];
 
-/// How often a run that's to be killed is checked for output.
-const OUTPUT_POLL: Duration = Duration::from_millis(1);
-
 /// The token GitHub sources read with, which the fake ignores.
 const GITHUB_TOKEN: &str = "ghp-0123456789abcdef";
 
-/// The type of the sources a kill at a handover waits for: Pub/Sub's, whose messages are
-/// acknowledged to Pub/Sub once saved, and which the activity publishes to at every step.
+/// The type of the sources whose updates the first kills wait for: Pub/Sub's, whose messages
+/// are acknowledged to Pub/Sub once saved, and which the activity publishes to at every step.
 const HANDOVER_TYPE: &str = "pubsub";
 
 /// How a run is killed.
@@ -79,45 +77,75 @@ enum Kill {
     /// As by SIGKILL, dropped wherever it is, a save in flight landing, its rename made.
     Hard,
 
-    /// As by SIGKILL, dropped wherever it is, a save in flight lost, its rename never made.
+    /// As by SIGKILL, just after the run writes something, a save in flight lost, its rename
+    /// never made: where a run that wrote an update's records before saving it would lose the
+    /// save of what it wrote.
     HardLosingSave,
 
     /// As by SIGTERM, through its stop token.
     Soft,
 
-    /// As by SIGKILL, just as a source of the type [`HANDOVER_TYPE`] hands over an update with
-    /// events, the save of it landing or lost: where a source that acknowledged what it
-    /// reported before the save would lose it, or one that dropped no redelivery would report
-    /// it twice.
-    AtHandover { loses_save: bool },
+    /// As by SIGKILL, the first time from its start that a source of the type
+    /// [`HANDOVER_TYPE`] hands over an update with events, the save of it lost: where a source
+    /// that acknowledged what it reported before the save would lose it.
+    AtHandover,
+
+    /// As by SIGKILL, the first time from its start that the save of such an update lands,
+    /// before the source is told: where a source that reported a redelivery of what it had
+    /// reported would report it twice.
+    AtSave,
 }
 
-/// The `number`th kill. A case's first two are at a handover, the first losing the save and
-/// the second letting it land, both while the activity still publishes; then hard, hard
-/// losing a save, and soft, in turn, each after each of [`KILL_TIMES`] in turn.
+/// The `number`th kill, and how long after its run starts it comes, or later. A case's first
+/// two are at a Pub/Sub source's update, as it's handed over and as its save lands, both while
+/// the activity still publishes; then hard, hard losing a save, and soft, in turn, each after
+/// each of [`KILL_TIMES`] in turn.
 fn nth_kill(number: usize) -> (Duration, Kill) {
     let kinds = [Kill::Hard, Kill::HardLosingSave, Kill::Soft];
 
-    let (round, kill) = match number.checked_sub(2) {
-        None => (
-            0,
-            Kill::AtHandover {
-                loses_save: number == 0,
-            },
-        ),
-        Some(later) => (later / kinds.len(), kinds[later % kinds.len()]),
-    };
+    match number {
+        0 => (Duration::ZERO, Kill::AtHandover),
+        1 => (Duration::ZERO, Kill::AtSave),
+        _ => {
+            let later = number - 2;
 
-    (KILL_TIMES[round % KILL_TIMES.len()], kill)
+            (
+                KILL_TIMES[later / kinds.len() % KILL_TIMES.len()],
+                kinds[later % kinds.len()],
+            )
+        }
+    }
 }
 
-/// An output that keeps what's written, which the caller reads as it stands.
+/// Waits on `signal` until `is_done` holds, checking it again after each signal.
+async fn wait_until(signal: &Notify, is_done: impl Fn() -> bool) {
+    let mut is_met = false;
+
+    while !is_met {
+        let signalled = signal.notified();
+        tokio::pin!(signalled);
+        signalled.as_mut().enable();
+
+        is_met = is_done();
+
+        if !is_met {
+            signalled.await;
+        }
+    }
+}
+
+/// An output that keeps what's written, which the caller reads as it stands, with a signal
+/// for each write.
 #[derive(Clone, Default)]
-struct Output(Arc<Mutex<Vec<u8>>>);
+struct Output {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    written: Arc<Notify>,
+}
 
 impl Write for Output {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.bytes().extend_from_slice(bytes);
+        self.written.notify_waiters();
 
         Ok(bytes.len())
     }
@@ -129,11 +157,16 @@ impl Write for Output {
 
 impl Output {
     fn bytes(&self) -> MutexGuard<'_, Vec<u8>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.bytes.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn is_empty(&self) -> bool {
-        self.bytes().is_empty()
+    fn len(&self) -> usize {
+        self.bytes().len()
+    }
+
+    /// Waits until it holds more than `length` bytes.
+    async fn wait_past(&self, length: usize) {
+        wait_until(&self.written, || self.len() > length).await;
     }
 
     /// Each record written so far.
@@ -147,62 +180,80 @@ impl Output {
 }
 
 /// What a run's sources did, as the caller observes them: the states the run saved for them,
-/// as it tells each its update is saved, the type of each that handed over an update with
-/// events, with a signal for each, and how many of them the run still holds.
-#[derive(Default)]
+/// as it tells each its update is saved; how many updates with events sources of the type
+/// [`HANDOVER_TYPE`] handed over; whether the run was kept from telling one such update is
+/// saved, with a signal for each of those; and how many sources the run still holds.
 struct Observations {
     saves: Mutex<Vec<Value>>,
-    handovers: Mutex<Vec<String>>,
-    handed_over: Notify,
+    handovers: AtomicUsize,
+
+    /// Whether the run is kept from telling a source of the type [`HANDOVER_TYPE`] that an
+    /// update with events is saved, and anything after, as a run killed as that save lands
+    /// would be.
+    is_withholding: bool,
+
+    is_withheld: AtomicBool,
+    signal: Notify,
     held: AtomicUsize,
 }
 
 impl Observations {
+    fn new(is_withholding: bool) -> Self {
+        Self {
+            saves: Mutex::default(),
+            handovers: AtomicUsize::new(0),
+            is_withholding,
+            is_withheld: AtomicBool::new(false),
+            signal: Notify::new(),
+            held: AtomicUsize::new(0),
+        }
+    }
+
     /// Whether the run has let go of every source, as it does once it departs or stops. One
     /// that has written something has taken them all up.
     fn is_departed(&self) -> bool {
         self.held.load(Ordering::SeqCst) == 0
     }
 
-    fn handovers(&self) -> MutexGuard<'_, Vec<String>> {
-        self.handovers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    /// Notes that a source of the type [`HANDOVER_TYPE`] handed over an update with events.
+    fn hand_over(&self) {
+        self.handovers.fetch_add(1, Ordering::SeqCst);
+        self.signal.notify_waiters();
     }
 
-    /// Notes that a source of the type `kind` handed over an update with events.
-    fn hand_over(&self, kind: &str) {
-        self.handovers().push(kind.to_owned());
-        self.handed_over.notify_waiters();
+    /// Waits until a source of the type [`HANDOVER_TYPE`] hands over an update with events,
+    /// from now on.
+    async fn wait_for_handover(&self) {
+        let since = self.handovers.load(Ordering::SeqCst);
+
+        wait_until(&self.signal, || {
+            self.handovers.load(Ordering::SeqCst) > since
+        })
+        .await;
     }
 
-    /// Waits until a source of the type `kind` hands over an update with events, from now on.
-    async fn wait_for_handover(&self, kind: &str) {
-        let since = self.handovers().len();
-        let mut is_handed_over = false;
+    /// Notes that the run was kept from telling a source its update is saved.
+    fn withhold(&self) {
+        self.is_withheld.store(true, Ordering::SeqCst);
+        self.signal.notify_waiters();
+    }
 
-        while !is_handed_over {
-            let handed_over = self.handed_over.notified();
-            tokio::pin!(handed_over);
-            handed_over.as_mut().enable();
-
-            is_handed_over = self.handovers()[since..]
-                .iter()
-                .any(|handover| handover == kind);
-
-            if !is_handed_over {
-                handed_over.await;
-            }
-        }
+    /// Waits until the run is kept from telling a source its update is saved.
+    async fn wait_for_withheld(&self) {
+        wait_until(&self.signal, || self.is_withheld.load(Ordering::SeqCst)).await;
     }
 }
 
-/// A source whose saved states and handovers the caller observes.
+/// A source whose saved states and updates the caller observes.
 struct Observed {
     source: BoxSource,
 
-    /// The state of the update it delivered last, until it's saved.
-    delivered: Option<Value>,
+    /// The state of the update it delivered last, until it's saved, and whether that update
+    /// is one with events from a source of the type [`HANDOVER_TYPE`].
+    delivered: Option<(Value, bool)>,
+
+    /// Whether the run's saves are no longer passed on to it.
+    is_withheld: bool,
 
     observations: Arc<Observations>,
 }
@@ -213,11 +264,13 @@ impl ErasedSource for Observed {
             let step = self.source.next().await;
 
             if let Ok(Step::Update(update)) = &step {
-                self.delivered = Some(update.state.clone());
+                let is_handover =
+                    !update.events.is_empty() && update.state["type"] == HANDOVER_TYPE;
 
-                if !update.events.is_empty() {
-                    self.observations
-                        .hand_over(update.state["type"].as_str().unwrap_or_default());
+                self.delivered = Some((update.state.clone(), is_handover));
+
+                if is_handover {
+                    self.observations.hand_over();
                 }
             }
 
@@ -226,7 +279,9 @@ impl ErasedSource for Observed {
     }
 
     fn saved(&mut self) {
-        if let Some(state) = self.delivered.take() {
+        if let Some((state, is_handover)) = self.delivered.take() {
+            self.is_withheld |= is_handover && self.observations.is_withholding;
+
             self.observations
                 .saves
                 .lock()
@@ -234,7 +289,11 @@ impl ErasedSource for Observed {
                 .push(state);
         }
 
-        self.source.saved();
+        if self.is_withheld {
+            self.observations.withhold();
+        } else {
+            self.source.saved();
+        }
     }
 }
 
@@ -251,6 +310,7 @@ fn observe(source: BoxSource, observations: &Arc<Observations>) -> BoxSource {
     Box::new(Observed {
         source,
         delivered: None,
+        is_withheld: false,
         observations: Arc::clone(observations),
     })
 }
@@ -260,9 +320,16 @@ fn observe(source: BoxSource, observations: &Arc<Observations>) -> BoxSource {
 async fn wait_for_output(after: Duration, output: &Output) {
     tokio::time::sleep(after).await;
 
-    while output.is_empty() {
-        tokio::time::sleep(OUTPUT_POLL).await;
-    }
+    output.wait_past(0).await;
+}
+
+/// Waits `after`, and then until the run writes something more, so that a kill lands just
+/// after a write.
+async fn wait_for_a_write(after: Duration, output: &Output) {
+    tokio::time::sleep(after).await;
+
+    let length = output.len();
+    output.wait_past(length).await;
 }
 
 /// The state file's text as a kill found it, put back once the run is gone, so that a save
@@ -312,11 +379,11 @@ async fn run_until_killed(
             is_killed: false,
             lost: None,
         },
-        (None, Kill::Hard | Kill::AtHandover { loses_save: false }) => Ended {
+        (None, Kill::Hard | Kill::AtSave) => Ended {
             is_killed: true,
             lost: None,
         },
-        (None, Kill::HardLosingSave | Kill::AtHandover { loses_save: true }) => Ended {
+        (None, Kill::HardLosingSave | Kill::AtHandover) => Ended {
             is_killed: true,
             lost: Some(Snapshot::take(state_path)),
         },
@@ -464,9 +531,10 @@ impl Job {
             .expect("a run saves its state and writes its output")
     }
 
-    /// Runs, killing the run as the job says, if it does, `after` it starts, or later, once
-    /// it has written something, and for a kill at a handover, once a source of its type hands
-    /// one over, but never once it has departed, so that a killed run never made its final
+    /// Runs, killing the run as the job says, if it does: `after` it starts, or later, once it
+    /// has written something; for a kill that loses a save, once it next writes something; and
+    /// for a kill at a Pub/Sub source's update, as it first comes; but never once it has
+    /// departed, so that a killed run never made its final
     /// save; returning the buffer it started with and how it ended.
     async fn watch(
         &self,
@@ -487,10 +555,11 @@ impl Job {
         let ended = match self.kill {
             Some((after, kill)) => {
                 let killing = async {
-                    wait_for_output(after, output).await;
-
-                    if let Kill::AtHandover { .. } = kill {
-                        observations.wait_for_handover(HANDOVER_TYPE).await;
+                    match kill {
+                        Kill::AtHandover => observations.wait_for_handover().await,
+                        Kill::AtSave => observations.wait_for_withheld().await,
+                        Kill::HardLosingSave => wait_for_a_write(after, output).await,
+                        Kill::Hard | Kill::Soft => wait_for_output(after, output).await,
                     }
 
                     // The run is polled only between polls of this, so it can't depart between
@@ -527,7 +596,8 @@ impl Job {
             .expect("a run's runtime starts");
 
         let output = Output::default();
-        let observations = Arc::new(Observations::default());
+        let is_withholding = self.kill.is_some_and(|(_after, kill)| kill == Kill::AtSave);
+        let observations = Arc::new(Observations::new(is_withholding));
 
         let (replays, ended) = runtime.block_on(self.watch(&output, &observations));
 

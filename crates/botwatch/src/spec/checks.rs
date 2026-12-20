@@ -119,6 +119,10 @@ fn check_new(run: &Run, written: &mut BTreeMap<u64, Record>) {
     let newest = written.keys().next_back().copied().unwrap_or_default();
 
     let known: BTreeSet<(String, String)> = written.values().map(identify).collect();
+    let repeated: Vec<&Record> = new
+        .iter()
+        .filter(|line| known.contains(&identify(line)))
+        .collect();
 
     assert!(
         new.iter()
@@ -132,10 +136,7 @@ fn check_new(run: &Run, written: &mut BTreeMap<u64, Record>) {
         new.windows(2).all(|pair| pair[0].seq < pair[1].seq),
         "{new:?}"
     );
-    assert!(
-        new.iter().all(|line| !known.contains(&identify(line))),
-        "{new:?}"
-    );
+    assert!(repeated.is_empty(), "{repeated:?}");
 
     written.extend(new.iter().map(|line| (line.seq, line.clone())));
 }

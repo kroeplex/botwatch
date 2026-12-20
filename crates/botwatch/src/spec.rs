@@ -200,24 +200,21 @@ fn start_activity(
 }
 
 /// Runs again and again until `activity` is over. While a step waits at `gates` for a run to
-/// save what it needs, the runs wait [`PATIENT_QUIET_TIMEOUT`] and none is killed, so that one
-/// lasts long enough for every source to start, however slowly they do.
+/// leave what it needs, the runs wait [`PATIENT_QUIET_TIMEOUT`], so that those not killed last
+/// long enough for every source to start, however slowly they do.
 async fn run_through(
     activity: &JoinHandle<Made>,
     gates: &Gates,
     caller: &mut Caller,
     settings: &Settings,
 ) {
-    let config = settings.config(QUIET_TIMEOUT);
+    let eager = settings.config(QUIET_TIMEOUT);
     let patient = settings.config(PATIENT_QUIET_TIMEOUT);
 
     while !activity.is_finished() {
-        if gates.is_waiting() {
-            caller.is_killing = false;
-            caller.run(&patient).await;
-        } else {
-            caller.run(&config).await;
-        }
+        let config = if gates.is_waiting() { &patient } else { &eager };
+
+        caller.run(config).await;
     }
 }
 
