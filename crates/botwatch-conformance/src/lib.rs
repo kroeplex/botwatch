@@ -1,10 +1,8 @@
-//! Black-box conformance tests for a `botwatch` binary. Its tests, under `tests/`, run the
-//! binary that `BOTWATCH_BIN` names on scratch configs and state files, against fakes of the
-//! APIs it calls, and compare its records, exit statuses and state files with the contract
-//! every implementation keeps.
-//! Each test is ignored unless asked for, since it needs a binary:
-//! `BOTWATCH_BIN=PATH cargo test -p botwatch-conformance -- --include-ignored`. The Google
-//! Cloud tests also need `openssl` on `PATH`, which generates their service account's key.
+//! Black-box conformance tests for a `botwatch` binary: its tests, under `tests/`, run the
+//! binary `BOTWATCH_BIN` names against fakes of the APIs it calls, and compare its records,
+//! exit statuses and state files with botwatch's contract. Each is ignored unless asked for,
+//! which `scripts/ci` does. The Google Cloud tests also need `openssl` on `PATH`, for their
+//! service account's key, and the lock's test needs `python3`, to run its lock holder.
 
 pub mod transcript;
 pub mod record;
