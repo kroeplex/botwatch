@@ -17,9 +17,14 @@ settings::pre_release() {
 }
 
 settings::post_release() {
-  base::log_info "Fast-forwarding the latest branch..."
-  git fetch . HEAD:latest
-  if ((_arg__push == 1)); then
-    git push origin latest
+  # Semver marks a prerelease with a `-` before any `+` build metadata.
+  if [[ "${_arg__new_version%%+*}" == *-* ]]; then
+    base::log_info 'Leaving the latest branch alone for prerelease %s.' "${_arg__new_version}"
+  else
+    base::log_info "Fast-forwarding the latest branch..."
+    git fetch . HEAD:latest
+    if ((_arg__push == 1)); then
+      git push origin latest
+    fi
   fi
 }
