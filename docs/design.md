@@ -91,7 +91,7 @@ when sources are added or removed.
    sources of their own, and given the positions of those just removed
    ([thread discovery](#thread-discovery)).
 4. **Select.** It waits on all of them at once, using turbopipes' `aselect`,
-   through `botwatch.select` (`_select.py`). For each update, it adds the
+   through `botwatch.select`. For each update, it adds the
    events to the buffer and saves the state file, then hands them to the
    writer and goes back to the select. `aselect` resumes a source only once
    the run comes back for another update, so a source resumed after a `yield`
@@ -115,7 +115,7 @@ when sources are added or removed.
    event it replayed marked `replayed`. The saved state holds each configured
    source's state from its last update, and its activity.
 
-**Records.** Each line of output is a `Record` (`_run.py`): `seq`, `replay`,
+**Records.** Each line of output is a `Record` (`record.rs`): `seq`, `replay`,
 `wake`, `source` and `event`. `wake` is true for a new event and for a replay
 that hasn't woken the caller before, and false for a replay riding along, for
 a failure and for a quiet report, so a caller can tell a run that printed
@@ -248,7 +248,7 @@ the record the caller would need to prune them, and reports a source that has
 been quiet for its `quiet_after`, and again after every further `quiet_after`
 it stays quiet. Removing it stays the caller's call: a run never edits the
 config. [RFC 0016](issues/0016.md) has the reasoning. The logic is in
-`_quiet.py` and the run's `_Ledger`.
+`quiet.rs` and the engine (`engine.rs`).
 
 - **Activity.** The state file's `active` holds, for each source, an
   `Activity`: `at`, when it was last active, by the local clock to the
@@ -283,7 +283,7 @@ config. [RFC 0016](issues/0016.md) has the reasoning. The logic is in
 ## Peek
 
 `botwatch peek --config CONFIG --state STATE [--idle D] [--timeout D]`
-(`_peek.py`) makes one bounded look at a watch set and prints what a run
+(`peek.rs`) makes one bounded look at a watch set and prints what a run
 would report, changing nothing a run relies on. A supervisor can thus tell a
 caller that has stopped while something waits for it, which only a run could
 otherwise show, and a run would consume it. [0023](issues/0023.md) has the
@@ -421,7 +421,7 @@ by a command never gains a `d` that an older botwatch would reject.
 
 `slack.watch(client, conversation, state=…, thread_ts=…, poll_interval=…,
 active_poll_interval=…, active_window=…, edit_window=…, doorbell=…,
-discovery=…)` (`slack/_watch.py`) watches a conversation's top level through
+discovery=…)` (`slack.rs`) watches a conversation's top level through
 `conversations.history`, or one thread through `conversations.replies`. It
 polls because only the Web API covers the gaps between runs: Slack keeps the
 backlog, while the Events API and Socket Mode drop whatever arrives when no run
@@ -504,13 +504,13 @@ is listening.
 
   Idle threads, the common case, therefore cost nothing beyond the shared
   call, once their reported replies have aged out of `edit_window`. All of
-  this stays inside the client and `_watch.py`: each source is still its own
-  generator.
-- **The client** (`slack/_api.py`) parses Slack's responses into private
-  models. It retries rate limiting (honouring `Retry-After`), server errors and
-  network errors without limit, through `_utils/http.py`, logging each retry
-  to stderr. A Slack error response raises `SlackError`.
-- **Events** are botwatch's own models (`slack/_events.py`).
+  this stays inside the client and the poller (`slack/poller.rs`): each source
+  is still its own generator.
+- **The client** (`slack/api.rs`, over `slack/web.rs`) parses Slack's
+  responses into private models. It retries rate limiting (honouring
+  `Retry-After`), server errors and network errors without limit, through
+  `http.rs`, logging each retry to stderr. A Slack error response raises `SlackError`.
+- **Events** are botwatch's own models (`slack/events.rs`).
   `slack.MessagePosted` carries `conversation`, `ts`, `thread_ts`, `user`,
   `bot_id`, `username`, `subtype` and `text`. `slack.MessageEdited` carries
   the same, with the message's current text, plus `edited_ts`, the edit's own
@@ -529,7 +529,7 @@ other thread would go unseen, including in one the caller stopped watching.
 A top-level source with `discover_threads` announces such a reply as
 `slack.thread_active`, and the caller decides what to do, typically adding a
 thread source. botwatch never edits the config itself. [RFC
-0020](issues/0020.md) has the reasoning. The logic is in `slack/_threads.py`.
+0020](issues/0020.md) has the reasoning. The logic is in `slack/threads.rs`.
 
 - **The announcement.** `slack.ThreadActive` carries `conversation`,
   `thread_ts`, `since`, `latest_reply` (the newest reply's `ts` as the source
@@ -629,7 +629,7 @@ test vectors.
   most of what happened meanwhile, but not a reply in a thread found only
   through its ring. Without `topic`, a missing subscription leaves the
   doorbell down. botwatch never changes an existing subscription.
-  `pubsub.RingSource` (`pubsub/_rings.py`) then pulls continuously, rather
+  `pubsub.RingSource` (`pubsub/rings.rs`) then pulls continuously, rather
   than on demand as a source's feed does, setting each batch's lease to 60s
   once, long enough for a ring's poll and its retries.
 - **Listening.** Each Slack source gets a `Listener` for its view: the top
@@ -704,7 +704,7 @@ test vectors.
 ## The GitHub source
 
 `github.watch(client, repo, pull, state=…, poll_interval=…)`
-(`github/_watch.py`) watches one pull request through the REST API.
+(`github.rs`) watches one pull request through the REST API.
 
 - **What it reports.**
   - `github.comment_posted` for each conversation comment.
@@ -753,9 +753,9 @@ test vectors.
   issue events, and the head's check runs, check suites and statuses. When a
   review is new, it lists every diff comment, grouped into its review, and
   when the head has moved, it reads the new head commit. A pure
-  step, `_apply_poll`, keeps the events not yet reported, oldest first, and
+  step, `apply_poll`, keeps the events not yet reported, oldest first, and
   advances the state.
-- **The client** (`github/_api.py`) counts a list's pages, since a 304 carries
+- **The client** (`github/api.rs`) counts a list's pages, since a 304 carries
   no `Link` header, and keeps each page's `ETag` to ask again conditionally.
   An unchanged poll is then answered with 304s, which GitHub doesn't count
   against the rate limit. It retries rate limiting (honouring `Retry-After`,
@@ -777,7 +777,7 @@ and reporting each change would wake the caller as often. File, git,
 Pub/Sub and command sources take `delay`, a duration, `0s` by default, which
 turns it off. A source with a delay holds the events it finds, and reports them `delay` after
 it found the first, including whatever it finds meanwhile. [RFC
-0021](issues/0021.md) has the reasoning; the timing is in `_delay.py`.
+0021](issues/0021.md) has the reasoning; the timing is in `delay.rs`.
 
 - **Capped, not a debounce.** New events never move the deadline, so a source
   that keeps changing still reports `delay` after its first change, however
@@ -808,7 +808,7 @@ it found the first, including whatever it finds meanwhile. [RFC
 ## The file source
 
 `file.watch(path, state=…, include=…, fields=…, max_line=…, poll_interval=…,
-delay=…)` (`file/_watch.py`) reports the records appended to a JSON-lines
+delay=…)` (`file.rs`) reports the records appended to a JSON-lines
 file. Its config's `path` is absolute and normalized, without resolving
 symlinks, and polling follows a symlinked one.
 
@@ -822,8 +822,8 @@ symlinks, and polling follows a symlinked one.
 - **Opening.** The source opens the file without blocking, so a FIFO can't
   hang it, and fails with `NotRegularFileError` on anything but a regular
   file, such as a directory or a FIFO.
-- **Include rules** (`_include.py`, shared with the Pub/Sub source). A rule
-  maps field paths to patterns.
+- **Include rules** (`filter.rs`, shared with the Pub/Sub and command
+  sources). A rule maps field paths to patterns.
   A record matches a rule when every path exists in it and its value matches
   the pattern in full, as a regular expression; it's reported when it matches
   any rule, or always without any.
@@ -882,7 +882,7 @@ symlinks, and polling follows a symlinked one.
 
 ## The git source
 
-`git.watch(repo, ref, state=…, poll_interval=…, delay=…)` (`git/_watch.py`)
+`git.watch(repo, ref, state=…, poll_interval=…, delay=…)` (`git.rs`)
 reports each commit that lands on a ref of a local repository. botwatch never
 fetches; it watches the repository as it is.
 
@@ -891,7 +891,7 @@ fetches; it watches the repository as it is.
   name into the full one with `git rev-parse --symbolic-full-name`, and keeps
   a full name as given, so a ref that doesn't exist yet can be watched. Its
   config's `repo` is absolute and normalized.
-- **Running git** (`git/_git.py`). The source runs git through
+- **Running git** (`git.rs`). The source runs git through
   `asyncio.create_subprocess_exec`, as `git -C <repo> --no-pager`, with
   `GIT_OPTIONAL_LOCKS=0`, so it never takes a lock a commit needs,
   `GIT_TERMINAL_PROMPT=0` and `LC_ALL=C`. It drops `GIT_DIR`, `GIT_WORK_TREE`,
@@ -939,7 +939,7 @@ fetches; it watches the repository as it is.
 ## The Pub/Sub source
 
 `pubsub.watch(engine, subscription, state=…, topic=…, include=…, fields=…,
-max_message=…, delay=…)` (`pubsub/_watch.py`) reports each message on a
+max_message=…, delay=…)` (`pubsub.rs`) reports each message on a
 Pub/Sub subscription. Many systems already publish what a caller would want to
 wake on to Pub/Sub, such as monitoring alerts, budgets and security findings.
 [RFC 0022](issues/0022.md) has the reasoning. It's the first source whose
@@ -1011,13 +1011,10 @@ reads can't be repeated: once botwatch acknowledges a message, it's gone.
 
 ## The Pub/Sub engine
 
-`pubsub.PubSubEngine` (`pubsub/_engine.py`) serves every Pub/Sub source in a
-run, and the doorbell, through one `_pubsub.py` client, a REST client on
-`httpx`, with credentials from Application Default Credentials through
-`_adc.py`, which needs the `gcp` extra, or the `pubsub` extra, which names
-the same dependencies. A config with a Pub/Sub source or a doorbell without
-either exits 2. Each source takes a `Feed` of its own,
-and so does the doorbell, a feed in ring mode
+`pubsub.PubSubEngine` (`pubsub/engine.rs`) serves every Pub/Sub source in a
+run, and the doorbell, through one REST client (`pubsub/client.rs`), with
+credentials from Application Default Credentials (`adc.rs`). Each source
+takes a `Feed` of its own, and so does the doorbell, a feed in ring mode
 ([the doorbell](#the-doorbell)), which differs only where this section says.
 
 - **Opening.** A feed reads its subscription, and with a `topic` creates a
@@ -1089,9 +1086,7 @@ later being removed. [0024](issues/0024.md) has the reasoning.
   use and refreshed as they expire, with the `cloud-platform` scope; the
   caller's IAM permissions, not the scope, limit what it reads. It needs
   `resourcemanager.projects.getIamPolicy` on a project, or
-  `storage.buckets.getIamPolicy` on a bucket. The source needs the `gcp`
-  extra, or the `pubsub` extra, which names the same dependencies; a config
-  with a `gcp_iam` source and neither exits 2.
+  `storage.buckets.getIamPolicy` on a bucket.
 - **Triples.** A poll compares the policy's triples, each (role, member,
   condition expression), with the state's. A changed expression is a
   removal and an addition; a retitle alone isn't a change, and the state
@@ -1202,7 +1197,7 @@ the source.
 
 ### The process supervisor
 
-`command.Supervisor` (`command/_supervisor.py`) owns every command a run's
+`command.Supervisor` owns every command a run's
 sources start. The run starts it as it starts the Pub/Sub engine, and closes
 it once the sources are closed, before the engine.
 - **Process groups.** Each command runs in a process group of its own, so
@@ -1246,59 +1241,77 @@ rule matches.
 
 ## Code map
 
+The workspace has three crates under `crates/`. The library, `botwatch`, holds
+everything a run does, in `crates/botwatch/src/`:
+
 | Module | What it holds |
 | --- | --- |
-| `_source.py` | `Event`, `Update`, `Source` |
-| `_select.py` | `select`, and the private `_linger` timing combinator |
-| `_exclude.py` | `exclude_events` |
-| `_config.py` | The config models: source keys, each type's source config, the state and event unions, `Clients`, and the edits the commands make |
-| `_pubsub_config.py` | Pub/Sub topic and subscription names, and the ring source's and the `doorbell` key's config models |
-| `_duration.py` | Durations as a config writes them |
-| `_defaults.py` | Per-type `Defaults` |
-| `_state.py` | `StateFile`, with each source's activity and the buffer, `StateStore`, which saves it with the generation check, and its lock, for a run and for a peek |
-| `_quiet.py` | `Activity`, when a source was last active and reported, and `SourceQuiet`, the report |
-| `_delay.py` | The capped delay's timing, shared by the file, git, Pub/Sub and command sources |
-| `_include.py` | Include rules and fields, for the file, Pub/Sub and command sources |
-| `_run.py` | `run_once`, the output `Record`, `SourceFailed`, `DoorbellFailed` and `SourceDown` |
-| `_peek.py` | `peek_once`, its `PeekRecord`, and `SourceUnchecked` |
-| `_pubsub.py` | The Pub/Sub REST client, its errors, and `Outage` |
-| `_gcp.py` | What the Google Cloud clients share: the credentials interface, its errors, `MAX_AUTH_FAILURES`, and reading an error response and the `Date` header |
-| `_adc.py` | Tokens from Application Default Credentials, for given scopes, in the `gcp` extra |
-| `_args.py` | The `botwatch` command's command line |
-| `_cli.py` | The `botwatch` command: `run` and `peek`, with the state file's lock, `add`, `defaults`, `remove` and `show` |
-| `_show.py` | What `botwatch show` prints |
-| `_utils/` | Datetime formatting, local paths, the atomic file write, the output's writer thread, and retrying HTTP calls |
-| `slack/` | The Slack client, timestamps, the events, the source, its pacing and its thread discovery, `ExcludeRule`, and the doorbell contract (`doorbells`, `Ring`, `Doorbell`) |
-| `github/` | The GitHub client, the source and `ExcludeRule` |
-| `file/` | The file source |
-| `git/` | Running git, and the git source |
-| `pubsub/` | The Pub/Sub source and engine, and the ring source, `RingSource`, with each Slack source's `Listener` |
-| `gcp_iam/` | The IAM policy client and the `gcp_iam` source |
-| `command/` | The command source, in poll and stream mode, its settings, and the process supervisor |
+| `source.rs` | The source contract, `Source`, with `next` and `saved`, its `Update`, and the type-erased form the engine selects over |
+| `driver.rs` | The source driver, which turns a `Poller` into a source: pacing, prompts to poll at once, the capped delay, one-pass mode, `botwatch.source_down` after `DOWN_AFTER` failed polls in a row, and where a fresh source starts |
+| `registry.rs` | Source types, registered by their config's `type`: each reads its sources' settings and defaults, declares the services they need, and builds them |
+| `service.rs` | Services, the per-run resources sources share, such as the Pub/Sub engine: started before any source, after the services they need, and closed after every source |
+| `engine.rs` | The engine, under a run's policy: the replay, the select, saving each update before writing it, the departure, quiet reports and the final save |
+| `peek.rs` | The peek policy, its `PeekRecord`, and `botwatch.source_unchecked` |
+| `config.rs` | The config: its sources, the run's two clocks and `ack`, kept as written, so that a config a command edits is written back as it was |
+| `settings.rs` | What source configs share: local paths, the local types' defaults, and the checks serde can't express |
+| `yaml.rs` | YAML as the config and the state file are read, every plain scalar by YAML 1.1's rules, and written |
+| `lax.rs` | Integers and booleans read as 0.x read them |
+| `duration.rs` | Durations as a config writes them |
+| `time.rs` | Times to the millisecond, written in RFC 3339 |
+| `state.rs` | `StateFile`, with each source's activity and the buffer, `StateStore`, which saves it with the generation check, and its `Lock`, for a run and for a peek |
+| `quiet.rs` | `Activity`, when a source was last active and reported, and the quiet report |
+| `record.rs` | The output `Record`, and the events a run writes itself |
+| `writer.rs` | The output's writer thread |
+| `delay.rs` | The capped delay's timing, shared by the file, git, Pub/Sub and command sources |
+| `filter.rs` | Include rules and fields, for the file, Pub/Sub and command sources |
+| `pattern.rs` | A config's regular expressions, translated where Rust's syntax reads them differently from Python's `re` |
+| `files.rs` | The atomic file write, the lock on a config's directory, and random names |
+| `http.rs` | HTTP calls for the API clients, retried by each service's rules |
+| `gcp.rs` | What the Google Cloud clients share: their authorization, its errors, `MAX_AUTH_FAILURES`, and reading Google's responses and the `Date` header |
+| `adc.rs` | Tokens from Application Default Credentials |
+| `slack.rs`, `slack/` | The Slack source type; its client (`api.rs`, over `web.rs`), timestamps (`ts.rs`), events, the pure step that folds a poll into the state (`state.rs`), the poller, its pacing, thread discovery (`threads.rs`) and exclude rules |
+| `github.rs`, `github/` | The GitHub source; its client (`api.rs`), events, the head's checks, and exclude rules |
+| `file.rs` | The file source |
+| `git.rs` | Running git, and the git source |
+| `pubsub.rs`, `pubsub/` | The Pub/Sub source; the REST API and its client, the engine, and the ring source, `RingSource`, with each Slack source's `Listener` (`rings.rs`) |
+| `gcp_iam.rs`, `gcp_iam/` | The `gcp_iam` source, and the IAM policy API and its client |
+| `command.rs` | The command source, in poll and stream mode, each command run in a process group of its own |
+
+`github/fake.rs`, `pubsub/testing.rs` and `slack/testing.rs` are in-memory
+fakes of those APIs, for the library's tests.
+
+The binary, `botwatch-cli`, is the `botwatch` command, in
+`crates/botwatch-cli/src/`:
+
+| Module | What it holds |
+| --- | --- |
+| `main.rs` | The command line, with `run` the default command, and the exit status |
+| `run.rs` | `botwatch run`, with the state file's lock and the signals that end a run |
+| `peek.rs` | `botwatch peek` |
+| `edit.rs` | `botwatch add` and `botwatch remove` |
+| `defaults.rs` | `botwatch defaults` |
+| `show.rs` | `botwatch show` |
+| `types.rs` | The source types it registers, with the tokens they read, and each source read as its type reads it |
+| `clients.rs` | The Google Cloud API clients, authorized through Application Default Credentials |
+
+`botwatch-conformance` is the black-box suite: it runs the binary that
+`BOTWATCH_BIN` names against real files, git repositories and commands, and
+fakes of the APIs it calls ([test settings](cli.md#test-settings)).
 
 Adding a source type means adding:
-- a generator that yields updates;
-- its state model, with a `type` literal, to `SourceState` (`_config.py`);
-- its event models, to `SourceEvent` (`_config.py`);
-- a config model with a `key`, a `start_after` and its `start_state`, and a
-  `watch(clients, state=…, once=…)` method, to `SourceConfig`, whose source
-  has a one-pass mode;
-- its field in `Defaults`, in `_defaults.py`, and its branch in
-  `Config.resolve`;
-- if it needs one, its client, to `Clients`, created in `_cli.py` with its
-  token, read through `_TOKEN_VARIABLES`, or with its credentials, and with
-  the base URL its API's `BOTWATCH_*_API_URL` variable gives, a
-  [test setting](cli.md#test-settings) for pointing it at a fake; one that
-  serves a single run, as the Pub/Sub engine and the process supervisor do,
-  is started and closed by `run_once` and `peek_once`;
-- for a Google Cloud API, its scope, its headers from
-  `_adc.get_headers_getter`, read only when a source of the type is
-  configured, and its client mapping the credentials' errors, from
-  `_gcp.py`, to its own: a refresh that can't reach the network is transient,
-  and lasting auth failures fail the source at `MAX_AUTH_FAILURES` in a row;
-  the `gcp` extra already holds the dependencies;
-- its arguments to `botwatch add`, and a `describe()` on its state for
-  `botwatch show`.
+- a source, usually a `Poller` that the driver runs;
+- its settings, a `SourceSettings` with its `key`, `quiet_after`, checks and
+  `Defaults`, and its state and events, serialized as the state file and the
+  output write them;
+- its type, a `TypedSourceType` that builds its sources, and declares any
+  service they need, such as the Pub/Sub engine;
+- its registration in `botwatch-cli`'s `types.rs`, with the token it reads,
+  if any, and its client, if it needs one, with the base URL its API's
+  `BOTWATCH_*_API_URL` variable gives, a [test setting](cli.md#test-settings)
+  for pointing it at a fake; for a Google Cloud API, through `gcp.rs`, whose
+  lasting auth failures fail the source at `MAX_AUTH_FAILURES` in a row;
+- its arguments to `botwatch add`, and its lines in `botwatch show`;
+- its conformance tests.
 
 ## Design specs
 
@@ -1374,9 +1387,10 @@ now. The gap between runs observes nothing, so
 several changes made inside it can surface as one, just as they would with a
 slower poll.
 
-Checked by `test_run_once__where_a_run_ends_never_changes_what_is_emitted` in
-`tests/test_run_spec.py`, which kills every other run in some of its cases,
-keeping the state from each killed run's last save, and acknowledges none,
+0.x is checked against it by
+`test_run_once__where_a_run_ends_never_changes_what_is_emitted`, in
+`tests/test_run_spec.py` on `main`, which kills every other run in some of
+its cases, keeping the state from each killed run's last save, and acknowledges none,
 all, or a prefix of each run's output, or acknowledges by `ack: exit`. Its
 thread and pull request have a `quiet_after`, so quiet reports ride along, and
 it checks they are delivered like events without ever waking the caller. Its
