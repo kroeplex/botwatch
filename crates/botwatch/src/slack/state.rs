@@ -142,7 +142,7 @@ fn is_recorded(ts: Ts, window: Duration, fetched_at: Time) -> bool {
 /// the copy with the newer edit.
 fn newest_copies(messages: &[Message]) -> BTreeMap<Ts, &Message> {
     let mut by_edit: Vec<&Message> = messages.iter().collect();
-    by_edit.sort_by_key(|message| message.edited_ts());
+    by_edit.sort_by_key(|message| (message.edited_ts(), message.ts));
 
     by_edit
         .into_iter()
@@ -257,19 +257,6 @@ mod tests {
         }
     }
 
-    /// Each event's `id`.
-    fn ids(update: &Update<SlackState, SlackEvent>) -> Vec<String> {
-        update
-            .events
-            .iter()
-            .map(|event| match event {
-                SlackEvent::MessagePosted { id, .. }
-                | SlackEvent::MessageEdited { id, .. }
-                | SlackEvent::ThreadActive { id, .. } => id.clone(),
-            })
-            .collect()
-    }
-
     #[test]
     fn fold_reports_new_messages_oldest_first_and_records_them() {
         let first = testing::ago(30);
@@ -282,7 +269,10 @@ mod tests {
             folding(Time::now()),
         );
 
-        assert_eq!(ids(&update), [first.to_string(), second.to_string()]);
+        assert_eq!(
+            testing::ids(&update.events),
+            [first.to_string(), second.to_string()]
+        );
         assert_eq!(update.state.after, second);
         assert_eq!(
             update.state.reported,
@@ -309,7 +299,7 @@ mod tests {
         let again = fold(&update.state, &messages, folding(Time::now()));
 
         assert_eq!(
-            ids(&update),
+            testing::ids(&update.events),
             [
                 new.to_string(),
                 format!("{late}@{}", messages[1].edited_ts().unwrap()),
@@ -336,7 +326,7 @@ mod tests {
             folding(Time::now()),
         );
 
-        assert_eq!(ids(&update), [format!("{ts}@{newer}")]);
+        assert_eq!(testing::ids(&update.events), [format!("{ts}@{newer}")]);
         assert_eq!(update.state.reported, BTreeMap::from([(ts, Some(newer))]));
     }
 
@@ -351,7 +341,7 @@ mod tests {
             folding(Time::now()),
         );
 
-        assert_eq!(ids(&update), [ts.to_string()]);
+        assert_eq!(testing::ids(&update.events), [ts.to_string()]);
         assert_eq!(
             update.state.reported,
             BTreeMap::from([(ts, Some(edited_ts))])
@@ -428,7 +418,7 @@ mod tests {
             none,
         );
 
-        assert_eq!(ids(&update), [ts.to_string()]);
+        assert_eq!(testing::ids(&update.events), [ts.to_string()]);
         assert!(update.state.reported.is_empty());
     }
 

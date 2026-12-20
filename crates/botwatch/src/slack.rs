@@ -371,7 +371,7 @@ impl SlackType {
     /// skips its conversation's watched threads, and starts from the positions of the
     /// threads just removed, whose states are kept until it has saved its starting
     /// checkpoint.
-    pub fn build_sources(
+    pub fn sources(
         &self,
         configs: &[SlackConfig],
         stored: &BTreeMap<String, Value>,
@@ -445,7 +445,7 @@ impl SourceType for SlackType {
             })
             .collect();
 
-        self.build_sources(&slack, stored, context.once)
+        self.sources(&slack, stored, context.once)
     }
 }
 
@@ -605,7 +605,7 @@ mod tests {
         ]);
 
         let mut built = slack_type()
-            .build_sources(&[top, watched], &stored, false)
+            .sources(&[top, watched], &stored, false)
             .unwrap();
         let (key, top) = &mut built.sources[0];
         let start = top.next().await.unwrap();
@@ -637,7 +637,7 @@ mod tests {
             serde_json::json!({"type": "slack", "after": "1785600150.000000"}),
         )]);
 
-        let built = slack_type().build_sources(&[top], &stored, false).unwrap();
+        let built = slack_type().sources(&[top], &stored, false).unwrap();
 
         assert!(built.keep.is_empty());
         assert_eq!(built.sources.len(), 1);

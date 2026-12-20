@@ -53,23 +53,6 @@ pub struct Watch {
     pub discovery: Option<Discovery>,
 }
 
-/// The poller of one Slack source, and how it paces its reads.
-pub struct SlackPoller {
-    watch: Arc<Watch>,
-
-    /// Whether a thread still reads the shared page, rather than its replies on every poll.
-    is_in_view: bool,
-
-    /// Its pace after its last poll, by its activity then.
-    interval: Duration,
-
-    /// When a thread last called `conversations.replies`.
-    replies_at: Option<Instant>,
-
-    /// When a thread last called `conversations.replies`, by the local clock.
-    replies_fetched_at: Option<Time>,
-}
-
 /// What thread discovery makes of a poll from `saved`: its announcements, and the records
 /// after them. A source that doesn't discover threads makes none, and keeps its records.
 fn discover(
@@ -97,6 +80,23 @@ fn discover(
         }
         None => (Vec::new(), saved.threads.clone()),
     }
+}
+
+/// The poller of one Slack source, and how it paces its reads.
+pub struct SlackPoller {
+    watch: Arc<Watch>,
+
+    /// Whether a thread still reads the shared page, rather than its replies on every poll.
+    is_in_view: bool,
+
+    /// Its pace after its last poll, by its activity then.
+    interval: Duration,
+
+    /// When a thread last called `conversations.replies`.
+    replies_at: Option<Instant>,
+
+    /// When a thread last called `conversations.replies`, by the local clock.
+    replies_fetched_at: Option<Time>,
 }
 
 impl SlackPoller {
@@ -201,7 +201,7 @@ impl SlackPoller {
             // and half an interval is enough for them to share each call.
             self.watch
                 .client
-                .fetch_recent_history(&self.watch.conversation, self.interval / 2, None)
+                .fetch_recent_history(&self.watch.conversation, self.interval / 2)
                 .await?
         } else {
             Arc::new(RecentHistory::OUT_OF_VIEW)
@@ -339,7 +339,7 @@ async fn fetch_start_state(watch: &Watch) -> Result<SlackState, SlackError> {
     let conversation = &watch.conversation;
 
     let recent = client
-        .fetch_recent_history(conversation, watch.pacing.poll_interval / 2, None)
+        .fetch_recent_history(conversation, watch.pacing.poll_interval / 2)
         .await?;
 
     let latest = match (latest_on_page(&recent, watch.thread_ts), watch.thread_ts) {
@@ -461,19 +461,6 @@ mod tests {
         }
     }
 
-    /// Each event's `id`.
-    fn ids(update: &Update<SlackState, SlackEvent>) -> Vec<String> {
-        update
-            .events
-            .iter()
-            .map(|event| match event {
-                SlackEvent::MessagePosted { id, .. }
-                | SlackEvent::MessageEdited { id, .. }
-                | SlackEvent::ThreadActive { id, .. } => id.clone(),
-            })
-            .collect()
-    }
-
     fn methods(calls: &[Call]) -> Vec<Method> {
         calls.iter().map(|call| call.method).collect()
     }
@@ -536,7 +523,8 @@ mod tests {
         let update = next_update(&mut source).await.unwrap();
 
         let expected: Vec<String> = posted.iter().map(Ts::to_string).collect();
-        assert_eq!(ids(&update), expected);
+
+        assert_eq!(testing::ids(&update.events), expected);
         assert_eq!(update.state.after, posted[2]);
         assert!(next_update(&mut source).await.is_none());
     }
@@ -583,7 +571,7 @@ mod tests {
 
         let update = next_update(&mut source).await.unwrap();
 
-        assert_eq!(ids(&update), [reply.to_string()]);
+        assert_eq!(testing::ids(&update.events), [reply.to_string()]);
         assert_eq!(
             methods(&fake.take_calls()),
             [Method::History, Method::Replies]
@@ -611,7 +599,7 @@ mod tests {
 
         let update = next_update(&mut source).await.unwrap();
 
-        assert_eq!(ids(&update), [second.to_string()]);
+        assert_eq!(testing::ids(&update.events), [second.to_string()]);
         assert_eq!(methods(&fake.take_calls()), [Method::Replies]);
     }
 
@@ -659,7 +647,10 @@ mod tests {
         let update = next_update(&mut source).await.unwrap();
         let again = next_update(&mut source).await;
 
-        assert_eq!(ids(&update), [format!("{young}@{edited_ts}")]);
+        assert_eq!(
+            testing::ids(&update.events),
+            [format!("{young}@{edited_ts}")]
+        );
         assert_eq!(
             update.state.reported,
             BTreeMap::from([(young, Some(edited_ts))])
@@ -696,10 +687,17 @@ mod tests {
             .find(|call| call.method == Method::Replies)
             .unwrap();
         let later_calls = fake.take_calls();
-        assert_eq!(ids(&update), [format!("{reply}@{edited_ts}")]);
+
+        assert_eq!(
+            testing::ids(&update.events),
+            [format!("{reply}@{edited_ts}")]
+        );
         assert_eq!(replies.param("inclusive"), Some("true"));
         assert_eq!(replies.param("oldest"), Some(reply.to_string().as_str()));
-        assert_eq!(ids(&later), [format!("{reply}@{edited_again}")]);
+        assert_eq!(
+            testing::ids(&later.events),
+            [format!("{reply}@{edited_again}")]
+        );
         assert_eq!(started.elapsed(), Duration::from_secs(30));
         assert_eq!(
             methods(&later_calls),
@@ -729,6 +727,34 @@ mod tests {
 
         assert!(update.events.is_empty());
         assert_eq!(update.state.after, own);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_skips_excluded_edits_but_never_excluded_announcements() {
+        let (fake, client) = fake(200);
+        let (started, edited) = (testing::ago(3600), testing::ago(60));
+        fake.post(started, None, "U0123BOT", "[bot] deploying 2.4.1");
+        fake.post(edited, None, "U0123BOT", "[bot] deployed");
+        let mut excluding = watch(&client, None, discovering(&[], &[]));
+        excluding.exclude =
+            vec![serde_json::from_value(serde_json::json!({"user": "U0123BOT"})).unwrap()];
+        let state = SlackState {
+            after: edited,
+            reported: BTreeMap::from([(edited, None)]),
+            threads: BTreeMap::from([(started, started)]),
+            ..SlackState::default()
+        };
+        let mut source = source(excluding, Some(state));
+        next_update(&mut source).await.unwrap();
+        let reply = testing::ago(20);
+        let edited_ts = testing::ago(5);
+        fake.post(reply, Some(started), USER, "staging looks good");
+        fake.edit(edited, None, edited_ts);
+
+        let update = next_update(&mut source).await.unwrap();
+
+        assert_eq!(testing::ids(&update.events), [format!("{started}/{reply}")]);
+        assert_eq!(update.state.reported.get(&edited), Some(&Some(edited_ts)));
     }
 
     #[tokio::test(start_paused = true)]
@@ -772,7 +798,10 @@ mod tests {
         let update = next_update(&mut source).await.unwrap();
         let again = next_update(&mut source).await;
 
-        assert_eq!(ids(&update), [format!("{unwatched}/{reply}")]);
+        assert_eq!(
+            testing::ids(&update.events),
+            [format!("{unwatched}/{reply}")]
+        );
         assert_eq!(update.state.threads, BTreeMap::from([(unwatched, reply)]));
         assert!(again.is_none());
     }
@@ -799,7 +828,10 @@ mod tests {
         let again = next_update(&mut source).await;
 
         assert_eq!(start.state.unchecked, BTreeSet::from([thread_ts]));
-        assert_eq!(ids(&update), [format!("{thread_ts}/{reply}")]);
+        assert_eq!(
+            testing::ids(&update.events),
+            [format!("{thread_ts}/{reply}")]
+        );
         assert!(update.state.unchecked.is_empty());
         assert_eq!(update.state.threads.get(&thread_ts), Some(&reply));
         assert!(again.is_none());

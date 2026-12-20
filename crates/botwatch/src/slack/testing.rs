@@ -13,6 +13,7 @@ use crate::slack::api::Method;
 use crate::slack::api::Params;
 use crate::slack::api::SlackApi;
 use crate::slack::api::SlackError;
+use crate::slack::events::SlackEvent;
 use crate::slack::ts::Ts;
 
 /// The conversation the fake holds.
@@ -75,6 +76,18 @@ pub fn ago(seconds: u64) -> Ts {
     .expect("a ts from the clock is well formed")
 }
 
+/// Each event's `id`.
+pub fn ids(events: &[SlackEvent]) -> Vec<String> {
+    events
+        .iter()
+        .map(|event| match event {
+            SlackEvent::MessagePosted { id, .. }
+            | SlackEvent::MessageEdited { id, .. }
+            | SlackEvent::ThreadActive { id, .. } => id.clone(),
+        })
+        .collect()
+}
+
 /// A message as Slack writes it.
 fn to_json(message: &Held, latest_reply: Option<Ts>) -> Value {
     let mut json = serde_json::json!({
@@ -109,21 +122,17 @@ impl Conversation {
 
     /// The messages a call matches, in the order Slack pages them, as JSON.
     fn matching(&self, method: Method, params: &BTreeMap<String, String>) -> Vec<Value> {
-        let bound = |name: &str, default: Ts| {
-            params
-                .get(name)
-                .map_or(default, |text| Ts::parse(text).unwrap_or(default))
-        };
-
-        let oldest = bound("oldest", Ts::EPOCH);
-        let latest = bound("latest", ts("9999999999.999999"));
+        let oldest = params
+            .get("oldest")
+            .and_then(|text| Ts::parse(text).ok())
+            .unwrap_or(Ts::EPOCH);
         let is_inclusive = params.get("inclusive").map(String::as_str) == Some("true");
 
         let is_between = |message: &&Held| {
             if is_inclusive {
-                oldest <= message.ts && message.ts <= latest
+                oldest <= message.ts
             } else {
-                oldest < message.ts && message.ts < latest
+                oldest < message.ts
             }
         };
 

@@ -9,7 +9,6 @@ use anyhow::bail;
 use botwatch::config::Config;
 use botwatch::config::Defaults;
 use botwatch::files;
-use botwatch::slack::SlackDefaults;
 use botwatch::yaml;
 use serde_json::Map;
 use serde_json::Value;
@@ -138,7 +137,7 @@ fn with_type_defaults(
 ) -> anyhow::Result<Defaults> {
     let updated = match kind {
         "slack" => Defaults {
-            slack: Some(serde_json::from_value::<SlackDefaults>(settings)?),
+            slack: Some(serde_json::from_value(settings)?),
             ..defaults.clone()
         },
         "file" => Defaults {
@@ -277,6 +276,7 @@ mod tests {
             .unwrap()
             .slack
             .unwrap();
+
         assert_eq!(set, "updated");
         assert_eq!(
             serde_json::to_value(written).unwrap(),
