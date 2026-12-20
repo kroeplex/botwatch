@@ -15,6 +15,7 @@ pub mod delay;
 pub mod driver;
 pub mod file;
 pub mod command;
+pub mod github;
 pub mod config;
 pub mod registry;
 pub mod record;
