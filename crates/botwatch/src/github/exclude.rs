@@ -1,15 +1,14 @@
 //! Rules for the events a GitHub source skips, such as the caller's own. A skipped event still
 //! advances its source.
 
-use regex::Regex;
 use serde::Deserialize;
 use serde::Deserializer;
 use serde::Serialize;
-use serde::Serializer;
 
 use crate::github::events::Detail;
 use crate::github::events::EventType;
 use crate::github::events::GitHubEvent;
+use crate::pattern::Pattern;
 use crate::settings::InvalidSetting;
 
 /// The types of event with no login for a rule's `user` to match.
@@ -19,28 +18,17 @@ const WITHOUT_USER: [EventType; 1] = [EventType::ChecksConcluded];
 const WITHOUT_TEXT: [EventType; 2] = [EventType::StateChanged, EventType::ChecksConcluded];
 
 /// A regular expression searched for anywhere in a text, written as its pattern.
-#[derive(Clone, Debug)]
-pub struct Search(Regex);
-
-impl PartialEq for Search {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.as_str() == other.0.as_str()
-    }
-}
-
-impl Serialize for Search {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.0.as_str())
-    }
-}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct Search(Pattern);
 
 impl<'de> Deserialize<'de> for Search {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let pattern = String::deserialize(deserializer)?;
+        let text = String::deserialize(deserializer)?;
 
-        Regex::new(&pattern)
+        Pattern::search(&text)
             .map(Self)
-            .map_err(serde::de::Error::custom)
+            .map_err(|error| serde::de::Error::custom(format!("{error}: {}", error.source)))
     }
 }
 
@@ -227,6 +215,14 @@ mod tests {
         assert!(!mine.matches(&comment("octocat", "🤖 **Claude:** done")));
         assert!(!mine.matches(&comment("kroebot", "done")));
         assert!(!mine.matches(&review("🤖 **Claude:** done", Vec::new())));
+    }
+
+    #[test]
+    fn matches_by_a_lookahead() {
+        let not_tagged = rule(r"{text: '^(?!\[_Operator_ )'}");
+
+        assert!(not_tagged.matches(&comment("kroebot", "Deploying 2.225.0 to stage")));
+        assert!(!not_tagged.matches(&comment("kroebot", "[_Operator_ o5xzj_] Deploying")));
     }
 
     #[test]

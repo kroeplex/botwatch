@@ -5,7 +5,9 @@
 
 pub mod time;
 pub mod duration;
+pub mod lax;
 pub mod filter;
+pub mod pattern;
 pub mod settings;
 pub mod files;
 pub mod yaml;

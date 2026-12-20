@@ -11,6 +11,7 @@ repository.workspace = true
 blake2 = "0.10"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+fancy-regex = "0.21"
 futures = "0.3"
 libc = "0.2"
 regex = "1"

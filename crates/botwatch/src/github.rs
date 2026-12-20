@@ -41,6 +41,7 @@ use crate::github::events::GitHubEvent;
 use crate::github::events::ReviewComment;
 use crate::github::events::StateName;
 use crate::github::exclude::ExcludeRule;
+use crate::lax;
 use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::source;
@@ -96,7 +97,7 @@ pub struct GitHubState {
 
     /// How many head changes the source has reported, which numbers each one so that no ID
     /// repeats, even when the head returns to an earlier commit.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lax::integer")]
     pub head_changes: u64,
 
     /// The checks' conclusion when last polled, or `None` until the source records it as it
@@ -107,7 +108,7 @@ pub struct GitHubState {
 
     /// How many checks conclusions the source has reported, which numbers each one so that no
     /// ID repeats.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "lax::integer")]
     pub checks_reports: u64,
 }
 
@@ -639,6 +640,7 @@ pub struct GitHubConfig {
     pub repo: String,
 
     /// The pull request's number.
+    #[serde(deserialize_with = "lax::integer")]
     pub pull: u64,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1445,6 +1447,11 @@ mod tests {
 
     fn config(yaml: &str) -> GitHubConfig {
         crate::yaml::from_str(yaml).unwrap()
+    }
+
+    #[test]
+    fn deserialize_reads_a_pull_as_0x_did() {
+        assert_eq!(config("{repo: octo-org/octo-repo, pull: '26'}").pull, 26);
     }
 
     #[test]
