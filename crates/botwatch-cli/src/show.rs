@@ -13,6 +13,9 @@ use botwatch::config::Config;
 use botwatch::config::SourceConfig;
 use botwatch::duration::Span;
 use botwatch::quiet::Activity;
+use botwatch::slack;
+use botwatch::slack::state::SlackState;
+use botwatch::source;
 use botwatch::state::StateFile;
 use botwatch::time::Time;
 use serde_json::Map;
@@ -59,6 +62,21 @@ const DEFAULT_SETTINGS: [(&str, &[&str]); 7] = [
         &["poll_interval", "timeout", "delay", "quiet_after"],
     ),
 ];
+
+/// The built-in settings of a Slack source, as `show --json` writes them.
+fn slack_builtins() -> Value {
+    serde_json::json!({
+        "thread_ts": null,
+        "poll_interval": Span(slack::DEFAULT_POLL_INTERVAL).to_string(),
+        "active_poll_interval": Span(slack::DEFAULT_ACTIVE_POLL_INTERVAL).to_string(),
+        "active_window": Span(slack::DEFAULT_ACTIVE_WINDOW).to_string(),
+        "edit_window": Span(slack::DEFAULT_EDIT_WINDOW).to_string(),
+        "exclude": [],
+        "start_after": null,
+        "discover_threads": false,
+        "quiet_after": null,
+    })
+}
 
 /// The built-in settings of a file source, as `show --json` writes them.
 fn file_builtins() -> Value {
@@ -112,6 +130,7 @@ fn full_settings(config: &Config, source: &SourceConfig) -> Map<String, Value> {
     };
 
     let builtins = match source {
+        SourceConfig::Slack(_) => slack_builtins(),
         SourceConfig::File(_) => file_builtins(),
         SourceConfig::Command(_) => command_builtins(),
     };
@@ -207,13 +226,52 @@ fn duration_of(value: Option<&Value>) -> Duration {
         .map_or(Duration::ZERO, |Span(duration)| duration)
 }
 
-/// How a source reads, how long it holds what it finds, and after how long it's reported
-/// quiet, such as `every 1s, delay 30s, reported quiet after 72h`.
+/// How often a source polls, such as `every 30s, 10s while active`, and for how long it
+/// reports edits, such as `, edits within 15m`.
+fn describe_pace(settings: &Map<String, Value>) -> String {
+    let poll_interval = duration_of(settings.get("poll_interval"));
+    let active_window = duration_of(settings.get("active_window"));
+
+    let active = if settings.contains_key("active_poll_interval") && !active_window.is_zero() {
+        duration_of(settings.get("active_poll_interval"))
+    } else {
+        poll_interval
+    };
+
+    let pace = if active < poll_interval {
+        format!(
+            "every {}, {} while active",
+            Span(poll_interval),
+            Span(active)
+        )
+    } else {
+        format!("every {}", Span(poll_interval))
+    };
+
+    let edit_window = duration_of(settings.get("edit_window"));
+    let edits = if edit_window.is_zero() {
+        String::new()
+    } else {
+        format!(", edits within {}", Span(edit_window))
+    };
+
+    format!("{pace}{edits}")
+}
+
+/// How a source reads, whether it discovers threads, how long it holds what it finds, and
+/// after how long it's reported quiet, such as `every 1s, delay 30s, reported quiet after
+/// 72h`.
 fn describe_settings(settings: &Map<String, Value>) -> String {
     let reads = if settings.get("mode").and_then(Value::as_str) == Some("stream") {
         "streamed".to_owned()
     } else {
-        format!("every {}", Span(duration_of(settings.get("poll_interval"))))
+        describe_pace(settings)
+    };
+
+    let discovers = if settings.get("discover_threads") == Some(&Value::Bool(true)) {
+        ", discovers threads"
+    } else {
+        ""
     };
 
     let delay = duration_of(settings.get("delay"));
@@ -230,12 +288,15 @@ fn describe_settings(settings: &Map<String, Value>) -> String {
         format!(", reported quiet after {}", Span(quiet_after))
     };
 
-    format!("{reads}{delayed}{quiet}")
+    format!("{reads}{discovers}{delayed}{quiet}")
 }
 
 /// The state a source starts from on its next run, from its `start_after`, if it has one.
 fn start_state(source: &SourceConfig) -> Option<Value> {
     match source {
+        SourceConfig::Slack(slack) => slack
+            .start_after
+            .map(|after| serde_json::json!({"type": "slack", "after": after})),
         SourceConfig::File(file) => file
             .start_after
             .map(|offset| serde_json::json!({"type": "file", "offset": offset})),
@@ -266,9 +327,34 @@ fn start_state(source: &SourceConfig) -> Option<Value> {
     }
 }
 
-/// Where a source is up to, or else where its next run starts it.
+/// How many threads a Slack top level that discovers them has recorded, as `, 1 thread
+/// recorded`, or nothing for any other source.
+fn describe_threads(source: &SourceConfig, stored: &Value) -> String {
+    let state: Option<SlackState> = match source {
+        SourceConfig::Slack(slack) if slack.discovers_threads() => {
+            source::untag_state(slack::TYPE, Some(stored))
+                .ok()
+                .flatten()
+        }
+        _ => None,
+    };
+
+    state.map_or_else(String::new, |state| {
+        let count = state.threads.len();
+        let noun = if count == 1 { "thread" } else { "threads" };
+
+        format!(", {count} {noun} recorded")
+    })
+}
+
+/// Where a source is up to, with how many threads it has recorded if it discovers them, or
+/// else where its next run starts it.
 fn describe_position(source: &SourceConfig, stored: Option<&Value>) -> String {
-    let described = stored.and_then(|stored| source.describe(stored));
+    let described = stored.and_then(|stored| {
+        let position = source.describe(stored)?;
+
+        Some(format!("{position}{}", describe_threads(source, stored)))
+    });
 
     described.unwrap_or_else(|| {
         let start = start_state(source)
@@ -395,7 +481,7 @@ fn table(config: &Config, state: &StateFile, state_path: Option<&Path>) -> Vec<S
         let position = if state_path.is_some() {
             format!(
                 "  {}{}",
-                describe_position(source, state.sources.get(&key)),
+                describe_position(&config.resolve(source), state.sources.get(&key)),
                 describe_activity(state.active.get(&key))
             )
         } else {
@@ -539,6 +625,36 @@ next_seq: 1785600200042
             "1 event awaiting acknowledgement, the oldest seq 1785600200041: file.record_appended from file:/var/log/app.jsonl at 2026-08-01 16:00:00 UTC"
         );
         assert_eq!(lines[6], "  file:/var/log/old.jsonl");
+    }
+
+    #[test]
+    fn table_describes_a_slack_top_level_that_discovers_threads() {
+        let config = Config::parse(
+            r#"{"sources": [{"type": "slack", "conversation": "C0123456789", "discover_threads": true}]}"#,
+            true,
+        )
+        .unwrap();
+        let state = StateFile::parse(
+            r#"
+sources:
+  slack:C0123456789:
+    type: slack
+    after: '1785600000.000200'
+    threads:
+      '1785590000.000000': '1785590100.000000'
+"#,
+        )
+        .unwrap();
+
+        let lines = table(&config, &state, Some(Path::new("/home/me/state.yaml")));
+        let shown = shown(&config, &state);
+
+        assert_eq!(
+            lines[1],
+            "  slack:C0123456789  every 30s, 10s while active, edits within 15m, discovers threads  after 2026-08-01 16:00:00 UTC, 1 thread recorded"
+        );
+        assert_eq!(shown["sources"][0]["config"]["edit_window"], "15m");
+        assert_eq!(shown["sources"][0]["config"]["discover_threads"], true);
     }
 
     #[test]

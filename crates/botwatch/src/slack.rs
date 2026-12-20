@@ -29,12 +29,15 @@ use serde::Deserializer;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::config::SourceConfig;
 use crate::delay::Delay;
 use crate::driver::Active;
 use crate::driver::Pacing;
 use crate::duration::Span;
 use crate::registry::BuildError;
 use crate::registry::Built;
+use crate::registry::Context;
+use crate::registry::SourceType;
 use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::slack::api::Client;
@@ -421,6 +424,29 @@ impl SlackType {
         }
 
         Ok(built)
+    }
+}
+
+impl SourceType for SlackType {
+    fn kind(&self) -> &'static str {
+        TYPE
+    }
+
+    fn build(
+        &self,
+        configs: &[SourceConfig],
+        stored: &BTreeMap<String, Value>,
+        context: &Context,
+    ) -> Result<Built, BuildError> {
+        let slack: Vec<SlackConfig> = configs
+            .iter()
+            .filter_map(|config| match config {
+                SourceConfig::Slack(slack) => Some(slack.clone()),
+                SourceConfig::File(_) | SourceConfig::Command(_) => None,
+            })
+            .collect();
+
+        self.build_sources(&slack, stored, context.once)
     }
 }
 

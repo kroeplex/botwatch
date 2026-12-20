@@ -7,6 +7,7 @@ use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::Context;
 use anyhow::bail;
@@ -22,6 +23,9 @@ use botwatch::file;
 use botwatch::registry::Context as BuildContext;
 use botwatch::registry::Independent;
 use botwatch::registry::Registry;
+use botwatch::slack;
+use botwatch::slack::SlackType;
+use botwatch::slack::web::WebApi;
 use botwatch::state::Lock;
 use botwatch::state::StateFile;
 use botwatch::state::StateStore;
@@ -38,6 +42,12 @@ pub const TERMINATED: i32 = 128 + libc::SIGTERM;
 /// The exit status for a bad command line, config, state file or environment, and for a
 /// run whose save or output failed.
 pub const USAGE_ERROR: i32 = 2;
+
+/// The variable holding the token Slack sources read with.
+const SLACK_TOKEN: &str = "SLACK_TOKEN";
+
+/// The test setting that points Slack sources at a fake of the Web API.
+const SLACK_API_URL: &str = "BOTWATCH_SLACK_API_URL";
 
 /// Wait until something happens at a configured source, write the events to stdout as JSON
 /// lines, and exit, first writing again those not yet acknowledged.
@@ -99,13 +109,41 @@ fn acknowledge(state: StateFile, seq: u64) -> StateFile {
     }
 }
 
-/// The source types botwatch runs.
-pub fn registry() -> Registry {
+/// The Slack source type, calling the Web API with `$SLACK_TOKEN`, at
+/// `$BOTWATCH_SLACK_API_URL` if that's set and not empty.
+fn slack_type() -> anyhow::Result<SlackType> {
+    let token = std::env::var(SLACK_TOKEN).unwrap_or_default();
+
+    if token.is_empty() {
+        bail!("set {SLACK_TOKEN}");
+    }
+
+    let base_url = std::env::var(SLACK_API_URL)
+        .ok()
+        .filter(|url| !url.is_empty());
+
+    let api = WebApi::new(&token, base_url.as_deref())?;
+
+    Ok(SlackType::new(Arc::new(api)))
+}
+
+/// The source types botwatch runs for `config`: the Slack type only if it has Slack sources,
+/// which need a token.
+pub fn registry(config: &Config) -> anyhow::Result<Registry> {
     let mut registry = Registry::default();
     registry.register(Box::new(Independent(file::TYPE)));
     registry.register(Box::new(Independent(command::TYPE)));
 
-    registry
+    let has_slack = config
+        .sources()
+        .iter()
+        .any(|source| source.kind() == slack::TYPE);
+
+    if has_slack {
+        registry.register(Box::new(slack_type()?));
+    }
+
+    Ok(registry)
 }
 
 /// What the sources are built with: one look each, with `once`, and commands run in the
@@ -123,7 +161,7 @@ pub fn build_context(config_path: &Path, once: bool) -> anyhow::Result<BuildCont
 fn plan(config: &Config, config_path: &Path, state: &StateFile) -> anyhow::Result<Run> {
     let context = build_context(config_path, false)?;
 
-    let built = registry()
+    let built = registry(config)?
         .build(config, &state.sources, &context)
         .context("starting the sources")?;
 

@@ -106,6 +106,7 @@ fn without_delays(config: &Config) -> Config {
         .iter()
         .cloned()
         .map(|source| match source {
+            SourceConfig::Slack(_) => source,
             SourceConfig::File(mut source) => {
                 source.delay = Some(Span::default());
 
@@ -134,7 +135,7 @@ fn plan(
 ) -> anyhow::Result<Peek> {
     let context = run::build_context(config_path, true)?;
 
-    let built = run::registry()
+    let built = run::registry(config)?
         .build(&without_delays(config), &state.sources, &context)
         .context("starting the sources")?;
 
