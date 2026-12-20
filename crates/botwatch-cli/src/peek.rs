@@ -122,6 +122,7 @@ fn without_delays(config: &Config) -> Config {
 
                 SourceConfig::Command(source)
             }
+            undelayed @ SourceConfig::GitHub(_) => undelayed,
         })
         .collect();
 

@@ -12,6 +12,7 @@ use botwatch::config::Ack;
 use botwatch::config::Config;
 use botwatch::config::SourceConfig;
 use botwatch::duration::Span;
+use botwatch::github;
 use botwatch::quiet::Activity;
 use botwatch::slack;
 use botwatch::slack::state::SlackState;
@@ -121,6 +122,16 @@ fn command_builtins() -> Value {
     })
 }
 
+/// The built-in settings of a GitHub source, as `show --json` writes them.
+fn github_builtins() -> Value {
+    serde_json::json!({
+        "poll_interval": Span(github::DEFAULT_POLL_INTERVAL).to_string(),
+        "exclude": [],
+        "quiet_after": null,
+        "start_after": null,
+    })
+}
+
 /// `object` with `defaults` filled in for the keys it lacks.
 fn fill(mut object: Map<String, Value>, defaults: Value) -> Map<String, Value> {
     if let Value::Object(defaults) = defaults {
@@ -144,6 +155,7 @@ fn full_settings(config: &Config, source: &SourceConfig) -> Map<String, Value> {
         SourceConfig::File(_) => file_builtins(),
         SourceConfig::Git(_) => git_builtins(),
         SourceConfig::Command(_) => command_builtins(),
+        SourceConfig::GitHub(_) => github_builtins(),
     };
 
     fill(resolved, builtins)
@@ -315,6 +327,9 @@ fn start_state(source: &SourceConfig) -> Option<Value> {
             .start_after
             .as_ref()
             .map(|cursor| serde_json::json!({"type": "git", "cursor": cursor})),
+        SourceConfig::GitHub(github) => github
+            .start_state()
+            .map(|state| serde_json::json!({"type": github::TYPE, "after": state.after})),
         SourceConfig::Command(command) => {
             let start_after = serde_json::to_value(&command.start_after).ok()?;
             let is_stream = command.mode == Some(command::Mode::Stream);

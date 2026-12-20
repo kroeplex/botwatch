@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use anyhow::Context;
 use botwatch::config::Config;
@@ -13,6 +14,7 @@ use botwatch::files;
 use botwatch::git;
 use botwatch::settings::LocalPath;
 use botwatch::yaml;
+use regex::Regex;
 use serde_json::Map;
 use serde_json::Value;
 
@@ -21,8 +23,15 @@ pub const SOURCE_TYPES: [&str; 7] = [
     "slack", "github", "file", "git", "pubsub", "gcp_iam", "command",
 ];
 
+/// A pull request, as `OWNER/REPO#NUMBER` or its URL, with anything after the number, such as
+/// a tab of its page or a comment's anchor.
+static PULL_REQUEST: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\A(?:https://github\.com/)?([\w.-]+/[\w.-]+)(?:#|/pull/)(\d+)(?:[/?#].*)?\z")
+        .unwrap()
+});
+
 /// The source types this botwatch can add.
-const PORTED_TYPES: [&str; 4] = ["slack", "file", "git", "command"];
+const PORTED_TYPES: [&str; 5] = ["slack", "github", "file", "git", "command"];
 
 /// Watch a source, creating the config if needed. For a source already watched, the options
 /// given replace its settings, and the rest are kept; --exclude, --include and --field each
@@ -33,12 +42,13 @@ pub struct AddArgs {
     #[arg(long)]
     pub config: PathBuf,
 
-    /// The kind of source: slack, file, git or command.
+    /// The kind of source: slack, github, file, git or command.
     #[arg(value_name = "TYPE", value_parser = SOURCE_TYPES)]
     pub kind: String,
 
-    /// For slack, the conversation ID, e.g. C0123456789; for file, its path; for git, the
-    /// repository's path; for command, a name for it, such as app-log.
+    /// For slack, the conversation ID, e.g. C0123456789; for github, the pull request as
+    /// OWNER/REPO#NUMBER or its URL; for file, its path; for git, the repository's path; for
+    /// command, a name for it, such as app-log.
     pub target: String,
 
     /// Command only, and required for a new source: the command to run and its arguments,
@@ -56,11 +66,11 @@ pub struct AddArgs {
     #[arg(long = "ref", value_name = "REF")]
     pub reference: Option<String>,
 
-    /// Where it starts until it has saved state: the newest ts already read there, not that of
-    /// your own reply (slack); a byte offset (file); the full SHA of a commit (git); for
-    /// command, the output already known of, such as '' to report the first poll's, the ids
-    /// as a JSON list for a json poll, such as '[]', or the first cursor for a stream
-    /// (default: the run that first watches it).
+    /// Where it starts until it has saved state: the newest ts (slack) or time such as
+    /// 2026-08-01T16:00:00Z (github) already read there, not that of your own reply; a byte
+    /// offset (file); the full SHA of a commit (git); for command, the output already known
+    /// of, such as '' to report the first poll's, the ids as a JSON list for a json poll, such
+    /// as '[]', or the first cursor for a stream (default: the run that first watches it).
     #[arg(long, value_name = "POSITION")]
     pub start_after: Option<String>,
 
@@ -107,8 +117,8 @@ pub struct AddArgs {
     #[arg(long, value_name = "BYTES")]
     pub max_output: Option<u64>,
 
-    /// How often to poll, e.g. 15s; for slack, while quiet (built in: 30s for slack, 1s for
-    /// file, 5s for git, 1m for command).
+    /// How often to poll, e.g. 15s; for slack, while quiet (built in: 30s for slack, 1m for
+    /// github, 1s for file, 5s for git, 1m for command).
     #[arg(long, value_name = "DURATION")]
     pub poll_interval: Option<String>,
 
@@ -150,8 +160,9 @@ pub struct AddArgs {
     #[arg(long, value_name = "DURATION")]
     pub quiet_after: Option<String>,
 
-    /// Slack only: skip matching messages, posted or edited: a YAML mapping of user, bot_id,
-    /// username and text (a regex), e.g. "{user: U0123BOT}"; repeatable.
+    /// Slack and GitHub only: skip matching events: a YAML mapping of user and text (a regex),
+    /// plus bot_id and username for slack, and type (such as github.head_changed) for github,
+    /// e.g. "{user: U0123BOT}"; repeatable, together replacing the whole list.
     #[arg(long, value_name = "RULE")]
     pub exclude: Vec<String>,
 }
@@ -206,6 +217,16 @@ fn parse_include(options: &[String]) -> anyhow::Result<Map<String, Value>> {
     Ok(rule)
 }
 
+/// The repository and number of the pull request `target` names, as `OWNER/REPO#NUMBER`,
+/// `OWNER/REPO/pull/NUMBER` or its URL on github.com, with anything after the number.
+fn parse_pull_request(target: &str) -> anyhow::Result<(String, u64)> {
+    let parsed = PULL_REQUEST
+        .captures(target)
+        .and_then(|captures| Some((captures[1].to_owned(), captures[2].parse().ok()?)));
+
+    parsed.with_context(|| format!("not a pull request such as octo-org/octo-repo#26: {target}"))
+}
+
 /// The repository at `path`, made absolute, and the full name of the ref `name` stands for
 /// there, as git resolves it.
 fn resolve_ref(path: &str, name: &str) -> anyhow::Result<(LocalPath, String)> {
@@ -222,14 +243,15 @@ fn resolve_ref(path: &str, name: &str) -> anyhow::Result<(LocalPath, String)> {
 }
 
 /// The thing `add`'s arguments name, as the start of a source config: a Slack conversation,
-/// with its thread if given; a file's path made absolute; a repository's, with the full name
-/// of its ref; or a command's name, with its
+/// with its thread if given; a pull request's repository and number; a file's path made
+/// absolute; a repository's, with the full name of its ref; or a command's name, with its
 /// `argv`, `cwd` and `env` if given. A command given runs in `--cwd`, or else the directory
 /// `add` runs in.
 fn describe_target(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
     anyhow::ensure!(
         PORTED_TYPES.contains(&args.kind.as_str()),
-        "{} sources aren't supported yet: this botwatch adds slack, file, git and command sources",
+        "{} sources aren't supported yet: this botwatch adds slack, github, file, git and \
+         command sources",
         args.kind
     );
 
@@ -278,6 +300,11 @@ fn describe_target(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
         if !args.env.is_empty() {
             target.insert("env".to_owned(), Value::Object(parse_env(&args.env)?));
         }
+    } else if args.kind == "github" {
+        let (repo, pull) = parse_pull_request(&args.target)?;
+
+        target.insert("repo".to_owned(), Value::String(repo));
+        target.insert("pull".to_owned(), Value::from(pull));
     } else if let Some(reference) = &args.reference {
         let (repo, full_name) = resolve_ref(&args.target, reference)?;
 
@@ -657,11 +684,63 @@ mod tests {
     }
 
     #[test]
+    fn add_writes_a_pull_request_with_its_exclude_rules() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("watch.yaml");
+
+        let status = add_source(&args(
+            &config,
+            &[
+                "github",
+                "https://github.com/octo-org/octo-repo/pull/26",
+                "--exclude",
+                "{user: kroebot, text: '^🤖'}",
+                "--start-after",
+                "2026-08-01T16:00:00Z",
+            ],
+        ))
+        .unwrap();
+
+        assert_eq!(status, "added github:octo-org/octo-repo#26");
+        assert_eq!(
+            written(&config),
+            serde_json::json!({"sources": [{
+                "type": "github",
+                "repo": "octo-org/octo-repo",
+                "pull": 26,
+                "exclude": [{"user": "kroebot", "text": "^🤖"}],
+                "start_after": "2026-08-01T16:00:00.000Z",
+            }]})
+        );
+    }
+
+    #[test]
+    fn parse_pull_request_reads_each_form() {
+        let forms = [
+            "octo-org/octo-repo#26",
+            "octo-org/octo-repo/pull/26",
+            "https://github.com/octo-org/octo-repo/pull/26",
+            "https://github.com/octo-org/octo-repo/pull/26/files?w=1",
+            "https://github.com/octo-org/octo-repo/pull/26#issuecomment-1",
+        ];
+
+        for form in forms {
+            assert_eq!(
+                parse_pull_request(form).unwrap(),
+                ("octo-org/octo-repo".to_owned(), 26)
+            );
+        }
+
+        assert!(parse_pull_request("octo-repo#26").is_err());
+        assert!(parse_pull_request("octo-org/octo-repo#twenty-six").is_err());
+    }
+
+    #[test]
     fn add_refuses_an_unported_type_and_a_bad_setting() {
         let directory = tempfile::tempdir().unwrap();
         let config = directory.path().join("watch.yaml");
 
-        let unported = add_source(&args(&config, &["github", "octo-org/octo-repo#26"]));
+        let unported = add_source(&args(&config, &["gcp_iam", "projects/my-project"]));
         let misplaced = add_source(&args(
             &config,
             &["file", "/var/log/app.jsonl", "--timeout", "5s"],

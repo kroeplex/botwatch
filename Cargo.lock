@@ -258,6 +258,7 @@ dependencies = [
  "botwatch",
  "clap",
  "libc",
+ "regex",
  "serde_json",
  "tempfile",
  "tokio",
