@@ -635,18 +635,17 @@ channel rings both views, edited or new. botwatch itself never publishes.
 test vectors.
 
 - **A ring source.** The doorbell is a Pub/Sub subscription that rings rather
-  than reports: a `pubsub` entry in `sources` with `rings: slack`, which takes
-  only `subscription`, `topic`, `rings` and `safety_net`, its sources' poll
-  interval while it's up. It configures the [Pub/Sub
-  engine](#the-pubsub-engine) rather than being a source in the select: it
-  has no key, state, activity or quiet reports, `defaults.pubsub` doesn't
-  apply to it, a run needs no `--state` for it, and `botwatch show` gives it a
-  line of its own. A config has at most one, since a Slack source takes one
-  doorbell, and a ring source and a Pub/Sub source can't share a
-  subscription, since they'd split its messages. The top-level `doorbell` key
-  is shorthand for one: `doorbell.pubsub` gives its `topic` and
-  `subscription`, and `doorbell.poll_interval` its `safety_net`, so both
-  forms run alike. The ring contract is Slack's alone.
+  than reports, set by the config's top-level `doorbell` key:
+  `doorbell.pubsub` gives its `topic` and `subscription`, and
+  `doorbell.poll_interval` its safety net, its sources' poll interval while
+  it's up. It's a service on the [Pub/Sub engine](#the-pubsub-engine) rather
+  than a source in the select: it has no key, state, activity or quiet
+  reports, `defaults.pubsub` doesn't apply to it, a run needs no `--state`
+  for it, and `botwatch show` gives it a line of its own. A `pubsub` entry in
+  `sources` is always a Pub/Sub source, and a config has at most one
+  doorbell, since a Slack source takes one. The doorbell and a Pub/Sub source
+  can't share a subscription, since they'd split its messages. The ring
+  contract is Slack's alone.
 - **The subscription.** Before any source starts, the run opens the
   subscription, through the engine, within 10s, creating it on `topic` if
   it's missing, with no filter, an acknowledgement deadline of 60s, 3 days'

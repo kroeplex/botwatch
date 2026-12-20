@@ -150,132 +150,33 @@ impl<'de> Deserialize<'de> for SourceConfig {
     }
 }
 
-/// The `type` of the ring source, the doorbell, among a config's `sources`: a Pub/Sub entry
-/// that rings, or sets its safety net, which only a ring source takes.
-pub const RING_TYPE: &str = "pubsub";
-
-/// The settings only a ring source takes, which make a Pub/Sub entry one.
-const RING_SETTINGS: [&str; 2] = ["rings", "safety_net"];
-
-/// The message for a config with more than one ring source.
-const ONE_RING: &str =
-    "more than one ring source, counting the doorbell key: a config has at most one";
-
-/// Whether `source` is the ring source rather than a source in the select.
-fn is_ring(source: &SourceConfig) -> bool {
-    source.kind() == RING_TYPE
-        && RING_SETTINGS
-            .iter()
-            .any(|setting| source.settings().contains_key(*setting))
-}
-
-/// A config as its file holds it, the ring source among its sources.
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ConfigFile {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    quiet_timeout: Option<Span>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    linger: Option<Span>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    ack: Option<Ack>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    defaults: Option<Map<String, Value>>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    doorbell: Option<Value>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    sources: Option<Vec<SourceConfig>>,
-}
-
-/// The ring source's entry in `sources`, as written, and how many sources come before it, so
-/// that a config writes it back where it was.
-#[derive(Clone, Debug, PartialEq)]
-pub struct RingEntry {
-    pub position: usize,
-    pub ring: SourceConfig,
-}
+/// The `type` that reads a config's `doorbell`: Pub/Sub's, whose engine the doorbell runs on.
+pub const DOORBELL_TYPE: &str = "pubsub";
 
 /// What one run watches, how long it waits, and what acknowledges its output. Each setting
 /// is `None` unless given.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(try_from = "ConfigFile", into = "ConfigFile")]
+#[serde(deny_unknown_fields)]
 pub struct Config {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_timeout: Option<Span>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linger: Option<Span>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ack: Option<Ack>,
 
     /// Settings for every source of a type, by `type`, each as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defaults: Option<Map<String, Value>>,
 
-    /// The top-level `doorbell`, as written: shorthand for a ring source, which the Pub/Sub
-    /// type reads.
+    /// The `doorbell`, as written, which the Pub/Sub type reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doorbell: Option<Value>,
 
-    /// The sources in the select: every entry in `sources` but the ring source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sources: Option<Vec<SourceConfig>>,
-
-    /// The ring source, if it's an entry in `sources`, which the Pub/Sub type reads.
-    pub ring_entry: Option<RingEntry>,
-}
-
-impl TryFrom<ConfigFile> for Config {
-    type Error = InvalidSetting;
-
-    fn try_from(file: ConfigFile) -> Result<Self, InvalidSetting> {
-        let mut sources = Vec::new();
-        let mut rings = Vec::new();
-
-        for source in file.sources.iter().flatten() {
-            if is_ring(source) {
-                rings.push(RingEntry {
-                    position: sources.len(),
-                    ring: source.clone(),
-                });
-            } else {
-                sources.push(source.clone());
-            }
-        }
-
-        if rings.len() + usize::from(file.doorbell.is_some()) > 1 {
-            return Err(InvalidSetting(ONE_RING.to_owned()));
-        }
-
-        Ok(Self {
-            quiet_timeout: file.quiet_timeout,
-            linger: file.linger,
-            ack: file.ack,
-            defaults: file.defaults,
-            doorbell: file.doorbell,
-            sources: file.sources.map(|_entries| sources),
-            ring_entry: rings.pop(),
-        })
-    }
-}
-
-impl From<Config> for ConfigFile {
-    fn from(config: Config) -> Self {
-        let is_listed = config.sources.is_some() || config.ring_entry.is_some();
-        let mut entries = config.sources.unwrap_or_default();
-
-        if let Some(entry) = config.ring_entry {
-            let position = entry.position.min(entries.len());
-            entries.insert(position, entry.ring);
-        }
-
-        Self {
-            quiet_timeout: config.quiet_timeout,
-            linger: config.linger,
-            ack: config.ack,
-            defaults: config.defaults,
-            doorbell: config.doorbell,
-            sources: is_listed.then_some(entries),
-        }
-    }
 }
 
 /// Whether `path` names a JSON config rather than a YAML one.
@@ -307,18 +208,10 @@ impl Config {
         self.sources.as_deref().unwrap_or_default()
     }
 
-    /// This config with its sources replaced by `sources`, keeping the ring source where it
-    /// was among those that stay: after as many of them as of the sources it came after,
-    /// `kept_before`.
-    pub(crate) fn with_sources(&self, sources: Vec<SourceConfig>, kept_before: usize) -> Self {
-        let ring_entry = self.ring_entry.as_ref().map(|entry| RingEntry {
-            position: kept_before,
-            ring: entry.ring.clone(),
-        });
-
+    /// This config with its sources replaced by `sources`.
+    pub(crate) fn with_sources(&self, sources: Vec<SourceConfig>) -> Self {
         Self {
             sources: Some(sources),
-            ring_entry,
             ..self.clone()
         }
     }
@@ -478,50 +371,18 @@ sources:
     }
 
     #[test]
-    fn parse_keeps_a_ring_entry_out_of_the_select_and_writes_it_back_in_place() {
-        let yaml = r#"
-sources:
-  - type: file
-    path: /var/log/app.jsonl
-  - type: pubsub
-    subscription: projects/my-project/subscriptions/botwatch-me
-    rings: slack
-  - type: file
-    path: /var/log/other.jsonl
-"#;
-
-        let config = Config::parse(yaml, false).unwrap();
-        let without_first = config.with_sources(config.sources()[1..].to_vec(), 0);
-
-        let written: Value = serde_json::from_str(&without_first.to_text(true).unwrap()).unwrap();
-        let kinds: Vec<&str> = config.sources().iter().map(SourceConfig::kind).collect();
-        assert_eq!(kinds, ["file", "file"]);
-        assert_eq!(config.ring_entry.map(|entry| entry.position), Some(1));
-        assert_eq!(
-            written["sources"],
-            serde_json::json!([
-                {"type": "pubsub", "subscription": "projects/my-project/subscriptions/botwatch-me", "rings": "slack"},
-                {"type": "file", "path": "/var/log/other.jsonl"},
-            ])
-        );
-    }
-
-    #[test]
-    fn parse_keeps_the_doorbell_key_and_refuses_two_ring_sources() {
+    fn parse_keeps_the_doorbell_as_written() {
         let doorbell = r#"
 doorbell:
   poll_interval: 10m
   pubsub:
     subscription: projects/my-project/subscriptions/botwatch-me
 "#;
-        let two = format!(
-            "{doorbell}sources:\n  - {{type: pubsub, subscription: projects/my-project/subscriptions/other, rings: slack}}\n"
-        );
 
         let config = Config::parse(doorbell, false).unwrap();
 
         assert_eq!(config.doorbell.as_ref().unwrap()["poll_interval"], "10m");
         assert_eq!(config.sources(), []);
-        assert!(Config::parse(&two, false).is_err());
+        assert_eq!(config.sources, None);
     }
 }

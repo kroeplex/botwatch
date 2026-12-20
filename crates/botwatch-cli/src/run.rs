@@ -254,8 +254,8 @@ pub async fn run(args: RunArgs) -> anyhow::Result<i32> {
         .with_context(|| format!("bad config {}", args.config.display()))?;
 
     // A run rings its config's doorbell; a peek never does, since that would lease its rings.
-    if let Some(ring) = rings::ring(&config)? {
-        registry.register_service(Box::new(DoorbellType::new(ring)));
+    if let Some(doorbell) = rings::doorbell(&config)? {
+        registry.register_service(Box::new(DoorbellType::new(doorbell)));
     }
 
     if let Some(path) = &args.state {

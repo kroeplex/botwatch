@@ -201,7 +201,7 @@ pub trait SourceType: Send + Sync {
     ) -> Result<Watched, ConfigError>;
 
     /// Checks what this type reads from `config` beyond its sources and defaults, such as the
-    /// Pub/Sub type's ring source: nothing, unless it says.
+    /// Pub/Sub type's doorbell: nothing, unless it says.
     fn check_config(&self, _config: &Config) -> Result<(), ConfigError> {
         Ok(())
     }
@@ -231,7 +231,7 @@ pub trait TypedSourceType: Send + Sync {
     const KIND: &'static str;
 
     /// Checks what it reads from `config` beyond its sources and defaults, such as the
-    /// Pub/Sub type's ring source: nothing, unless it says.
+    /// Pub/Sub type's doorbell: nothing, unless it says.
     fn check_config(&self, _config: &Config) -> Result<(), ConfigError> {
         Ok(())
     }
@@ -432,15 +432,15 @@ impl Registry {
     }
 
     /// Checks `config` against the registered types: each type's defaults, each source's
-    /// settings, what each type reads from the config beyond them, such as the ring source,
+    /// settings, what each type reads from the config beyond them, such as the doorbell,
     /// and no source watched twice.
     pub fn check(&self, config: &Config) -> Result<(), ConfigError> {
         for (kind, defaults) in config.defaults.iter().flatten() {
             self.source_type(kind)?.check_defaults(defaults)?;
         }
 
-        if config.doorbell.is_some() || config.ring_entry.is_some() {
-            self.source_type(config::RING_TYPE)?;
+        if config.doorbell.is_some() {
+            self.source_type(config::DOORBELL_TYPE)?;
         }
 
         for source_type in self.types.values() {
@@ -528,26 +528,20 @@ impl Registry {
             None => sources.push(source),
         }
 
-        let ring_at = config.ring_entry.as_ref().map_or(0, |entry| entry.position);
-
-        Ok(config.with_sources(sources, ring_at))
+        Ok(config.with_sources(sources))
     }
 
-    /// `config` without the sources whose keys are in `keys`. The ring source stays where it
-    /// was among the sources left.
+    /// `config` without the sources whose keys are in `keys`.
     pub fn without(&self, config: &Config, keys: &BTreeSet<String>) -> Result<Config, ConfigError> {
-        let ring_at = config.ring_entry.as_ref().map_or(0, |entry| entry.position);
         let mut kept = Vec::new();
-        let mut kept_before = 0;
 
-        for (index, (source, key)) in config.sources().iter().zip(self.keys(config)?).enumerate() {
+        for (source, key) in config.sources().iter().zip(self.keys(config)?) {
             if !keys.contains(&key) {
-                kept_before += usize::from(index < ring_at);
                 kept.push(source.clone());
             }
         }
 
-        Ok(config.with_sources(kept, kept_before))
+        Ok(config.with_sources(kept))
     }
 
     /// `config`'s sources by type, each with its type, its defaults and `directory`, in the
