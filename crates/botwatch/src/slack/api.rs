@@ -52,9 +52,11 @@ pub enum SlackError {
     Answered { method: &'static str, error: String },
 
     /// The answer isn't a page of messages.
-    #[error("{method}: not a page of messages: {error}")]
+    #[error("reading {method}'s answer")]
     Malformed {
         method: &'static str,
+
+        #[source]
         error: serde_json::Error,
     },
 

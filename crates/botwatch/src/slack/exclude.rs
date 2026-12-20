@@ -69,9 +69,9 @@ pub enum RuleError {
     #[error("an exclude rule needs at least one field")]
     Empty,
 
-    /// Its `text` doesn't compile.
+    /// Its `text` doesn't compile. The cause is in the message, since serde shows only that.
     #[error("not a regular expression: {0}")]
-    Text(#[from] fancy_regex::Error),
+    Text(fancy_regex::Error),
 }
 
 /// Matches a message, posted or edited, when every field it sets matches it.
@@ -119,7 +119,8 @@ impl TryFrom<Written> for ExcludeRule {
         let text = written
             .text
             .map(|text| Regex::new(&text).map(Search))
-            .transpose()?;
+            .transpose()
+            .map_err(RuleError::Text)?;
 
         Ok(Self {
             user: written.user,
