@@ -1,70 +1,68 @@
 #!/usr/bin/env bash
 ##
-## `scripts/ci`: Run the full CI suite locally (mypy, pytest, pylint, isort,
-## black).
+## `scripts/ci`: Run the full CI suite locally (cargo fmt, clippy, the tests,
+## the conformance suite and the issue index check).
 ##
-## This is the *local* convenience runner; GitHub CI runs each tool as its own
+## This is the *local* convenience runner; GitHub CI runs each check as its own
 ## job (see `.github/workflows/ci.yml`).  Any extra arguments are forwarded to
-## pytest, e.g. `scripts/ci -k version`.
+## `cargo test --workspace`, e.g. `scripts/ci duration`.
 ##
 
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/base.sh"
 
-_init() {
-  base::show_banner 'Initializing workarea ...'
-  poetry install
+_check_format() {
+  base::show_banner 'Running cargo fmt ...'
+  cargo fmt --all --check
 }
 
-_mypy() {
-  base::show_banner 'Running mypy ...'
-  poetry run mypy
+_run_clippy() {
+  base::show_banner 'Running cargo clippy ...'
+  cargo clippy --workspace --all-targets -- --deny warnings
 }
 
-_pytest() {
-  base::show_banner 'Running pytest ...'
-  poetry run pytest --strict-markers -vv "$@"
+_run_tests() {
+  base::show_banner 'Running cargo test ...'
+  cargo test --workspace "$@"
 }
 
-_pylint() {
-  base::show_banner 'Running pylint ...'
-  poetry run pylint botwatch tests
+_run_conformance() {
+  ##
+  ## Run the black-box conformance suite against the `botwatch` binary built
+  ## from this workspace.
+  ##
+  ## Its tests are ignored unless asked for, since each needs a binary, so
+  ## `_run_tests` skips them.
+  ##
+  base::show_banner 'Running the conformance suite ...'
+  cargo build -p botwatch-cli
+  BOTWATCH_BIN=target/debug/botwatch \
+    cargo test -p botwatch-conformance -- --include-ignored
 }
 
-_isort() {
-  base::show_banner 'Running isort ...'
-  poetry run isort --check --color --diff botwatch tests
-}
-
-_black() {
-  base::show_banner 'Running black ...'
-  poetry run black --check --color --diff .
-}
-
-## Verify the generated issue index matches the issues on disk.
-##
-## `render_issues --check` re-renders and diffs rather than writing, so a
-## hand-edited index fails here instead of being silently reverted by the next
-## run.
-_render_issues() {
+_check_issue_index() {
+  ##
+  ## Verify the generated issue index matches the issues on disk.
+  ##
+  ## `render_issues --check` re-renders and diffs rather than writing, so a
+  ## hand-edited index fails here instead of being silently reverted by the
+  ## next run.
+  ##
   base::show_banner 'Checking the issue index ...'
   ./scripts/render_issues --check
 }
 
 _main() {
   cd "${BASE__ROOT_DIR}"
-  # `set -e` stops at the first failing step. Don't wrap the steps in a
-  # command whose status is tested, such as `if ! ( … )`: that turns it off.
+  ## `set -e` stops at the first failing step. Don't wrap the steps in a
+  ## command whose status is tested, such as `if ! ( … )`: that turns it off.
   trap '(( $? == 0 )) || base::log_error "CI failed."' EXIT
 
-  _init
-
-  _mypy
-  _pytest "$@"
-  _pylint
-  _isort
-  _black
-  _render_issues
+  _check_format
+  _run_clippy
+  _run_tests "$@"
+  _run_conformance
+  _check_issue_index
 
   base::show_banner 'Done.'
 }

@@ -15,9 +15,8 @@ and a repeated or stale one a spare poll at most.
 
 [`doorbell-vectors.json`](doorbell-vectors.json) holds
 [test vectors](#test-vectors): Events API events, and the rings a publisher
-sends for each. botwatch 0.x implements the mapping as
-`botwatch.slack.doorbells(event)`, which
-[its tests](../tests/test_doorbell_vectors.py) check against every vector.
+sends for each. A publisher in any language checks its mapping against them,
+and botwatch's own tests read every ring they hold.
 
 ## The publisher
 
@@ -55,8 +54,7 @@ only the attributes.
 
 A conversation ID is one or more of the letters `A` to `Z` and the digits `0`
 to `9`. Each `ts` is ten of the digits `0` to `9`, a dot and six more, as Slack
-writes them, such as `1785600002.000000`. botwatch 0.x also accepts a `ts`
-written in other Unicode decimal digits, which Slack doesn't send.
+writes them, such as `1785600002.000000`.
 
 botwatch ignores a ring of a `botwatch` version or `type` it doesn't know, or
 with a value that isn't in those forms, and ignores attributes it doesn't
