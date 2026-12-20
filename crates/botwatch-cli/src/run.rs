@@ -19,6 +19,7 @@ use botwatch::engine::Run;
 use botwatch::engine::RunError;
 use botwatch::engine::Watched;
 use botwatch::file;
+use botwatch::git;
 use botwatch::registry::Context as BuildContext;
 use botwatch::registry::Independent;
 use botwatch::registry::Registry;
@@ -103,6 +104,7 @@ fn acknowledge(state: StateFile, seq: u64) -> StateFile {
 pub fn registry() -> Registry {
     let mut registry = Registry::default();
     registry.register(Box::new(Independent(file::TYPE)));
+    registry.register(Box::new(Independent(git::TYPE)));
     registry.register(Box::new(Independent(command::TYPE)));
 
     registry
