@@ -1,6 +1,7 @@
-//! The command source: a caller's own command, run without a shell every `poll_interval`
-//! and reported when its output changes, as a whole (`text`) or as JSON-lines records whose
-//! ids are new (`json`). Streams aren't supported yet.
+//! The command source: a caller's own command, run without a shell. A poll runs it every
+//! `poll_interval` and reports when its output changes, as a whole (`text`) or as JSON-lines
+//! records whose ids are new (`json`). A stream runs it as one long-running process printing
+//! JSON-lines records, resumed from its cursor, and starts it again when it exits.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
