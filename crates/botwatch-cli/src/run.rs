@@ -106,7 +106,7 @@ pub fn config_directory(config_path: &Path) -> anyhow::Result<PathBuf> {
 
 /// What the run runs: its policy, and every configured source, started from `state` with
 /// the services they need, for a run that saves to a state file if `has_state_file`, unless
-/// `stop` ends a service's start first.
+/// `stop` ends a service's start first. It fails if a token a source reads isn't set.
 async fn plan(
     registry: &Registry,
     config: &Config,
@@ -115,6 +115,8 @@ async fn plan(
     has_state_file: bool,
     stop: &CancellationToken,
 ) -> anyhow::Result<Run> {
+    types::check_tokens(config)?;
+
     let directory = config_directory(config_path)?;
     let watched = registry.watched(config)?;
 
@@ -194,7 +196,9 @@ async fn watch(
         state = acknowledge(state, seq);
     }
 
+    let output = open_output()?;
     let has_state_file = args.state.is_some();
+
     let run = plan(
         registry,
         config,
@@ -204,7 +208,8 @@ async fn watch(
         &stop,
     )
     .await?;
-    let writer = Writer::spawn(open_output()?);
+
+    let writer = Writer::spawn(output);
 
     let outcome = engine::run(run, state, store, writer, stop).await;
 
@@ -245,8 +250,6 @@ pub async fn run(args: RunArgs) -> anyhow::Result<i32> {
     let config = registry
         .load(&args.config)
         .with_context(|| format!("bad config {}", args.config.display()))?;
-
-    types::check_tokens(&config)?;
 
     if let Some(path) = &args.state {
         let directory = path.parent().unwrap_or(Path::new("."));

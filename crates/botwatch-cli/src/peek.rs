@@ -101,7 +101,8 @@ fn is_recent(path: &Path, idle: Duration) -> bool {
 }
 
 /// What the peek looks at: every configured source, started for one look from `state` with
-/// the services they need.
+/// the services they need, unless `stop` ends a service's start first. It fails if a token
+/// a source reads isn't set.
 async fn plan(
     registry: &Registry,
     config: &Config,
@@ -110,6 +111,8 @@ async fn plan(
     timeout: Duration,
     stop: &CancellationToken,
 ) -> anyhow::Result<Peek> {
+    types::check_tokens(config)?;
+
     let directory = run::config_directory(config_path)?;
 
     let (services, built) = registry
@@ -168,6 +171,8 @@ async fn look_at(
     let state = StateFile::load(&args.state)
         .with_context(|| format!("bad state file {}", args.state.display()))?;
 
+    let output = run::open_output()?;
+
     let plan = plan(
         registry,
         config,
@@ -177,7 +182,8 @@ async fn look_at(
         &stop,
     )
     .await?;
-    let writer = Writer::spawn(run::open_output()?);
+
+    let writer = Writer::spawn(output);
 
     let outcome = peek::peek(plan, &state.buffer, writer, stop).await?;
 
@@ -212,8 +218,6 @@ pub async fn peek(args: PeekArgs) -> anyhow::Result<i32> {
     let config = registry
         .load(&args.config)
         .with_context(|| format!("bad config {}", args.config.display()))?;
-
-    types::check_tokens(&config)?;
 
     let stop = CancellationToken::new();
     let signalled = tokio::spawn({
