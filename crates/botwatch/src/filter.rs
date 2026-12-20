@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use regex::Regex;
 use serde::Deserialize;
 use serde::Deserializer;
 use serde::Serialize;
@@ -12,6 +11,7 @@ use serde::Serializer;
 use serde_json::Map;
 use serde_json::Value;
 
+use crate::pattern;
 use crate::source;
 
 /// A JSON object, as a record is.
@@ -83,14 +83,13 @@ pub fn scalar_text(value: &Value) -> Option<String> {
     }
 }
 
-/// A regular expression a value must match in full. One written as a number, boolean or null
-/// is taken as its JSON text, such as `false`, and written back as a string.
+/// A regular expression a value must match in full, as Python's `re.fullmatch` reads it.
+/// One written as a number, boolean or null is taken as its JSON text, such as `false`, and
+/// written back as a string.
 /// A plain YAML scalar is resolved by YAML 1.2's rules for now; see the TODO in `config`.
-#[derive(Clone, Debug)]
-pub struct Pattern {
-    text: String,
-    regex: Regex,
-}
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct Pattern(pattern::Pattern);
 
 /// A pattern that isn't a valid regular expression, or isn't a scalar.
 #[derive(Debug, thiserror::Error)]
@@ -100,43 +99,24 @@ pub enum PatternError {
     NotScalar(Value),
 
     /// It doesn't compile.
-    #[error("not a regular expression")]
-    Invalid(#[from] regex::Error),
+    #[error(transparent)]
+    Invalid(#[from] pattern::PatternError),
 }
 
 impl Pattern {
     /// Compiles `text` to match in full.
     pub fn new(text: &str) -> Result<Self, PatternError> {
-        let regex = Regex::new(&format!(r"\A(?:{text})\z"))?;
-
-        Ok(Self {
-            text: text.to_owned(),
-            regex,
-        })
+        Ok(Self(pattern::Pattern::whole(text)?))
     }
 
     /// The pattern as written.
     pub fn as_str(&self) -> &str {
-        &self.text
+        self.0.as_str()
     }
 
     /// Whether a scalar `value` matches in full; an object or array never does.
     pub fn matches(&self, value: &Value) -> bool {
-        scalar_text(value).is_some_and(|text| self.regex.is_match(&text))
-    }
-}
-
-impl PartialEq for Pattern {
-    fn eq(&self, other: &Self) -> bool {
-        self.text == other.text
-    }
-}
-
-impl Eq for Pattern {}
-
-impl Serialize for Pattern {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.text)
+        scalar_text(value).is_some_and(|text| self.0.is_match(&text))
     }
 }
 
@@ -268,6 +248,14 @@ mod tests {
         assert!(filter.includes(&object(r#"{"message": {"role": "assistant"}}"#)));
         assert!(!filter.includes(&object(r#"{"message": {"role": "the assistant"}}"#)));
         assert!(!filter.includes(&object(r#"{"message": "assistant"}"#)));
+    }
+
+    #[test]
+    fn includes_matches_a_lookahead() {
+        let filter = filter(r#"[{"type": "(?!progress).*"}]"#, None);
+
+        assert!(filter.includes(&object(r#"{"type": "assistant"}"#)));
+        assert!(!filter.includes(&object(r#"{"type": "progress"}"#)));
     }
 
     #[test]
