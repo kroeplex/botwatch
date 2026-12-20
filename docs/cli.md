@@ -99,15 +99,16 @@ exit status 2, acknowledging nothing. Diagnostics and retries are logged to
 stderr.
 
 **Outages.** A Slack or GitHub call retries server errors, network errors and
-timeouts after 1s, 2s, 4s, 8s and 16s. Once its retries run out, its poll has
-failed: the source prints `botwatch.source_down`, once per run of failed
-polls, which a poll that succeeds ends, and polls again at its pace. Rate
-limiting is waited out, however long Slack or GitHub asks, and never fails a
-poll. The sources on one Slack conversation share its newest page, so an
-outage of that page is printed once, under the key of the source that found
-it. An error that isn't transient, such as a Slack error response or a
-GitHub 401 that outlasts its three retries, fails the source, as
-`botwatch.source_failed`.
+timeouts after 1s, 2s, 4s, 8s and 16s, and so a Slack answer of
+`service_unavailable`, `internal_error` or `fatal_error`. Once its retries
+run out, its poll has failed: the source prints `botwatch.source_down`, once
+per run of failed polls, which a poll that succeeds ends, and polls again at
+its pace. Rate limiting is waited out, however long Slack or GitHub asks,
+never fails a poll, and never lengthens those retries' waits. The sources on
+one Slack conversation share its newest page, so an outage of that page is
+printed once, under the key of the source that found it. An error that isn't
+transient, such as any other Slack error response or a GitHub 401 that
+outlasts its three retries, fails the source, as `botwatch.source_failed`.
 
 ## `peek`
 
@@ -424,7 +425,7 @@ credentials wherever they point.
 | `BOTWATCH_PUBSUB_API_URL` | The Pub/Sub REST API's, for Pub/Sub sources and the doorbell, in place of `https://pubsub.googleapis.com/v1/`. |
 | `BOTWATCH_RESOURCE_MANAGER_API_URL` | Resource Manager's, for a `gcp_iam` source on a project, in place of `https://cloudresourcemanager.googleapis.com/v3/`. |
 | `BOTWATCH_STORAGE_API_URL` | The Cloud Storage JSON API's, for a `gcp_iam` source on a bucket, in place of `https://storage.googleapis.com/storage/v1/`. |
-| `BOTWATCH_RETRY_BACKOFF` | The wait before a Slack or GitHub call's first retry of a server error, a network error or a timeout, in place of `1s`, such as `10ms`. Each later retry waits twice as long as the one before, and the call gives up after the fifth, failing its poll. |
+| `BOTWATCH_RETRY_BACKOFF` | The wait before a Slack or GitHub call's first retry of the API failing, with a server error, a network error or a timeout, in place of `1s`, such as `10ms`. Each later retry waits twice as long as the one before, and the call gives up after the fifth, failing its poll. |
 
 Each `_API_URL` is the base URL the API's paths are appended to, with or
 without a trailing slash, such as `http://127.0.0.1:8080/`. Unset or empty,

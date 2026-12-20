@@ -345,10 +345,6 @@ fn unavailable() -> Response {
     Response::json(&serde_json::json!({"message": "Service Unavailable"})).with_status(503)
 }
 
-/// How many requests the first two polls of an outage fail with, and the first try of the
-/// third: two polls' first calls, each tried six times.
-const TWO_POLLS_DOWN: usize = 15;
-
 /// A fake GitHub serving `pull`, as [`serve_github`] gives, whose calls the harness's runs
 /// retry briefly, once a run of [`source`] has saved its baseline.
 fn start_on_flaky_github(harness: &Harness, pull: &Pull) -> Fake {
@@ -898,7 +894,7 @@ fn github_reports_an_outage_once_then_what_it_missed() {
         pull.comments
             .push(comment(1002, 120, "octocat", "Ready for review."));
         serve(&fake, &pull);
-        fake.serve_next(TWO_POLLS_DOWN, &unavailable());
+        fake.serve_next(config::TWO_POLLS_DOWN, &unavailable());
         let records = report(harness, &source(), config::AWAKE);
 
         assert_eq!(records.len(), 2, "{records:?}");

@@ -313,12 +313,16 @@ reporting in the driver (`driver.rs`), as for a command poll.
 - **A failed poll** is one with a call whose retries run out. A call retries
   server errors, network errors and timeouts after 1s, 2s, 4s, 8s and 16s,
   its `Budget`, and then fails with `HttpError::OutOfRetries`, which the
-  poller returns as `PollError::Down`. The source logs it and polls again at
+  poller returns as `PollError::Down`. An `ok: false` answer with one of
+  Slack's own codes for failing, `service_unavailable`, `internal_error` or
+  `fatal_error`, is a server error whatever its status, and one with
+  `ratelimited` is rate limiting. The source logs it and polls again at
   its pace. A fresh source's start, such as Slack's newest message or GitHub's
   clock and head, is tried again likewise (`Deferred::retrying`).
 - **Rate limiting never fails a poll.** A call waits it out, honouring
   `Retry-After` or GitHub's reset however long they are, and those waits
-  spend none of its retries: the API is up, and says when to come back.
+  spend none of its retries, nor lengthen their waits: the API is up, and
+  says when to come back.
 - **The report** is a `botwatch.source_down` under the source's key, with the
   error, once per run of failed polls, which a successful poll ends.
 - **A shared Slack page** that can't be fetched is one outage for every
@@ -332,8 +336,11 @@ reporting in the driver (`driver.rs`), as for a command poll.
   interval of when it began. A thread's own `conversations.replies` calls,
   and a top level's own `conversations.history` calls past the page, are its
   own.
-- **Errors that aren't transient**, such as a Slack error response or a
-  GitHub 401 that outlasts its three retries, still fail the source.
+- **Errors that aren't transient**, such as any other Slack error response or
+  a GitHub 401 that outlasts its three retries, still fail the source.
+- **With a doorbell up**, a failed poll paces the next from its end, as one
+  that succeeds does, and counts as beginning then too, so the doorbell's
+  coming up during it prompts no poll straight after it.
 - **In a peek**, a failed poll isn't a finished look ([peek](#peek)).
 
 ## Peek
@@ -571,10 +578,11 @@ is listening.
   is still its own generator.
 - **The client** (`slack/api.rs`, over `slack/web.rs`) parses Slack's
   responses into private models. It waits out rate limiting, honouring
-  `Retry-After`, and retries server errors, network errors and timeouts
-  within its budget ([outages](#slack-and-github-outages)), through
-  `http.rs`, logging each retry to stderr. A Slack error response is a
-  `SlackError` that fails the source.
+  `Retry-After`, and retries server errors, Slack's own codes for failing,
+  network errors and timeouts within its budget
+  ([outages](#slack-and-github-outages)), through `http.rs`, logging each
+  retry to stderr. Any other Slack error response is a `SlackError` that
+  fails the source.
 - **Events** are botwatch's own models (`slack/events.rs`).
   `slack.MessagePosted` carries `conversation`, `ts`, `thread_ts`, `user`,
   `bot_id`, `username`, `subtype` and `text`. `slack.MessageEdited` carries

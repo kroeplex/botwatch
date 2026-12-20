@@ -84,29 +84,17 @@ pub trait Retry: Sync {
     fn delay(&self, response: &Response, backoff: Duration) -> Duration {
         retry_after(response).unwrap_or_default().max(backoff)
     }
+
+    /// What `response` failed with, as a retry is logged and a call that gives up says: by
+    /// default, its status.
+    fn describe(&self, response: &Response) -> String {
+        format!("HTTP {}", response.status.as_u16())
+    }
 }
 
 /// `path` under `base_url`, whether or not that ends in a slash.
 pub fn join(base_url: &str, path: &str) -> String {
     format!("{}/{}", base_url.trim_end_matches('/'), path)
-}
-
-/// What a call may spend on retrying the API failing, with server errors, network errors
-/// and timeouts: [`MAX_RETRIES`] retries, the first after `backoff` and each later one after
-/// twice the wait before it. Rate limiting, which a call waits out, spends none of it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Budget {
-    /// The wait before the first retry.
-    pub backoff: Duration,
-}
-
-impl Default for Budget {
-    /// Retries after 1s, 2s, 4s, 8s and 16s.
-    fn default() -> Self {
-        Self {
-            backoff: INITIAL_BACKOFF,
-        }
-    }
 }
 
 /// Why a call couldn't be made.
@@ -160,19 +148,36 @@ enum Verdict {
     GiveUp(String),
 }
 
-/// A response's status, as a retry gives its reason.
-fn describe(response: &Response) -> String {
-    format!("HTTP {}", response.status.as_u16())
+/// What a call may spend on retrying the API failing, with server errors, network errors
+/// and timeouts: [`MAX_RETRIES`] retries, the first after `backoff` and each later one after
+/// twice the wait before it. Rate limiting, which a call waits out, spends none of it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Budget {
+    /// The wait before the first retry.
+    pub backoff: Duration,
+}
+
+impl Default for Budget {
+    /// Retries after 1s, 2s, 4s, 8s and 16s.
+    fn default() -> Self {
+        Self {
+            backoff: INITIAL_BACKOFF,
+        }
+    }
 }
 
 /// How far a call's retries have got.
 #[derive(Debug)]
 struct Retries {
+    /// The wait before the next retry of rate limiting or a flaky error, and without a budget
+    /// of the API failing too, doubling with each retry up to [`MAX_BACKOFF`].
     backoff: Duration,
-    flaky: u32,
 
-    /// How many retries of the API failing it has left, or `None` without a budget.
-    left: Option<u32>,
+    flaky: u32,
+    budget: Option<Budget>,
+
+    /// How many retries of the API failing it has made.
+    failing: u32,
 }
 
 impl Retries {
@@ -181,7 +186,8 @@ impl Retries {
         Self {
             backoff: INITIAL_BACKOFF,
             flaky: 0,
-            left: None,
+            budget: None,
+            failing: 0,
         }
     }
 
@@ -190,20 +196,29 @@ impl Retries {
         Self {
             backoff: budget.backoff,
             flaky: 0,
-            left: Some(MAX_RETRIES),
+            budget: Some(budget),
+            failing: 0,
         }
     }
 
-    /// A retry of the API failing, as `reason` says, after `wait`, spending one of the
-    /// budget's, or giving up once they're spent.
-    fn spend(&mut self, wait: Duration, reason: String) -> Verdict {
-        match self.left {
-            Some(0) => Verdict::GiveUp(reason),
-            left => {
-                self.left = left.map(|left| left - 1);
+    /// The wait before the next retry of the API failing: within a budget, its first wait,
+    /// doubled for each retry it has made, so that rate limiting can't stretch it, and
+    /// otherwise the call's backoff.
+    fn failing_backoff(&self) -> Duration {
+        self.budget.map_or(self.backoff, |budget| {
+            budget.backoff * 2u32.pow(self.failing)
+        })
+    }
 
-                Verdict::Retry { wait, reason }
-            }
+    /// A retry of the API failing, as `reason` says, after `wait`, or giving up once the
+    /// budget's retries are spent.
+    fn spend(&mut self, wait: Duration, reason: String) -> Verdict {
+        if self.budget.is_some() && self.failing >= MAX_RETRIES {
+            Verdict::GiveUp(reason)
+        } else {
+            self.failing = self.failing.saturating_add(1);
+
+            Verdict::Retry { wait, reason }
         }
     }
 
@@ -211,20 +226,22 @@ impl Retries {
     /// rules.
     fn judge(&mut self, outcome: Outcome, retry: &impl Retry) -> Verdict {
         let verdict = match outcome {
-            Err(error) => self.spend(self.backoff, source::chain(&error)),
+            Err(error) => self.spend(self.failing_backoff(), source::chain(&error)),
             Ok(response) if retry.is_rate_limited(&response) => Verdict::Retry {
                 wait: retry.delay(&response, self.backoff),
-                reason: describe(&response),
+                reason: retry.describe(&response),
             },
             Ok(response) if retry.is_transient(&response) => {
-                self.spend(retry.delay(&response, self.backoff), describe(&response))
+                let wait = retry.delay(&response, self.failing_backoff());
+
+                self.spend(wait, retry.describe(&response))
             }
             Ok(response) if retry.is_flaky(&response) && self.flaky < MAX_FLAKY_RETRIES => {
                 self.flaky += 1;
 
                 Verdict::Retry {
                     wait: retry.delay(&response, self.backoff),
-                    reason: describe(&response),
+                    reason: retry.describe(&response),
                 }
             }
             Ok(response) => Verdict::Settle(response),
@@ -467,12 +484,17 @@ mod tests {
         let limits: Vec<Option<Duration>> = (0..=MAX_RETRIES)
             .map(|_| wait(retries.judge(Ok(limited.clone()), &Rules)))
             .collect();
-        let failures: Vec<bool> = (0..=MAX_RETRIES)
-            .map(|_| wait(retries.judge(Ok(response(503, &[])), &Rules)).is_some())
+        let failures: Vec<Option<Duration>> = (0..=MAX_RETRIES)
+            .map(|_| wait(retries.judge(Ok(response(503, &[])), &Rules)))
             .collect();
 
+        let expected: Vec<Option<Duration>> = [10, 20, 40, 80, 160]
+            .into_iter()
+            .map(|millis| Some(Duration::from_millis(millis)))
+            .chain([None])
+            .collect();
         assert_eq!(limits, vec![Some(Duration::from_secs(2)); 6]);
-        assert_eq!(failures, [true, true, true, true, true, false]);
+        assert_eq!(failures, expected);
     }
 
     #[test]

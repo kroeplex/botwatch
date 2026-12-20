@@ -205,7 +205,9 @@ fn find_skipped(messages: &[Message], announced: &[Ts]) -> Vec<Ts> {
 /// How a source stands with its doorbell.
 #[derive(Default)]
 struct Ringing {
-    /// When its last poll began, and ended.
+    /// When its last poll began, and ended. A failed poll begins as it ends, so that a
+    /// doorbell that came up meanwhile prompts no poll straight after it: the next, at the
+    /// source's pace, catches up.
     started_at: Option<Instant>,
     ended_at: Option<Instant>,
 
@@ -720,8 +722,8 @@ impl Poller for SlackPoller {
 
     type Event = SlackEvent;
 
-    /// Polls once from `saved`. A poll that fails still paces the next, as a doorbell's ring
-    /// would otherwise prompt it at once.
+    /// Polls once from `saved`. A poll that fails paces the next from its end, as one that
+    /// succeeds does, since its doorbell would otherwise prompt one at once.
     async fn poll(
         &mut self,
         saved: &SlackState,
@@ -729,7 +731,10 @@ impl Poller for SlackPoller {
         let polled = self.poll_once(saved).await;
 
         if polled.is_err() {
-            self.ringing.ended_at = Some(Instant::now());
+            let ended = Instant::now();
+
+            self.ringing.started_at = Some(ended);
+            self.ringing.ended_at = Some(ended);
         }
 
         polled.map_err(poll_error)
@@ -1526,6 +1531,49 @@ mod tests {
         let _polling = tokio::time::timeout(Duration::from_secs(60), source.next()).await;
 
         assert_eq!(pubsub.state().acked, [ack_id]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn prompted_waits_after_a_failed_poll_with_the_doorbell_up() {
+        let (slack, client) = fake(200);
+        let (_pubsub, ring_source) = doorbell().await;
+        let listener = ring_source.listen(CONVERSATION, None, false);
+        ring_source.open().await;
+        let mut poller = SlackPoller::new(Arc::new(Watch {
+            doorbell: Some(listener),
+            ..watch(&client, None, None)
+        }));
+        slack.fail(1);
+
+        let polled = poller.poll(&SlackState::after(testing::ago(60))).await;
+        let prompted = tokio::time::timeout(Duration::from_secs(60), poller.prompted()).await;
+
+        assert!(matches!(polled, Err(PollError::Down(_))));
+        assert!(prompted.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_polls_at_its_pace_while_slack_is_down_with_the_doorbell_up() {
+        let (slack, client) = fake(200);
+        let (_pubsub, ring_source) = doorbell().await;
+        ring_source.open().await;
+        let after = testing::ago(600);
+        slack.post(after, None, USER, "deploy?");
+        let mut source = rung_source(&client, &ring_source, Some(SlackState::after(after)));
+        next_update(&mut source).await.unwrap();
+        let posted = testing::ago(0);
+        slack.post(posted, None, USER, "deployed");
+        slack.fail(3);
+
+        let down = source.next().await.unwrap();
+        let started = Instant::now();
+        let update = next_update(&mut source).await.unwrap();
+
+        let down_error = "calling conversations.history: HTTP 503, after 5 retries".to_owned();
+        assert_eq!(down, Step::Down(down_error));
+        assert_eq!(testing::ids(&update.events), [posted.to_string()]);
+        assert_eq!(started.elapsed(), rings::DEFAULT_SAFETY_NET * 3);
+        assert_eq!(slack.take_calls().len(), 4);
     }
 
     #[tokio::test(start_paused = true)]

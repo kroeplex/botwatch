@@ -1,6 +1,7 @@
 //! The Slack source, against a fake of Slack's Web API: a conversation's top-level posts, a
 //! thread's replies, edits, thread discovery, exclude rules, quiet reports, a history read
-//! page by page, a conversation it can't read, and Slack down or rate limiting.
+//! page by page, a conversation it can't read, and Slack down, saying it's failing, or rate
+//! limiting.
 
 use std::time::SystemTime;
 
@@ -161,10 +162,6 @@ fn serve_flaky_slack(harness: &Harness) -> Fake {
 fn unavailable() -> Response {
     Response::text("upstream connect error").with_status(503)
 }
-
-/// How many requests the first two polls of an outage fail with, and the first try of the
-/// third: two polls' calls, each tried six times.
-const TWO_POLLS_DOWN: usize = 15;
 
 /// A source on `conversation`'s top level, polled often.
 fn top_level(conversation: &str) -> serde_json::Value {
@@ -603,7 +600,7 @@ fn slack_reports_an_outage_once_then_what_it_missed() {
             CONVERSATION,
             &[message(FIRST, "U0GRACE", "Can someone review #26?")],
         );
-        fake.serve_next(TWO_POLLS_DOWN, &unavailable());
+        fake.serve_next(config::TWO_POLLS_DOWN, &unavailable());
         let source = starting_after(top_level(CONVERSATION), EARLIER);
         let records = report(harness, &[source], config::AWAKE);
 
@@ -618,6 +615,32 @@ fn slack_reports_an_outage_once_then_what_it_missed() {
         assert_eq!(records[1].kind(), "slack.message_posted");
         assert_eq!(records[1].id(), FIRST);
         assert_eq!(harness.buffer().len(), 1);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_reports_its_own_answer_that_it_is_failing_as_an_outage() {
+    Harness::test(|harness| {
+        let fake = serve_flaky_slack(harness);
+        let failing = serde_json::json!({"ok": false, "error": "service_unavailable"});
+
+        serve_history(
+            &fake,
+            CONVERSATION,
+            &[message(FIRST, "U0GRACE", "Can someone review #26?")],
+        );
+        fake.serve_next(config::TWO_POLLS_DOWN, &Response::json(&failing));
+        let source = starting_after(top_level(CONVERSATION), EARLIER);
+        let records = report(harness, &[source], config::AWAKE);
+
+        assert_eq!(records.len(), 2, "{records:?}");
+        assert_eq!(records[0].kind(), "botwatch.source_down");
+        assert_eq!(
+            records[0].event["error"],
+            "calling conversations.history: HTTP 200: service_unavailable, after 5 retries"
+        );
+        assert_eq!(records[1].id(), FIRST);
     });
 }
 
@@ -673,7 +696,7 @@ fn slack_reports_its_shared_page_down_once_for_the_conversation() {
             ],
         );
         serve_replies(&fake, &parent, &replies);
-        fake.serve_next(TWO_POLLS_DOWN, &unavailable());
+        fake.serve_next(config::TWO_POLLS_DOWN, &unavailable());
 
         // A linger long enough for both sources' polls to land in the run.
         let mut watching = config::watching(&sources, config::AWAKE);

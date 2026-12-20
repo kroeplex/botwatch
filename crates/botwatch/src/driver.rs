@@ -82,43 +82,6 @@ impl PollError {
     }
 }
 
-/// A source's run of failed polls: how many transient failures in a row, and whether it has
-/// been reported down.
-#[derive(Debug, Default)]
-struct Failures {
-    count: u32,
-    is_down: bool,
-}
-
-impl Failures {
-    /// Records a poll that failed with `error`, in one-pass mode if `once`, and logs it. It
-    /// returns why the source is down at the failure that makes it so, once per run of them,
-    /// and fails the source on an error that isn't transient, or in one-pass mode on one that
-    /// isn't an outage.
-    fn fail(&mut self, error: PollError, once: bool) -> Result<Option<String>, SourceError> {
-        let (error, is_due) = match error {
-            PollError::Transient(error) if !once => {
-                self.count += 1;
-
-                (error, self.count >= DOWN_AFTER)
-            }
-            PollError::Down(error) => (error, true),
-            PollError::SharedDown(error) => (error, false),
-            PollError::Transient(error) | PollError::Fatal(error) => {
-                return Err(SourceError::Failed(error));
-            }
-        };
-
-        let message = source::chain(&*error);
-        let is_newly_down = is_due && !self.is_down;
-
-        tracing::warn!("{message}");
-        self.is_down = self.is_down || is_due;
-
-        Ok(is_newly_down.then_some(message))
-    }
-}
-
 /// A source that polls: the driver calls `poll` at its pace, and decides what to deliver.
 pub trait Poller: Send {
     /// Its state, which records when it started holding events back.
@@ -229,6 +192,43 @@ type DriverUpdate<P> = Update<<P as Poller>::State, <P as Poller>::Event>;
 
 /// A step of a driven `P`.
 type DriverStep<P> = Step<<P as Poller>::State, <P as Poller>::Event>;
+
+/// A source's run of failed polls: how many transient failures in a row, and whether it has
+/// been reported down.
+#[derive(Debug, Default)]
+struct Failures {
+    count: u32,
+    is_down: bool,
+}
+
+impl Failures {
+    /// Records a poll that failed with `error`, in one-pass mode if `once`, and logs it. It
+    /// returns why the source is down at the failure that makes it so, once per run of them,
+    /// and fails the source on an error that isn't transient, or in one-pass mode on one that
+    /// isn't an outage.
+    fn fail(&mut self, error: PollError, once: bool) -> Result<Option<String>, SourceError> {
+        let (error, is_due) = match error {
+            PollError::Transient(error) if !once => {
+                self.count += 1;
+
+                (error, self.count >= DOWN_AFTER)
+            }
+            PollError::Down(error) => (error, true),
+            PollError::SharedDown(error) => (error, false),
+            PollError::Transient(error) | PollError::Fatal(error) => {
+                return Err(SourceError::Failed(error));
+            }
+        };
+
+        let message = source::chain(&*error);
+        let is_newly_down = is_due && !self.is_down;
+
+        tracing::warn!("{message}");
+        self.is_down = self.is_down || is_due;
+
+        Ok(is_newly_down.then_some(message))
+    }
+}
 
 /// A poller driven as a source.
 pub struct Driver<P: Poller> {
