@@ -346,9 +346,9 @@ added git:/home/me/src/project#refs/heads/main
   match `assistant`. A number, boolean or null is matched as its JSON text,
   so `isSidechain: false` works; escape a regex's metacharacters, as in
   `v1\.2`. Without rules, every record is reported. A line that isn't a JSON
-  object, that's longer than `max_line` (1 MiB), or whose record can't be
-  written back out, such as one with a lone surrogate escape, is skipped
-  with a warning. A path that isn't a regular file fails the source.
+  object botwatch can read, such as one with a lone surrogate escape, or
+  that's longer than `max_line` (1 MiB), is skipped with a warning. A path
+  that isn't a regular file fails the source.
 - **A delay** batches a busy source into one wake: the source holds what it
   finds, and reports it `delay` after the first, with whatever it found
   meanwhile. New events never push that back, so a file that never goes
@@ -400,8 +400,8 @@ added pubsub:projects/my-project/subscriptions/my-agent-alerts
   `attributes`, and its payload as `data`: decoded as JSON, or as a string if
   it isn't JSON. `include` and `fields` work as for a file's records, over
   `{"attributes": …, "data": …}`. A payload that's over `max_message` (1 MiB),
-  isn't UTF-8 or can't be written back out as JSON arrives with `data: null`
-  and an `error`, whatever `include` says.
+  isn't UTF-8 or is JSON botwatch can't hold, such as a number out of range,
+  arrives with `data: null` and an `error`, whatever `include` says.
 - **It consumes the subscription.** botwatch acknowledges a message in
   Pub/Sub once it has saved it, so the run needs `--state`, and a message no
   rule matches is acknowledged and dropped. To keep every message, leave out
@@ -529,8 +529,8 @@ sources:
   command whose other exit statuses carry meaning can print them instead,
   such as `curl -s -o /dev/null -w '%{http_code}'` for a health check. A
   command that can't be started fails the source.
-- **Ending.** As a run ends, each command still running is sent SIGTERM, and
-  SIGKILL 3s later, along with whatever it started.
+- **Ending.** As a run ends, each command still running is sent SIGKILL,
+  along with whatever it started in its process group.
 - **Security.** A command source runs a program as you. Whoever can write
   the config can already choose what botwatch reads with your credentials,
   and can now run anything: guard the config as you would a script you run.
@@ -633,7 +633,7 @@ counting the polls that found a change; for a command, a changed poll's
 `output`, with an `id` of `changed:<n>`, or a record's `record`, kept to
 `fields`, with an `id` of `<n>:<id>` from a poll, `n` counting the polls that
 reported a change, or the record's own id from a stream; for
-`botwatch.source_failed`, `error`, what the source raised; for
+`botwatch.source_failed`, `error`, why the source failed; for
 `botwatch.source_down` and `botwatch.doorbell_failed`, `error`, why it went
 down; and for
 `botwatch.source_quiet`, `quiet_since`, when the source last had events, or
