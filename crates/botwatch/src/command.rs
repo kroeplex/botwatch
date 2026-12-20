@@ -31,7 +31,6 @@ use tokio::process::Child;
 use tokio::process::Command;
 
 use crate::command::supervisor::GRACE;
-use crate::command::supervisor::Group;
 use crate::command::supervisor::Process;
 use crate::command::supervisor::Supervised;
 use crate::command::supervisor::Supervisor;
@@ -1230,7 +1229,6 @@ fn start(
     last_error: &Arc<Mutex<Option<String>>>,
 ) -> Result<Process, CommandError> {
     let mut child = spawn(spec, own)?;
-    let group = Group::of(&child);
 
     let stdout = child.stdout.take().ok_or_else(|| CommandError::Spawn {
         program: spec.argv[0].clone(),
@@ -1245,12 +1243,7 @@ fn start(
         forward_stderr(stderr, &key, &last_error).await;
     });
 
-    Ok(Process {
-        child,
-        group,
-        stdout,
-        forwarding,
-    })
+    Ok(Process::new(child, stdout, forwarding))
 }
 
 /// Runs the command to completion under `supervisor`, returning its output, decoded as UTF-8
@@ -1266,6 +1259,7 @@ async fn run_command(spec: &Spec, supervisor: &Supervisor) -> Result<String, Com
     // that left the group holds it open, which gets the grace.
     let mut forwarding = command.finish();
     let _timed_out = tokio::time::timeout(GRACE, &mut forwarding).await;
+
     forwarding.abort();
 
     let (outcome, output) = completed.map_err(|error| CommandError::Wait {
@@ -2103,22 +2097,27 @@ mod tests {
         assert!(goes(pid).await);
     }
 
-    /// Polls, under `supervisor`, a command that starts a background process, writing its pid
-    /// to `pid_file`, and waits for it, dropping the poll once it has started it, however long
-    /// that takes, so that there's a group to stop. Returns that process's pid.
-    async fn drop_mid_poll(pid_file: &Path, supervisor: &Supervisor) -> i32 {
-        let script = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
+    /// Polls, under `supervisor`, a command that runs in `directory` with `trap` as its
+    /// SIGTERM trap, starts a background process, writing its pid to `pid`, and waits for it.
+    /// The poll is dropped once the command has started that process, however long that
+    /// takes, so that there's a group to stop. Returns that process's pid.
+    async fn drop_mid_poll(directory: &Path, trap: &str, supervisor: &Supervisor) -> i32 {
+        let script = format!(
+            "cd '{}' && trap '{trap}' TERM; sleep 30 & echo $! > pid; wait",
+            directory.display()
+        );
         let config = config(&format!("{{name: slow, argv: [sh, -c, \"{script}\"]}}"));
         let mut poller = CommandPoller {
             spec: spec(&config),
             supervisor: supervisor.clone(),
         };
         let saved = CommandState::default();
+        let pid_file = directory.join("pid");
 
         tokio::time::timeout(PROCESS_WAIT, async {
             tokio::select! {
                 polled = poller.poll(&saved) => panic!("polled: {polled:?}"),
-                pid = started_pid(pid_file) => pid,
+                pid = started_pid(&pid_file) => pid,
             }
         })
         .await
@@ -2129,21 +2128,24 @@ mod tests {
     async fn poll_dropped_mid_run_leaves_its_group_to_the_supervisor_to_stop() {
         let directory = tempfile::tempdir().unwrap();
         let supervisor = Supervisor::default();
+        let trap = "echo stopped > stopped; exit 0";
 
-        let pid = drop_mid_poll(&directory.path().join("pid"), &supervisor).await;
-        let is_left = is_alive(pid);
+        let pid = drop_mid_poll(directory.path(), trap, &supervisor).await;
         Box::new(supervisor).close().await;
 
-        assert!(is_left);
+        let stopped = std::fs::read_to_string(directory.path().join("stopped")).unwrap();
+        assert_eq!(stopped, "stopped\n");
         assert!(goes(pid).await);
     }
 
+    /// The command ignores SIGTERM, so only SIGKILL stops its `sleep 30` within
+    /// [`PROCESS_WAIT`].
     #[tokio::test]
     async fn poll_dropped_mid_run_is_killed_once_its_supervisor_is_dropped_unclosed() {
         let directory = tempfile::tempdir().unwrap();
         let supervisor = Supervisor::default();
 
-        let pid = drop_mid_poll(&directory.path().join("pid"), &supervisor).await;
+        let pid = drop_mid_poll(directory.path(), "", &supervisor).await;
         drop(supervisor);
 
         assert!(goes(pid).await);
@@ -2277,6 +2279,7 @@ mod tests {
                 .as_ref()
         );
     }
+
     #[test]
     fn build_refuses_without_the_process_supervisor() {
         let source: SourceConfig = serde_json::from_value(serde_json::json!({

@@ -1,6 +1,6 @@
 //! The process supervisor: one per run, a service that takes over each command a command
-//! source leaves running as it's dropped, and stops them all as it closes: SIGTERM to each
-//! one's process group, a grace for them to exit, then SIGKILL to what's left, and a reap.
+//! source leaves running as it's dropped, sending its process group SIGTERM, and as it closes
+//! gives each its grace to exit, then sends SIGKILL to what's left and reaps it.
 
 use std::ops::Deref;
 use std::ops::DerefMut;
@@ -35,12 +35,12 @@ const HELD: &str = "a supervised command holds its process until it's finished o
 
 /// A command's process group, sent SIGKILL when dropped, so that whatever is left of it, once
 /// the command has exited or been stopped, doesn't outlive it.
-pub(super) struct Group(Option<i32>);
+struct Group(Option<i32>);
 
 impl Group {
     /// The group of `child`, started in a process group of its own, which makes it the
     /// group's leader, so that its PID is the group's.
-    pub(super) fn of(child: &Child) -> Self {
+    fn of(child: &Child) -> Self {
         Self(child.id().and_then(|pid| i32::try_from(pid).ok()))
     }
 
@@ -63,24 +63,79 @@ impl Drop for Group {
 }
 
 /// A command as it runs: its process, sent SIGKILL if it's dropped unreaped (`kill_on_drop`),
-/// its process group, its stdout, and the task forwarding its stderr.
+/// its process group, its stdout, the task forwarding its stderr, and when its group was sent
+/// SIGTERM, if it has been.
 pub(super) struct Process {
     pub(super) child: Child,
-    pub(super) group: Group,
+    group: Group,
     pub(super) stdout: ChildStdout,
     pub(super) forwarding: JoinHandle<()>,
+    terminated_at: Option<Instant>,
+}
+
+impl Process {
+    /// `child`, started in a process group of its own, with its stdout and the task
+    /// forwarding its stderr.
+    pub(super) fn new(child: Child, stdout: ChildStdout, forwarding: JoinHandle<()>) -> Self {
+        let group = Group::of(&child);
+
+        Self {
+            child,
+            group,
+            stdout,
+            forwarding,
+            terminated_at: None,
+        }
+    }
+
+    /// Sends its group SIGTERM, unless it has been sent it already, and returns when its
+    /// grace is up.
+    fn terminate(&mut self) -> Instant {
+        let terminated_at = *self.terminated_at.get_or_insert_with(|| {
+            self.group.signal(libc::SIGTERM);
+
+            Instant::now()
+        });
+
+        terminated_at + GRACE
+    }
+}
+
+/// Reads and discards `stdout` until it closes, and then waits forever, so that racing it
+/// against an exit waits for the exit, as stdout may close before it or long after.
+async fn drain(stdout: &mut ChildStdout) {
+    let _drained = tokio::io::copy(stdout, &mut tokio::io::sink()).await;
+
+    futures::future::pending().await
+}
+
+/// Waits until `deadline` for `process` to exit, draining its stdout meanwhile, so that a
+/// command that writes as it stops can't block on a full pipe.
+async fn wait_until(process: &mut Process, deadline: Instant) {
+    let Process { child, stdout, .. } = process;
+
+    let exiting = async {
+        tokio::select! {
+            _waited = child.wait() => {}
+            () = drain(stdout) => {}
+        }
+    };
+
+    let _timed_out = tokio::time::timeout_at(deadline, exiting).await;
 }
 
 /// Stops each of `processes`, whether it's still running or not: SIGTERM to each one's group,
-/// up to [`GRACE`] for them all to exit, then SIGKILL to what's left of each group, and a
-/// reap. Fails with the first wait that failed, once it has reaped the rest.
+/// unless it was sent it already, up to [`GRACE`] from then for it to exit, then SIGKILL to
+/// what's left of each group, and a reap. Fails with the first wait that failed, once it has
+/// reaped the rest.
 pub(super) async fn stop(processes: &mut [Process]) -> std::io::Result<()> {
-    for process in processes.iter() {
-        process.group.signal(libc::SIGTERM);
-    }
+    let exiting = processes.iter_mut().map(|process| {
+        let deadline = process.terminate();
 
-    let exiting = processes.iter_mut().map(|process| process.child.wait());
-    let _timed_out = tokio::time::timeout(GRACE, futures::future::join_all(exiting)).await;
+        wait_until(process, deadline)
+    });
+
+    futures::future::join_all(exiting).await;
 
     let mut reaped = Ok(());
 
@@ -88,6 +143,7 @@ pub(super) async fn stop(processes: &mut [Process]) -> std::io::Result<()> {
         process.group.signal(libc::SIGKILL);
 
         let waited = process.child.wait().await;
+
         reaped = reaped.and(waited.map(|_status| ()));
     }
 
@@ -95,25 +151,27 @@ pub(super) async fn stop(processes: &mut [Process]) -> std::io::Result<()> {
 }
 
 /// The process supervisor, shared by the command sources it serves: it holds the commands
-/// they've left running, to stop as it closes.
+/// they've left running, sent SIGTERM, to finish stopping as it closes.
 #[derive(Clone, Default)]
 pub struct Supervisor {
     adopted: Arc<Mutex<Vec<Process>>>,
 }
 
 impl Supervisor {
-    /// Takes over `process`, a command its source has let go of, to stop it as it closes.
-    fn adopt(&self, process: Process) {
+    /// Takes over `process`, a command its source has let go of, sending its group SIGTERM at
+    /// once, unless it was sent it already, and reaping it as it closes.
+    fn adopt(&self, mut process: Process) {
+        process.terminate();
+
         self.adopted
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(process);
     }
 
-    /// Stops every command it has taken over, then waits until the grace is up for their
+    /// Stops every command it has taken over, then waits until each one's grace is up for its
     /// stderr to close, abandoning what's still open then.
     async fn stop_adopted(&self) {
-        let deadline = Instant::now() + GRACE;
         let mut processes =
             std::mem::take(&mut *self.adopted.lock().unwrap_or_else(PoisonError::into_inner));
 
@@ -121,9 +179,15 @@ impl Supervisor {
             tracing::warn!("reaping a command: {error}");
         }
 
-        let forwarding = processes.iter_mut().map(|process| &mut process.forwarding);
-        let _timed_out =
-            tokio::time::timeout_at(deadline, futures::future::join_all(forwarding)).await;
+        // Each was sent SIGTERM as it was taken over, so `terminate` only says when its grace
+        // is up.
+        let forwarding = processes.iter_mut().map(|process| {
+            let deadline = process.terminate();
+
+            tokio::time::timeout_at(deadline, &mut process.forwarding)
+        });
+
+        futures::future::join_all(forwarding).await;
 
         for process in &processes {
             process.forwarding.abort();
@@ -221,6 +285,14 @@ mod tests {
     use tokio::io::AsyncBufReadExt;
     use tokio::io::BufReader;
 
+    /// A command that writes `stopped.txt` and exits once it's sent SIGTERM, and until then
+    /// waits on a `sleep 30`.
+    const GRACEFUL: &str =
+        "trap 'echo stopped > stopped.txt; exit 0' TERM; echo ready; sleep 30 & wait";
+
+    /// A command that ignores SIGTERM, and sleeps for 30s.
+    const STUBBORN: &str = "trap '' TERM; echo ready; exec sleep 30";
+
     fn is_alive(pid: i32) -> bool {
         // SAFETY: signal 0 only checks that the process exists.
         unsafe { libc::kill(pid, 0) == 0 }
@@ -240,20 +312,14 @@ mod tests {
             .spawn()
             .unwrap();
 
-        let group = Group::of(&child);
         let stdout = child.stdout.take().unwrap();
 
-        Process {
-            child,
-            group,
-            stdout,
-            forwarding: tokio::spawn(async {}),
-        }
+        Process::new(child, stdout, tokio::spawn(async {}))
     }
 
-    /// Runs `script` under `supervisor`, and lets go of it once it has printed a line, as it
-    /// does once it's ready to be stopped. Returns its PID.
-    async fn abandon(supervisor: &Supervisor, script: &str, directory: &Path) -> i32 {
+    /// `script` run under `supervisor`, once it has printed a line, as it does once it's
+    /// ready to be stopped, and its PID.
+    async fn ready(supervisor: &Supervisor, script: &str, directory: &Path) -> (Supervised, i32) {
         let mut supervised = Supervised::new(start(script, directory), supervisor);
         let pid = i32::try_from(supervised.child.id().unwrap()).unwrap();
 
@@ -263,36 +329,66 @@ mod tests {
             .await
             .unwrap();
 
+        (supervised, pid)
+    }
+
+    /// Runs `script` under `supervisor`, lets go of it once it's ready, and closes the
+    /// supervisor. Returns the command's PID.
+    async fn abandon_and_close(supervisor: Supervisor, script: &str, directory: &Path) -> i32 {
+        let (supervised, pid) = ready(&supervisor, script, directory).await;
+
+        drop(supervised);
+        Box::new(supervisor).close().await;
+
         pid
     }
 
     #[tokio::test]
-    async fn close_sends_sigterm_first_and_waits_for_the_command_to_exit() {
+    async fn adopt_sends_sigterm_and_close_waits_for_the_command_to_exit() {
         let directory = tempfile::tempdir().unwrap();
-        let supervisor = Supervisor::default();
-        let script = "trap 'echo stopped > stopped.txt; exit 0' TERM; echo ready; sleep 30 & wait";
 
-        let pid = abandon(&supervisor, script, directory.path()).await;
-        Box::new(supervisor).close().await;
+        let pid = abandon_and_close(Supervisor::default(), GRACEFUL, directory.path()).await;
 
         let stopped = std::fs::read_to_string(directory.path().join("stopped.txt")).unwrap();
         assert_eq!(stopped, "stopped\n");
         assert!(!is_alive(pid));
     }
 
+    #[tokio::test]
+    async fn close_drains_stdout_so_a_command_printing_as_it_stops_can_exit() {
+        let directory = tempfile::tempdir().unwrap();
+        let script = "trap 'head -c 200000 /dev/zero; echo stopped > stopped.txt; exit 0' TERM; \
+                      echo ready; sleep 30 & wait";
+
+        abandon_and_close(Supervisor::default(), script, directory.path()).await;
+
+        let stopped = std::fs::read_to_string(directory.path().join("stopped.txt")).unwrap();
+        assert_eq!(stopped, "stopped\n");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn close_kills_a_command_that_ignores_sigterm_once_the_grace_is_up() {
         let directory = tempfile::tempdir().unwrap();
-        let supervisor = Supervisor::default();
 
-        let pid = abandon(
-            &supervisor,
-            "trap '' TERM; echo ready; exec sleep 30",
-            directory.path(),
-        )
-        .await;
-        Box::new(supervisor).close().await;
+        let pid = abandon_and_close(Supervisor::default(), STUBBORN, directory.path()).await;
 
         assert!(!is_alive(pid));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn close_counts_the_grace_from_the_first_sigterm() {
+        let directory = tempfile::tempdir().unwrap();
+        let supervisor = Supervisor::default();
+        let (mut supervised, _pid) = ready(&supervisor, STUBBORN, directory.path()).await;
+
+        supervised.terminate();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        drop(supervised);
+        let closing = Instant::now();
+        Box::new(supervisor).close().await;
+
+        let waited = closing.elapsed();
+        assert!(waited >= Duration::from_secs(1), "{waited:?}");
+        assert!(waited < GRACE, "{waited:?}");
     }
 }

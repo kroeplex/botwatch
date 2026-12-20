@@ -212,10 +212,11 @@ command sources need.
 5. **Depart.** The select waits up to `quiet_timeout` for an update with
    events, then exactly `linger` more, counted from that update, and then
    drops every source, which hands the commands still running to the process
-   supervisor ([stopping commands](#stopping-commands)). Then it closes the
-   services: the supervisor, which stops those commands, the doorbell, and
-   then the Pub/Sub engine, which hands back what's leased and drains its
-   acknowledgements.
+   supervisor, which sends each SIGTERM
+   ([stopping commands](#stopping-commands)). Then it closes the services:
+   the supervisor, which gives those commands their grace and kills what's
+   left, the doorbell, and then the Pub/Sub engine, which hands back what's
+   leased and drains its acknowledgements.
    - If the buffer holds an event that still wakes the caller, the linger
      starts with the select instead. Replays riding along, and quiet reports,
      never start it.
@@ -1456,20 +1457,25 @@ Each command runs in a process group of its own, so stopping it stops what
 it started too.
 - **What it leaves.** Once a command has exited, or been stopped, what it
   left in its group is sent SIGKILL.
+- **Stopping one.** A command is stopped with SIGTERM to its group, then
+  SIGKILL to what's left of it once a grace of 3s (`GRACE`) from that
+  SIGTERM is up, and a reap. Its group is sent SIGTERM once: a later stop,
+  such as the supervisor's, keeps the first SIGTERM's grace. Its stdout is
+  read and discarded meanwhile, so a command that writes as it stops can't
+  block on a full pipe.
 - **Past its limits.** A poll past its `timeout`, or printing more than
-  `max_output`, has its group sent SIGTERM, then SIGKILL to what's left of it
-  after a grace of 3s (`GRACE`), and is reaped.
+  `max_output`, is stopped.
 - **Dropped.** A command source dropped while its command runs, as the run
-  drops every source as it departs or stops, hands the command to the
-  process supervisor (`Supervisor`, `command/supervisor.rs`), with its stdout
-  and the forwarding of its stderr, which stay open, so a command that writes
-  as it stops isn't ended by a closed pipe.
-- **Closing.** As the run closes its services, the supervisor sends every
-  group it holds SIGTERM, gives them one 3s grace together to exit, sends
-  what's left of each group SIGKILL, and reaps it, waiting for their stderr
-  only until that grace is up. It closes first, so a closing run's commands
-  take at most 3s, before the Pub/Sub engine's 5s drain, within a newer run's
-  10s wait for the lock.
+  drops every source as it departs or stops, or as one fails, hands the
+  command to the process supervisor (`Supervisor`, `command/supervisor.rs`),
+  which sends its group SIGTERM at once. The command's stdout and the
+  forwarding of its stderr stay open, so a command that writes as it stops
+  isn't ended by a closed pipe.
+- **Closing.** As the run closes its services, the supervisor stops every
+  command it holds, waiting out their graces together, and waits for their
+  stderr only until each one's grace is up. It closes first, so a closing
+  run's commands take at most 3s, before the Pub/Sub engine's 5s drain,
+  within a newer run's 10s wait for the lock.
 - **The backstop.** A supervisor dropped without closing, as in a panic,
   sends each group it holds SIGKILL at once, and the command too
   (`kill_on_drop`), which the runtime reaps in the background.
