@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::path::Path;
+use std::path::PathBuf;
 use std::process::ExitStatus;
 use std::process::Stdio;
 use std::sync::LazyLock;
@@ -19,7 +20,8 @@ use tokio::process::Command;
 
 use crate::delay::Delay;
 use crate::delay::Held;
-use crate::driver::Driver;
+use crate::driver::Deferred;
+use crate::driver::Detected;
 use crate::driver::Pacing;
 use crate::driver::PollError;
 use crate::driver::Polled;
@@ -27,13 +29,11 @@ use crate::driver::Poller;
 use crate::duration::Span;
 use crate::settings;
 use crate::settings::InvalidSetting;
+use crate::settings::LocalDefaults;
 use crate::settings::LocalPath;
 use crate::source;
 use crate::source::BoxSource;
-use crate::source::Next;
-use crate::source::Source;
 use crate::source::SourceError;
-use crate::source::Step;
 use crate::time::Time;
 
 /// The source type, as a config's `type` and a state's.
@@ -52,6 +52,9 @@ const SHA_SHOWN: usize = 12;
 /// Each commit's SHA, author's name and email, committer time and subject, a line each: none
 /// of them can hold a newline.
 const FORMAT: &str = "%H%n%an%n%ae%n%ct%n%s";
+
+/// The git executable, found on `PATH`.
+const PROGRAM: &str = "git";
 
 /// What git runs with: reading never takes the index lock, so a watcher can't hold up a
 /// commit, and git never prompts, and speaks in one locale.
@@ -75,35 +78,6 @@ static SHA: LazyLock<Regex> =
 
 /// A ref's full name, short of the rules [`Ref::parse`] adds.
 static REF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\Arefs/[^\s~^:?*\[\\]+\z").unwrap());
-
-/// Why git, run in a repository, failed, which fails the source.
-#[derive(Debug, thiserror::Error)]
-pub enum GitError {
-    /// git couldn't be run, such as when it isn't installed.
-    #[error("running git: {0}")]
-    Run(std::io::Error),
-
-    /// git exited with a status the call doesn't take, such as on a path that's missing or
-    /// isn't a repository, or one it refuses as another user's, with its message.
-    #[error("git {command} in {repo}: {message}")]
-    Failed {
-        command: String,
-        repo: String,
-        message: String,
-    },
-
-    /// git printed what the source can't read.
-    #[error("git {command} in {repo} printed what botwatch can't read: {output:?}")]
-    Unreadable {
-        command: String,
-        repo: String,
-        output: String,
-    },
-
-    /// A name `botwatch add` was given doesn't stand for a ref.
-    #[error("{name} is not a ref in {repo}")]
-    NotRef { name: String, repo: String },
-}
 
 /// A commit's full SHA, SHA-1 or SHA-256, in lowercase hex.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -145,116 +119,6 @@ impl<'de> Deserialize<'de> for Sha {
         let text = String::deserialize(deserializer)?;
 
         Self::parse(&text).map_err(serde::de::Error::custom)
-    }
-}
-
-/// A ref's full name, such as `refs/heads/main` or `refs/tags/v1`, so that it can't be read
-/// as a branch, a tag or a path.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct Ref(String);
-
-impl Ref {
-    /// Parses a full ref name, refusing a short one and what git refuses as a ref's name.
-    pub fn parse(text: &str) -> Result<Self, InvalidSetting> {
-        let is_valid = REF.is_match(text)
-            && !text.contains("..")
-            && !text.contains("@{")
-            && !text.contains("//")
-            && !text.ends_with(['/', '.'])
-            && !text.ends_with(".lock");
-
-        is_valid.then(|| Self(text.to_owned())).ok_or_else(|| {
-            InvalidSetting(format!(
-                "not a full ref name such as refs/heads/main: {text:?}"
-            ))
-        })
-    }
-
-    /// The name as text.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for Ref {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-impl Serialize for Ref {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.0)
-    }
-}
-
-impl<'de> Deserialize<'de> for Ref {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-
-        Self::parse(&text).map_err(serde::de::Error::custom)
-    }
-}
-
-/// Settings for every git source.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct GitDefaults {
-    /// The poll interval of each source that doesn't set its own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub poll_interval: Option<Span>,
-
-    /// The delay of each source that doesn't set its own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delay: Option<Span>,
-
-    /// The `quiet_after` of each source that doesn't set its own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub quiet_after: Option<Span>,
-}
-
-/// How far a git source has got: the commit it last reported.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct GitState {
-    /// The commit last reported, or that the source started from; `None` until the ref is
-    /// first seen.
-    #[serde(default)]
-    pub cursor: Option<Sha>,
-
-    /// How many forced moves and skips the source has reported, which numbers each, so that
-    /// no `id` repeats.
-    #[serde(default)]
-    pub moves: u64,
-
-    /// When the source first found the commits it's holding back, under its `delay`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub held_since: Option<Time>,
-}
-
-impl GitState {
-    /// Where the source is up to, for people.
-    pub fn describe(&self) -> String {
-        let position = self.cursor.as_ref().map_or_else(
-            || "waiting for the ref".to_owned(),
-            |cursor| format!("at {}", cursor.short()),
-        );
-
-        let held = self.held_since.map_or(String::new(), |since| {
-            format!(", holding since {} UTC", since.to_seconds_text())
-        });
-
-        format!("{position}{held}")
-    }
-}
-
-impl Held for GitState {
-    fn held_since(&self) -> Option<Time> {
-        self.held_since
-    }
-
-    fn with_held_since(self, held_since: Option<Time>) -> Self {
-        Self { held_since, ..self }
     }
 }
 
@@ -348,15 +212,49 @@ fn parse_commit(entry: &str) -> Option<GitEvent> {
     })
 }
 
+/// Why git, run in a repository, failed, which fails the source.
+#[derive(Debug, thiserror::Error)]
+pub enum GitError {
+    /// git couldn't be run, such as when it isn't installed.
+    #[error("running git: {0}")]
+    Run(#[source] std::io::Error),
+
+    /// git exited with a status the call doesn't take, such as on a path that's missing or
+    /// isn't a repository, or one it refuses as another user's, with its message.
+    #[error("git {command} in {repo}: {message}")]
+    Failed {
+        command: String,
+        repo: String,
+        message: String,
+    },
+
+    /// git printed what the source can't read.
+    #[error("git {command} in {repo} printed what botwatch can't read: {output:?}")]
+    Unreadable {
+        command: String,
+        repo: String,
+        output: String,
+    },
+
+    /// A name `botwatch add` was given doesn't stand for a ref.
+    #[error("{name} is not a ref in {repo}")]
+    NotRef { name: String, repo: String },
+}
+
 /// A local repository, read by running git in it.
 #[derive(Clone, Debug)]
-struct Repo(LocalPath);
+struct Repo {
+    path: LocalPath,
+
+    /// The git executable.
+    program: PathBuf,
+}
 
 impl Repo {
     /// The directory above the repository, which git doesn't search, so that a directory
     /// inside another repository isn't taken for one.
     fn ceiling(&self) -> &Path {
-        self.0.as_path().parent().unwrap_or(Path::new("/"))
+        self.path.as_path().parent().unwrap_or(Path::new("/"))
     }
 
     /// The error for `command`'s exit with `status`, with git's message from `stderr`.
@@ -371,7 +269,7 @@ impl Repo {
 
         GitError::Failed {
             command: command.to_owned(),
-            repo: self.0.to_string(),
+            repo: self.path.to_string(),
             message,
         }
     }
@@ -380,7 +278,7 @@ impl Repo {
     fn unreadable(&self, command: &str, output: &str) -> GitError {
         GitError::Unreadable {
             command: command.to_owned(),
-            repo: self.0.to_string(),
+            repo: self.path.to_string(),
             output: output.to_owned(),
         }
     }
@@ -388,10 +286,10 @@ impl Repo {
     /// Runs `git -C <repo> --no-pager <arguments>`, failing with git's message unless it exits
     /// with one of `statuses`. Dropped, it kills git.
     async fn run(&self, arguments: &[&str], statuses: &[i32]) -> Result<Completed, GitError> {
-        let mut command = Command::new("git");
+        let mut command = Command::new(&self.program);
         command
             .arg("-C")
-            .arg(self.0.as_path())
+            .arg(self.path.as_path())
             .arg("--no-pager")
             .args(arguments)
             .envs(ENVIRONMENT)
@@ -504,14 +402,14 @@ impl Repo {
         } else {
             Err(GitError::NotRef {
                 name: name.to_owned(),
-                repo: self.0.to_string(),
+                repo: self.path.to_string(),
             })
         }
     }
 }
 
 /// The commits new since the cursor.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Range {
     /// Whether the cursor isn't in the new commit's history, or no longer exists.
     is_forced: bool,
@@ -550,6 +448,51 @@ async fn list_range(repo: &Repo, cursor: &Sha, new: &Sha) -> Result<Range, GitEr
         commits: kept,
         skipped: total.saturating_sub(MAX_COMMITS),
     })
+}
+
+/// How far a git source has got: the commit it last reported.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitState {
+    /// The commit last reported, or that the source started from; `None` until the ref is
+    /// first seen.
+    #[serde(default)]
+    pub cursor: Option<Sha>,
+
+    /// How many forced moves and skips the source has reported, which numbers each, so that
+    /// no `id` repeats.
+    #[serde(default)]
+    pub moves: u64,
+
+    /// When the source first found the commits it's holding back, under its `delay`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_since: Option<Time>,
+}
+
+impl GitState {
+    /// Where the source is up to, for people.
+    pub fn describe(&self) -> String {
+        let position = self.cursor.as_ref().map_or_else(
+            || "waiting for the ref".to_owned(),
+            |cursor| format!("at {}", cursor.short()),
+        );
+
+        let held = self.held_since.map_or(String::new(), |since| {
+            format!(", holding since {} UTC", since.to_seconds_text())
+        });
+
+        format!("{position}{held}")
+    }
+}
+
+impl Held for GitState {
+    fn held_since(&self) -> Option<Time> {
+        self.held_since
+    }
+
+    fn with_held_since(self, held_since: Option<Time>) -> Self {
+        Self { held_since, ..self }
+    }
 }
 
 /// What reporting `range`, from `cursor` to `new`, comes to, found at `now`: any forced move
@@ -599,47 +542,83 @@ fn report(
     }
 }
 
-/// A range listed, from `cursor` to `new`.
-struct Listing {
-    cursor: Sha,
-    new: Sha,
-    range: Range,
-}
-
 /// A failed git command as a poll's failure, which fails the source.
 fn fatal(error: GitError) -> PollError {
     PollError::Fatal(Box::new(error))
 }
 
-/// The git poller: it resolves the ref each poll, and lists what's new only once the ref has
-/// moved from the cursor. It keeps the last range it listed, so a poll while the driver holds
-/// that range runs git just once.
+/// The state a poll that reports nothing leaves, with the ref at `new`: `saved`'s, or for a
+/// source yet to see its ref, at the first commit it sees there, silently. A ref that's
+/// missing reports nothing until it's back.
+fn seen(saved: &GitState, new: Option<Sha>) -> GitState {
+    GitState {
+        cursor: saved.cursor.clone().or(new),
+        ..saved.clone().with_held_since(None)
+    }
+}
+
+/// A ref's full name, such as `refs/heads/main` or `refs/tags/v1`, so that it can't be read
+/// as a branch, a tag or a path.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct Ref(String);
+
+impl Ref {
+    /// Parses a full ref name, refusing a short one and what git refuses as a ref's name.
+    pub fn parse(text: &str) -> Result<Self, InvalidSetting> {
+        let is_valid = REF.is_match(text)
+            && !text.contains("..")
+            && !text.contains("@{")
+            && !text.contains("//")
+            && !text.ends_with(['/', '.'])
+            && !text.ends_with(".lock");
+
+        is_valid.then(|| Self(text.to_owned())).ok_or_else(|| {
+            InvalidSetting(format!(
+                "not a full ref name such as refs/heads/main: {text:?}"
+            ))
+        })
+    }
+
+    /// The name as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Ref {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl Serialize for Ref {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for Ref {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+
+        Self::parse(&text).map_err(serde::de::Error::custom)
+    }
+}
+
+/// The git poller: it resolves the ref each poll, and lists what's new only when the driver
+/// reports it, so that a poll under a delay runs only `rev-parse` until the hold falls due.
 struct GitPoller {
     repo: Repo,
     reference: Ref,
-    listed: Option<Listing>,
 }
 
 impl GitPoller {
-    /// The commits from `cursor` to `new`, listed again only for another range than the last.
-    async fn list(&mut self, cursor: &Sha, new: &Sha) -> Result<Range, GitError> {
-        let cached = self
-            .listed
-            .as_ref()
-            .filter(|listed| listed.cursor == *cursor && listed.new == *new);
-
-        let range = match cached {
-            Some(listed) => listed.range.clone(),
-            None => list_range(&self.repo, cursor, new).await?,
-        };
-
-        self.listed = Some(Listing {
-            cursor: cursor.clone(),
-            new: new.clone(),
-            range: range.clone(),
-        });
-
-        Ok(range)
+    /// The commit the ref is at, if it exists.
+    async fn resolve_ref(&self) -> Result<Option<Sha>, PollError> {
+        self.repo
+            .resolve(self.reference.as_str())
+            .await
+            .map_err(fatal)
     }
 }
 
@@ -649,100 +628,49 @@ impl Poller for GitPoller {
     type Event = GitEvent;
 
     async fn poll(&mut self, saved: &GitState) -> Result<Polled<GitState, GitEvent>, PollError> {
-        let new = self
-            .repo
-            .resolve(self.reference.as_str())
-            .await
-            .map_err(fatal)?;
-
+        let new = self.resolve_ref().await?;
         let now = Time::now();
-        let unchanged = saved.clone().with_held_since(None);
 
-        // A fresh source on a missing ref starts at the first commit it sees there, silently,
-        // and a ref that's missing reports nothing until it's back.
         let polled = match (&saved.cursor, new) {
-            (None, new) => Polled {
-                state: GitState {
-                    cursor: new,
-                    ..unchanged
-                },
-                events: Vec::new(),
-            },
             (Some(cursor), Some(new)) if new != *cursor => {
-                let range = self.list(cursor, &new).await.map_err(fatal)?;
+                let range = list_range(&self.repo, cursor, &new).await.map_err(fatal)?;
 
                 report(cursor, &new, range, saved.moves, now)
             }
-            _ => Polled {
-                state: unchanged,
+            (_, new) => Polled {
+                state: seen(saved, new),
                 events: Vec::new(),
             },
         };
 
         Ok(polled)
     }
-}
 
-/// A git source: it finds its starting state, the ref's current commit, as it first starts,
-/// unless it has one, and then drives its poller.
-struct GitSource {
-    repo: Repo,
-    reference: Ref,
-    pacing: Pacing,
-    start: Option<GitState>,
-    driver: Option<Driver<GitPoller>>,
-}
+    // A ref that has moved from the cursor always has something to report: a forced move, or
+    // at least one commit.
+    async fn detect(&mut self, saved: &GitState) -> Result<Detected<GitState>, PollError> {
+        let new = self.resolve_ref().await?;
 
-impl GitSource {
-    /// The driver, from the state given, or else from the ref's current commit.
-    async fn start_driver(&mut self) -> Result<Driver<GitPoller>, SourceError> {
-        let start = match self.start.take() {
-            Some(start) => start,
-            None => {
-                let cursor = self
-                    .repo
-                    .resolve(self.reference.as_str())
-                    .await
-                    .map_err(|error| SourceError::Failed(Box::new(error)))?;
+        let is_new = matches!((&saved.cursor, &new), (Some(cursor), Some(new)) if new != cursor);
 
-                GitState {
-                    cursor,
-                    ..GitState::default()
-                }
-            }
-        };
-
-        let poller = GitPoller {
-            repo: self.repo.clone(),
-            reference: self.reference.clone(),
-            listed: None,
-        };
-
-        Ok(Driver::new(poller, self.pacing, start))
+        Ok(Detected {
+            state: seen(saved, new),
+            is_new,
+        })
     }
 }
 
-impl Source for GitSource {
-    type State = GitState;
+/// A fresh source's state: at the commit the ref is at, or waiting for the ref.
+async fn find_start(repo: Repo, reference: Ref) -> Result<GitState, SourceError> {
+    let cursor = repo
+        .resolve(reference.as_str())
+        .await
+        .map_err(|error| SourceError::Failed(Box::new(error)))?;
 
-    type Event = GitEvent;
-
-    async fn next(&mut self) -> Next<GitState, GitEvent> {
-        if self.driver.is_none() {
-            self.driver = Some(self.start_driver().await?);
-        }
-
-        match self.driver.as_mut() {
-            Some(driver) => driver.next().await,
-            None => Ok(Step::Done),
-        }
-    }
-
-    fn saved(&mut self) {
-        if let Some(driver) = self.driver.as_mut() {
-            driver.saved();
-        }
-    }
+    Ok(GitState {
+        cursor,
+        ..GitState::default()
+    })
 }
 
 /// Watches the commits that land on a ref of a local repository.
@@ -788,7 +716,7 @@ impl GitConfig {
     }
 
     /// This source as it runs: with each setting it leaves unset that `defaults` gives.
-    pub fn resolve(&self, defaults: &GitDefaults) -> Self {
+    pub fn resolve(&self, defaults: &LocalDefaults) -> Self {
         Self {
             poll_interval: self.poll_interval.or(defaults.poll_interval),
             delay: self.delay.or(defaults.delay),
@@ -806,9 +734,13 @@ impl GitConfig {
         })
     }
 
-    /// Its source, from `stored`, its saved state, or else its `start_after`, or else from
-    /// the ref's commit as it first polls. With `once`, it makes one poll.
-    pub fn watch(&self, stored: Option<&Value>, once: bool) -> Result<BoxSource, SourceError> {
+    /// Its source, running git as `program`, as [`GitConfig::watch`] describes.
+    fn source(
+        &self,
+        stored: Option<&Value>,
+        once: bool,
+        program: &Path,
+    ) -> Result<BoxSource, SourceError> {
         let stored: Option<GitState> = source::untag_state(TYPE, stored)?;
 
         let pacing = Pacing {
@@ -819,15 +751,30 @@ impl GitConfig {
             once,
         };
 
-        let source = GitSource {
-            repo: Repo(self.repo.clone()),
-            reference: self.reference.clone(),
-            pacing,
-            start: stored.or_else(|| self.start_state()),
-            driver: None,
+        let repo = Repo {
+            path: self.repo.clone(),
+            program: program.to_path_buf(),
         };
 
+        let poller = GitPoller {
+            repo: repo.clone(),
+            reference: self.reference.clone(),
+        };
+
+        let source = Deferred::new(
+            stored.or_else(|| self.start_state()),
+            find_start(repo, self.reference.clone()),
+            move |_start: &GitState| poller,
+            pacing,
+        );
+
         Ok(source::erase(TYPE, source))
+    }
+
+    /// Its source, from `stored`, its saved state, or else its `start_after`, or else from
+    /// the ref's commit as it first starts. With `once`, it makes one poll.
+    pub fn watch(&self, stored: Option<&Value>, once: bool) -> Result<BoxSource, SourceError> {
+        self.source(stored, once, Path::new(PROGRAM))
     }
 
     /// Where a source is up to, for people, from its stored state, if it's a git state.
@@ -842,7 +789,12 @@ impl GitConfig {
 /// `main`, as `botwatch add` watches it. A full name is kept as it is, even if it doesn't
 /// exist yet.
 pub async fn full_name(repo: &LocalPath, name: &str) -> Result<String, GitError> {
-    Repo(repo.clone()).full_name(name).await
+    let repo = Repo {
+        path: repo.clone(),
+        program: PathBuf::from(PROGRAM),
+    };
+
+    repo.full_name(name).await
 }
 
 #[cfg(test)]
@@ -850,10 +802,11 @@ mod tests {
     use super::*;
 
     use std::io::Write;
-    use std::path::PathBuf;
+    use std::os::unix::fs::PermissionsExt;
     use std::process::Command as Process;
 
     use crate::source::ErasedStep;
+    use crate::source::Step;
 
     const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -1028,12 +981,14 @@ mod tests {
         }
     }
 
-    /// A source on `reference` in `repository`, polled often, from `stored`, if given.
-    fn watch(
+    /// A source on `reference` in `repository`, polled often, from `stored`, if given, running
+    /// git as `program`.
+    fn watch_as(
         repository: &Repository,
         reference: &str,
         stored: Option<GitState>,
         delay: &str,
+        program: &Path,
     ) -> BoxSource {
         let config: GitConfig = serde_json::from_value(serde_json::json!({
             "repo": repository.path,
@@ -1050,7 +1005,54 @@ mod tests {
             tagged
         });
 
-        config.watch(stored.as_ref(), false).unwrap()
+        config.source(stored.as_ref(), false, program).unwrap()
+    }
+
+    fn watch(
+        repository: &Repository,
+        reference: &str,
+        stored: Option<GitState>,
+        delay: &str,
+    ) -> BoxSource {
+        watch_as(repository, reference, stored, delay, Path::new(PROGRAM))
+    }
+
+    /// An executable `sh` script at `path`, of `body`, to run in git's place.
+    fn write_program(path: &Path, body: &str) -> PathBuf {
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        path.to_path_buf()
+    }
+
+    fn is_alive(pid: i32) -> bool {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    /// The pid a program run in git's place wrote to `path`, once it has.
+    async fn started_pid(path: &Path) -> i32 {
+        loop {
+            let written = std::fs::read_to_string(path).unwrap_or_default();
+
+            if let Ok(pid) = written.trim().parse() {
+                break pid;
+            }
+
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Whether `pid` has gone, and been reaped, within five seconds.
+    async fn goes(pid: i32) -> bool {
+        let mut tries = 0;
+
+        while is_alive(pid) && tries < 250 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            tries += 1;
+        }
+
+        !is_alive(pid)
     }
 
     /// The source's next step, which must be an update, saved as the run saves it.
@@ -1406,13 +1408,10 @@ mod tests {
         let key_text = key.to_string_lossy().into_owned();
         let generated = Process::new("ssh-keygen")
             .args(["-q", "-t", "ed25519", "-N", "", "-f", &key_text])
-            .output();
+            .output()
+            .unwrap();
 
-        if !generated.is_ok_and(|output| output.status.success()) {
-            println!("skipped: cannot make an SSH key here");
-
-            return;
-        }
+        assert!(generated.status.success(), "ssh-keygen: {generated:?}");
 
         let signing_key = format!("user.signingkey={key_text}");
         let signed = repository.git(&[
@@ -1523,5 +1522,52 @@ mod tests {
 
         assert_eq!(config.key(), "git:/home/me/src/botwatch#refs/heads/main");
         assert!(short.is_err());
+    }
+
+    #[tokio::test]
+    async fn watch_runs_only_rev_parse_until_a_hold_falls_due() {
+        let directory = tempfile::tempdir().unwrap();
+        let repository = repository(&directory);
+        let base = repository.commit("Start the project");
+        let calls = directory.path().join("calls");
+        let wrapper = format!("echo \"$4\" >> '{}'\nexec git \"$@\"", calls.display());
+        let program = write_program(&directory.path().join("git"), &wrapper);
+        let stored = Some(state(&base, 0));
+        let mut source = watch_as(&repository, MAIN, stored, "1s", &program);
+
+        next(&mut source).await;
+        let first = repository.commit("Add the parser");
+        let (_, holding) = next(&mut source).await;
+        let second = repository.commit("Fix the parser");
+        let (events, _) = next(&mut source).await;
+
+        let called = std::fs::read_to_string(&calls).unwrap();
+        let count = |name: &str| called.lines().filter(|line| *line == name).count();
+        assert!(holding.held_since.is_some());
+        assert_eq!(summarize(&events), [first, second]);
+        assert_eq!((count("merge-base"), count("log")), (1, 1));
+        assert_eq!(count("rev-parse") + 2, called.lines().count(), "{called}");
+    }
+
+    #[tokio::test]
+    async fn run_kills_git_when_dropped() {
+        let directory = tempfile::tempdir().unwrap();
+        let pid_file = directory.path().join("pid");
+        let hanging = format!("echo $$ > '{}'\nexec sleep 30", pid_file.display());
+        let repo = Repo {
+            path: LocalPath::parse(&directory.path().to_string_lossy()).unwrap(),
+            program: write_program(&directory.path().join("git"), &hanging),
+        };
+
+        let started = tokio::time::timeout(TIMEOUT, async {
+            tokio::select! {
+                resolved = repo.resolve(MAIN) => panic!("git ended: {resolved:?}"),
+                pid = started_pid(&pid_file) => pid,
+            }
+        })
+        .await
+        .unwrap();
+
+        assert!(goes(started).await);
     }
 }

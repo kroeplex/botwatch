@@ -6,12 +6,9 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use anyhow::bail;
-use botwatch::command::CommandDefaults;
 use botwatch::config::Config;
 use botwatch::config::Defaults;
-use botwatch::file::FileDefaults;
 use botwatch::files;
-use botwatch::git::GitDefaults;
 use botwatch::yaml;
 use serde_json::Map;
 use serde_json::Value;
@@ -110,15 +107,15 @@ fn with_type_defaults(
 ) -> anyhow::Result<Defaults> {
     let updated = match kind {
         "file" => Defaults {
-            file: Some(serde_json::from_value::<FileDefaults>(settings)?),
+            file: Some(serde_json::from_value(settings)?),
             ..defaults.clone()
         },
         "git" => Defaults {
-            git: Some(serde_json::from_value::<GitDefaults>(settings)?),
+            git: Some(serde_json::from_value(settings)?),
             ..defaults.clone()
         },
         "command" => Defaults {
-            command: Some(serde_json::from_value::<CommandDefaults>(settings)?),
+            command: Some(serde_json::from_value(settings)?),
             ..defaults.clone()
         },
         other => bail!("{other} sources aren't supported yet"),

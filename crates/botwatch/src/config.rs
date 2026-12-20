@@ -18,13 +18,12 @@ use crate::command::CommandDefaults;
 use crate::duration::Span;
 use crate::file;
 use crate::file::FileConfig;
-use crate::file::FileDefaults;
 use crate::files;
 use crate::git;
 use crate::git::GitConfig;
-use crate::git::GitDefaults;
 use crate::settings;
 use crate::settings::InvalidSetting;
+use crate::settings::LocalDefaults;
 use crate::source::BoxSource;
 use crate::source::SourceError;
 use crate::yaml;
@@ -82,10 +81,10 @@ pub struct Defaults {
     pub github: Option<Value>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file: Option<FileDefaults>,
+    pub file: Option<LocalDefaults>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub git: Option<GitDefaults>,
+    pub git: Option<LocalDefaults>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pubsub: Option<Value>,
