@@ -61,8 +61,8 @@ doorbell, use Application Default Credentials.
 
 A command source's command runs in its `cwd`, or else the config file's
 directory. stderr is forwarded to botwatch's, each line prefixed with the
-source's key. As the run ends, every command still running is sent SIGTERM,
-and SIGKILL 3s later.
+source's key. As the run ends, every command still running is sent SIGKILL,
+along with its process group.
 
 The config is read once, as the run starts, so a source added during a run is
 first watched by the next one. Without a `start_after`, it starts from that
