@@ -2138,7 +2138,13 @@ mod tests {
             r#"{name: log, mode: stream, start_after: a, argv: [sh, -c, 'printf "{\"id\": \"$BOTWATCH_CURSOR\"}\n{\"id\": \"b\"}\n"; sleep 5']}"#,
         );
         let mut source = config
-            .watch(None, Policy::Run, &std::env::temp_dir())
+            .watch(
+                None,
+                Policy::Run {
+                    has_state_file: true,
+                },
+                &std::env::temp_dir(),
+            )
             .unwrap();
 
         let start = source.next().await.unwrap();
@@ -2161,7 +2167,13 @@ mod tests {
     async fn watch_reports_the_first_poll_after_an_empty_start_after() {
         let config = config("{name: greeting, argv: [printf, hello], start_after: ''}");
         let mut source = config
-            .watch(None, Policy::Run, &std::env::temp_dir())
+            .watch(
+                None,
+                Policy::Run {
+                    has_state_file: true,
+                },
+                &std::env::temp_dir(),
+            )
             .unwrap();
 
         let start = source.next().await.unwrap();

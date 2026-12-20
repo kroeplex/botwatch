@@ -105,18 +105,24 @@ pub fn config_directory(config_path: &Path) -> anyhow::Result<PathBuf> {
 }
 
 /// What the run runs: its policy, and every configured source, started from `state` with
-/// the services they need.
+/// the services they need, for a run that saves to a state file if `has_state_file`.
 async fn plan(
     registry: &Registry,
     config: &Config,
     config_path: &Path,
     state: &StateFile,
+    has_state_file: bool,
 ) -> anyhow::Result<Run> {
     let directory = config_directory(config_path)?;
     let watched = registry.watched(config)?;
 
     let (services, built) = registry
-        .start(config, &directory, &state.sources, Policy::Run)
+        .start(
+            config,
+            &directory,
+            &state.sources,
+            Policy::Run { has_state_file },
+        )
         .await
         .context("starting the sources")?;
 
@@ -185,7 +191,7 @@ async fn watch(
         state = acknowledge(state, seq);
     }
 
-    let run = plan(registry, config, &args.config, &state).await?;
+    let run = plan(registry, config, &args.config, &state, args.state.is_some()).await?;
     let writer = Writer::spawn(open_output()?);
 
     let outcome = engine::run(run, state, store, writer, stop).await;

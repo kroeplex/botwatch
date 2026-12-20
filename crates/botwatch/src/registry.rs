@@ -38,8 +38,10 @@ pub struct Watched {
 /// What sources are built for.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Policy {
-    /// A run, which saves each update.
-    Run,
+    /// A run, which saves each update, to a state file if it has one. A type whose sources
+    /// need one, such as Pub/Sub's, which acknowledge what they consume only once it's saved,
+    /// refuses to build without it.
+    Run { has_state_file: bool },
 
     /// A peek, which looks once at each source and saves nothing, so a source holds nothing
     /// back under its delay.
@@ -467,7 +469,8 @@ mod tests {
     }
 
     /// A test type whose sources are named, keyed `<kind>:<name>`, with a `quiet_after` its
-    /// defaults can give. They need the clock; one named `broken` can't be built; the type
+    /// defaults can give. They need the clock; one named `broken` can't be built, and one
+    /// named `needs-state` can't be built for a run without a state file; the type
     /// keeps each state of its own no longer configured for its first source, and logs the
     /// stored states it's given.
     struct Named {
@@ -515,7 +518,7 @@ mod tests {
             &self,
             configs: Configs,
             stored: Stored,
-            _policy: Policy,
+            policy: Policy,
             services: &Services,
         ) -> Result<Built, ConfigError> {
             let clock: Option<&Clock> = services.get("clock");
@@ -530,6 +533,15 @@ mod tests {
 
                 if key.ends_with(":broken") {
                     return Err(InvalidSetting("cannot be built".to_owned()).into());
+                }
+
+                if key.ends_with(":needs-state")
+                    && policy
+                        == (Policy::Run {
+                            has_state_file: false,
+                        })
+                {
+                    return Err(InvalidSetting("needs --state".to_owned()).into());
                 }
 
                 sources.push((key, Box::new(Idle)));
@@ -654,7 +666,14 @@ mod tests {
         .unwrap();
 
         let (services, built) = registry
-            .start(&config, Path::new("/home/me"), &stored, Policy::Run)
+            .start(
+                &config,
+                Path::new("/home/me"),
+                &stored,
+                Policy::Run {
+                    has_state_file: true,
+                },
+            )
             .await
             .unwrap();
         services.close().await;
@@ -696,5 +715,32 @@ mod tests {
 
         assert!(matches!(started, Err(StartError::Sources(_))));
         assert_eq!(*log.lock().unwrap(), ["started clock", "closed clock"]);
+    }
+
+    #[tokio::test]
+    async fn start_lets_a_type_refuse_a_run_without_a_state_file() {
+        let registry = registry(&Log::default());
+        let config = registry
+            .parse(
+                r#"{"sources": [{"type": "tally", "name": "needs-state"}]}"#,
+                true,
+            )
+            .unwrap();
+        let stored = Stored::new();
+        let start = |policy| registry.start(&config, Path::new("/home/me"), &stored, policy);
+
+        let stateless = start(Policy::Run {
+            has_state_file: false,
+        })
+        .await;
+        let stateful = start(Policy::Run {
+            has_state_file: true,
+        })
+        .await;
+        let peek = start(Policy::Peek).await;
+
+        assert!(matches!(stateless, Err(StartError::Sources(_))));
+        assert!(stateful.is_ok());
+        assert!(peek.is_ok());
     }
 }

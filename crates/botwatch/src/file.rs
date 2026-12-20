@@ -1264,7 +1264,14 @@ mod tests {
         let path = directory.path().join("session.jsonl");
         append(&path, "{\"uuid\": \"a1\"}\n");
         let config = config(serde_json::json!({"path": path, "poll_interval": "10ms"}));
-        let mut source = config.watch(None, Policy::Run).unwrap();
+        let mut source = config
+            .watch(
+                None,
+                Policy::Run {
+                    has_state_file: true,
+                },
+            )
+            .unwrap();
 
         let checkpoint = next(&mut source).await;
         append(&path, "{\"uuid\": \"b2\"}\n");
@@ -1286,7 +1293,14 @@ mod tests {
         let path = directory.path().join("session.jsonl");
         append(&path, "{\"uuid\": \"a1\"}\n{\"uuid\": \"b2\"}\n");
         let config = config(serde_json::json!({"path": path, "poll_interval": "10ms"}));
-        let mut source = config.watch(None, Policy::Run).unwrap();
+        let mut source = config
+            .watch(
+                None,
+                Policy::Run {
+                    has_state_file: true,
+                },
+            )
+            .unwrap();
         next(&mut source).await;
 
         std::fs::write(&path, "{\"uuid\": \"c3\"}\n").unwrap();
@@ -1311,7 +1325,14 @@ mod tests {
         append(&path, "");
         let config =
             config(serde_json::json!({"path": path, "poll_interval": "10ms", "delay": "100ms"}));
-        let mut source = config.watch(None, Policy::Run).unwrap();
+        let mut source = config
+            .watch(
+                None,
+                Policy::Run {
+                    has_state_file: true,
+                },
+            )
+            .unwrap();
         next(&mut source).await;
 
         append(&path, "{\"uuid\": \"a1\"}\n");
@@ -1336,7 +1357,14 @@ mod tests {
         let watched = config(serde_json::json!({"path": path, "poll_interval": "10ms"}));
         let mut source = watched.watch(Some(&stored), Policy::Peek).unwrap();
         let broken = config(serde_json::json!({"path": directory.path()}));
-        let mut failing = broken.watch(None, Policy::Run).unwrap();
+        let mut failing = broken
+            .watch(
+                None,
+                Policy::Run {
+                    has_state_file: true,
+                },
+            )
+            .unwrap();
 
         next(&mut source).await;
         let update = next(&mut source).await;
