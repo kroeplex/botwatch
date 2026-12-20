@@ -34,6 +34,7 @@ use crate::delay::Delay;
 use crate::driver::Active;
 use crate::driver::Pacing;
 use crate::duration::Span;
+use crate::lax;
 use crate::registry::BuildError;
 use crate::registry::Built;
 use crate::registry::Context;
@@ -73,52 +74,11 @@ static CONVERSATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[A-Z0-9]+
 static THREAD_KEY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\Aslack:([A-Z0-9]+)/([0-9]{10}\.[0-9]{6})\z").unwrap());
 
-/// Text that 0.x read as `true`, in any case.
-const TRUE_TEXTS: [&str; 6] = ["1", "on", "t", "true", "y", "yes"];
-
-/// Text that 0.x read as `false`, in any case.
-const FALSE_TEXTS: [&str; 6] = ["0", "off", "f", "false", "n", "no"];
-
-/// `value` as a boolean, as 0.x read one leniently: `true` or `false`, `0` or `1`, or text
-/// such as `yes`, `off` or `T`.
-fn to_bool(value: &Value) -> Option<bool> {
-    match value {
-        Value::Bool(flag) => Some(*flag),
-        Value::Number(number) => match number.as_f64() {
-            Some(0.0) => Some(false),
-            Some(1.0) => Some(true),
-            _ => None,
-        },
-        Value::String(text) => {
-            let lower = text.to_ascii_lowercase();
-
-            if TRUE_TEXTS.contains(&lower.as_str()) {
-                Some(true)
-            } else if FALSE_TEXTS.contains(&lower.as_str()) {
-                Some(false)
-            } else {
-                None
-            }
-        }
-        Value::Null | Value::Array(_) | Value::Object(_) => None,
-    }
-}
-
-/// A boolean setting, read as 0.x read one, or `None` for null.
-fn deserialize_bool<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
-    let value = Value::deserialize(deserializer)?;
-
-    let flag = match to_bool(&value) {
-        Some(flag) => Some(flag),
-        None if value.is_null() => None,
-        None => {
-            return Err(serde::de::Error::custom(format!(
-                "not a boolean such as true or false: {value}"
-            )));
-        }
-    };
-
-    Ok(flag)
+/// A `discover_threads` setting, read as 0.x read a boolean.
+fn deserialize_discover_threads<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<bool>, D::Error> {
+    lax::boolean(deserializer).map(Some)
 }
 
 /// Settings for every Slack source.
@@ -150,7 +110,7 @@ pub struct SlackDefaults {
     /// never do.
     #[serde(
         default,
-        deserialize_with = "deserialize_bool",
+        deserialize_with = "deserialize_discover_threads",
         skip_serializing_if = "Option::is_none"
     )]
     pub discover_threads: Option<bool>,
@@ -203,7 +163,7 @@ pub struct SlackConfig {
     /// source watches, as `slack.thread_active`.
     #[serde(
         default,
-        deserialize_with = "deserialize_bool",
+        deserialize_with = "deserialize_discover_threads",
         skip_serializing_if = "Option::is_none"
     )]
     pub discover_threads: Option<bool>,
@@ -521,22 +481,19 @@ mod tests {
 
     #[test]
     fn deserialize_reads_discover_threads_as_0x_did() {
-        let read = |value: serde_json::Value| {
-            serde_json::from_value::<SlackConfig>(serde_json::json!({
-                "conversation": "C0123456789",
-                "discover_threads": value,
-            }))
-            .map(|config| config.discover_threads)
-            .ok()
-        };
+        let lenient = config(serde_json::json!({
+            "conversation": "C0123456789",
+            "discover_threads": "Yes",
+        }));
+        let unset = config(serde_json::json!({"conversation": "C0123456789"}));
+        let refused = serde_json::from_value::<SlackConfig>(serde_json::json!({
+            "conversation": "C0123456789",
+            "discover_threads": 2,
+        }));
 
-        assert_eq!(read(serde_json::json!("Yes")), Some(Some(true)));
-        assert_eq!(read(serde_json::json!(1)), Some(Some(true)));
-        assert_eq!(read(serde_json::json!("off")), Some(Some(false)));
-        assert_eq!(read(serde_json::json!(0.0)), Some(Some(false)));
-        assert_eq!(read(serde_json::json!(2)), None);
-        assert_eq!(read(serde_json::json!(" yes ")), None);
-        assert_eq!(read(serde_json::json!("")), None);
+        assert_eq!(lenient.discover_threads, Some(true));
+        assert_eq!(unset.discover_threads, None);
+        assert!(refused.is_err());
     }
 
     #[test]

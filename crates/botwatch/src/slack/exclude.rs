@@ -1,49 +1,14 @@
 //! Rules for the messages a Slack source skips, posted or edited, such as the caller's own:
 //! skipped messages still advance the source, and announcements are never skipped.
 
-use fancy_regex::Regex;
 use serde::Deserialize;
 use serde::Serialize;
-use serde::Serializer;
 
+use crate::pattern::Pattern;
+use crate::pattern::PatternError;
 use crate::slack::events::MessageFields;
 use crate::slack::events::SlackEvent;
-
-/// A regular expression searched for anywhere in a message's text, in the syntax of Python's
-/// `re`, as 0.x read it, lookarounds and backreferences included.
-#[derive(Clone, Debug)]
-pub struct Search(Regex);
-
-impl Search {
-    /// The expression as written.
-    pub fn as_str(&self) -> &str {
-        self.0.as_str()
-    }
-
-    /// Whether it's found in `text`. One that can't be searched for in it, as when the search
-    /// backtracks without end, isn't found, with a warning, so the message is reported.
-    pub fn is_found(&self, text: &str) -> bool {
-        self.0.is_match(text).unwrap_or_else(|error| {
-            tracing::warn!("searching a message for {}: {error}", self.as_str());
-
-            false
-        })
-    }
-}
-
-impl PartialEq for Search {
-    fn eq(&self, other: &Self) -> bool {
-        self.as_str() == other.as_str()
-    }
-}
-
-impl Eq for Search {}
-
-impl Serialize for Search {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
-    }
-}
+use crate::source;
 
 /// A rule's fields as a config writes them, before they're checked.
 #[derive(Deserialize)]
@@ -69,9 +34,10 @@ pub enum RuleError {
     #[error("an exclude rule needs at least one field")]
     Empty,
 
-    /// Its `text` doesn't compile. The cause is in the message, since serde shows only that.
-    #[error("not a regular expression: {0}")]
-    Text(fancy_regex::Error),
+    /// Its `text` isn't a pattern 0.x read. The cause is in the message, since serde shows
+    /// only that.
+    #[error("{}", source::chain(.0))]
+    Text(PatternError),
 }
 
 /// Matches a message, posted or edited, when every field it sets matches it.
@@ -94,7 +60,7 @@ pub struct ExcludeRule {
     /// as `&amp;`, `&lt;` and `&gt;`. Anchor it with `^`, and set flags inline, such as
     /// `(?i)`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<Search>,
+    pub text: Option<Pattern>,
 }
 
 impl TryFrom<Written> for ExcludeRule {
@@ -118,7 +84,7 @@ impl TryFrom<Written> for ExcludeRule {
 
         let text = written
             .text
-            .map(|text| Regex::new(&text).map(Search))
+            .map(|text| Pattern::search(&text))
             .transpose()
             .map_err(RuleError::Text)?;
 
@@ -145,7 +111,7 @@ impl ExcludeRule {
             && self
                 .text
                 .as_ref()
-                .is_none_or(|text| text.is_found(&message.text))
+                .is_none_or(|text| text.is_match(&message.text))
     }
 }
 
@@ -209,6 +175,14 @@ mod tests {
 
         assert!(operators_only.matches(&message("U0123BOT", None, "on it")));
         assert!(!operators_only.matches(&message("U0123BOT", None, "[_Operator_ o5xzj] on it")));
+    }
+
+    #[test]
+    fn matches_reads_a_class_as_pythons_re_does() {
+        let relayed = rule(serde_json::json!({"text": "^[[]bot]"})).unwrap();
+
+        assert!(relayed.matches(&message("U0456ABC", None, "[bot] on it")));
+        assert!(!relayed.matches(&message("U0456ABC", None, "on it")));
     }
 
     #[test]
