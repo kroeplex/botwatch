@@ -142,9 +142,9 @@ impl Repository {
     }
 }
 
-/// The commits `main` moves to after `base`, step by step, one of them a merge of two made
-/// for it, and each commit that lands, with its parents.
-fn make_history(
+/// Commits the history `main` moves along after `base`, one step a merge of two commits made
+/// for it, returning each step's commit, and each commit that lands, with its parents.
+fn commit_history(
     repository: &Repository,
     base: &str,
 ) -> (Vec<String>, BTreeMap<String, Vec<String>>) {
@@ -204,7 +204,7 @@ pub struct Local {
 
     pub iam: Arc<FakeIam>,
 
-    pub commands: Commands,
+    commands: Commands,
 }
 
 impl Local {
@@ -218,7 +218,7 @@ impl Local {
         let base = repository.commit("Add the client", &[&before]);
         repository.move_main(&base);
 
-        let (steps, parents) = make_history(&repository, &base);
+        let (steps, parents) = commit_history(&repository, &base);
 
         let pubsub = FakePubSub::new();
         let now = chrono::Utc::now();

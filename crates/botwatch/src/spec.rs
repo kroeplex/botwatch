@@ -39,7 +39,8 @@ use crate::spec::conversation::REPORTED;
 use crate::spec::local::Local;
 use crate::state::StateFile;
 
-/// How long a run waits for an event while the activity goes on.
+/// How long a run waits for an event while the activity goes on: long enough for it to start
+/// every source, each start a save of its own.
 const QUIET_TIMEOUT: Duration = Duration::from_millis(300);
 
 /// How long the runs that wait for activity already made wait for an event, long enough that
@@ -50,7 +51,7 @@ const PATIENT_QUIET_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_PATIENT_RUNS: usize = 100;
 
 /// How long a case may take before it fails rather than hangs.
-const CASE_TIMEOUT: Duration = Duration::from_secs(180);
+const CASE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The linger of the cases that kill runs: past the latest of [`caller::KILL_TIMES`], so that a
 /// run killed once it writes anything is killed before it departs, even one that starts with

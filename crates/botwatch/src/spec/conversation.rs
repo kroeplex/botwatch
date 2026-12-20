@@ -102,8 +102,8 @@ fn scrolled_out_by(number: u64) -> Option<u64> {
 }
 
 /// Waits until the state file at `path` shows top-level message `number` read at its last
-/// edit, since its edits are reported while it's in the shared page, which a top-level
-/// message scrolls out of only once the top level has polled.
+/// edit: the spec holds a message's edits to being reported while it's in the shared page,
+/// so the activity scrolls it out only once a poll has read it there.
 async fn wait_for_read(path: &Path, number: u64) {
     while !StateFile::load(path).is_ok_and(|state| has_read_last_edit(&state, number)) {
         tokio::time::sleep(POLL).await;

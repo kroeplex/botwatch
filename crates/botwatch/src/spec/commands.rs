@@ -106,14 +106,15 @@ fn count_lines(path: &Path) -> usize {
         .count()
 }
 
-/// Appends a record to the stream that `include` matches, with one it doesn't, returning the
-/// id the matching one takes.
+/// Appends a record to the stream that `include` doesn't match, then one it does, returning
+/// the id the matching one takes. Ending on a match leaves a stream that has read past the
+/// step with its cursor on a record it reported, which resuming inclusively prints again.
 fn append_to_stream(path: &Path, step: u64) -> String {
     let number = count_lines(path) + 1;
 
     let records = [
-        json!({"id": number, "n": step}),
-        json!({"id": number + 1, "skip": step}),
+        json!({"id": number, "skip": step}),
+        json!({"id": number + 1, "n": step}),
     ];
 
     let mut stream = OpenOptions::new()
@@ -125,12 +126,12 @@ fn append_to_stream(path: &Path, step: u64) -> String {
         .write_all(to_lines(&records).as_bytes())
         .expect("the stream is appended to");
 
-    number.to_string()
+    (number + 1).to_string()
 }
 
 /// At each step, queues and finishes jobs, as [`jobs`] has them, writes the step as the
-/// status, and appends a record to the stream that `include` matches, with one it doesn't.
-/// Returns the id each matching stream record takes.
+/// status, and appends to the stream as [`append_to_stream`] does. Returns the id each
+/// matching stream record takes.
 pub async fn change_over_time(directory: PathBuf) -> Vec<String> {
     let mut ids = Vec::new();
 
@@ -154,13 +155,13 @@ pub struct Commands {
 }
 
 impl Commands {
-    /// The sources, on files as they start: a stream with one record before the sources
-    /// start, which none reports.
+    /// The sources, on files as they start: a stream whose last record, before the sources
+    /// start, is the one they start at, which none reports.
     pub fn new(directory: &Path, delay: Duration) -> Self {
         write_jobs(&directory.join(JOBS), &jobs(0));
         write_status(&directory.join(STATUS), 0);
 
-        let stream = [json!({"id": 1, "n": 0}), json!({"id": 2, "skip": 0})];
+        let stream = [json!({"id": 1, "skip": 0}), json!({"id": 2, "n": 0})];
         std::fs::write(directory.join(STREAM), to_lines(&stream)).expect("the stream is written");
 
         Self {
@@ -239,7 +240,7 @@ impl Commands {
         let is_stream_caught_up = stored("stream").is_some_and(|stream| {
             let cursor: Option<usize> = output::field(stream, "cursor").parse().ok();
 
-            stream["held_since"].is_null() && cursor.is_some_and(|cursor| cursor + 1 >= last_line)
+            stream["held_since"].is_null() && cursor.is_some_and(|cursor| cursor >= last_line)
         });
 
         is_status_caught_up && is_jobs_caught_up && is_stream_caught_up

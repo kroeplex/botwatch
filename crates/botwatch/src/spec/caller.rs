@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use serde_json::Value;
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::command::CommandType;
@@ -23,6 +24,7 @@ use crate::config::Config;
 use crate::engine;
 use crate::engine::Outcome;
 use crate::file::FileType;
+use crate::files;
 use crate::gcp_iam::GcpIamType;
 use crate::gcp_iam::api::IamApi;
 use crate::git::GitType;
@@ -52,7 +54,7 @@ use crate::writer::Writer;
 
 /// How long after it starts each run that's killed is killed, in turn, once it has written
 /// something: early, as it starts its sources, and later, among their updates, wherever those
-/// fall on a machine fast or slow. Each is taken once hard and once soft.
+/// fall on a machine fast or slow.
 pub const KILL_TIMES: [Duration; 3] = [
     Duration::from_millis(50),
     Duration::from_millis(150),
@@ -75,12 +77,50 @@ pub enum Acking {
     Prefix,
 }
 
-/// How a run is killed: hard, as by SIGKILL, dropped wherever it is, even inside a save; or
-/// soft, as by SIGTERM, through its stop token.
+/// How a run is killed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Kill {
+    /// As by SIGKILL, dropped wherever it is, a save in flight landing, its rename made.
     Hard,
+
+    /// As by SIGKILL, dropped wherever it is, a save in flight lost, its rename never made.
+    HardLosingSave,
+
+    /// As by SIGTERM, through its stop token.
     Soft,
+
+    /// As by SIGKILL, just as a source of the type `kind` hands over an update with events,
+    /// the save of it landing or lost: where a source that acknowledged what it reported
+    /// before the save would lose it, or one that dropped no redelivery would report it twice.
+    AtHandover {
+        kind: &'static str,
+        loses_save: bool,
+    },
+}
+
+/// The source types a kill at a handover takes in turn, each once losing the save and once
+/// letting it land: Pub/Sub's first, whose messages are acknowledged to Pub/Sub once saved.
+const HANDOVER_TYPES: [&str; 7] = [
+    "pubsub", "command", "slack", "file", "git", "gcp_iam", "github",
+];
+
+/// The `number`th kill: at a handover, hard, hard losing a save, and soft, in turn, each after
+/// each of [`KILL_TIMES`] in turn. A case's first kill is at a handover, while the activity
+/// still has its sources hand updates over.
+fn nth_kill(number: usize) -> (Duration, Kill) {
+    let round = number / 4;
+
+    let kill = match number % 4 {
+        0 => Kill::AtHandover {
+            kind: HANDOVER_TYPES[round / 2 % HANDOVER_TYPES.len()],
+            loses_save: round.is_multiple_of(2),
+        },
+        1 => Kill::Hard,
+        2 => Kill::HardLosingSave,
+        _ => Kill::Soft,
+    };
+
+    (KILL_TIMES[round % KILL_TIMES.len()], kill)
 }
 
 /// One run's output, as the caller read it.
@@ -169,18 +209,58 @@ impl Output {
     }
 }
 
-/// The states a run has saved for its sources, as it tells each its update is saved.
-type Saves = Arc<Mutex<Vec<Value>>>;
+/// What a run's sources did, as the caller observes them: the states the run saved for them,
+/// as it tells each its update is saved, and the type of each that handed over an update with
+/// events, with a signal for each.
+#[derive(Default)]
+struct Observations {
+    saves: Mutex<Vec<Value>>,
+    handovers: Mutex<Vec<String>>,
+    handed_over: Notify,
+}
 
-/// A source whose saved states are noted, as the run tells it each update is saved, so that
-/// the caller learns what each source saved.
+impl Observations {
+    fn handovers(&self) -> MutexGuard<'_, Vec<String>> {
+        self.handovers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes that a source of the type `kind` handed over an update with events.
+    fn hand_over(&self, kind: &str) {
+        self.handovers().push(kind.to_owned());
+        self.handed_over.notify_waiters();
+    }
+
+    /// Waits until a source of the type `kind` hands over an update with events, from now on.
+    async fn wait_for_handover(&self, kind: &str) {
+        let since = self.handovers().len();
+        let mut is_handed_over = false;
+
+        while !is_handed_over {
+            let handed_over = self.handed_over.notified();
+            tokio::pin!(handed_over);
+            handed_over.as_mut().enable();
+
+            is_handed_over = self.handovers()[since..]
+                .iter()
+                .any(|handover| handover == kind);
+
+            if !is_handed_over {
+                handed_over.await;
+            }
+        }
+    }
+}
+
+/// A source whose saved states and handovers the caller observes.
 struct Observed {
     source: BoxSource,
 
     /// The state of the update it delivered last, until it's saved.
     delivered: Option<Value>,
 
-    saves: Saves,
+    observations: Arc<Observations>,
 }
 
 impl ErasedSource for Observed {
@@ -190,6 +270,11 @@ impl ErasedSource for Observed {
 
             if let Ok(Step::Update(update)) = &step {
                 self.delivered = Some(update.state.clone());
+
+                if !update.events.is_empty() {
+                    self.observations
+                        .hand_over(update.state["type"].as_str().unwrap_or_default());
+                }
             }
 
             step
@@ -198,7 +283,8 @@ impl ErasedSource for Observed {
 
     fn saved(&mut self) {
         if let Some(state) = self.delivered.take() {
-            self.saves
+            self.observations
+                .saves
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(state);
@@ -208,12 +294,12 @@ impl ErasedSource for Observed {
     }
 }
 
-/// `source`, observed, its saved states noted in `saves`.
-fn observe(source: BoxSource, saves: &Saves) -> BoxSource {
+/// `source`, observed, as `observations` notes.
+fn observe(source: BoxSource, observations: &Arc<Observations>) -> BoxSource {
     Box::new(Observed {
         source,
         delivered: None,
-        saves: Arc::clone(saves),
+        observations: Arc::clone(observations),
     })
 }
 
@@ -227,31 +313,79 @@ async fn wait_for_output(after: Duration, output: &Output) {
     }
 }
 
-/// Runs `running`, and kills it as `kill` says `after` it starts, or later, once `output`
-/// holds something, unless it ends first. Returns whether it was killed.
+/// The state file's text as a kill found it, put back once the run is gone, so that a save
+/// still in flight is lost.
+struct Snapshot(String);
+
+impl Snapshot {
+    fn take(path: &Path) -> Self {
+        Self(std::fs::read_to_string(path).expect("the state file reads"))
+    }
+
+    fn restore(&self, path: &Path) {
+        files::write_atomically(path, &self.0).expect("the state file is put back");
+    }
+}
+
+/// How a run ended: whether it was killed, and the state file as the kill found it, if the
+/// kill loses a save in flight.
+struct Ended {
+    is_killed: bool,
+    lost: Option<Snapshot>,
+}
+
+/// Runs `running`, and kills it as `kill` says once `killing` resolves, unless it ends
+/// first, its state file at `state_path`.
 async fn run_until_killed(
     running: impl Future<Output = Outcome>,
-    after: Duration,
+    killing: impl Future<Output = ()>,
     kill: Kill,
-    output: &Output,
     stop: &CancellationToken,
-) -> bool {
+    state_path: &Path,
+) -> Ended {
     tokio::pin!(running);
 
-    let ended = tokio::select! {
+    let outcome = tokio::select! {
         biased;
 
         outcome = &mut running => Some(outcome),
-        () = wait_for_output(after, output) => None,
+        () = killing => None,
     };
 
-    match (ended, kill) {
-        (Some(_outcome), _kill) => false,
-        (None, Kill::Hard) => true,
+    // Once the kill is chosen, the run isn't polled again, so a save it has in flight is the
+    // only change it still makes to the state file.
+    match (outcome, kill) {
+        (Some(_outcome), _kill) => Ended {
+            is_killed: false,
+            lost: None,
+        },
+        (
+            None,
+            Kill::Hard
+            | Kill::AtHandover {
+                loses_save: false, ..
+            },
+        ) => Ended {
+            is_killed: true,
+            lost: None,
+        },
+        (
+            None,
+            Kill::HardLosingSave
+            | Kill::AtHandover {
+                loses_save: true, ..
+            },
+        ) => Ended {
+            is_killed: true,
+            lost: Some(Snapshot::take(state_path)),
+        },
         (None, Kill::Soft) => {
             stop.cancel();
 
-            running.await == Outcome::Stopped
+            Ended {
+                is_killed: running.await == Outcome::Stopped,
+                lost: None,
+            }
         }
     }
 }
@@ -318,13 +452,13 @@ impl Job {
         }
     }
 
-    /// Starts the run's services and sources, each source observed as `saves` notes, and
-    /// runs the engine until it departs, or `stop` ends it, writing to `output`.
+    /// Starts the run's services and sources, each source observed as `observations` notes,
+    /// and runs the engine until it departs, or `stop` ends it, writing to `output`.
     async fn start(
         &self,
         opened: Opened,
         output: Output,
-        saves: Saves,
+        observations: Arc<Observations>,
         stop: CancellationToken,
     ) -> Outcome {
         let Opened {
@@ -350,7 +484,7 @@ impl Job {
         let sources = built
             .sources
             .into_iter()
-            .map(|(key, source)| (key, observe(source, &saves)))
+            .map(|(key, source)| (key, observe(source, &observations)))
             .collect();
 
         let run = engine::Run {
@@ -370,27 +504,50 @@ impl Job {
             .expect("a run saves its state and writes its output")
     }
 
-    /// Runs, killing the run as the job says, if it does, returning the buffer it started
-    /// with and whether it was killed.
-    async fn watch(&self, output: &Output, saves: &Saves) -> (Vec<Buffered>, bool) {
+    /// Runs, killing the run as the job says, if it does, `after` it starts, or later, once
+    /// it has written something, and for a kill at a handover, once a source of its type hands
+    /// one over; returning the buffer it started with and how it ended.
+    async fn watch(
+        &self,
+        output: &Output,
+        observations: &Arc<Observations>,
+    ) -> (Vec<Buffered>, Ended) {
         let opened = self.open();
         let replays = opened.state.buffer.clone();
         let stop = CancellationToken::new();
 
-        let running = self.start(opened, output.clone(), Arc::clone(saves), stop.clone());
+        let running = self.start(
+            opened,
+            output.clone(),
+            Arc::clone(observations),
+            stop.clone(),
+        );
 
-        let is_killed = match self.kill {
-            Some((after, kill)) => run_until_killed(running, after, kill, output, &stop).await,
+        let ended = match self.kill {
+            Some((after, kill)) => {
+                let killing = async {
+                    wait_for_output(after, output).await;
+
+                    if let Kill::AtHandover { kind, .. } = kill {
+                        observations.wait_for_handover(kind).await;
+                    }
+                };
+
+                run_until_killed(running, killing, kill, &stop, &self.state_path).await
+            }
             None => {
                 let outcome = running.await;
 
                 assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
 
-                false
+                Ended {
+                    is_killed: false,
+                    lost: None,
+                }
             }
         };
 
-        (replays, is_killed)
+        (replays, ended)
     }
 
     /// Runs in a runtime of its own, as a process does, and returns what it left once the
@@ -403,21 +560,30 @@ impl Job {
             .expect("a run's runtime starts");
 
         let output = Output::default();
-        let saves = Saves::default();
+        let observations = Arc::new(Observations::default());
 
-        let (replays, is_killed) = runtime.block_on(self.watch(&output, &saves));
+        let (replays, ended) = runtime.block_on(self.watch(&output, &observations));
 
         // Dropping the runtime waits for a save a killed run left in flight, so the next run
         // reads the file as the killed one left it.
         drop(runtime);
 
+        if let Some(snapshot) = &ended.lost {
+            snapshot.restore(&self.state_path);
+        }
+
         let saved = StateFile::load(&self.state_path).expect("the state file reads");
-        let saves = std::mem::take(&mut *saves.lock().unwrap_or_else(PoisonError::into_inner));
+        let saves = std::mem::take(
+            &mut *observations
+                .saves
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
 
         Left {
             replays,
             lines: output.records(),
-            is_killed,
+            is_killed: ended.is_killed,
             saved,
             saves,
         }
@@ -470,9 +636,7 @@ fn is_ended(left: &Left) -> bool {
 }
 
 /// Runs botwatch as a caller does, carrying the state file from run to run, and acknowledging
-/// as `acking` says. When it kills runs, every other run is killed, after each of
-/// [`KILL_TIMES`] in turn, or later, once it has written something, leaving the state file as
-/// its last save left it; the killings alternate between hard and soft.
+/// as `acking` says. When it kills runs, every other run is killed, each as [`nth_kill`] has it.
 pub struct Caller {
     apis: Apis,
     directory: PathBuf,
@@ -529,17 +693,11 @@ impl Caller {
 
     /// How the next run is killed, if it is.
     fn take_kill(&mut self) -> Option<(Duration, Kill)> {
-        let kill = if self.kills.is_multiple_of(2) {
-            Kill::Hard
-        } else {
-            Kill::Soft
-        };
-
-        let after = KILL_TIMES[self.kills / 2 % KILL_TIMES.len()];
+        let kill = self.is_killing.then(|| nth_kill(self.kills));
 
         self.kills += usize::from(self.is_killing);
 
-        self.is_killing.then_some((after, kill))
+        kill
     }
 
     /// One run of `config`, from the state file with the last `--ack` applied, returning its
@@ -560,7 +718,7 @@ impl Caller {
 
         // A run killed hard never hands its leases back, so they lapse, as they would in
         // Pub/Sub before a caller ran botwatch again.
-        if left.is_killed && kill.is_some_and(|(_after, kill)| kill == Kill::Hard) {
+        if left.is_killed && kill.is_some_and(|(_after, kill)| kill != Kill::Soft) {
             self.apis.pubsub.expire_leases();
         }
 

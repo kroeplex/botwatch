@@ -6,7 +6,8 @@ use std::time::Duration;
 /// How many steps the activity at each source takes.
 pub const STEPS: u64 = 12;
 
-/// How long each step of the activity comes after the last.
+/// How long each step of the activity comes after the last: long enough that runs, which save
+/// each source's start before it polls, poll while the activity goes on.
 pub const STEP: Duration = Duration::from_millis(100);
 
 /// How often the Slack and GitHub sources poll.
