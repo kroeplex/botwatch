@@ -25,8 +25,8 @@ how to build it.
 - **0:** success. For `run`, a normal run, whether or not anything happened.
 - **2:** a bad command line, config, state file or source, a file that
   couldn't be written, stdout's reader gone, or, for `run`, a state file
-  another run has saved, or whose lock another run held on to, reported on
-  stderr.
+  that changed while it ran, as by another run's save or an edit, or whose
+  lock another run held on to, reported on stderr.
 - **130, 143:** `run` was stopped by SIGINT or SIGTERM, such as by a newer
   run on the same state file. It closes its sources first.
 - **Anything else:** botwatch itself crashed. No file it was writing is left
@@ -84,7 +84,8 @@ bad config or state file, a missing token, `--ack` without `--state`, or a
 state file in a directory botwatch can't write to exits 2 before the run, as
 does a Pub/Sub source without `--state`, since it consumes the messages it
 reports. A state file that can't be saved exits 2 when it happens, as does one
-that another run has saved since this one read or wrote it.
+that has changed since this run read or wrote it, as when another run has saved
+it or it has been edited.
 
 **The lock.** A run holds a lock on its state file, an `flock` on `STATE.lock`,
 which is never removed, and writes its host and PID there while it holds it.

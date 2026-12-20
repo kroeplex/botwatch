@@ -55,8 +55,64 @@ fn resolve_target(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Writes `text` to a new temporary file in `directory`, synced, with `mode`, and returns its
-/// path.
+/// Syncs `file` with a barrier (`F_BARRIERFSYNC`): its data goes to the drive, and nothing
+/// written after it reaches the disk before it. A signal's interruption is retried.
+#[cfg(target_vendor = "apple")]
+fn barrier(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    loop {
+        // SAFETY: the descriptor is open for the duration of the call, and the command takes
+        // no argument.
+        let status = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) };
+
+        let synced = if status == -1 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        };
+
+        match synced {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            synced => break synced,
+        }
+    }
+}
+
+/// Whether a barrier failed because the file system refused it, as one without barriers
+/// does, rather than because its sync failed. Neither `ENOTSUP` nor `ENOTTY` has an
+/// [`io::ErrorKind`] of its own, so this reads the raw error.
+#[cfg(target_vendor = "apple")]
+fn is_refused(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::ENOTSUP | libc::EOPNOTSUPP | libc::ENOTTY | libc::EINVAL)
+    )
+}
+
+/// Syncs `file`, written to be renamed into place, as far as the rename needs: a barrier, so
+/// that nothing written after it, the rename included, reaches the disk before it. The
+/// directory's sync after the rename, an `F_FULLFSYNC`, flushes the drive's whole cache, so a
+/// full sync here too would flush it twice. A file system that refuses a barrier gets the
+/// full sync instead; a barrier that fails otherwise fails the save, since a sync retried
+/// after a failed write can succeed without the data written.
+#[cfg(target_vendor = "apple")]
+fn sync_for_rename(file: &File) -> io::Result<()> {
+    match barrier(file) {
+        Err(error) if is_refused(&error) => file.sync_all(),
+        synced => synced,
+    }
+}
+
+/// Syncs `file`'s data, written to be renamed into place, as the rename needs: what makes
+/// the rename durable, its directory's sync, doesn't sync the file.
+#[cfg(not(target_vendor = "apple"))]
+fn sync_for_rename(file: &File) -> io::Result<()> {
+    file.sync_data()
+}
+
+/// Writes `text` to a new temporary file in `directory`, synced for its rename, with `mode`,
+/// and returns its path.
 fn write_temporary(directory: &Path, name: &str, text: &str, mode: u32) -> io::Result<PathBuf> {
     let temporary = directory.join(format!(".{name}.{}", random_hex(4)?));
 
@@ -68,7 +124,7 @@ fn write_temporary(directory: &Path, name: &str, text: &str, mode: u32) -> io::R
 
     let written = file
         .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all());
+        .and_then(|()| sync_for_rename(&file));
 
     if let Err(error) = written {
         let _ = std::fs::remove_file(&temporary);
@@ -80,10 +136,11 @@ fn write_temporary(directory: &Path, name: &str, text: &str, mode: u32) -> io::R
 }
 
 /// Writes `text` to a temporary file beside `path`, then renames it over `path`, so a reader
-/// sees the old file or the new one, never a torn one. Both the file and the rename are
-/// synced to disk, the rename by syncing the directory. An existing file's permissions carry
-/// over; a new file is created with `new_mode`, as the umask narrows it. A symlink is written
-/// through, to its target.
+/// sees the old file or the new one, never a torn one. Once it returns, the new file is on
+/// disk: the rename is made durable by syncing the directory, once, and the file is synced
+/// before it only as far as that needs. An existing file's permissions carry over; a new
+/// file is created with `new_mode`, as the umask narrows it. A symlink is written through, to
+/// its target.
 pub fn write_atomically(path: &Path, text: &str, new_mode: u32) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
@@ -215,5 +272,33 @@ mod tests {
 
         assert_eq!(id.len(), 32);
         assert!(id.chars().all(|digit| digit.is_ascii_hexdigit()));
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn barrier_syncs_a_written_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut file = File::create(directory.path().join("state.yaml")).unwrap();
+        file.write_all(b"new\n").unwrap();
+
+        barrier(&file).unwrap();
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn is_refused_takes_an_unsupported_barrier_but_not_a_failed_sync() {
+        let refused = [libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOTTY, libc::EINVAL];
+        let failed = [libc::EIO, libc::ENOSPC, libc::EBADF];
+
+        assert!(
+            refused
+                .into_iter()
+                .all(|errno| is_refused(&io::Error::from_raw_os_error(errno)))
+        );
+        assert!(
+            !failed
+                .into_iter()
+                .any(|errno| is_refused(&io::Error::from_raw_os_error(errno)))
+        );
     }
 }
