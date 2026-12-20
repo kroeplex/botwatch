@@ -11,6 +11,8 @@ use botwatch::config::Config;
 use botwatch::config::Defaults;
 use botwatch::file::FileDefaults;
 use botwatch::files;
+use botwatch::gcp_iam::GcpIamDefaults;
+use botwatch::pubsub::PubsubDefaults;
 use botwatch::yaml;
 use serde_json::Map;
 use serde_json::Value;
@@ -116,6 +118,14 @@ fn with_type_defaults(
             command: Some(serde_json::from_value::<CommandDefaults>(settings)?),
             ..defaults.clone()
         },
+        "pubsub" => Defaults {
+            pubsub: Some(serde_json::from_value::<PubsubDefaults>(settings)?),
+            ..defaults.clone()
+        },
+        "gcp_iam" => Defaults {
+            gcp_iam: Some(serde_json::from_value::<GcpIamDefaults>(settings)?),
+            ..defaults.clone()
+        },
         other => bail!("{other} sources aren't supported yet"),
     };
 
@@ -127,6 +137,8 @@ fn written(defaults: &Defaults, kind: &str) -> anyhow::Result<Value> {
     let value = match kind {
         "file" => serde_json::to_value(defaults.file.clone().unwrap_or_default())?,
         "command" => serde_json::to_value(defaults.command.clone().unwrap_or_default())?,
+        "pubsub" => serde_json::to_value(defaults.pubsub.clone().unwrap_or_default())?,
+        "gcp_iam" => serde_json::to_value(defaults.gcp_iam.clone().unwrap_or_default())?,
         other => bail!("{other} sources aren't supported yet"),
     };
 

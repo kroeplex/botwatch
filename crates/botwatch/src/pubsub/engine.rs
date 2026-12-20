@@ -19,6 +19,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::engine;
 use crate::engine::Service;
 use crate::gcp::MAX_AUTH_FAILURES;
 use crate::pubsub::api::NewSubscription;
@@ -26,6 +27,8 @@ use crate::pubsub::api::PubSubApi;
 use crate::pubsub::api::PubSubError;
 use crate::pubsub::api::ReceivedMessage;
 use crate::pubsub::api::Subscription;
+use crate::record;
+use crate::record::RunEvent;
 use crate::time::Time;
 
 /// How long a feed may take to open its subscription before it's down.
@@ -87,6 +90,30 @@ pub enum Outage {
     /// The doorbell's, as `botwatch.doorbell_failed`: each time it goes down, and when it
     /// gives up for the run.
     Doorbell { error: String },
+}
+
+impl Outage {
+    /// The source key it's written under, and its event.
+    pub fn into_event(self) -> (String, RunEvent) {
+        match self {
+            Self::Source { key, error } => (
+                key,
+                RunEvent::SourceDown {
+                    id: engine::failure_id(),
+                    time: Time::now(),
+                    error,
+                },
+            ),
+            Self::Doorbell { error } => (
+                record::DOORBELL_KEY.to_owned(),
+                RunEvent::DoorbellFailed {
+                    id: engine::failure_id(),
+                    time: Time::now(),
+                    error,
+                },
+            ),
+        }
+    }
 }
 
 /// The outages an engine reports, which the run drains beside its select.
@@ -216,6 +243,9 @@ type OnUp = Box<dyn Fn() + Send + Sync>;
 /// runs share it.
 struct FeedShared {
     subscription: String,
+
+    /// The key of the source it feeds; `None` for the ring source's.
+    key: Option<String>,
 
     /// The topic to create the subscription on, if it's missing, and that it must be
     /// attached to; `None` to take it as it is.
@@ -719,6 +749,17 @@ impl Drop for Feed {
     }
 }
 
+/// What a new feed watches, and how.
+pub(crate) struct FeedSpec<'spec> {
+    /// The key of the source it feeds; `None` for the ring source's.
+    pub(crate) key: Option<&'spec str>,
+
+    pub(crate) subscription: &'spec str,
+    pub(crate) topic: Option<&'spec str>,
+    pub(crate) mode: Mode,
+    pub(crate) may_create: bool,
+}
+
 /// What the engine's handles share.
 struct EngineShared {
     api: Arc<dyn PubSubApi>,
@@ -765,22 +806,15 @@ impl Engine {
         }
     }
 
-    /// A new feed on `subscription`, in `mode`, reporting going down to `on_down` and coming
-    /// back up to `on_up`.
-    pub(crate) fn feed_with(
-        &self,
-        subscription: &str,
-        topic: Option<&str>,
-        mode: Mode,
-        may_create: bool,
-        on_down: OnDown,
-        on_up: OnUp,
-    ) -> Feed {
+    /// A new feed as `spec` has it, reporting going down to `on_down` and coming back up to
+    /// `on_up`.
+    pub(crate) fn feed_with(&self, spec: FeedSpec<'_>, on_down: OnDown, on_up: OnUp) -> Feed {
         let shared = Arc::new(FeedShared {
-            subscription: subscription.to_owned(),
-            topic: topic.map(str::to_owned),
-            mode,
-            may_create,
+            subscription: spec.subscription.to_owned(),
+            key: spec.key.map(str::to_owned),
+            topic: spec.topic.map(str::to_owned),
+            mode: spec.mode,
+            may_create: spec.may_create,
             api: self.shared.api.clone(),
             calls: self.shared.calls.clone(),
             on_down,
@@ -811,33 +845,34 @@ impl Engine {
         may_create: bool,
     ) -> Feed {
         let engine = self.clone();
-        let key = key.to_owned();
+        let reported = key.to_owned();
 
         let on_down = Box::new(move |error| {
             engine.report(Outage::Source {
-                key: key.clone(),
+                key: reported.clone(),
                 error,
             });
         });
 
-        self.feed_with(
+        let spec = FeedSpec {
+            key: Some(key),
             subscription,
             topic,
-            Mode::Report,
+            mode: Mode::Report,
             may_create,
-            on_down,
-            Box::new(|| {}),
-        )
+        };
+
+        self.feed_with(spec, on_down, Box::new(|| {}))
     }
 
-    /// Whether closing a feed on `subscription` abandoned a pull request in flight.
-    pub fn is_cut_off(&self, subscription: &str) -> bool {
+    /// Whether closing the feed of the source `key` abandoned a pull request in flight.
+    pub fn is_cut_off(&self, key: &str) -> bool {
         self.shared
             .feeds
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .any(|feed| feed.subscription == subscription && feed.lock().is_cut_off)
+            .any(|feed| feed.key.as_deref() == Some(key) && feed.lock().is_cut_off)
     }
 
     /// Runs `runner` in the background until the engine closes, ahead of closing the feeds.
@@ -941,14 +976,14 @@ mod tests {
         let fake = FakePubSub::new();
         fake.state().subscriptions.clear();
         let (engine, _outages) = Engine::new(fake.clone());
-        let ring = engine.feed_with(
-            "projects/my-project/subscriptions/botwatch-me",
-            Some("projects/app-project/topics/slack-doorbells"),
-            Mode::Ring,
-            true,
-            Box::new(|_error| {}),
-            Box::new(|| {}),
-        );
+        let spec = FeedSpec {
+            key: None,
+            subscription: "projects/my-project/subscriptions/botwatch-me",
+            topic: Some("projects/app-project/topics/slack-doorbells"),
+            mode: Mode::Ring,
+            may_create: true,
+        };
+        let ring = engine.feed_with(spec, Box::new(|_error| {}), Box::new(|| {}));
 
         feed(&engine, Some(TOPIC)).open().await.unwrap();
         ring.open().await.unwrap();
@@ -1286,10 +1321,10 @@ mod tests {
         let mut feed = feed(&engine, Some(TOPIC));
 
         let _waited = feed.pull(Some(Duration::from_millis(10)), true).await;
-        let before = engine.is_cut_off(SUBSCRIPTION);
+        let before = engine.is_cut_off(KEY);
         drop(feed);
 
         assert!(!before);
-        assert!(engine.is_cut_off(SUBSCRIPTION));
+        assert!(engine.is_cut_off(KEY));
     }
 }

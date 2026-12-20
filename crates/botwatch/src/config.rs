@@ -9,7 +9,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::Deserialize;
+use serde::Deserializer;
 use serde::Serialize;
+use serde::Serializer;
+use serde_json::Map;
 use serde_json::Value;
 
 use crate::command;
@@ -20,6 +23,14 @@ use crate::file;
 use crate::file::FileConfig;
 use crate::file::FileDefaults;
 use crate::files;
+use crate::gcp_iam;
+use crate::gcp_iam::GcpIamConfig;
+use crate::gcp_iam::GcpIamDefaults;
+use crate::pubsub;
+use crate::pubsub::PubsubConfig;
+use crate::pubsub::PubsubDefaults;
+use crate::pubsub::rings::DoorbellConfig;
+use crate::pubsub::rings::RingConfig;
 use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::source::BoxSource;
@@ -85,10 +96,10 @@ pub struct Defaults {
     pub git: Option<Value>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pubsub: Option<Value>,
+    pub pubsub: Option<PubsubDefaults>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gcp_iam: Option<Value>,
+    pub gcp_iam: Option<GcpIamDefaults>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<CommandDefaults>,
@@ -101,6 +112,12 @@ pub enum SourceConfig {
     /// The records appended to a JSON-lines file.
     File(FileConfig),
 
+    /// The messages on a Pub/Sub subscription.
+    Pubsub(PubsubConfig),
+
+    /// The bindings in a Google Cloud resource's IAM policy.
+    GcpIam(GcpIamConfig),
+
     /// A command's output.
     Command(CommandConfig),
 }
@@ -110,6 +127,8 @@ impl SourceConfig {
     pub fn key(&self) -> String {
         match self {
             Self::File(source) => source.key(),
+            Self::Pubsub(source) => source.key(),
+            Self::GcpIam(source) => source.key(),
             Self::Command(source) => source.key(),
         }
     }
@@ -118,6 +137,8 @@ impl SourceConfig {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::File(_) => file::TYPE,
+            Self::Pubsub(_) => pubsub::TYPE,
+            Self::GcpIam(_) => gcp_iam::TYPE,
             Self::Command(_) => command::TYPE,
         }
     }
@@ -126,6 +147,8 @@ impl SourceConfig {
     pub fn quiet_after(&self) -> Option<Duration> {
         let quiet_after = match self {
             Self::File(source) => source.quiet_after,
+            Self::Pubsub(source) => source.quiet_after,
+            Self::GcpIam(source) => source.quiet_after,
             Self::Command(source) => source.quiet_after,
         };
 
@@ -136,6 +159,8 @@ impl SourceConfig {
     pub fn check(&self) -> Result<(), InvalidSetting> {
         match self {
             Self::File(source) => source.check(),
+            Self::Pubsub(source) => source.check(),
+            Self::GcpIam(source) => source.check(),
             Self::Command(source) => source.check(),
         }
     }
@@ -147,6 +172,12 @@ impl SourceConfig {
             Self::File(source) => {
                 Self::File(source.resolve(&defaults.file.clone().unwrap_or_default()))
             }
+            Self::Pubsub(source) => {
+                Self::Pubsub(source.resolve(&defaults.pubsub.clone().unwrap_or_default()))
+            }
+            Self::GcpIam(source) => {
+                Self::GcpIam(source.resolve(&defaults.gcp_iam.clone().unwrap_or_default()))
+            }
             Self::Command(source) => {
                 Self::Command(source.resolve(&defaults.command.clone().unwrap_or_default()))
             }
@@ -154,7 +185,8 @@ impl SourceConfig {
     }
 
     /// Its source, from its stored state, or with `once`, for one look. A command runs in
-    /// `config_directory` unless it sets its own.
+    /// `config_directory` unless it sets its own. A Pub/Sub or `gcp_iam` source needs its
+    /// client, so its type builds it instead.
     pub fn watch(
         &self,
         stored: Option<&Value>,
@@ -164,6 +196,9 @@ impl SourceConfig {
         match self {
             Self::File(source) => source.watch(stored, once),
             Self::Command(source) => source.watch(stored, once, config_directory),
+            Self::Pubsub(_) | Self::GcpIam(_) => Err(SourceError::Failed(Box::new(
+                InvalidSetting(format!("a {} source is built by its type", self.kind())),
+            ))),
         }
     }
 
@@ -171,30 +206,175 @@ impl SourceConfig {
     pub fn describe(&self, stored: &Value) -> Option<String> {
         match self {
             Self::File(_) => FileConfig::describe(stored),
+            Self::Pubsub(_) => PubsubConfig::describe(stored),
+            Self::GcpIam(_) => GcpIamConfig::describe(stored),
             Self::Command(_) => CommandConfig::describe(stored),
         }
     }
 }
 
+/// An entry in a config's `sources`: a source, or the ring source, a `pubsub` entry that
+/// rings, or sets `safety_net`, which only a ring source takes.
+#[derive(Clone, Debug, PartialEq)]
+enum SourceEntry {
+    Source(Box<SourceConfig>),
+    Ring(RingConfig),
+}
+
+impl<'de> Deserialize<'de> for SourceEntry {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+
+        let is_ring = value.get("type").and_then(Value::as_str) == Some(pubsub::TYPE)
+            && (value.get("rings").is_some() || value.get("safety_net").is_some());
+
+        let entry = match value {
+            Value::Object(mut fields) if is_ring => {
+                fields.remove("type");
+
+                serde_json::from_value(Value::Object(fields)).map(Self::Ring)
+            }
+            value => serde_json::from_value(value).map(|source| Self::Source(Box::new(source))),
+        };
+
+        entry.map_err(serde::de::Error::custom)
+    }
+}
+
+impl Serialize for SourceEntry {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Source(source) => source.serialize(serializer),
+            Self::Ring(ring) => {
+                let mut fields = Map::new();
+                fields.insert("type".to_owned(), Value::String(pubsub::TYPE.to_owned()));
+
+                if let Value::Object(ring) =
+                    serde_json::to_value(ring).map_err(serde::ser::Error::custom)?
+                {
+                    fields.extend(ring);
+                }
+
+                fields.serialize(serializer)
+            }
+        }
+    }
+}
+
+/// A config as its file holds it, the ring source among its sources.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ConfigFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quiet_timeout: Option<Span>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    linger: Option<Span>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ack: Option<Ack>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    defaults: Option<Defaults>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    doorbell: Option<DoorbellConfig>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sources: Option<Vec<SourceEntry>>,
+}
+
+/// The ring source's entry in `sources`, and how many sources come before it, so that a
+/// config writes it back where it was.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RingEntry {
+    pub position: usize,
+    pub ring: RingConfig,
+}
+
 /// What one run watches, how long it waits, and what acknowledges its output. Each setting
 /// is `None` unless given.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "ConfigFile", into = "ConfigFile")]
 pub struct Config {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_timeout: Option<Span>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linger: Option<Span>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ack: Option<Ack>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defaults: Option<Defaults>,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The top-level `doorbell`, shorthand for a ring source.
+    pub doorbell: Option<DoorbellConfig>,
+
+    /// The sources in the select: every entry in `sources` but the ring source.
     pub sources: Option<Vec<SourceConfig>>,
+
+    /// The ring source, if it's an entry in `sources`.
+    pub ring_entry: Option<RingEntry>,
+}
+
+/// The message for a config with more than one ring source.
+const ONE_RING: &str =
+    "more than one ring source, counting the doorbell key: a config has at most one";
+
+impl TryFrom<ConfigFile> for Config {
+    type Error = InvalidSetting;
+
+    fn try_from(file: ConfigFile) -> Result<Self, InvalidSetting> {
+        let mut sources = Vec::new();
+        let mut rings = Vec::new();
+
+        for entry in file.sources.iter().flatten() {
+            match entry {
+                SourceEntry::Source(source) => sources.push(source.as_ref().clone()),
+                SourceEntry::Ring(ring) => rings.push(RingEntry {
+                    position: sources.len(),
+                    ring: ring.clone(),
+                }),
+            }
+        }
+
+        if rings.len() + usize::from(file.doorbell.is_some()) > 1 {
+            return Err(InvalidSetting(ONE_RING.to_owned()));
+        }
+
+        Ok(Self {
+            quiet_timeout: file.quiet_timeout,
+            linger: file.linger,
+            ack: file.ack,
+            defaults: file.defaults,
+            doorbell: file.doorbell,
+            sources: file.sources.map(|_entries| sources),
+            ring_entry: rings.pop(),
+        })
+    }
+}
+
+impl From<Config> for ConfigFile {
+    fn from(config: Config) -> Self {
+        let mut entries: Vec<SourceEntry> = config
+            .sources
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|source| SourceEntry::Source(Box::new(source)))
+            .collect();
+
+        if let Some(entry) = &config.ring_entry {
+            let position = entry.position.min(entries.len());
+            entries.insert(position, SourceEntry::Ring(entry.ring.clone()));
+        }
+
+        let is_listed = config.sources.is_some() || config.ring_entry.is_some();
+
+        Self {
+            quiet_timeout: config.quiet_timeout,
+            linger: config.linger,
+            ack: config.ack,
+            defaults: config.defaults,
+            doorbell: config.doorbell,
+            sources: is_listed.then_some(entries),
+        }
+    }
 }
 
 /// The keys of `sources` that appear more than once, sorted.
@@ -240,10 +420,38 @@ impl Config {
         self.sources.as_deref().unwrap_or_default()
     }
 
+    /// The ring source, the doorbell: the entry in `sources` that rings, or the one the
+    /// `doorbell` key stands for, if either.
+    pub fn ring(&self) -> Option<RingConfig> {
+        let entry = self.ring_entry.as_ref().map(|entry| entry.ring.clone());
+
+        entry.or_else(|| self.doorbell.as_ref().map(DoorbellConfig::to_ring))
+    }
+
+    /// Checks the ring source: its settings, and that no source shares its subscription,
+    /// since they'd split its messages.
+    fn check_ring(&self) -> Result<(), InvalidSetting> {
+        if let Some(doorbell) = &self.doorbell {
+            doorbell.check()?;
+        }
+
+        match self.ring() {
+            Some(ring) if self.find(&pubsub::key(&ring.subscription)).is_some() => {
+                Err(InvalidSetting(format!(
+                    "{} is both the doorbell and a source: each needs a subscription of its own",
+                    ring.subscription
+                )))
+            }
+            Some(ring) => ring.check(),
+            None => Ok(()),
+        }
+    }
+
     /// Checks what serde can't: positive timeouts, each source's settings, and no source
     /// watched twice.
     pub fn check(&self) -> Result<(), InvalidSetting> {
         settings::check_positive("quiet_timeout", self.quiet_timeout)?;
+        self.check_ring()?;
 
         for source in self.sources() {
             source.check()?;
@@ -292,17 +500,24 @@ impl Config {
         }
     }
 
-    /// This config without the sources whose keys are in `keys`.
+    /// This config without the sources whose keys are in `keys`. The ring source stays where
+    /// it was among the sources left.
     pub fn without(&self, keys: &BTreeSet<String>) -> Self {
-        let sources = self
-            .sources()
-            .iter()
-            .filter(|source| !keys.contains(&source.key()))
-            .cloned()
-            .collect();
+        let is_kept = |source: &&SourceConfig| !keys.contains(&source.key());
+
+        let sources = self.sources().iter().filter(is_kept).cloned().collect();
+
+        let ring_entry = self.ring_entry.as_ref().map(|entry| RingEntry {
+            position: self.sources()[..entry.position.min(self.sources().len())]
+                .iter()
+                .filter(is_kept)
+                .count(),
+            ring: entry.ring.clone(),
+        });
 
         Self {
             sources: Some(sources),
+            ring_entry,
             ..self.clone()
         }
     }
@@ -462,5 +677,100 @@ sources:
         assert_eq!(replaced.sources()[0], replacement);
         assert_eq!(replaced.sources().len(), 2);
         assert_eq!(removed.sources().len(), 1);
+    }
+
+    const RINGING: &str = r#"
+doorbell:
+  poll_interval: 10m
+  pubsub:
+    topic: projects/app-project/topics/slack-doorbells
+    subscription: projects/my-project/subscriptions/botwatch-me
+"#;
+
+    #[test]
+    fn parse_reads_pubsub_and_gcp_iam_sources_with_their_defaults() {
+        let yaml = r#"
+defaults:
+  pubsub: {delay: 30s}
+  gcp_iam: {poll_interval: 5m}
+sources:
+  - type: pubsub
+    subscription: projects/my-project/subscriptions/alerts
+  - type: gcp_iam
+    resource: buckets/my-bucket
+    member: user:alice@example.com
+"#;
+
+        let config = Config::parse(yaml, false).unwrap();
+
+        let keys: Vec<String> = config.sources().iter().map(SourceConfig::key).collect();
+        let SourceConfig::Pubsub(pubsub) = config.resolve(&config.sources()[0]) else {
+            panic!("not a Pub/Sub source");
+        };
+        assert_eq!(
+            keys,
+            [
+                "pubsub:projects/my-project/subscriptions/alerts",
+                "gcp_iam:buckets/my-bucket#user:alice@example.com"
+            ]
+        );
+        assert_eq!(pubsub.delay, Some(Span(Duration::from_secs(30))));
+    }
+
+    #[test]
+    fn parse_keeps_a_ring_entry_out_of_the_select_and_writes_it_back_in_place() {
+        let yaml = r#"
+sources:
+  - type: file
+    path: /var/log/app.jsonl
+  - type: pubsub
+    subscription: projects/my-project/subscriptions/botwatch-me
+    rings: slack
+  - type: file
+    path: /var/log/other.jsonl
+"#;
+
+        let config = Config::parse(yaml, false).unwrap();
+        let without_first = config.without(&BTreeSet::from(["file:/var/log/app.jsonl".to_owned()]));
+
+        let written: Value = serde_json::from_str(&without_first.to_text(true).unwrap()).unwrap();
+        assert_eq!(config.sources().len(), 2);
+        assert_eq!(
+            config.ring().map(|ring| ring.subscription),
+            Some("projects/my-project/subscriptions/botwatch-me".to_owned())
+        );
+        assert_eq!(
+            written["sources"],
+            serde_json::json!([
+                {"type": "pubsub", "subscription": "projects/my-project/subscriptions/botwatch-me", "rings": "slack"},
+                {"type": "file", "path": "/var/log/other.jsonl"},
+            ])
+        );
+    }
+
+    #[test]
+    fn parse_takes_the_doorbell_key_as_the_ring_source() {
+        let config = Config::parse(RINGING, false).unwrap();
+
+        let ring = config.ring().unwrap();
+        assert_eq!(
+            ring.topic.as_deref(),
+            Some("projects/app-project/topics/slack-doorbells")
+        );
+        assert_eq!(ring.safety_net, Some(Span(Duration::from_secs(600))));
+        assert_eq!(config.sources(), []);
+    }
+
+    #[test]
+    fn parse_refuses_two_ring_sources_and_a_shared_subscription() {
+        let two = format!(
+            "{RINGING}sources:\n  - {{type: pubsub, subscription: projects/my-project/subscriptions/other, rings: slack}}\n"
+        );
+        let shared = format!(
+            "{RINGING}sources:\n  - {{type: pubsub, subscription: projects/my-project/subscriptions/botwatch-me}}\n"
+        );
+
+        assert!(Config::parse(&two, false).is_err());
+        assert!(Config::parse(&shared, false).is_err());
     }
 }

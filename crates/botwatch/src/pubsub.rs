@@ -22,6 +22,7 @@ use serde::Deserializer;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::config::SourceConfig;
 use crate::delay::Delay;
 use crate::duration::Span;
 use crate::filter::FieldPath;
@@ -32,6 +33,10 @@ use crate::pubsub::api::PubSubError;
 use crate::pubsub::api::ReceivedMessage;
 use crate::pubsub::engine::Engine;
 use crate::pubsub::engine::Feed;
+use crate::registry::BuildError;
+use crate::registry::Built;
+use crate::registry::Context;
+use crate::registry::SourceType;
 use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::source;
@@ -706,6 +711,41 @@ impl PubsubConfig {
         let state: Option<PubsubState> = source::untag_state(TYPE, Some(stored)).ok()?;
 
         state.map(|state| state.describe())
+    }
+}
+
+/// The Pub/Sub source type, whose sources take their feeds from the run's engine.
+pub struct PubsubType(pub Engine);
+
+impl SourceType for PubsubType {
+    fn kind(&self) -> &'static str {
+        TYPE
+    }
+
+    fn build(
+        &self,
+        configs: &[SourceConfig],
+        stored: &BTreeMap<String, Value>,
+        context: &Context,
+    ) -> Result<Built, BuildError> {
+        let mut built = Built::default();
+
+        for config in configs {
+            if let SourceConfig::Pubsub(config) = config {
+                let key = config.key();
+
+                let source = config
+                    .watch(&self.0, stored.get(&key), context.once)
+                    .map_err(|error| BuildError::Source {
+                        key: key.clone(),
+                        error,
+                    })?;
+
+                built.sources.push((key, source));
+            }
+        }
+
+        Ok(built)
     }
 }
 

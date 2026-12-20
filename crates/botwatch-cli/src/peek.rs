@@ -11,6 +11,7 @@ use anyhow::bail;
 use botwatch::config::Config;
 use botwatch::config::SourceConfig;
 use botwatch::duration::Span;
+use botwatch::engine::Service;
 use botwatch::peek;
 use botwatch::peek::Peek;
 use botwatch::peek::PeekOutcome;
@@ -21,6 +22,7 @@ use botwatch::writer::Writer;
 use tokio::signal::unix::SignalKind;
 use tokio_util::sync::CancellationToken;
 
+use crate::clients::Clients;
 use crate::run;
 
 /// The exit status when every source finished its look and found nothing.
@@ -116,6 +118,12 @@ fn without_delays(config: &Config) -> Config {
 
                 SourceConfig::Command(source)
             }
+            SourceConfig::Pubsub(mut source) => {
+                source.delay = Some(Span::default());
+
+                SourceConfig::Pubsub(source)
+            }
+            SourceConfig::GcpIam(source) => SourceConfig::GcpIam(source),
         })
         .collect();
 
@@ -125,7 +133,9 @@ fn without_delays(config: &Config) -> Config {
     }
 }
 
-/// What the peek looks at: every configured source, built for one look from `state`.
+/// What the peek looks at: every configured source, built for one look from `state`, and
+/// the Pub/Sub engine where a source needs it. It starts no doorbell, since that would lease
+/// its rings.
 fn plan(
     config: &Config,
     config_path: &Path,
@@ -133,14 +143,22 @@ fn plan(
     timeout: Duration,
 ) -> anyhow::Result<Peek> {
     let context = run::build_context(config_path, true)?;
+    let clients = Clients::of(config, false)?;
 
-    let built = run::registry()
+    let built = run::registry(&clients)
         .build(&without_delays(config), &state.sources, &context)
         .context("starting the sources")?;
 
+    let services: Vec<Box<dyn Service>> = clients
+        .engine
+        .iter()
+        .map(|engine| Box::new(engine.clone()) as Box<dyn Service>)
+        .collect();
+
     Ok(Peek {
         sources: built.sources,
-        services: Vec::new(),
+        services,
+        pubsub: clients.engine.zip(clients.outages),
         timeout,
     })
 }

@@ -10,6 +10,7 @@ use anyhow::Context;
 use botwatch::config::Config;
 use botwatch::config::SourceConfig;
 use botwatch::files;
+use botwatch::yaml;
 use serde_json::Map;
 use serde_json::Value;
 
@@ -19,7 +20,7 @@ pub const SOURCE_TYPES: [&str; 7] = [
 ];
 
 /// The source types this botwatch can add.
-const PORTED_TYPES: [&str; 2] = ["file", "command"];
+const PORTED_TYPES: [&str; 4] = ["file", "pubsub", "gcp_iam", "command"];
 
 /// Watch a source, creating the config if needed. For a source already watched, the options
 /// given replace its settings, and the rest are kept; --include and --field each replace the
@@ -30,11 +31,13 @@ pub struct AddArgs {
     #[arg(long)]
     pub config: PathBuf,
 
-    /// The kind of source: file or command.
+    /// The kind of source: file, pubsub, gcp_iam or command.
     #[arg(value_name = "TYPE", value_parser = SOURCE_TYPES)]
     pub kind: String,
 
-    /// For file, its path; for command, a name for it, such as app-log.
+    /// For file, its path; for pubsub, the subscription's full name,
+    /// projects/PROJECT/subscriptions/NAME; for gcp_iam, the resource, projects/PROJECT or
+    /// buckets/BUCKET; for command, a name for it, such as app-log.
     pub target: String,
 
     /// Command only, and required for a new source: the command to run and its arguments,
@@ -43,20 +46,35 @@ pub struct AddArgs {
     #[arg(last = true, value_name = "COMMAND")]
     pub argv: Vec<String>,
 
-    /// Where it starts until it has saved state: a byte offset (file); for command, the output
+    /// Pubsub only: the topic's full name, projects/PROJECT/topics/NAME, to create a missing
+    /// subscription on, which an existing one must then be attached to.
+    #[arg(long, value_name = "TOPIC")]
+    pub topic: Option<String>,
+
+    /// Gcp_iam only: watch only this principal's bindings, as the policy writes it, such as
+    /// user:alice@example.com.
+    #[arg(long, value_name = "PRINCIPAL")]
+    pub member: Option<String>,
+
+    /// Where it starts until it has saved state: a byte offset (file); a time such as
+    /// 2026-08-01T16:00:00Z, reporting the messages published since that the subscription
+    /// still holds (pubsub); the bindings already known of, as a YAML list of {role, member,
+    /// condition}, so '[]' reports every binding the first poll finds (gcp_iam); for command, the output
     /// already known of, such as '' to report the first poll's, the ids as a JSON list for a
     /// json poll, such as '[]', or the first cursor for a stream (default: the run that first
     /// watches it).
     #[arg(long, value_name = "POSITION")]
     pub start_after: Option<String>,
 
-    /// File and command (json) only: report only records whose FIELD, a dotted path, matches
-    /// PATTERN, a regex, in full, e.g. type=assistant; repeatable, each narrowing one rule.
+    /// File, pubsub and command (json) only: report only records whose FIELD, a dotted path,
+    /// matches PATTERN, a regex, in full, e.g. type=assistant, or for pubsub,
+    /// attributes.type=alert; repeatable, each narrowing one rule.
     #[arg(long, value_name = "FIELD=PATTERN")]
     pub include: Vec<String>,
 
-    /// File and command (json) only: keep just this field of each record reported, a dotted
-    /// path, e.g. message.role; repeatable (default: the whole record).
+    /// File, pubsub and command (json) only: keep just this field of each record reported, a
+    /// dotted path, e.g. message.role, or for pubsub, data.incident; repeatable (default: the
+    /// whole record).
     #[arg(long = "field", value_name = "PATH")]
     pub fields: Vec<String>,
 
@@ -93,12 +111,19 @@ pub struct AddArgs {
     #[arg(long, value_name = "BYTES")]
     pub max_output: Option<u64>,
 
-    /// How often to poll, e.g. 15s (built in: 1s for file, 1m for command).
+    /// Pubsub only: the largest payload decoded; a larger one is reported with an error
+    /// (built in: 1048576).
+    #[arg(long, value_name = "BYTES")]
+    pub max_message: Option<u64>,
+
+    /// How often to poll, e.g. 15s; not for pubsub (built in: 1s for file, 1m for gcp_iam
+    /// and command).
     #[arg(long, value_name = "DURATION")]
     pub poll_interval: Option<String>,
 
-    /// Hold what a source finds, and report it this long after the first, with whatever it
-    /// finds meanwhile, e.g. 60s; 0s reports at once (built in: 0s).
+    /// File, pubsub and command only: hold what a source finds, and report it this long after
+    /// the first, with whatever it finds meanwhile, e.g. 60s; 0s reports at once (built in:
+    /// 0s).
     #[arg(long, value_name = "DURATION")]
     pub delay: Option<String>,
 
@@ -170,8 +195,19 @@ fn parse_include(options: &[String]) -> anyhow::Result<Map<String, Value>> {
 fn describe_target(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
     anyhow::ensure!(
         PORTED_TYPES.contains(&args.kind.as_str()),
-        "{} sources aren't supported yet: this botwatch adds file and command sources",
+        "{} sources aren't supported yet: this botwatch adds file, pubsub, gcp_iam and command \
+         sources",
         args.kind
+    );
+
+    anyhow::ensure!(
+        args.topic.is_none() || args.kind == "pubsub",
+        "--topic is only for pubsub sources"
+    );
+
+    anyhow::ensure!(
+        args.member.is_none() || args.kind == "gcp_iam",
+        "--member is only for gcp_iam sources"
     );
 
     let is_command = args.kind == "command";
@@ -198,6 +234,21 @@ fn describe_target(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
 
         if !args.env.is_empty() {
             target.insert("env".to_owned(), Value::Object(parse_env(&args.env)?));
+        }
+    } else if args.kind == "pubsub" {
+        target.insert(
+            "subscription".to_owned(),
+            Value::String(args.target.clone()),
+        );
+
+        if let Some(topic) = &args.topic {
+            target.insert("topic".to_owned(), Value::String(topic.clone()));
+        }
+    } else if args.kind == "gcp_iam" {
+        target.insert("resource".to_owned(), Value::String(args.target.clone()));
+
+        if let Some(member) = &args.member {
+            target.insert("member".to_owned(), Value::String(member.clone()));
         }
     } else {
         let path = absolute(Path::new(&args.target))?;
@@ -227,7 +278,11 @@ fn describe_settings(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
         }
     }
 
-    let numbers = [("max_output", args.max_output), ("max_line", args.max_line)];
+    let numbers = [
+        ("max_output", args.max_output),
+        ("max_line", args.max_line),
+        ("max_message", args.max_message),
+    ];
 
     for (name, value) in numbers {
         if let Some(value) = value {
@@ -275,10 +330,14 @@ fn is_listed(args: &AddArgs, kept: &Map<String, Value>) -> bool {
         && setting(&args.format, "format", "text") == "json"
 }
 
-/// `--start-after` as the setting it gives: a JSON list of ids for a `json` command poll, a
-/// byte offset for a file, and otherwise text.
+/// `--start-after` as the setting it gives: a YAML list of bindings for a `gcp_iam` source, a
+/// JSON list of ids for a `json` command poll, a byte offset for a file, and otherwise text.
 fn parse_start_after(text: &str, kind: &str, is_listed: bool) -> anyhow::Result<Value> {
-    let value = if is_listed {
+    let value = if kind == "gcp_iam" {
+        yaml::parse(text).with_context(|| {
+            format!("not a YAML list of bindings such as [{{role: roles/viewer, member: allUsers, condition: null}}]: {text}")
+        })?
+    } else if is_listed {
         serde_json::from_str(text)
             .with_context(|| format!("not a JSON list of ids such as [\"a1\"]: {text}"))?
     } else if kind == "file" {
@@ -562,5 +621,95 @@ mod tests {
             written(&config)["sources"],
             serde_json::json!([{"type": "file", "path": "/var/log/web.jsonl"}])
         );
+    }
+
+    #[test]
+    fn add_writes_pubsub_and_gcp_iam_sources() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("watch.yaml");
+
+        let pubsub = add_source(&args(
+            &config,
+            &[
+                "pubsub",
+                "projects/my-project/subscriptions/alerts",
+                "--topic",
+                "projects/app-project/topics/alerts",
+                "--include",
+                "attributes.type=alert",
+                "--max-message",
+                "4096",
+                "--start-after",
+                "2026-08-01T16:00:00Z",
+            ],
+        ))
+        .unwrap();
+        let iam = add_source(&args(
+            &config,
+            &[
+                "gcp_iam",
+                "buckets/my-bucket",
+                "--member",
+                "user:alice@example.com",
+                "--start-after",
+                "[]",
+            ],
+        ))
+        .unwrap();
+
+        let expected = serde_json::json!({"sources": [
+            {
+                "type": "pubsub",
+                "subscription": "projects/my-project/subscriptions/alerts",
+                "topic": "projects/app-project/topics/alerts",
+                "include": [{"attributes.type": "alert"}],
+                "max_message": 4096,
+                "start_after": "2026-08-01T16:00:00.000Z",
+            },
+            {
+                "type": "gcp_iam",
+                "resource": "buckets/my-bucket",
+                "member": "user:alice@example.com",
+                "start_after": [],
+            },
+        ]});
+        assert_eq!(
+            pubsub,
+            "added pubsub:projects/my-project/subscriptions/alerts"
+        );
+        assert_eq!(
+            iam,
+            "added gcp_iam:buckets/my-bucket#user:alice@example.com"
+        );
+        assert_eq!(written(&config), expected);
+    }
+
+    #[test]
+    fn add_refuses_a_topic_or_member_for_another_type() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("watch.yaml");
+
+        let topic = add_source(&args(
+            &config,
+            &[
+                "file",
+                "/var/log/app.jsonl",
+                "--topic",
+                "projects/app-project/topics/alerts",
+            ],
+        ));
+        let member = add_source(&args(
+            &config,
+            &[
+                "pubsub",
+                "projects/my-project/subscriptions/alerts",
+                "--member",
+                "allUsers",
+            ],
+        ));
+
+        assert!(topic.is_err());
+        assert!(member.is_err());
+        assert!(!config.exists());
     }
 }

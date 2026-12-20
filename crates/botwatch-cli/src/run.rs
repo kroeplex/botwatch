@@ -17,8 +17,14 @@ use botwatch::engine::Outcome;
 use botwatch::engine::Policy;
 use botwatch::engine::Run;
 use botwatch::engine::RunError;
+use botwatch::engine::Service;
 use botwatch::engine::Watched;
 use botwatch::file;
+use botwatch::gcp_iam::GcpIamType;
+use botwatch::pubsub::PubsubType;
+use botwatch::pubsub::engine::Engine;
+use botwatch::pubsub::rings::RingConfig;
+use botwatch::pubsub::rings::RingSource;
 use botwatch::registry::Context as BuildContext;
 use botwatch::registry::Independent;
 use botwatch::registry::Registry;
@@ -28,6 +34,9 @@ use botwatch::state::StateStore;
 use botwatch::writer::Writer;
 use tokio::signal::unix::SignalKind;
 use tokio_util::sync::CancellationToken;
+
+use crate::clients;
+use crate::clients::Clients;
 
 /// The exit status for SIGINT.
 pub const INTERRUPTED: i32 = 128 + libc::SIGINT;
@@ -99,11 +108,20 @@ fn acknowledge(state: StateFile, seq: u64) -> StateFile {
     }
 }
 
-/// The source types botwatch runs.
-pub fn registry() -> Registry {
+/// The source types botwatch runs, the Google Cloud ones on `clients`, where a source needs
+/// them.
+pub fn registry(clients: &Clients) -> Registry {
     let mut registry = Registry::default();
     registry.register(Box::new(Independent(file::TYPE)));
     registry.register(Box::new(Independent(command::TYPE)));
+
+    if let Some(engine) = &clients.engine {
+        registry.register(Box::new(PubsubType(engine.clone())));
+    }
+
+    if let Some(iam) = &clients.iam {
+        registry.register(Box::new(GcpIamType(iam.clone())));
+    }
 
     registry
 }
@@ -119,11 +137,41 @@ pub fn build_context(config_path: &Path, once: bool) -> anyhow::Result<BuildCont
     })
 }
 
-/// What the run runs: its policy, and every configured source, built from `state`.
-fn plan(config: &Config, config_path: &Path, state: &StateFile) -> anyhow::Result<Run> {
-    let context = build_context(config_path, false)?;
+/// Starts the ring source, the doorbell, on `engine`, before any source starts, so that a
+/// message posted after a source's opening poll rings, unless `stop` ends the wait first.
+async fn start_ring(ring: &RingConfig, engine: &Engine, stop: &CancellationToken) -> RingSource {
+    let ring_source = ring.create(engine);
 
-    let built = registry()
+    tokio::select! {
+        () = stop.cancelled() => {}
+        () = ring_source.start() => {}
+    }
+
+    ring_source
+}
+
+/// What the run runs: its policy, its services, the Pub/Sub engine and the doorbell where
+/// the config needs them, and every configured source, built from `state`.
+async fn plan(
+    config: &Config,
+    config_path: &Path,
+    state: &StateFile,
+    stop: &CancellationToken,
+) -> anyhow::Result<Run> {
+    let context = build_context(config_path, false)?;
+    let ring = config.ring();
+    let mut clients = Clients::of(config, ring.is_some())?;
+    let mut services: Vec<Box<dyn Service>> = Vec::new();
+
+    if let Some(engine) = &clients.engine {
+        services.push(Box::new(engine.clone()));
+
+        if let Some(ring) = &ring {
+            services.push(Box::new(start_ring(ring, engine, stop).await));
+        }
+    }
+
+    let built = registry(&clients)
         .build(config, &state.sources, &context)
         .context("starting the sources")?;
 
@@ -147,7 +195,8 @@ fn plan(config: &Config, config_path: &Path, state: &StateFile) -> anyhow::Resul
         watched,
         sources: built.sources,
         keep: built.keep,
-        services: Vec::new(),
+        services,
+        outages: clients.outages.take(),
     })
 }
 
@@ -200,7 +249,7 @@ async fn watch(
         state = acknowledge(state, seq);
     }
 
-    let run = plan(config, &args.config, &state)?;
+    let run = plan(config, &args.config, &state, &stop).await?;
     let writer = Writer::spawn(open_output()?);
 
     let outcome = engine::run(run, state, store, writer, stop).await;
@@ -239,6 +288,13 @@ pub async fn run(args: RunArgs) -> anyhow::Result<i32> {
 
     let config = Config::load(&args.config)
         .with_context(|| format!("bad config {}", args.config.display()))?;
+
+    if args.state.is_none() && clients::has_pubsub(&config) {
+        bail!(
+            "a Pub/Sub source needs --state: it consumes the messages it reports, so it needs a \
+             durable record of them"
+        );
+    }
 
     if let Some(path) = &args.state {
         let directory = path.parent().unwrap_or(Path::new("."));

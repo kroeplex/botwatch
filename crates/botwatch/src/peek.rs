@@ -15,10 +15,14 @@ use tokio_util::sync::CancellationToken;
 use crate::engine;
 use crate::engine::Pending;
 use crate::engine::Service;
+use crate::pubsub::api::PubSubError;
+use crate::pubsub::engine::Engine;
+use crate::pubsub::engine::Outages;
 use crate::record;
 use crate::record::RunEvent;
 use crate::source;
 use crate::source::BoxSource;
+use crate::source::SourceError;
 use crate::source::Step;
 use crate::state::Buffered;
 use crate::time::Time;
@@ -36,6 +40,16 @@ pub const SOURCE_UNCHECKED: &str = "botwatch.source_unchecked";
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UncheckedReason {
+    /// A Pub/Sub subscription with a dead-letter policy, under which a hand-back counts as a
+    /// delivery attempt, so it isn't pulled.
+    DeadLetterPolicy,
+
+    /// A Pub/Sub subscription that doesn't exist, which a look never creates.
+    MissingSubscription,
+
+    /// A Pub/Sub pull request was in flight at the timeout.
+    CutOff,
+
     /// It hadn't finished its look by the timeout.
     Timeout,
 }
@@ -90,6 +104,10 @@ pub struct Peek {
 
     /// The peek's services, in the order they were started.
     pub services: Vec<Box<dyn Service>>,
+
+    /// The Pub/Sub engine, if a source uses one, which reports what goes down, and tells a
+    /// source cut off at the timeout.
+    pub pubsub: Option<(Engine, Outages)>,
 
     /// How long it looks.
     pub timeout: Duration,
@@ -182,6 +200,21 @@ fn unchecked(reason: UncheckedReason) -> Value {
     serde_json::to_value(event).unwrap_or(Value::Null)
 }
 
+/// Why a source's failure means its look couldn't be made, if it does: a Pub/Sub
+/// subscription that's missing, or has a dead-letter policy.
+fn unchecked_reason(error: &SourceError) -> Option<UncheckedReason> {
+    let failure = match error {
+        SourceError::Failed(failure) => failure.downcast_ref::<PubSubError>(),
+        SourceError::State(_) => None,
+    };
+
+    match failure {
+        Some(PubSubError::DeadLetterPolicy(_)) => Some(UncheckedReason::DeadLetterPolicy),
+        Some(PubSubError::MissingSubscription(_)) => Some(UncheckedReason::MissingSubscription),
+        _ => None,
+    }
+}
+
 /// Writes one source's step, returning the source to resume while it's still looking: after
 /// a checkpoint, which a peek ignores, or after going down. A source that reported events,
 /// finished, failed or panicked is done.
@@ -211,10 +244,15 @@ fn handle(
         }
         Ok(Ok(Step::Done)) => None,
         Ok(Err(error)) => {
-            let message = source::chain(&error);
+            match unchecked_reason(&error) {
+                Some(reason) => look.report(key, unchecked(reason)),
+                None => {
+                    let message = source::chain(&error);
 
-            tracing::error!("source {key} failed: {message}");
-            look.report(key, failed(message));
+                    tracing::error!("source {key} failed: {message}");
+                    look.report(key, failed(message));
+                }
+            }
 
             None
         }
@@ -230,15 +268,18 @@ fn handle(
 
 /// Looks once at every source, all at once, until one would wake the caller, every one has
 /// finished, `stop` is cancelled, or `timeout` passes, when each source still looking is
-/// reported unchecked.
+/// reported unchecked: `cut_off` for a Pub/Sub source whose pull was in flight as its feed
+/// closed, and `timeout` for any other.
 async fn look_at_sources(
     look: &mut Look,
     sources: Vec<(String, BoxSource)>,
+    pubsub: Option<(Engine, Outages)>,
     timeout: Duration,
     stop: &CancellationToken,
 ) {
     let keys: Vec<String> = sources.iter().map(|(key, _source)| key.clone()).collect();
     let mut looking: BTreeSet<String> = keys.iter().cloned().collect();
+    let (engine, mut outages) = pubsub.unzip();
 
     let mut pending: FuturesUnordered<Pending> = sources
         .into_iter()
@@ -246,6 +287,7 @@ async fn look_at_sources(
         .collect();
 
     let deadline = Instant::now() + timeout;
+    let mut is_timed_out = false;
 
     while !pending.is_empty() && !look.is_woken {
         tokio::select! {
@@ -253,11 +295,14 @@ async fn look_at_sources(
 
             () = stop.cancelled() => break,
             () = tokio::time::sleep_until(deadline) => {
-                for key in keys.iter().filter(|key| looking.contains(*key)) {
-                    look.report(key, unchecked(UncheckedReason::Timeout));
-                }
+                is_timed_out = true;
 
                 break;
+            }
+            Some(outage) = engine::next_outage(&mut outages) => {
+                let (key, event) = outage.into_event();
+
+                look.report(&key, event.to_value());
             }
             Some((key, source, step)) = pending.next() => {
                 match handle(look, &key, source, step) {
@@ -268,6 +313,24 @@ async fn look_at_sources(
                 }
             }
         }
+    }
+
+    // Dropping the sources closes their feeds, which notes a pull cut off.
+    drop(pending);
+
+    let is_cut_off = |key: &str| engine.as_ref().is_some_and(|engine| engine.is_cut_off(key));
+
+    for key in keys
+        .iter()
+        .filter(|key| is_timed_out && looking.contains(*key))
+    {
+        let reason = if is_cut_off(key) {
+            UncheckedReason::CutOff
+        } else {
+            UncheckedReason::Timeout
+        };
+
+        look.report(key, unchecked(reason));
     }
 }
 
@@ -290,7 +353,7 @@ pub async fn peek(
     look.replay(buffer);
 
     if !look.is_woken {
-        look_at_sources(&mut look, peek.sources, peek.timeout, &stop).await;
+        look_at_sources(&mut look, peek.sources, peek.pubsub, peek.timeout, &stop).await;
     }
 
     engine::close(peek.services).await;
@@ -421,6 +484,7 @@ mod tests {
         let plan = Peek {
             sources: vec![(KEY.to_owned(), source)],
             services: Vec::new(),
+            pubsub: None,
             timeout: Duration::from_millis(100),
         };
         let out = Shared::default();
@@ -498,6 +562,7 @@ mod tests {
         let plan = Peek {
             sources: vec![(KEY.to_owned(), source)],
             services: Vec::new(),
+            pubsub: None,
             timeout: TIMEOUT,
         };
         let stop = CancellationToken::new();
@@ -508,5 +573,32 @@ mod tests {
             .unwrap();
 
         assert_eq!(outcome, PeekOutcome::Stopped);
+    }
+
+    #[test]
+    fn unchecked_reason_reads_a_pubsub_look_that_cannot_be_made() {
+        let failed = |error: PubSubError| SourceError::Failed(Box::new(error));
+
+        let missing = failed(PubSubError::MissingSubscription(
+            "projects/my-project/subscriptions/alerts does not exist".to_owned(),
+        ));
+        let lettered = failed(PubSubError::DeadLetterPolicy(
+            "projects/my-project/subscriptions/alerts has a dead-letter policy".to_owned(),
+        ));
+        let down = failed(PubSubError::Failed("HTTP 503: down".to_owned()));
+
+        assert_eq!(
+            unchecked_reason(&missing),
+            Some(UncheckedReason::MissingSubscription)
+        );
+        assert_eq!(
+            unchecked_reason(&lettered),
+            Some(UncheckedReason::DeadLetterPolicy)
+        );
+        assert_eq!(unchecked_reason(&down), None);
+        assert_eq!(
+            serde_json::to_value(UncheckedReason::CutOff).unwrap(),
+            "cut_off"
+        );
     }
 }

@@ -12,6 +12,11 @@ use botwatch::config::Ack;
 use botwatch::config::Config;
 use botwatch::config::SourceConfig;
 use botwatch::duration::Span;
+use botwatch::gcp_iam;
+use botwatch::pubsub;
+use botwatch::pubsub::rings;
+use botwatch::pubsub::rings::DoorbellConfig;
+use botwatch::pubsub::rings::RingConfig;
 use botwatch::quiet::Activity;
 use botwatch::state::StateFile;
 use botwatch::time::Time;
@@ -93,6 +98,56 @@ fn command_builtins() -> Value {
     })
 }
 
+/// The built-in settings of a Pub/Sub source, as `show --json` writes them.
+fn pubsub_builtins() -> Value {
+    serde_json::json!({
+        "topic": null,
+        "include": [],
+        "fields": null,
+        "max_message": pubsub::DEFAULT_MAX_MESSAGE,
+        "delay": "0s",
+        "quiet_after": null,
+        "start_after": null,
+    })
+}
+
+/// The built-in settings of a `gcp_iam` source, as `show --json` writes them.
+fn gcp_iam_builtins() -> Value {
+    serde_json::json!({
+        "member": null,
+        "poll_interval": Span(gcp_iam::DEFAULT_POLL_INTERVAL).to_string(),
+        "quiet_after": null,
+        "start_after": null,
+    })
+}
+
+/// The ring source, as `show --json` writes it, with its built-in safety net.
+fn full_ring(ring: &RingConfig) -> Value {
+    let safety_net = ring
+        .safety_net
+        .map_or(rings::DEFAULT_SAFETY_NET, |Span(net)| net);
+
+    serde_json::json!({
+        "type": pubsub::TYPE,
+        "subscription": ring.subscription,
+        "topic": ring.topic,
+        "rings": ring.rings,
+        "safety_net": Span(safety_net).to_string(),
+    })
+}
+
+/// The `doorbell` key, as `show --json` writes it, with its built-in poll interval.
+fn full_doorbell(doorbell: &DoorbellConfig) -> Value {
+    let poll_interval = doorbell
+        .poll_interval
+        .map_or(rings::DEFAULT_SAFETY_NET, |Span(interval)| interval);
+
+    serde_json::json!({
+        "poll_interval": Span(poll_interval).to_string(),
+        "pubsub": doorbell.pubsub,
+    })
+}
+
 /// `object` with `defaults` filled in for the keys it lacks.
 fn fill(mut object: Map<String, Value>, defaults: Value) -> Map<String, Value> {
     if let Value::Object(defaults) = defaults {
@@ -113,6 +168,8 @@ fn full_settings(config: &Config, source: &SourceConfig) -> Map<String, Value> {
 
     let builtins = match source {
         SourceConfig::File(_) => file_builtins(),
+        SourceConfig::Pubsub(_) => pubsub_builtins(),
+        SourceConfig::GcpIam(_) => gcp_iam_builtins(),
         SourceConfig::Command(_) => command_builtins(),
     };
 
@@ -190,8 +247,8 @@ fn shown(config: &Config, state: &StateFile) -> Value {
         "linger": Span(config.linger()).to_string(),
         "ack": config.ack(),
         "defaults": full_defaults(config),
-        "doorbell": null,
-        "ring": null,
+        "doorbell": config.doorbell.as_ref().map(full_doorbell),
+        "ring": config.ring().as_ref().map(full_ring),
         "sources": sources,
         "unconfigured_state": unconfigured(config, state),
         "buffered": state.buffer.len(),
@@ -208,9 +265,17 @@ fn duration_of(value: Option<&Value>) -> Duration {
 }
 
 /// How a source reads, how long it holds what it finds, and after how long it's reported
-/// quiet, such as `every 1s, delay 30s, reported quiet after 72h`.
+/// quiet, such as `every 1s, delay 30s, reported quiet after 72h`; for Pub/Sub, `pulled`,
+/// and the topic it's created on, such as `pulled, on projects/app-project/topics/alerts`.
 fn describe_settings(settings: &Map<String, Value>) -> String {
-    let reads = if settings.get("mode").and_then(Value::as_str) == Some("stream") {
+    let topic = settings
+        .get("topic")
+        .and_then(Value::as_str)
+        .map_or_else(String::new, |topic| format!(", on {topic}"));
+
+    let reads = if settings.get("type").and_then(Value::as_str) == Some(pubsub::TYPE) {
+        format!("pulled{topic}")
+    } else if settings.get("mode").and_then(Value::as_str) == Some("stream") {
         "streamed".to_owned()
     } else {
         format!("every {}", Span(duration_of(settings.get("poll_interval"))))
@@ -239,6 +304,14 @@ fn start_state(source: &SourceConfig) -> Option<Value> {
         SourceConfig::File(file) => file
             .start_after
             .map(|offset| serde_json::json!({"type": "file", "offset": offset})),
+        SourceConfig::Pubsub(source) => source
+            .start_after
+            .map(|started| serde_json::json!({"type": pubsub::TYPE, "started": started})),
+        SourceConfig::GcpIam(source) => source.start_after.as_ref().map(|bindings| {
+            let selected = gcp_iam::select_bindings(bindings, source.member.as_deref());
+
+            serde_json::json!({"type": gcp_iam::TYPE, "bindings": selected, "changes": 0})
+        }),
         SourceConfig::Command(command) => {
             let start_after = serde_json::to_value(&command.start_after).ok()?;
             let is_stream = command.mode == Some(command::Mode::Stream);
@@ -379,6 +452,22 @@ fn table(config: &Config, state: &StateFile, state_path: Option<&Path>) -> Vec<S
                 lines.push(format!("defaults for {kind}: {}", python_json(settings)));
             }
         }
+    }
+
+    if let Some(ring) = config.ring() {
+        let topic = ring
+            .topic
+            .as_ref()
+            .map_or_else(String::new, |topic| format!(" on {topic}"));
+        let safety_net = ring
+            .safety_net
+            .map_or(rings::DEFAULT_SAFETY_NET, |Span(net)| net);
+
+        lines.push(format!(
+            "doorbell {}{topic}, safety net {}",
+            ring.subscription,
+            Span(safety_net)
+        ));
     }
 
     let width = config
@@ -549,5 +638,42 @@ next_seq: 1785600200042
             lines,
             ["quiet_timeout 20m, linger 5s, ack explicit", "  no sources"]
         );
+    }
+
+    #[test]
+    fn table_describes_google_cloud_sources_and_the_doorbell() {
+        let config = Config::parse(
+            r#"
+doorbell:
+  pubsub:
+    topic: projects/app-project/topics/slack-doorbells
+    subscription: projects/my-project/subscriptions/botwatch-me
+sources:
+  - type: pubsub
+    subscription: projects/my-project/subscriptions/alerts
+    topic: projects/app-project/topics/alerts
+    delay: 1m
+  - type: gcp_iam
+    resource: projects/my-project
+    start_after: []
+"#,
+            false,
+        )
+        .unwrap();
+        let state = StateFile::default();
+
+        let lines = table(&config, &state, Some(Path::new("/home/me/state.yaml")));
+        let shown = shown(&config, &state);
+
+        assert_eq!(
+            lines[1],
+            "doorbell projects/my-project/subscriptions/botwatch-me on projects/app-project/topics/slack-doorbells, safety net 5m"
+        );
+        assert!(lines[2].contains("pulled, on projects/app-project/topics/alerts, delay 1m  starts from now on its next run"));
+        assert!(lines[3].contains("every 1m  starts knowing 0 bindings on its next run"));
+        assert_eq!(shown["ring"]["safety_net"], "5m");
+        assert_eq!(shown["doorbell"]["poll_interval"], "5m");
+        assert_eq!(shown["sources"][0]["config"]["max_message"], 1_048_576);
+        assert_eq!(shown["sources"][1]["config"]["member"], Value::Null);
     }
 }

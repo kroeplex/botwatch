@@ -6,6 +6,7 @@
 pub mod api;
 pub mod client;
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -20,10 +21,15 @@ use sha2::Digest;
 use sha2::Sha256;
 
 use crate::command;
+use crate::config::SourceConfig;
 use crate::duration::Span;
 use crate::gcp_iam::api::IamApi;
 use crate::gcp_iam::api::IamError;
 use crate::gcp_iam::api::Policy;
+use crate::registry::BuildError;
+use crate::registry::Built;
+use crate::registry::Context;
+use crate::registry::SourceType;
 use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::source;
@@ -536,6 +542,41 @@ impl GcpIamConfig {
         let state: Option<IamState> = source::untag_state(TYPE, Some(stored)).ok()?;
 
         state.map(|state| state.describe())
+    }
+}
+
+/// The `gcp_iam` source type, whose sources read through the run's IAM client.
+pub struct GcpIamType(pub Arc<dyn IamApi>);
+
+impl SourceType for GcpIamType {
+    fn kind(&self) -> &'static str {
+        TYPE
+    }
+
+    fn build(
+        &self,
+        configs: &[SourceConfig],
+        stored: &BTreeMap<String, Value>,
+        context: &Context,
+    ) -> Result<Built, BuildError> {
+        let mut built = Built::default();
+
+        for config in configs {
+            if let SourceConfig::GcpIam(config) = config {
+                let key = config.key();
+
+                let source = config
+                    .watch(self.0.clone(), stored.get(&key), context.once)
+                    .map_err(|error| BuildError::Source {
+                        key: key.clone(),
+                        error,
+                    })?;
+
+                built.sources.push((key, source));
+            }
+        }
+
+        Ok(built)
     }
 }
 

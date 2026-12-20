@@ -16,6 +16,7 @@ use std::sync::Weak;
 use std::time::Duration;
 
 use futures::FutureExt;
+use futures::future::BoxFuture;
 use regex::Regex;
 use serde::Deserialize;
 use serde::Serialize;
@@ -24,12 +25,14 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::duration::Span;
+use crate::engine::Service;
 use crate::pubsub;
 use crate::pubsub::api::PubSubError;
 use crate::pubsub::api::ReceivedMessage;
 use crate::pubsub::engine::Acknowledger;
 use crate::pubsub::engine::Engine;
 use crate::pubsub::engine::Feed;
+use crate::pubsub::engine::FeedSpec;
 use crate::pubsub::engine::Mode;
 use crate::pubsub::engine::Outage;
 use crate::settings;
@@ -518,11 +521,16 @@ impl RingSource {
         let on_down: Weak<RingShared> = Arc::downgrade(&shared);
         let on_up = on_down.clone();
 
-        let feed = engine.feed_with(
+        let spec = FeedSpec {
+            key: None,
             subscription,
             topic,
-            Mode::Ring,
-            true,
+            mode: Mode::Ring,
+            may_create: true,
+        };
+
+        let feed = engine.feed_with(
+            spec,
             Box::new(move |error| {
                 if let Some(shared) = on_down.upgrade() {
                     shared.go_down(error);
@@ -585,6 +593,14 @@ impl RingSource {
 
         let mut settled = self.shared.settled.subscribe();
         settled.wait_for(|is_settled| *is_settled).await.ok();
+    }
+}
+
+impl Service for RingSource {
+    /// Closes nothing of its own: the engine it's on stops its pulling and hands back its
+    /// rings as it closes, after every service started after it.
+    fn close(self: Box<Self>) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
     }
 }
 
@@ -685,7 +701,6 @@ impl DoorbellConfig {
 mod tests {
     use super::*;
 
-    use crate::engine::Service;
     use crate::pubsub::engine;
     use crate::pubsub::engine::Outages;
     use crate::pubsub::testing::FakePubSub;
