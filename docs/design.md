@@ -584,8 +584,10 @@ source with the same key in place or else appends it, `Registry::without`,
 or `Config::with_defaults`, with the defaults read as their type reads
 them), validate it as it will be read back, exiting 2 on a config that
 wouldn't load, and write it back atomically, keeping just the settings it
-gives, under a lock on its directory (`Registry::save`). They never
-touch the state file: since keys derive from what a source watches, an added
+gives (`Registry::save`), all under a lock on the config's directory that
+each command takes before it loads the config (`files::lock_directory`).
+They never touch the state file: since keys derive from what a source
+watches, an added
 source has no entry until a run saves one, and a removed source's entry is
 dropped by the next run's first save, or for a removed thread, once its
 conversation's discovering top level has saved its starting checkpoint, along
