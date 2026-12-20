@@ -14,9 +14,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::engine;
 use crate::engine::Pending;
-use crate::engine::Service;
 use crate::record;
 use crate::record::RunEvent;
+use crate::service::Services;
 use crate::source::BoxSource;
 use crate::source::Step;
 use crate::state::Buffered;
@@ -87,8 +87,8 @@ pub struct Peek {
     /// The sources, built for one look, by key, in the config's order.
     pub sources: Vec<(String, BoxSource)>,
 
-    /// The peek's services, in the order they were started.
-    pub services: Vec<Box<dyn Service>>,
+    /// The peek's services, closed once every source is dropped.
+    pub services: Services,
 
     /// How long it looks.
     pub timeout: Duration,
@@ -290,7 +290,7 @@ pub async fn peek(
         look_at_sources(&mut look, peek.sources, peek.timeout, &stop).await;
     }
 
-    engine::close(peek.services).await;
+    peek.services.close().await;
 
     let drained = tokio::select! {
         () = stop.cancelled() => None,
@@ -417,7 +417,7 @@ mod tests {
 
         let plan = Peek {
             sources: vec![(KEY.to_owned(), source)],
-            services: Vec::new(),
+            services: Services::default(),
             timeout: Duration::from_millis(100),
         };
         let out = Shared::default();
@@ -494,7 +494,7 @@ mod tests {
         });
         let plan = Peek {
             sources: vec![(KEY.to_owned(), source)],
-            services: Vec::new(),
+            services: Services::default(),
             timeout: TIMEOUT,
         };
         let stop = CancellationToken::new();

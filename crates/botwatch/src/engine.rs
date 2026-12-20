@@ -26,6 +26,7 @@ use crate::quiet::Activity;
 use crate::record;
 use crate::record::Record;
 use crate::record::RunEvent;
+use crate::service::Services;
 use crate::source::BoxSource;
 use crate::source::ErasedStep;
 use crate::source::SourceError;
@@ -61,13 +62,6 @@ pub struct Watched {
     pub quiet_after: Option<Duration>,
 }
 
-/// A per-run resource, such as a process supervisor, started before any source and closed
-/// after every source is dropped, in reverse order.
-pub trait Service: Send {
-    /// Closes it.
-    fn close(self: Box<Self>) -> BoxFuture<'static, ()>;
-}
-
 /// Everything a run runs.
 pub struct Run {
     pub policy: Policy,
@@ -81,8 +75,8 @@ pub struct Run {
     /// Stored states of sources no longer configured that a source type still needs kept.
     pub keep: BTreeSet<String>,
 
-    /// The run's services, in the order they were started.
-    pub services: Vec<Box<dyn Service>>,
+    /// The run's services, closed once every source is dropped.
+    pub services: Services,
 }
 
 /// How a run ended, short of failing.
@@ -562,13 +556,6 @@ async fn select(
     }
 }
 
-/// Closes `services` in reverse order.
-pub(crate) async fn close(services: Vec<Box<dyn Service>>) {
-    for service in services.into_iter().rev() {
-        service.close().await;
-    }
-}
-
 /// Runs `run` from `state`: writes the buffer, then selects over the sources until the run
 /// departs or `stop` is cancelled, saving each update through `store`, if given, before
 /// writing its records to `writer`. Ending normally, once everything is written, it reports
@@ -591,7 +578,7 @@ pub async fn run(
     ledger.replay();
 
     let departure = select(&mut ledger, sources, policy, &stop).await;
-    close(services).await;
+    services.close().await;
 
     let outcome = match departure? {
         Departure::Stopped => Outcome::Stopped,
@@ -718,7 +705,7 @@ mod tests {
             }],
             sources: vec![(KEY.to_owned(), Box::new(source))],
             keep: BTreeSet::new(),
-            services: Vec::new(),
+            services: Services::default(),
         };
 
         (run, saves)

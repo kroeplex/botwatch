@@ -22,6 +22,7 @@ use botwatch::file;
 use botwatch::registry::Context as BuildContext;
 use botwatch::registry::Independent;
 use botwatch::registry::Registry;
+use botwatch::service::Services;
 use botwatch::state::Lock;
 use botwatch::state::StateFile;
 use botwatch::state::StateStore;
@@ -147,7 +148,7 @@ fn plan(config: &Config, config_path: &Path, state: &StateFile) -> anyhow::Resul
         watched,
         sources: built.sources,
         keep: built.keep,
-        services: Vec::new(),
+        services: Services::default(),
     })
 }
 

@@ -14,6 +14,7 @@ use botwatch::duration::Span;
 use botwatch::peek;
 use botwatch::peek::Peek;
 use botwatch::peek::PeekOutcome;
+use botwatch::service::Services;
 use botwatch::state::Lock;
 use botwatch::state::PeekLockError;
 use botwatch::state::StateFile;
@@ -140,7 +141,7 @@ fn plan(
 
     Ok(Peek {
         sources: built.sources,
-        services: Vec::new(),
+        services: Services::default(),
         timeout,
     })
 }

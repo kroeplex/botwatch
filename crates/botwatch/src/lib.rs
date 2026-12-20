@@ -15,6 +15,7 @@ pub mod driver;
 pub mod file;
 pub mod command;
 pub mod config;
+pub mod service;
 pub mod registry;
 pub mod record;
 pub mod quiet;
