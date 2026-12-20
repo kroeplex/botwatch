@@ -9,6 +9,14 @@
 
 ## [Unreleased]
 
+## <span id="1-0-0-beta-4" /> [1.0.0-beta.4](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.3...1.0.0-beta.4) - 2026-12-20
+
+### Changes
+
+* Run the workflows on Node 24 actions, without deprecation warnings ([#100](https://github.com/kroeplex/botwatch/pull/100))
+* Keep every source polling while a state save is in flight, flushing the drive once per save ([#101](https://github.com/kroeplex/botwatch/pull/101))
+* Catch broken Pub/Sub redelivery dedup and Slack thread edit re-reads in tests ([#102](https://github.com/kroeplex/botwatch/pull/102))
+
 ## <span id="1-0-0-beta-3" /> [1.0.0-beta.3](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.2...1.0.0-beta.3) - 2026-12-20
 
 ### Changes

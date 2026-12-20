@@ -214,7 +214,7 @@ dependencies = [
 
 [[package]]
 name = "botwatch"
-version = "1.0.0-beta.3"
+version = "1.0.0-beta.4"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -241,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "botwatch-cli"
-version = "1.0.0-beta.3"
+version = "1.0.0-beta.4"
 dependencies = [
  "anyhow",
  "botwatch",
@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "botwatch-conformance"
-version = "1.0.0-beta.3"
+version = "1.0.0-beta.4"
 dependencies = [
  "axum",
  "base64 0.22.1",
