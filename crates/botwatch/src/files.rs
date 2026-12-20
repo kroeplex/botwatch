@@ -55,8 +55,35 @@ fn resolve_target(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Writes `text` to a new temporary file in `directory`, synced, with `mode`, and returns its
-/// path.
+/// Syncs `file`, written to be renamed into place, as far as the rename needs: a barrier, so
+/// that nothing written after it, the rename included, reaches the disk before it. The
+/// directory's sync after the rename, an `F_FULLFSYNC`, flushes the drive's whole cache, so a
+/// full sync here too would flush it twice. A file system that refuses a barrier gets the
+/// full sync instead.
+#[cfg(target_vendor = "apple")]
+fn sync_for_rename(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    // SAFETY: the descriptor is open for the duration of the call, and the command takes no
+    // argument.
+    let status = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) };
+
+    if status == -1 {
+        file.sync_all()
+    } else {
+        Ok(())
+    }
+}
+
+/// Syncs `file`'s data, written to be renamed into place, as the rename needs: what makes
+/// the rename durable, its directory's sync, doesn't sync the file.
+#[cfg(not(target_vendor = "apple"))]
+fn sync_for_rename(file: &File) -> io::Result<()> {
+    file.sync_data()
+}
+
+/// Writes `text` to a new temporary file in `directory`, synced for its rename, with `mode`,
+/// and returns its path.
 fn write_temporary(directory: &Path, name: &str, text: &str, mode: u32) -> io::Result<PathBuf> {
     let temporary = directory.join(format!(".{name}.{}", random_hex(4)?));
 
@@ -68,7 +95,7 @@ fn write_temporary(directory: &Path, name: &str, text: &str, mode: u32) -> io::R
 
     let written = file
         .write_all(text.as_bytes())
-        .and_then(|()| file.sync_all());
+        .and_then(|()| sync_for_rename(&file));
 
     if let Err(error) = written {
         let _ = std::fs::remove_file(&temporary);
@@ -80,10 +107,11 @@ fn write_temporary(directory: &Path, name: &str, text: &str, mode: u32) -> io::R
 }
 
 /// Writes `text` to a temporary file beside `path`, then renames it over `path`, so a reader
-/// sees the old file or the new one, never a torn one. Both the file and the rename are
-/// synced to disk, the rename by syncing the directory. An existing file's permissions carry
-/// over; a new file is created with `new_mode`, as the umask narrows it. A symlink is written
-/// through, to its target.
+/// sees the old file or the new one, never a torn one. Once it returns, the new file is on
+/// disk: the rename is made durable by syncing the directory, once, and the file is synced
+/// before it only as far as that needs. An existing file's permissions carry over; a new
+/// file is created with `new_mode`, as the umask narrows it. A symlink is written through, to
+/// its target.
 pub fn write_atomically(path: &Path, text: &str, new_mode: u32) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 

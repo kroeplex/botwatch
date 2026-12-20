@@ -65,9 +65,10 @@ pub trait Source: Send {
   what has to be awaited, such as handing back what Pub/Sub leased, to the
   [service](#source-types-and-services) it's on. It fails by resolving `next`
   with a `SourceError`, or by panicking, in `next` or in `saved`.
-- **Saved.** The run calls `saved` right after it saves an update, before it
-  writes the update's records or awaits anything, and calls `next` again only
-  after that, so a source knows which of its updates are saved. One dropped
+- **Saved.** The run calls `saved` right after the save that holds an update
+  lands, before it writes the update's records or awaits anything, and calls
+  `next` again only after that, so a source knows which of its updates are
+  saved. One dropped
   before it's told treats its last update as unsaved. A source acknowledges
   what it reported to where it came from in `saved`, such as Pub/Sub messages
   and answered rings, and what it drops unreported in `next`, such as a
@@ -206,14 +207,17 @@ command sources need.
    within 10s, and then waits on every source at once. Each source's pending
    `next` is a future that owns its source, in a `FuturesUnordered`, so the
    run needs no task or channel per source. For each update, it adds the
-   events to the buffer and saves the state file, tells the source with
-   `saved`, then hands the records to the writer and asks the source for its
-   next step. Beside the sources, it writes what the services report.
+   events to the buffer, and once a save of the state file that holds them
+   has landed, tells the source with `saved`, then hands the records to the
+   writer and asks the source for its next step. Saves go one at a time,
+   beside the select, which goes on with every other source meanwhile.
+   Beside the sources, it writes what the services report.
 5. **Depart.** The select waits up to `quiet_timeout` for an update with
-   events, then exactly `linger` more, counted from that update, and then
-   drops every source, which hands the commands still running to the process
-   supervisor, which sends each SIGTERM
-   ([stopping commands](#stopping-commands)). Then it closes the services:
+   events, then exactly `linger` more, counted from that update. Then it
+   saves and writes what it has taken in, and drops every source, which
+   hands the commands still running to the process supervisor, which sends
+   each SIGTERM ([stopping commands](#stopping-commands)). Then it closes the
+   services:
    the supervisor, which gives those commands their grace and kills what's
    left, the doorbell, and then the Pub/Sub engine, which hands back what's
    leased and drains its acknowledgements.
@@ -248,20 +252,37 @@ the sources and their services, the loaded state and its store, the writer
 and a stop token, and returns how the run ended. Exit codes, stdout, signals
 and the lock belong to the CLI.
 
-**Saving.** The engine's ledger is the run's only saver, and saves one thing
-at a time, through the state file's `StateStore` (`state.rs`): during the
-select, a source's update or the `seq` of an event the run emits, and after
-it, the run's quiet reports. The services report going down through the
-stream the select drains beside the sources, and only a source's own update
-moves its saved state. Each save writes the whole state file atomically, on
-a blocking thread, through a temporary file and a rename, syncing the file
-and then its directory: the source states, each source's activity, the
-buffer, `next_seq`, and a fresh random `generation`. Before each save, the
-store checks that the file still holds the generation it last read or wrote.
-If it doesn't, another run has saved it, and the run exits 2 before any
-further save or acknowledgement. The check and the rename aren't atomic, so
-two saves moments apart can both pass, and the loser is caught at its next
-save. The [lock](#the-lock) keeps two runs from saving at all; the check
+**Saving.** The engine's ledger is the run's only saver, through the state
+file's `StateStore` (`state.rs`). It takes in what's to be saved into the
+state it holds: during the select, a source's update or the `seq` of an event
+the run emits, and after it, the run's quiet reports. The services report
+going down through the stream the select drains beside the sources, and only
+a source's own update moves its saved state.
+- **One at a time.** A save runs on a blocking thread, beside the select, and
+  saves the state as it stands when it starts. What's taken in while one is
+  in flight rides the next, together, so a slow save, such as a sync on a
+  busy disk, holds up only what waits for it: every other source goes on
+  being polled, and what they deliver meanwhile costs one more save, not one
+  each.
+- **What waits.** A source whose update is taken in waits for the save that
+  holds it, and is told and asked for its next step once it lands, so it has
+  at most one update unsaved. A save's records are written once it lands, in
+  `seq` order, so saves landing in order keep print order.
+- **What it writes.** Each save writes the whole state file atomically,
+  through a temporary file and a rename: the source states, each source's
+  activity, the buffer, `next_seq`, and a fresh random `generation`. The
+  directory's sync after the rename makes the save durable; the file's own
+  sync before it only keeps the rename from landing without its data. On
+  macOS, where a full sync (`F_FULLFSYNC`) flushes the drive's whole cache,
+  the file's is a barrier (`F_BARRIERFSYNC`), so a save flushes the drive
+  once; elsewhere, it syncs the file's data.
+
+Before each save, the store checks that the file still holds, byte for byte,
+what it last read or wrote, which holds the generation. If it doesn't,
+another run has saved it, and the run exits 2 before any further save or
+acknowledgement. The check and the rename aren't atomic, so two saves moments
+apart can both pass, and the loser is caught at its next save. The
+[lock](#the-lock) keeps two runs from saving at all; the check
 stays for filesystems where `flock` doesn't hold. A save drops the state and
 activity of sources no longer configured, except those a source type keeps: a
 removed thread's are kept until its conversation's discovering top level,
@@ -278,11 +299,12 @@ save, and exits 2.
 **Signals.** SIGINT and SIGTERM cancel the run's stop token, a
 `CancellationToken`, and exit 130 and 143. The run stops on the token, never
 by being dropped, since dropping can't await its services' close: the select
-ends, the sources are dropped, and the services close in full. Everything
-the run wrote is already saved, so it skips the quiet reports, the final save
-and the wait for the writer; under `ack: exit`, a final save would
-acknowledge output the caller may never read. A newer run on the same state
-file ends one this way ([the lock](#the-lock)).
+ends once a save in flight has landed and its records are written, the
+sources are dropped, those with an update taken in since unsaved, and the
+services close in full. Everything the run wrote is already saved, so it
+skips the quiet reports, the final save and the wait for the writer; under
+`ack: exit`, a final save would acknowledge output the caller may never read.
+A newer run on the same state file ends one this way ([the lock](#the-lock)).
 
 **Failures.** A source whose `next` fails, or that panics, in `next` or in
 `saved`, is reported as a `botwatch.source_failed` event with a fresh id, and
@@ -1544,7 +1566,7 @@ everything a run does, in `crates/botwatch/src/`:
 | `driver.rs` | The source driver, which turns a `Poller` into a source: pacing, prompts to poll at once, the capped delay, one-pass mode, `botwatch.source_down` after `DOWN_AFTER` failed polls in a row or at an API's outage, and where a fresh source starts, tried again through an outage |
 | `registry.rs` | Source types, registered by their config's `type`: each reads its sources' settings and defaults, declares the services they need, and builds them |
 | `service.rs` | Services, the per-run resources sources share, such as the Pub/Sub engine: started before any source, after the services they need, and closed after every source |
-| `engine.rs` | The engine, under a run's policy, and the plan of a run, its sources started with their services: the replay, the select, saving each update before writing it, through its ledger, the departure, quiet reports and the final save |
+| `engine.rs` | The engine, under a run's policy, and the plan of a run, its sources started with their services: the replay, the select, saving each update before writing it, through its ledger, one save at a time beside the select, the departure, quiet reports and the final save |
 | `peek.rs` | The peek policy, its `PeekRecord`, and `botwatch.source_unchecked` |
 | `config.rs` | The config: its sources, the run's two clocks and `ack`, kept as written, so that a config a command edits is written back as it was |
 | `settings.rs` | What source configs share: local paths, the local types' defaults, and the checks serde can't express |
