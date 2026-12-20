@@ -81,8 +81,9 @@ when sources are added or removed.
 `botwatch --config watch.yaml [--state state.yaml] [--ack SEQ]`:
 
 1. **Load.** It loads and validates the config. Given a state file, it takes
-   its [lock](#the-lock), and then loads it, noting its generation. Any of
-   these failing exits 2 before anything starts. So does a state file in a
+   its [lock](#the-lock), and then loads it, noting its generation, having
+   [migrated](#migrating-from-0x) a file 0.x wrote. Any of these failing
+   exits 2 before anything starts. So does a state file in a
    directory botwatch can't write to, `--ack` without `--state`, and a Pub/Sub
    source without `--state`, since it consumes what it reports and needs a
    durable record of it. It applies `--ack`, dropping the buffered events up
@@ -245,6 +246,24 @@ replayed, so a buffered one never starts the linger.
 **Delivery** is at-least-once, with acknowledgement. Every run writes the
 unacknowledged events again, first, until they are acknowledged. A replayed
 event keeps its `seq` and `id`, and callers dedupe on `(source, id)`.
+
+### Migrating from 0.x
+
+A state file starts with `version: 1`, its format's. One without a `version`
+is 0.x's, which a run migrates as it loads it, under its lock:
+- It reads the file by YAML 1.1's rules, as 0.x's PyYAML wrote it, so that a
+  scalar 0.x writes plain, such as a command id `2e5`, reads as the text it
+  was. Everything else botwatch reads is YAML 1.2.
+- It carries every stored state, configured or not, so a thread removed
+  before the upgrade still seeds its top level; when each source was last
+  active; and the buffer, each event with its `seq`, `id` and `replayed`
+  mark, and `next_seq`, so an `--ack` from 0.x's output acknowledges the
+  same events.
+- It keeps the 0.x file beside the new one, as `state.yaml.0x`, for 0.x to
+  pick up from where it left off, and saves the state in 1.0's form.
+
+A peek, or `show`, reads a 0.x file the same way and leaves it as it is. A
+state file of another `version` fails to load.
 
 ### Quiet sources
 
@@ -1261,11 +1280,11 @@ everything a run does, in `crates/botwatch/src/`:
 | `peek.rs` | The peek policy, its `PeekRecord`, and `botwatch.source_unchecked` |
 | `config.rs` | The config: its sources, the run's two clocks and `ack`, kept as written, so that a config a command edits is written back as it was |
 | `settings.rs` | What source configs share: local paths, the local types' defaults, and the checks serde can't express |
-| `yaml.rs` | YAML as the config and the state file are read, every plain scalar by YAML 1.1's rules, and written |
+| `yaml.rs` | YAML 1.2, as the config and the state file are read and written, through `serde_norway` |
 | `lax.rs` | Integers and booleans read as 0.x read them |
 | `duration.rs` | Durations as a config writes them |
 | `time.rs` | Times to the millisecond, written in RFC 3339 |
-| `state.rs` | `StateFile`, with each source's activity and the buffer, `StateStore`, which saves it with the generation check, and its `Lock`, for a run and for a peek |
+| `state.rs`, `state/` | `StateFile`, with each source's activity and the buffer, under its format's `version`, `StateStore`, which saves it with the generation check, and its `Lock`, for a run and for a peek; and the migration from 0.x, with its YAML 1.1 reader (`migration.rs`) |
 | `quiet.rs` | `Activity`, when a source was last active and reported, and the quiet report |
 | `record.rs` | The output `Record`, and the events a run writes itself |
 | `writer.rs` | The output's writer thread |

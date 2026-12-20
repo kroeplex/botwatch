@@ -179,7 +179,8 @@ output, acts on it, and starts its next wait with `--ack` set to the last
 
 ## Configuration
 
-A config is YAML, and JSON works too, since JSON is YAML.
+A config is YAML 1.2, so `yes`, `off`, `0777` and `1_000` are strings, and JSON
+works too, since JSON is YAML.
 
 ```yaml
 quiet_timeout: 55m   # how long to wait for the first event (default 20m)
