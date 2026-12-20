@@ -22,6 +22,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::command::CommandType;
+use crate::command::supervisor::SupervisorType;
 use crate::config::Config;
 use crate::engine;
 use crate::engine::Outcome;
@@ -362,8 +363,8 @@ pub struct Apis {
 }
 
 impl Apis {
-    /// The source types a run of the spec's config needs, each on its fake, and the Pub/Sub
-    /// engine on its own.
+    /// The source types a run of the spec's config needs, each on its fake, and the services
+    /// they need: the Pub/Sub engine, on its own fake, and the process supervisor.
     fn registry(&self) -> Registry {
         let github = GitHubType::new(
             GITHUB_TOKEN.to_owned(),
@@ -383,6 +384,7 @@ impl Apis {
         registry.register(Box::new(GcpIamType(iam)));
         registry.register(Box::new(CommandType));
         registry.register_service(Box::new(EngineType::new(pubsub)));
+        registry.register_service(Box::new(SupervisorType));
 
         registry
     }

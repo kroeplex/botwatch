@@ -160,7 +160,9 @@ a type checks what it reads beyond its sources, as the Pub/Sub type checks
 that no source is on the doorbell's subscription.
 
 **Services** are the per-run resources that sources share (`service.rs`):
-the Pub/Sub engine, `pubsub`, and the doorbell, `doorbell`, which runs on it.
+the Pub/Sub engine, `pubsub`; the doorbell, `doorbell`, which runs on it;
+and the [process supervisor](#stopping-commands), `supervisor`, which
+command sources need.
 - **Starting.** Each `ServiceType` is registered by name, and declares the
   services it needs. A run starts those the types need, and those the config
   sets, whether or not a type needs them, as a doorbell is, each once and
@@ -174,7 +176,8 @@ the Pub/Sub engine, `pubsub`, and the doorbell, `doorbell`, which runs on it.
 - **Closing.** The run closes the services once every source is dropped, in
   the reverse of the order they started, so the doorbell closes before the
   engine it's on. A dropped source can't await, so what it leaves to finish,
-  such as handing back what it leased, the service finishes as it closes.
+  such as handing back what it leased or stopping its command, the service
+  finishes as it closes.
 
 ## The run
 
@@ -191,9 +194,10 @@ the Pub/Sub engine, `pubsub`, and the doorbell, `doorbell`, which runs on it.
    buffered events up to its `seq` ([acknowledgement](#acknowledgement)).
 2. **Start.** It starts the services the config needs: the
    [Pub/Sub engine](#the-pubsub-engine), if the config has a Pub/Sub source
-   or a doorbell, and then the [doorbell](#the-doorbell), if it has one. Then
-   each source type builds its sources from their stored states. A Slack top
-   level that discovers threads is also told which of its conversation's
+   or a doorbell, and then the [doorbell](#the-doorbell), if it has one, and
+   the [process supervisor](#stopping-commands), if it has a command source.
+   Then each source type builds its sources from their stored states. A Slack
+   top level that discovers threads is also told which of its conversation's
    threads have sources of their own, and given the positions of those just
    removed ([thread discovery](#thread-discovery)). A source starts only once
    the select asks it for a step.
@@ -207,10 +211,12 @@ the Pub/Sub engine, `pubsub`, and the doorbell, `doorbell`, which runs on it.
    next step. Beside the sources, it writes what the services report.
 5. **Depart.** The select waits up to `quiet_timeout` for an update with
    events, then exactly `linger` more, counted from that update, and then
-   drops every source, which stops the commands still running
+   drops every source, which hands the commands still running to the process
+   supervisor, which sends each SIGTERM
    ([stopping commands](#stopping-commands)). Then it closes the services:
-   the doorbell, and then the Pub/Sub engine, which hands back what's leased
-   and drains its acknowledgements.
+   the supervisor, which gives those commands their grace and kills what's
+   left, the doorbell, and then the Pub/Sub engine, which hands back what's
+   leased and drains its acknowledgements.
    - If the buffer holds an event that still wakes the caller, the linger
      starts with the select instead. Replays riding along, and quiet reports,
      never start it.
@@ -1438,12 +1444,12 @@ command exits. Lines read together go out in one update.
 **Failures.** A failed run is a poll that exits non-zero, outlasts `timeout`
 or prints more than `max_output`, or a stream start that exits non-zero
 before staying up for 1m. Exiting 0 isn't one, and neither is a command
-stopped as its source is dropped. Each is logged, and tried again at the
-next poll or start; the third in a row is reported as `botwatch.source_down`
-under the source's key: for a poll, by the driver, with the status and
-stderr's last line, and for a stream, by the source, with the status. It's
-reported once per run of failures, which a success ends. A command that
-can't be started, such as a missing `argv[0]`, fails the source.
+the supervisor stops once its source is dropped. Each is logged, and tried
+again at the next poll or start; the third in a row is reported as
+`botwatch.source_down` under the source's key: for a poll, by the driver,
+with the status and stderr's last line, and for a stream, by the source, with
+the status. It's reported once per run of failures, which a success ends. A
+command that can't be started, such as a missing `argv[0]`, fails the source.
 
 ### Stopping commands
 
@@ -1451,18 +1457,34 @@ Each command runs in a process group of its own, so stopping it stops what
 it started too.
 - **What it leaves.** Once a command has exited, or been stopped, what it
   left in its group is sent SIGKILL.
+- **Stopping one.** A command is stopped with SIGTERM to its group, then
+  SIGKILL to what's left of it once a grace of 3s (`GRACE`) from that
+  SIGTERM is up, and a reap. Its group is sent SIGTERM once: a later stop,
+  such as the supervisor's, keeps the first SIGTERM's grace. Its stdout is
+  read and discarded meanwhile, so a command that writes as it stops can't
+  block on a full pipe.
 - **Past its limits.** A poll past its `timeout`, or printing more than
-  `max_output`, has its group sent SIGTERM, then SIGKILL if the command is
-  still there after a grace of 3s (`GRACE`), and is reaped.
-- **Dropped.** Dropping a command source, as the run does with every source
-  as it departs or stops, sends its command's group SIGKILL at once, and the
-  command too (`kill_on_drop`), which the runtime reaps in the background.
-  Nothing waits for them, so a closing run's commands hold up neither its
-  services' close nor a newer run's 10s wait for the lock.
+  `max_output`, is stopped.
+- **Dropped.** A command source dropped while its command runs, as the run
+  drops every source as it departs or stops, or as one fails, hands the
+  command to the process supervisor (`Supervisor`, `command/supervisor.rs`),
+  which sends its group SIGTERM at once. The command's stdout and the
+  forwarding of its stderr stay open, so a command that writes as it stops
+  isn't ended by a closed pipe.
+- **Closing.** As the run closes its services, the supervisor stops every
+  command it holds, waiting out their graces together, and waits for their
+  stderr only until each one's grace is up. It closes first, so a closing
+  run's commands take at most 3s, before the Pub/Sub engine's 5s drain,
+  within a newer run's 10s wait for the lock.
+- **The backstop.** A supervisor dropped without closing, as in a panic,
+  sends each group it holds SIGKILL at once, and the command too
+  (`kill_on_drop`), which the runtime reaps in the background.
 - **A botwatch that dies.** On Linux, each command's parent-death signal is
   SIGTERM, set before it runs, so the kernel sends it once the thread that
-  started it ends: the thread the run's engine runs on, which lasts as long
-  as the run. A command whose botwatch has already gone by then doesn't run.
+  started it ends. The run and the peek poll their sources in their own
+  select, not as tasks, so that's the thread polling the run: in the CLI,
+  the main thread, inside `block_on`, which lasts until botwatch exits. A
+  command whose botwatch has already gone by then doesn't run.
   The signal reaches only that process, not what it starts, which runs on
   until it exits or next writes to a closed pipe. A command also runs on if
   the kernel refuses to set the signal, as a sandbox may, or clears it, as it
@@ -1470,7 +1492,8 @@ it started too.
   `sudo`. Elsewhere, a botwatch that dies leaves its commands running.
 - **stderr.** A poll's stderr is read until it closes, up to 3s after its
   group is sent SIGKILL, as something it started outside its group may hold
-  it open. A stream's is read in the background until it closes.
+  it open, and a stream's in the background until it closes. Once the
+  supervisor holds a command, its stderr is read only until the grace is up.
 
 ## Filtering
 
@@ -1538,7 +1561,7 @@ everything a run does, in `crates/botwatch/src/`:
 | `git.rs` | Running git, and the git source |
 | `pubsub.rs`, `pubsub/` | The Pub/Sub source; the REST API and its client, the engine, and the doorbell's service and ring source, `RingSource`, with each Slack source's `Listener` (`rings.rs`) |
 | `gcp_iam.rs`, `gcp_iam/` | The `gcp_iam` source, and the IAM policy API and its client |
-| `command.rs` | The command source, in poll and stream mode, each command run in a process group of its own |
+| `command.rs`, `command/` | The command source, in poll and stream mode, each command run in a process group of its own, and the process supervisor, which stops the commands its sources leave running |
 
 `github/fake.rs`, `pubsub/testing.rs` and `slack/testing.rs` are in-memory
 fakes of those APIs, for the library's tests. `spec.rs` and `spec/` hold the

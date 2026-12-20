@@ -529,8 +529,9 @@ sources:
   command whose other exit statuses carry meaning can print them instead,
   such as `curl -s -o /dev/null -w '%{http_code}'` for a health check. A
   command that can't be started fails the source.
-- **Ending.** As a run ends, each command still running is sent SIGKILL,
-  along with whatever it started in its process group.
+- **Ending.** As a run ends, each command still running is sent SIGTERM,
+  along with whatever it started in its process group, and SIGKILL 3s later
+  if any of it is still there.
 - **Security.** A command source runs a program as you. Whoever can write
   the config can already choose what botwatch reads with your credentials,
   and can now run anything: guard the config as you would a script you run.
