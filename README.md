@@ -180,10 +180,11 @@ output, acts on it, and starts its next wait with `--ack` set to the last
 ## Configuration
 
 A config is YAML 1.2, so `yes`, `off`, `0777` and `1_000` are strings, and JSON
-works too, since JSON is YAML. Patterns, such as an exclude rule's `text` and an
-include rule's, use the [`regex` crate's syntax](https://docs.rs/regex/latest/regex/#syntax),
-which has no lookarounds or backreferences: a pattern with either fails the
-config.
+works too, since JSON is YAML. A setting reads only a value of its own type, so
+`discover_threads: yes` or `pull: '26'` fails the config. Patterns, such as an
+exclude rule's `text` and an include rule's, use the
+[`regex` crate's syntax](https://docs.rs/regex/latest/regex/#syntax), which has
+no lookarounds or backreferences: a pattern with either fails the config.
 
 ```yaml
 quiet_timeout: 55m   # how long to wait for the first event (default 20m)

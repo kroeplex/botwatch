@@ -42,7 +42,6 @@ use crate::github::events::GitHubEvent;
 use crate::github::events::ReviewComment;
 use crate::github::events::StateName;
 use crate::github::exclude::ExcludeRule;
-use crate::lax;
 use crate::registry::Built;
 use crate::registry::Configs;
 use crate::registry::Policy;
@@ -101,7 +100,7 @@ pub struct GitHubState {
 
     /// How many head changes the source has reported, which numbers each one so that no ID
     /// repeats, even when the head returns to an earlier commit.
-    #[serde(default, deserialize_with = "lax::integer")]
+    #[serde(default)]
     pub head_changes: u64,
 
     /// The checks' conclusion when last polled, or `None` until the source records it as it
@@ -112,7 +111,7 @@ pub struct GitHubState {
 
     /// How many checks conclusions the source has reported, which numbers each one so that no
     /// ID repeats.
-    #[serde(default, deserialize_with = "lax::integer")]
+    #[serde(default)]
     pub checks_reports: u64,
 }
 
@@ -628,7 +627,6 @@ pub struct GitHubConfig {
     pub repo: String,
 
     /// The pull request's number.
-    #[serde(deserialize_with = "lax::integer")]
     pub pull: u64,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1485,8 +1483,15 @@ mod tests {
     }
 
     #[test]
-    fn deserialize_reads_a_pull_as_0x_did() {
-        assert_eq!(config("{repo: octo-org/octo-repo, pull: '26'}").pull, 26);
+    fn deserialize_refuses_a_pull_written_as_text() {
+        let quoted: Result<GitHubConfig, _> =
+            crate::yaml::from_str("{repo: octo-org/octo-repo, pull: '26'}");
+        let float: Result<GitHubConfig, _> =
+            crate::yaml::from_str("{repo: octo-org/octo-repo, pull: 26.0}");
+
+        assert_eq!(config("{repo: octo-org/octo-repo, pull: 26}").pull, 26);
+        assert!(quoted.is_err());
+        assert!(float.is_err());
     }
 
     #[test]

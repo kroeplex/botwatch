@@ -756,24 +756,22 @@ fn github_skips_the_events_its_exclude_rules_match() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
-fn github_takes_a_pull_requests_number_given_as_a_string() {
+fn github_refuses_a_pull_requests_number_given_as_a_string() {
     Harness::test(|harness| {
-        let mut pull = Pull::opened();
-        pull.now = 120;
-        pull.comments
-            .push(comment(1001, 30, "octocat", "Ready for review."));
-        let _github = serve_github(harness, &pull);
+        let _github = serve_github(harness, &Pull::opened());
         let mut quoted = source_from(0);
         quoted["pull"] = serde_json::json!("26");
+        harness.configure(&config::watching(&[quoted], config::AWAKE));
 
-        let records = report(harness, &quoted, config::AWAKE);
+        let finished = harness.watch(&[]);
 
-        assert_eq!(
-            record::kinds_and_ids(&records),
-            [("github.comment_posted", "comment-1001")]
+        finished.assert_code(2);
+        assert_eq!(finished.records(), []);
+        assert!(
+            finished.stderr.contains(r#"string "26""#),
+            "{}",
+            finished.stderr
         );
-        assert_eq!(records[0].source, KEY);
-        assert_eq!(records[0].event["pull"], PULL);
     });
 }
 
