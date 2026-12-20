@@ -625,12 +625,33 @@ mod tests {
 
     use std::sync::Mutex as StdMutex;
 
+    use std::sync::LazyLock;
+
+    use aws_lc_rs::encoding::AsDer;
+    use aws_lc_rs::encoding::Pkcs8V1Der;
+    use aws_lc_rs::rsa::KeySize;
     use aws_lc_rs::signature::KeyPair;
     use aws_lc_rs::signature::RSA_PKCS1_2048_8192_SHA256;
     use aws_lc_rs::signature::UnparsedPublicKey;
     use tempfile::TempDir;
 
-    const KEY: &str = include_str!("../tests/data/test-rsa-2048.pem");
+    /// A private key made for this test process, as PEM, so that the repository holds none.
+    static KEY: LazyLock<String> = LazyLock::new(|| {
+        let key = RsaKeyPair::generate(KeySize::Rsa2048).expect("generating an RSA key");
+        let der: Pkcs8V1Der<'static> = key.as_der().expect("encoding an RSA key as PKCS #8");
+        let encoded = STANDARD.encode(der.as_ref());
+
+        let lines: Vec<&str> = encoded
+            .as_bytes()
+            .chunks(64)
+            .map(|line| std::str::from_utf8(line).unwrap_or_default())
+            .collect();
+
+        format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            lines.join("\n")
+        )
+    });
 
     const PUBSUB: &str = "https://www.googleapis.com/auth/pubsub";
 
@@ -723,7 +744,7 @@ mod tests {
             "type": "service_account",
             "project_id": "my-project",
             "private_key_id": "0f1e2d3c4b5a",
-            "private_key": KEY,
+            "private_key": KEY.as_str(),
             "client_email": "botwatch@my-project.iam.gserviceaccount.com",
             "client_id": "104857600000000000001",
             "token_uri": TOKEN_URI,
@@ -779,7 +800,7 @@ mod tests {
         let assertion = sent.field("assertion").unwrap();
         let parts: Vec<&str> = assertion.split('.').collect();
         let claims = decode(parts[1]);
-        let key = RsaKeyPair::from_pkcs8(&decode_pem(KEY).unwrap().0).unwrap();
+        let key = RsaKeyPair::from_pkcs8(&decode_pem(&KEY).unwrap().0).unwrap();
         let verified =
             UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, key.public_key().as_ref()).verify(
                 format!("{}.{}", parts[0], parts[1]).as_bytes(),
