@@ -30,7 +30,6 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::ConfigError;
-use crate::config::SourceConfig;
 use crate::delay::Delay;
 use crate::driver::Active;
 use crate::driver::Pacing;
@@ -39,10 +38,9 @@ use crate::lax;
 use crate::registry::Built;
 use crate::registry::Configs;
 use crate::registry::Policy;
-use crate::registry::SourceType;
+use crate::registry::SourceSettings;
 use crate::registry::Stored;
-use crate::registry::Watched;
-use crate::service::Needs;
+use crate::registry::TypedSourceType;
 use crate::service::Services;
 use crate::settings;
 use crate::settings::InvalidSetting;
@@ -126,18 +124,6 @@ pub struct SlackDefaults {
     pub quiet_after: Option<Span>,
 }
 
-impl SlackDefaults {
-    /// The defaults a config gives every Slack source, read from `written`, as the config
-    /// writes them, or none without it.
-    pub fn read(written: Option<&Value>) -> Result<Self, serde_json::Error> {
-        let defaults: Option<Self> = written
-            .map(|written| serde_json::from_value(written.clone()))
-            .transpose()?;
-
-        Ok(defaults.unwrap_or_default())
-    }
-}
-
 /// Watches a Slack conversation's top level, or with `thread_ts`, one thread.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -205,46 +191,26 @@ fn duration_or(span: Option<Span>, default: Duration) -> Duration {
     span.map_or(default, |Span(duration)| duration)
 }
 
-impl SlackConfig {
-    /// A Slack source's config, as its type reads it, checked.
-    pub fn parse(source: &SourceConfig) -> Result<Self, ConfigError> {
-        let config: Self = source.read()?;
-        config.check()?;
-
-        Ok(config)
-    }
-
-    /// A Slack source as it runs: its config, with `defaults`, its type's as written, applied
-    /// as [`SlackConfig::resolve`] has them, each checked.
-    pub fn running(source: &SourceConfig, defaults: Option<&Value>) -> Result<Self, ConfigError> {
-        let running = Self::parse(source)?.resolve(&SlackDefaults::read(defaults)?);
-        running.check()?;
-
-        Ok(running)
-    }
-
-    /// How long it can go quiet before it's reported, if ever.
-    pub fn quiet_after(&self) -> Option<Duration> {
-        self.quiet_after.map(|Span(duration)| duration)
-    }
+impl SourceSettings for SlackConfig {
+    type Defaults = SlackDefaults;
 
     /// The source's key, `slack:<conversation>`, or for a thread,
     /// `slack:<conversation>/<thread_ts>`.
-    pub fn key(&self) -> String {
+    fn key(&self) -> String {
         match self.thread_ts {
             Some(thread_ts) => format!("{TYPE}:{}/{thread_ts}", self.conversation),
             None => format!("{TYPE}:{}", self.conversation),
         }
     }
 
-    /// Whether it's a top level that discovers threads.
-    pub fn discovers_threads(&self) -> bool {
-        self.thread_ts.is_none() && self.discover_threads == Some(true)
+    /// How long it can go quiet before it's reported, if ever.
+    fn quiet_after(&self) -> Option<Duration> {
+        self.quiet_after.map(|Span(duration)| duration)
     }
 
     /// Checks the settings serde can't: a conversation ID, positive poll intervals, a
     /// `quiet_after` in range, and thread discovery only on a top level.
-    pub fn check(&self) -> Result<(), InvalidSetting> {
+    fn check(&self) -> Result<(), InvalidSetting> {
         if !CONVERSATION.is_match(&self.conversation) {
             return Err(InvalidSetting(format!(
                 "not a conversation ID such as C0123456789: {}",
@@ -266,7 +232,7 @@ impl SlackConfig {
     /// This source as it runs: with the default exclude rules ahead of its own, and each other
     /// setting it leaves unset that `defaults` gives. A default `discover_threads` applies to
     /// top levels only, and a default `quiet_after` to threads only.
-    pub fn resolve(&self, defaults: &SlackDefaults) -> Self {
+    fn resolve(&self, defaults: &SlackDefaults) -> Self {
         let is_thread = self.thread_ts.is_some();
 
         Self {
@@ -283,6 +249,13 @@ impl SlackConfig {
                 .or(defaults.quiet_after.filter(|_| is_thread)),
             ..self.clone()
         }
+    }
+}
+
+impl SlackConfig {
+    /// Whether it's a top level that discovers threads.
+    pub fn discovers_threads(&self) -> bool {
+        self.thread_ts.is_none() && self.discover_threads == Some(true)
     }
 
     /// How its driver paces it.
@@ -426,50 +399,19 @@ impl SlackType {
     }
 }
 
-impl SourceType for SlackType {
-    fn kind(&self) -> &'static str {
-        TYPE
-    }
+impl TypedSourceType for SlackType {
+    type Settings = SlackConfig;
 
-    fn check_defaults(&self, defaults: &Value) -> Result<(), ConfigError> {
-        SlackDefaults::read(Some(defaults))?;
-
-        Ok(())
-    }
-
-    fn watched(
-        &self,
-        source: &SourceConfig,
-        defaults: Option<&Value>,
-    ) -> Result<Watched, ConfigError> {
-        let running = SlackConfig::running(source, defaults)?;
-
-        Ok(Watched {
-            key: running.key(),
-            quiet_after: running.quiet_after(),
-        })
-    }
-
-    fn needs(&self, _configs: &Configs) -> Needs {
-        Needs::new()
-    }
+    const KIND: &'static str = TYPE;
 
     fn build(
         &self,
-        configs: Configs,
+        configs: Configs<SlackConfig>,
         stored: Stored,
         policy: Policy,
         _services: &Services,
     ) -> Result<Built, ConfigError> {
-        let defaults = configs.defaults.as_ref();
-
-        let slack: Result<Vec<SlackConfig>, ConfigError> = configs
-            .sources
-            .iter()
-            .map(|source| SlackConfig::running(source, defaults))
-            .collect();
-
-        self.sources(&slack?, &stored, policy)
+        self.sources(&configs.sources, &stored, policy)
     }
 }
 

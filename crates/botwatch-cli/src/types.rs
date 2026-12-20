@@ -21,6 +21,7 @@ use botwatch::github;
 use botwatch::github::GitHubConfig;
 use botwatch::github::GitHubType;
 use botwatch::registry::Registry;
+use botwatch::registry::SourceSettings;
 use botwatch::slack;
 use botwatch::slack::SlackConfig;
 use botwatch::slack::SlackType;

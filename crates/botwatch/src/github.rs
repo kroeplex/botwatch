@@ -22,7 +22,6 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::ConfigError;
-use crate::config::SourceConfig;
 use crate::delay::Delay;
 use crate::delay::Held;
 use crate::driver::Deferred;
@@ -47,10 +46,9 @@ use crate::lax;
 use crate::registry::Built;
 use crate::registry::Configs;
 use crate::registry::Policy;
-use crate::registry::SourceType;
+use crate::registry::SourceSettings;
 use crate::registry::Stored;
-use crate::registry::Watched;
-use crate::service::Needs;
+use crate::registry::TypedSourceType;
 use crate::service::Services;
 use crate::settings;
 use crate::settings::InvalidSetting;
@@ -622,18 +620,6 @@ pub struct GitHubDefaults {
     pub quiet_after: Option<Span>,
 }
 
-impl GitHubDefaults {
-    /// The defaults a config gives every GitHub source, read from `written`, as the config
-    /// writes them, or none without it.
-    pub fn read(written: Option<&Value>) -> Result<Self, serde_json::Error> {
-        let defaults: Option<Self> = written
-            .map(|written| serde_json::from_value(written.clone()))
-            .transpose()?;
-
-        Ok(defaults.unwrap_or_default())
-    }
-}
-
 /// Watches a pull request's comments, reviews, head, state and checks.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -665,38 +651,22 @@ pub struct GitHubConfig {
     pub start_after: Option<Time>,
 }
 
-impl GitHubConfig {
-    /// A GitHub source's config, as its type reads it, checked.
-    pub fn parse(source: &SourceConfig) -> Result<Self, ConfigError> {
-        let config: Self = source.read()?;
-        config.check()?;
-
-        Ok(config)
-    }
-
-    /// A GitHub source as it runs: its config, with `defaults`, its type's as written,
-    /// applied to the settings it leaves unset, and the default exclude rules ahead of its
-    /// own, each checked.
-    pub fn running(source: &SourceConfig, defaults: Option<&Value>) -> Result<Self, ConfigError> {
-        let running = Self::parse(source)?.resolve(&GitHubDefaults::read(defaults)?);
-        running.check()?;
-
-        Ok(running)
-    }
+impl SourceSettings for GitHubConfig {
+    type Defaults = GitHubDefaults;
 
     /// The source's key, `github:<repo>#<pull>`.
-    pub fn key(&self) -> String {
+    fn key(&self) -> String {
         format!("{TYPE}:{}#{}", self.repo, self.pull)
     }
 
     /// How long it can go quiet before it's reported, if ever.
-    pub fn quiet_after(&self) -> Option<Duration> {
+    fn quiet_after(&self) -> Option<Duration> {
         self.quiet_after.map(|Span(duration)| duration)
     }
 
     /// Checks the settings serde can't: a repository's full name, a pull request number more
     /// than zero, a poll interval more than zero, and a `quiet_after` in range.
-    pub fn check(&self) -> Result<(), InvalidSetting> {
+    fn check(&self) -> Result<(), InvalidSetting> {
         if !REPO.is_match(&self.repo) {
             return Err(InvalidSetting(format!(
                 "not a repository such as octo-org/octo-repo: {}",
@@ -716,7 +686,7 @@ impl GitHubConfig {
 
     /// This source as it runs: with each setting it leaves unset that `defaults` gives, and the
     /// default exclude rules ahead of its own.
-    pub fn resolve(&self, defaults: &GitHubDefaults) -> Self {
+    fn resolve(&self, defaults: &GitHubDefaults) -> Self {
         let exclude = match &defaults.exclude {
             Some(inherited) => Some(
                 inherited
@@ -735,7 +705,9 @@ impl GitHubConfig {
             ..self.clone()
         }
     }
+}
 
+impl GitHubConfig {
     /// The state it starts from while it has no saved state, if not now: from the start of
     /// `start_after`'s second, since GitHub's times are whole seconds.
     pub fn start_state(&self) -> Option<GitHubState> {
@@ -782,29 +754,6 @@ impl GitHubConfig {
     }
 }
 
-/// A GitHub source as it runs, from its config, with `defaults` applied, and its stored
-/// state in `stored`, by its key, read through `client`.
-fn build_source(
-    source: &SourceConfig,
-    defaults: Option<&Value>,
-    stored: &Stored,
-    policy: Policy,
-    client: &Arc<Client>,
-) -> Result<(String, BoxSource), ConfigError> {
-    let config = GitHubConfig::running(source, defaults)?;
-    let key = config.key();
-    let state = stored.get(&key);
-
-    let watching = config
-        .watch(state, policy, Arc::clone(client))
-        .map_err(|error| ConfigError::Source {
-            key: key.clone(),
-            error,
-        })?;
-
-    Ok((key, watching))
-}
-
 /// The GitHub source type: it builds every GitHub source of a run on one client.
 pub struct GitHubType {
     token: String,
@@ -818,37 +767,14 @@ impl GitHubType {
     }
 }
 
-impl SourceType for GitHubType {
-    fn kind(&self) -> &'static str {
-        TYPE
-    }
+impl TypedSourceType for GitHubType {
+    type Settings = GitHubConfig;
 
-    fn check_defaults(&self, defaults: &Value) -> Result<(), ConfigError> {
-        GitHubDefaults::read(Some(defaults))?;
-
-        Ok(())
-    }
-
-    fn watched(
-        &self,
-        source: &SourceConfig,
-        defaults: Option<&Value>,
-    ) -> Result<Watched, ConfigError> {
-        let running = GitHubConfig::running(source, defaults)?;
-
-        Ok(Watched {
-            key: running.key(),
-            quiet_after: running.quiet_after(),
-        })
-    }
-
-    fn needs(&self, _configs: &Configs) -> Needs {
-        Needs::new()
-    }
+    const KIND: &'static str = TYPE;
 
     fn build(
         &self,
-        configs: Configs,
+        configs: Configs<GitHubConfig>,
         stored: Stored,
         policy: Policy,
         _services: &Services,
@@ -861,17 +787,9 @@ impl SourceType for GitHubType {
         })?;
 
         let client = Arc::new(client);
-        let defaults = configs.defaults.as_ref();
 
-        let sources: Result<Vec<(String, BoxSource)>, ConfigError> = configs
-            .sources
-            .iter()
-            .map(|source| build_source(source, defaults, &stored, policy, &client))
-            .collect();
-
-        Ok(Built {
-            sources: sources?,
-            ..Built::default()
+        Built::of(&configs.sources, &stored, |config, state| {
+            config.watch(state, policy, Arc::clone(&client))
         })
     }
 }

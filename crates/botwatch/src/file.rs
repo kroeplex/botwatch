@@ -20,8 +20,6 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::ConfigError;
-use crate::config::SourceConfig;
-use crate::delay::Delay;
 use crate::delay::Held;
 use crate::driver::Deferred;
 use crate::driver::Pacing;
@@ -36,10 +34,9 @@ use crate::filter::Object;
 use crate::registry::Built;
 use crate::registry::Configs;
 use crate::registry::Policy;
-use crate::registry::SourceType;
+use crate::registry::SourceSettings;
 use crate::registry::Stored;
-use crate::registry::Watched;
-use crate::service::Needs;
+use crate::registry::TypedSourceType;
 use crate::service::Services;
 use crate::settings;
 use crate::settings::InvalidSetting;
@@ -743,43 +740,28 @@ async fn find_start(path: String) -> Result<FileState, SourceError> {
         .map_err(|error| SourceError::Failed(Box::new(error)))
 }
 
-impl FileConfig {
-    /// A file source's config, as its type reads it, checked.
-    pub fn parse(source: &SourceConfig) -> Result<Self, ConfigError> {
-        let config: Self = source.read()?;
-        config.check()?;
-
-        Ok(config)
-    }
-
-    /// A file source as it runs: its config, with `defaults`, its type's as written, applied
-    /// to the settings it leaves unset, each checked.
-    pub fn running(source: &SourceConfig, defaults: Option<&Value>) -> Result<Self, ConfigError> {
-        let running = Self::parse(source)?.resolve(&LocalDefaults::read(defaults)?);
-        running.check()?;
-
-        Ok(running)
-    }
+impl SourceSettings for FileConfig {
+    type Defaults = LocalDefaults;
 
     /// The source's key, `file:<path>`.
-    pub fn key(&self) -> String {
+    fn key(&self) -> String {
         format!("{TYPE}:{}", self.path)
     }
 
     /// How long it can go quiet before it's reported, if ever.
-    pub fn quiet_after(&self) -> Option<Duration> {
+    fn quiet_after(&self) -> Option<Duration> {
         self.quiet_after.map(|Span(duration)| duration)
     }
 
     /// Checks the settings serde can't: a poll interval more than zero, and a `quiet_after`
     /// in range.
-    pub fn check(&self) -> Result<(), InvalidSetting> {
+    fn check(&self) -> Result<(), InvalidSetting> {
         settings::check_positive("poll_interval", self.poll_interval)?;
         settings::check_quiet_after(self.quiet_after)
     }
 
     /// This source as it runs: with each setting it leaves unset that `defaults` gives.
-    pub fn resolve(&self, defaults: &LocalDefaults) -> Self {
+    fn resolve(&self, defaults: &LocalDefaults) -> Self {
         Self {
             poll_interval: self.poll_interval.or(defaults.poll_interval),
             delay: self.delay.or(defaults.delay),
@@ -787,7 +769,9 @@ impl FileConfig {
             ..self.clone()
         }
     }
+}
 
+impl FileConfig {
     /// Its source, from `stored`, its saved state, or else its `start_after`, or else from
     /// the end of the file as it first polls. For a peek, it makes one poll, and holds
     /// nothing back, since a peek saves nothing for a delay to protect.
@@ -810,20 +794,13 @@ impl FileConfig {
             max_line: self.max_line.map_or(DEFAULT_MAX_LINE, NonZeroU64::get),
         };
 
-        let is_peek = policy == Policy::Peek;
-
-        let delay = self
-            .delay
-            .filter(|_delay| !is_peek)
-            .map_or(Duration::ZERO, |span| span.0);
-
         let pacing = Pacing {
             poll_interval: self
                 .poll_interval
                 .map_or(DEFAULT_POLL_INTERVAL, |span| span.0),
             active: None,
-            delay: Delay(delay),
-            once: is_peek,
+            delay: policy.delay(self.delay),
+            once: policy.is_peek(),
         };
 
         let settings = Arc::new(settings);
@@ -849,75 +826,23 @@ impl FileConfig {
     }
 }
 
-/// A file source as it runs, from its config, with `defaults` applied, and its stored state
-/// in `stored`, by its key.
-fn build_source(
-    source: &SourceConfig,
-    defaults: Option<&Value>,
-    stored: &Stored,
-    policy: Policy,
-) -> Result<(String, BoxSource), ConfigError> {
-    let config = FileConfig::running(source, defaults)?;
-    let key = config.key();
-    let state = stored.get(&key);
-
-    let watching = config
-        .watch(state, policy)
-        .map_err(|error| ConfigError::Source {
-            key: key.clone(),
-            error,
-        })?;
-
-    Ok((key, watching))
-}
-
 /// The file source type, whose sources are each built on their own.
 pub struct FileType;
 
-impl SourceType for FileType {
-    fn kind(&self) -> &'static str {
-        TYPE
-    }
+impl TypedSourceType for FileType {
+    type Settings = FileConfig;
 
-    fn check_defaults(&self, defaults: &Value) -> Result<(), ConfigError> {
-        LocalDefaults::read(Some(defaults))?;
-
-        Ok(())
-    }
-
-    fn watched(
-        &self,
-        source: &SourceConfig,
-        defaults: Option<&Value>,
-    ) -> Result<Watched, ConfigError> {
-        let running = FileConfig::running(source, defaults)?;
-
-        Ok(Watched {
-            key: running.key(),
-            quiet_after: running.quiet_after(),
-        })
-    }
-
-    fn needs(&self, _configs: &Configs) -> Needs {
-        Needs::new()
-    }
+    const KIND: &'static str = TYPE;
 
     fn build(
         &self,
-        configs: Configs,
+        configs: Configs<FileConfig>,
         stored: Stored,
         policy: Policy,
         _services: &Services,
     ) -> Result<Built, ConfigError> {
-        let sources: Result<Vec<(String, BoxSource)>, ConfigError> = configs
-            .sources
-            .iter()
-            .map(|source| build_source(source, configs.defaults.as_ref(), &stored, policy))
-            .collect();
-
-        Ok(Built {
-            sources: sources?,
-            ..Built::default()
+        Built::of(&configs.sources, &stored, |config, state| {
+            config.watch(state, policy)
         })
     }
 }
@@ -925,6 +850,10 @@ impl SourceType for FileType {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::config::SourceConfig;
+    use crate::registry::SourceType;
+    use crate::registry::Watched;
 
     use std::io::Write;
     use std::path::Path;
@@ -1318,9 +1247,9 @@ mod tests {
             "quiet_after": "1h",
         }));
 
-        let plain = FileType.watched(&plain, Some(&defaults)).unwrap();
-        let own = FileType.watched(&own, Some(&defaults)).unwrap();
-        let refused = FileType.check_defaults(&serde_json::json!({"timeout": "5s"}));
+        let plain = SourceType::watched(&FileType, &plain, Some(&defaults)).unwrap();
+        let own = SourceType::watched(&FileType, &own, Some(&defaults)).unwrap();
+        let refused = SourceType::check_defaults(&FileType, &serde_json::json!({"timeout": "5s"}));
 
         assert_eq!(
             plain,
@@ -1348,9 +1277,14 @@ mod tests {
             defaults: None,
             directory: directory.path().to_path_buf(),
         };
-        let mut built = FileType
-            .build(configs, Stored::new(), Policy::Peek, &Services::default())
-            .unwrap();
+        let mut built = SourceType::build(
+            &FileType,
+            configs,
+            Stored::new(),
+            Policy::Peek,
+            &Services::default(),
+        )
+        .unwrap();
         let (_key, source) = &mut built.sources[0];
 
         source.next().await.unwrap();

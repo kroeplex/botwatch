@@ -9,12 +9,16 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::config;
 use crate::config::Config;
 use crate::config::ConfigError;
 use crate::config::SourceConfig;
+use crate::delay::Delay;
+use crate::duration::Span;
 use crate::files;
 use crate::service;
 use crate::service::Needs;
@@ -24,6 +28,7 @@ use crate::service::ServiceTypes;
 use crate::service::Services;
 use crate::settings::InvalidSetting;
 use crate::source::BoxSource;
+use crate::source::SourceError;
 
 /// A configured source, as the run tracks it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -48,11 +53,27 @@ pub enum Policy {
     Peek,
 }
 
-/// A type's sources, as the config gives them.
+impl Policy {
+    /// Whether it's a peek, for which each source makes one look.
+    pub fn is_peek(self) -> bool {
+        self == Self::Peek
+    }
+
+    /// The delay a source holds what it finds under, from its `delay` setting: none for a
+    /// peek, which saves nothing for a delay to protect.
+    pub fn delay(self, delay: Option<Span>) -> Delay {
+        let held = delay.filter(|_delay| !self.is_peek());
+
+        Delay(held.map_or(Duration::ZERO, |Span(duration)| duration))
+    }
+}
+
+/// A type's sources, as the config gives them: each its config as written, or `S`, its
+/// settings as they run.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Configs {
-    /// Each source's config, as written, in the config's order.
-    pub sources: Vec<SourceConfig>,
+pub struct Configs<S = SourceConfig> {
+    /// Each source's config, in the config's order.
+    pub sources: Vec<S>,
 
     /// The type's defaults, as written, if the config gives any.
     pub defaults: Option<Value>,
@@ -70,6 +91,51 @@ pub type Stored = BTreeMap<String, Value>;
 /// level has seeded from it.
 pub type Keep = BTreeMap<String, String>;
 
+/// A source's settings, as its type reads them from its config.
+pub trait SourceSettings: DeserializeOwned {
+    /// The settings a config's defaults give every source of the type.
+    type Defaults: Default + DeserializeOwned + Serialize;
+
+    /// The source's key, derived from what it watches, such as `file:/home/me/session.jsonl`.
+    fn key(&self) -> String;
+
+    /// How long the source can go quiet before it's reported, if ever.
+    fn quiet_after(&self) -> Option<Duration>;
+
+    /// Checks the settings serde can't.
+    fn check(&self) -> Result<(), InvalidSetting>;
+
+    /// These settings, with each one they leave unset that `defaults` gives.
+    fn resolve(&self, defaults: &Self::Defaults) -> Self;
+
+    /// The defaults a config gives, from `written`, as the config writes them, or none
+    /// without it.
+    fn defaults(written: Option<&Value>) -> Result<Self::Defaults, serde_json::Error> {
+        let defaults: Option<Self::Defaults> = written
+            .map(|written| serde_json::from_value(written.clone()))
+            .transpose()?;
+
+        Ok(defaults.unwrap_or_default())
+    }
+
+    /// The settings `source` gives, checked.
+    fn parse(source: &SourceConfig) -> Result<Self, ConfigError> {
+        let settings: Self = source.read()?;
+        settings.check()?;
+
+        Ok(settings)
+    }
+
+    /// The settings as they run: those `source` gives, with `defaults`, the type's as
+    /// written, applied, each checked.
+    fn running(source: &SourceConfig, defaults: Option<&Value>) -> Result<Self, ConfigError> {
+        let running = Self::parse(source)?.resolve(&Self::defaults(defaults)?);
+        running.check()?;
+
+        Ok(running)
+    }
+}
+
 /// The sources a type built, by key, and the stored states of sources no longer configured
 /// that it still needs kept.
 #[derive(Default)]
@@ -78,8 +144,46 @@ pub struct Built {
     pub keep: Keep,
 }
 
-/// A source type: it reads its sources' configs and its defaults, and builds all of its
-/// sources at once, for a run or a peek.
+/// The source `settings` give, built by `watch` from its stored state in `stored`, by its
+/// key.
+fn watching<S: SourceSettings>(
+    settings: &S,
+    stored: &Stored,
+    watch: impl Fn(&S, Option<&Value>) -> Result<BoxSource, SourceError>,
+) -> Result<(String, BoxSource), ConfigError> {
+    let key = settings.key();
+
+    let source = watch(settings, stored.get(&key)).map_err(|error| ConfigError::Source {
+        key: key.clone(),
+        error,
+    })?;
+
+    Ok((key, source))
+}
+
+impl Built {
+    /// One source for each of `sources`, each built on its own by `watch` from its stored
+    /// state in `stored`, keeping none of the type's states no longer configured.
+    pub fn of<S: SourceSettings>(
+        sources: &[S],
+        stored: &Stored,
+        watch: impl Fn(&S, Option<&Value>) -> Result<BoxSource, SourceError>,
+    ) -> Result<Self, ConfigError> {
+        let built: Result<Vec<(String, BoxSource)>, ConfigError> = sources
+            .iter()
+            .map(|settings| watching(settings, stored, &watch))
+            .collect();
+
+        Ok(Self {
+            sources: built?,
+            keep: Keep::new(),
+        })
+    }
+}
+
+/// A source type, as the registry runs it: it reads its sources' configs and its defaults,
+/// and builds all of its sources at once, for a run or a peek. A type implements it through
+/// [`TypedSourceType`], unless it reads its configs some other way.
 pub trait SourceType: Send + Sync {
     /// The config's `type` it reads.
     fn kind(&self) -> &'static str;
@@ -99,7 +203,8 @@ pub trait SourceType: Send + Sync {
     fn needs(&self, configs: &Configs) -> Needs;
 
     /// Builds this type's sources from their configs, every stored state of this type,
-    /// configured or not, the policy and the services.
+    /// configured or not, the policy and the services: one source for each config, under
+    /// the key `watched` gives it.
     fn build(
         &self,
         configs: Configs,
@@ -107,6 +212,91 @@ pub trait SourceType: Send + Sync {
         policy: Policy,
         services: &Services,
     ) -> Result<Built, ConfigError>;
+}
+
+/// A source type whose sources' settings are `Settings`, which it builds from their settings
+/// as they run. It's a [`SourceType`] with the reading of its configs and defaults provided.
+pub trait TypedSourceType: Send + Sync {
+    /// Its sources' settings.
+    type Settings: SourceSettings;
+
+    /// The config's `type` it reads.
+    const KIND: &'static str;
+
+    /// The services its sources need, such as the Pub/Sub engine: none, unless it says.
+    fn needs(&self, _configs: &Configs<Self::Settings>) -> Needs {
+        Needs::new()
+    }
+
+    /// Builds its sources from their settings as they run, every stored state of this type,
+    /// configured or not, the policy and the services: one source for each, under its key.
+    fn build(
+        &self,
+        configs: Configs<Self::Settings>,
+        stored: Stored,
+        policy: Policy,
+        services: &Services,
+    ) -> Result<Built, ConfigError>;
+}
+
+/// `configs` with each source's settings read as `S`, as they run.
+fn running<S: SourceSettings>(configs: &Configs) -> Result<Configs<S>, ConfigError> {
+    let defaults = configs.defaults.as_ref();
+
+    let sources: Result<Vec<S>, ConfigError> = configs
+        .sources
+        .iter()
+        .map(|source| S::running(source, defaults))
+        .collect();
+
+    Ok(Configs {
+        sources: sources?,
+        defaults: configs.defaults.clone(),
+        directory: configs.directory.clone(),
+    })
+}
+
+impl<T: TypedSourceType> SourceType for T {
+    fn kind(&self) -> &'static str {
+        T::KIND
+    }
+
+    fn check_defaults(&self, defaults: &Value) -> Result<(), ConfigError> {
+        T::Settings::defaults(Some(defaults))?;
+
+        Ok(())
+    }
+
+    fn watched(
+        &self,
+        source: &SourceConfig,
+        defaults: Option<&Value>,
+    ) -> Result<Watched, ConfigError> {
+        let running = T::Settings::running(source, defaults)?;
+
+        Ok(Watched {
+            key: running.key(),
+            quiet_after: running.quiet_after(),
+        })
+    }
+
+    // A config the registry starts is checked first, so its sources read; one that doesn't
+    // needs nothing, and fails to build.
+    fn needs(&self, configs: &Configs) -> Needs {
+        running::<T::Settings>(configs)
+            .map(|typed| TypedSourceType::needs(self, &typed))
+            .unwrap_or_default()
+    }
+
+    fn build(
+        &self,
+        configs: Configs,
+        stored: Stored,
+        policy: Policy,
+        services: &Services,
+    ) -> Result<Built, ConfigError> {
+        TypedSourceType::build(self, running(&configs)?, stored, policy, services)
+    }
 }
 
 /// Why a watch set's services or sources couldn't be started.
@@ -133,6 +323,47 @@ fn duplicate_keys(watched: &[Watched]) -> BTreeSet<String> {
     }
 
     duplicates
+}
+
+/// The states in `stored` of the type `kind`.
+fn of_type(stored: &Stored, kind: &str) -> Stored {
+    stored
+        .iter()
+        .filter(|(_key, state)| state.get("type").and_then(Value::as_str) == Some(kind))
+        .map(|(key, state)| (key.clone(), state.clone()))
+        .collect()
+}
+
+/// Checks that `built`, the type `kind`'s, holds one source for each key in `expected`, and
+/// no other.
+fn check_built(kind: &str, built: &Built, expected: &BTreeSet<String>) -> Result<(), ConfigError> {
+    let keys: BTreeSet<String> = built
+        .sources
+        .iter()
+        .map(|(key, _source)| key.clone())
+        .collect();
+
+    if keys == *expected && built.sources.len() == expected.len() {
+        Ok(())
+    } else {
+        Err(ConfigError::Type {
+            kind: kind.to_owned(),
+            error: "it built sources other than those configured".into(),
+        })
+    }
+}
+
+/// `sources` in the order of `keys`, the config's.
+fn in_order(mut sources: Vec<(String, BoxSource)>, keys: &[String]) -> Vec<(String, BoxSource)> {
+    let position = |key: &String| keys.iter().position(|ordered| ordered == key);
+
+    sources.sort_by(|(left, _left), (right, _right)| {
+        position(left)
+            .cmp(&position(right))
+            .then_with(|| left.cmp(right))
+    });
+
+    sources
 }
 
 /// The source and service types a program runs, by name.
@@ -247,6 +478,15 @@ impl Registry {
             .find(|source| self.key(config, source).is_ok_and(|found| found == key))
     }
 
+    /// The keys of `config`'s sources, in its order.
+    fn keys(&self, config: &Config) -> Result<Vec<String>, ConfigError> {
+        config
+            .sources()
+            .iter()
+            .map(|source| self.key(config, source))
+            .collect()
+    }
+
     /// `config` with `source` added, or replacing the one with its key in place.
     pub fn with_source(
         &self,
@@ -254,14 +494,11 @@ impl Registry {
         source: SourceConfig,
     ) -> Result<Config, ConfigError> {
         let key = self.key(config, &source)?;
+        let position = self.keys(config)?.iter().position(|found| *found == key);
         let mut sources = config.sources().to_vec();
 
-        let existing = sources
-            .iter_mut()
-            .find(|existing| self.key(config, existing).is_ok_and(|found| found == key));
-
-        match existing {
-            Some(existing) => *existing = source,
+        match position {
+            Some(position) => sources[position] = source,
             None => sources.push(source),
         }
 
@@ -272,21 +509,19 @@ impl Registry {
     }
 
     /// `config` without the sources whose keys are in `keys`.
-    pub fn without(&self, config: &Config, keys: &BTreeSet<String>) -> Config {
-        let sources = config
+    pub fn without(&self, config: &Config, keys: &BTreeSet<String>) -> Result<Config, ConfigError> {
+        let kept: Vec<SourceConfig> = config
             .sources()
             .iter()
-            .filter(|source| {
-                self.key(config, source)
-                    .is_ok_and(|key| !keys.contains(&key))
-            })
-            .cloned()
+            .zip(self.keys(config)?)
+            .filter(|(_source, key)| !keys.contains(key))
+            .map(|(source, _key)| source.clone())
             .collect();
 
-        Config {
-            sources: Some(sources),
+        Ok(Config {
+            sources: Some(kept),
             ..config.clone()
-        }
+        })
     }
 
     /// `config`'s sources by type, each with its type, its defaults and `directory`, in the
@@ -319,8 +554,22 @@ impl Registry {
             .collect()
     }
 
+    /// The keys of a type's `configs`, one of `config`'s types, as its `watched` gives them.
+    fn expected(
+        &self,
+        config: &Config,
+        configs: &Configs,
+    ) -> Result<BTreeSet<String>, ConfigError> {
+        configs
+            .sources
+            .iter()
+            .map(|source| self.key(config, source))
+            .collect()
+    }
+
     /// Builds the sources of each type in `by_type`, from its stored states in `stored`, in
-    /// `config`'s order, keeping the stored states each type still needs.
+    /// `config`'s order, keeping the stored states each type still needs. A type must build
+    /// one source for each of its configs, under the key `watched` gives it.
     fn build(
         &self,
         config: &Config,
@@ -334,34 +583,19 @@ impl Registry {
 
         for (source_type, configs) in by_type {
             let kind = source_type.kind();
+            let expected = self.expected(config, &configs)?;
 
-            let of_type: Stored = stored
-                .iter()
-                .filter(|(_key, state)| state.get("type").and_then(Value::as_str) == Some(kind))
-                .map(|(key, state)| (key.clone(), state.clone()))
-                .collect();
-
-            let built = source_type.build(configs, of_type, policy, services)?;
+            let built = source_type.build(configs, of_type(stored, kind), policy, services)?;
+            check_built(kind, &built, &expected)?;
 
             sources.extend(built.sources);
             keep.extend(built.keep);
         }
 
-        let order: Vec<String> = self
-            .watched(config)?
-            .into_iter()
-            .map(|watched| watched.key)
-            .collect();
-
-        let position = |key: &String| order.iter().position(|ordered| ordered == key);
-
-        sources.sort_by(|(left, _left), (right, _right)| {
-            position(left)
-                .cmp(&position(right))
-                .then_with(|| left.cmp(right))
-        });
-
-        Ok(Built { sources, keep })
+        Ok(Built {
+            sources: in_order(sources, &self.keys(config)?),
+            keep,
+        })
     }
 
     /// Starts every source `config` watches, from `stored`, for `policy`: first the services
@@ -375,6 +609,8 @@ impl Registry {
         stored: &Stored,
         policy: Policy,
     ) -> Result<(Services, Built), StartError> {
+        self.check(config)?;
+
         let by_type = self.by_type(config, directory)?;
 
         let needs: Needs = by_type
@@ -469,8 +705,9 @@ mod tests {
     }
 
     /// A test type whose sources are named, keyed `<kind>:<name>`, with a `quiet_after` its
-    /// defaults can give. They need the clock; one named `broken` can't be built, and one
-    /// named `needs-state` can't be built for a run without a state file; the type
+    /// defaults can give. They need the clock; one named `broken` can't be built, one named
+    /// `needs-state` can't be built for a run without a state file, and one named
+    /// `misnamed` is built under another key; the type
     /// keeps each state of its own no longer configured for its first source, and logs the
     /// stored states it's given.
     struct Named {
@@ -544,7 +781,13 @@ mod tests {
                     return Err(InvalidSetting("needs --state".to_owned()).into());
                 }
 
-                sources.push((key, Box::new(Idle)));
+                let built_as = if key.ends_with(":misnamed") {
+                    format!("{}:other", self.kind)
+                } else {
+                    key
+                };
+
+                sources.push((built_as, Box::new(Idle)));
             }
 
             let first = sources.first().map(|(key, _source)| key.clone());
@@ -644,7 +887,9 @@ mod tests {
         .unwrap();
 
         let replaced = registry.with_source(&config, replacement.clone()).unwrap();
-        let removed = registry.without(&config, &BTreeSet::from(["tally:a".to_owned()]));
+        let removed = registry
+            .without(&config, &BTreeSet::from(["tally:a".to_owned()]))
+            .unwrap();
 
         assert_eq!(replaced.sources()[0], replacement);
         assert_eq!(replaced.sources().len(), 3);
@@ -742,5 +987,59 @@ mod tests {
         assert!(matches!(stateless, Err(StartError::Sources(_))));
         assert!(stateful.is_ok());
         assert!(peek.is_ok());
+    }
+
+    #[tokio::test]
+    async fn start_refuses_a_config_that_fails_its_check_and_a_type_that_builds_other_keys() {
+        let registry = registry(&Log::default());
+        let twice = Config {
+            sources: Some(vec![
+                SourceConfig::new(
+                    "tally",
+                    serde_json::from_value(serde_json::json!({"name": "a"})).unwrap(),
+                ),
+                SourceConfig::new(
+                    "tally",
+                    serde_json::from_value(serde_json::json!({"name": "a"})).unwrap(),
+                ),
+            ]),
+            ..Config::default()
+        };
+        let misnamed = registry
+            .parse(
+                r#"{"sources": [{"type": "tally", "name": "misnamed"}]}"#,
+                true,
+            )
+            .unwrap();
+        let stored = Stored::new();
+        let start = |config| registry.start(config, Path::new("/home/me"), &stored, Policy::Peek);
+
+        let refused = start(&twice).await;
+        let other = start(&misnamed).await;
+
+        assert!(matches!(
+            refused,
+            Err(StartError::Sources(ConfigError::Invalid(_)))
+        ));
+        assert!(
+            matches!(other, Err(StartError::Sources(ConfigError::Type { kind, .. })) if kind == "tally")
+        );
+    }
+
+    #[test]
+    fn without_and_with_source_fail_on_a_source_whose_key_cannot_be_derived() {
+        let registry = registry(&Log::default());
+        let unnamed = Config {
+            sources: Some(vec![SourceConfig::new("tally", serde_json::Map::new())]),
+            ..Config::default()
+        };
+        let source: SourceConfig =
+            serde_json::from_value(serde_json::json!({"type": "tally", "name": "a"})).unwrap();
+
+        let without = registry.without(&unnamed, &BTreeSet::from(["tally:a".to_owned()]));
+        let with_source = registry.with_source(&unnamed, source);
+
+        assert!(without.is_err());
+        assert!(with_source.is_err());
     }
 }

@@ -533,7 +533,7 @@ fn remove_sources(
 
     if !removed.is_empty() {
         registry
-            .save(&registry.without(&config, &removed), path)
+            .save(&registry.without(&config, &removed)?, path)
             .with_context(|| format!("saving the config {}", path.display()))?;
     }
 

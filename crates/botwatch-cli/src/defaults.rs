@@ -7,17 +7,19 @@ use std::path::PathBuf;
 use anyhow::Context;
 use anyhow::bail;
 use botwatch::command;
-use botwatch::command::CommandDefaults;
+use botwatch::command::CommandConfig;
 use botwatch::config::Config;
 use botwatch::file;
+use botwatch::file::FileConfig;
 use botwatch::files;
 use botwatch::git;
+use botwatch::git::GitConfig;
 use botwatch::github;
-use botwatch::github::GitHubDefaults;
+use botwatch::github::GitHubConfig;
 use botwatch::registry::Registry;
-use botwatch::settings::LocalDefaults;
+use botwatch::registry::SourceSettings;
 use botwatch::slack;
-use botwatch::slack::SlackDefaults;
+use botwatch::slack::SlackConfig;
 use botwatch::yaml;
 use serde_json::Map;
 use serde_json::Value;
@@ -138,17 +140,21 @@ fn merged(existing: &Value, given: Map<String, Value>, is_reset: bool) -> Value 
     Value::Object(settings)
 }
 
+/// Defaults from `settings`, which must fit the settings `S`, as its type writes them.
+fn normalized_as<S: SourceSettings>(settings: &Value) -> anyhow::Result<Value> {
+    Ok(serde_json::to_value(S::defaults(Some(settings))?)?)
+}
+
 /// The type `kind`'s defaults, from `settings`, which must fit it, as its type writes them.
 fn normalized(kind: &str, settings: &Value) -> anyhow::Result<Value> {
-    let value = match kind {
-        file::TYPE | git::TYPE => serde_json::to_value(LocalDefaults::read(Some(settings))?)?,
-        command::TYPE => serde_json::to_value(CommandDefaults::read(Some(settings))?)?,
-        github::TYPE => serde_json::to_value(GitHubDefaults::read(Some(settings))?)?,
-        slack::TYPE => serde_json::to_value(SlackDefaults::read(Some(settings))?)?,
+    match kind {
+        slack::TYPE => normalized_as::<SlackConfig>(settings),
+        github::TYPE => normalized_as::<GitHubConfig>(settings),
+        file::TYPE => normalized_as::<FileConfig>(settings),
+        git::TYPE => normalized_as::<GitConfig>(settings),
+        command::TYPE => normalized_as::<CommandConfig>(settings),
         other => bail!("{other} sources aren't supported yet"),
-    };
-
-    Ok(value)
+    }
 }
 
 /// Sets the defaults `args` give, and says whether that `updated` or left `unchanged` them.

@@ -10,7 +10,6 @@ use serde::Deserialize;
 use serde::Deserializer;
 use serde::Serialize;
 use serde::Serializer;
-use serde_json::Value;
 
 use crate::duration;
 use crate::duration::Span;
@@ -99,18 +98,6 @@ pub struct LocalDefaults {
     /// The `quiet_after` of each source that doesn't set its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_after: Option<Span>,
-}
-
-impl LocalDefaults {
-    /// The defaults a config gives every source of a local type, read from `written`, as the
-    /// config writes them, or none without it.
-    pub fn read(written: Option<&Value>) -> Result<Self, serde_json::Error> {
-        let defaults: Option<Self> = written
-            .map(|written| serde_json::from_value(written.clone()))
-            .transpose()?;
-
-        Ok(defaults.unwrap_or_default())
-    }
 }
 
 /// Checks that `value`, the setting `name`, is more than zero, if given.
