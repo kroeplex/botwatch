@@ -1241,8 +1241,10 @@ it once the sources are closed, before the engine.
   started it ends: one of the async runtime's, which each last as long as
   the run. A command whose botwatch has already gone by then doesn't run. The
   signal reaches only that process, not what it starts, which runs on until
-  it exits or next writes to a closed pipe. Elsewhere, a botwatch that dies
-  leaves its commands running.
+  it exits or next writes to a closed pipe. A command also runs on if the
+  kernel refuses to set the signal, as a sandbox may, or clears it, as it does
+  for a set-user-ID, set-group-ID or file-capability program such as `sudo`.
+  Elsewhere, a botwatch that dies leaves its commands running.
 - **stderr.** A command's stderr is read until it closes, up to 3s after the
   command exits, as something it started outside its group may hold it
   open.
