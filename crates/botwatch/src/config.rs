@@ -27,6 +27,9 @@ use crate::gcp_iam::GcpIamConfig;
 use crate::gcp_iam::GcpIamDefaults;
 use crate::git;
 use crate::git::GitConfig;
+use crate::github;
+use crate::github::GitHubConfig;
+use crate::github::GitHubDefaults;
 use crate::pubsub;
 use crate::pubsub::PubsubConfig;
 use crate::pubsub::PubsubDefaults;
@@ -35,6 +38,9 @@ use crate::pubsub::rings::RingConfig;
 use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::settings::LocalDefaults;
+use crate::slack;
+use crate::slack::SlackConfig;
+use crate::slack::SlackDefaults;
 use crate::source::BoxSource;
 use crate::source::SourceError;
 use crate::yaml;
@@ -86,10 +92,10 @@ pub enum Ack {
 #[serde(deny_unknown_fields)]
 pub struct Defaults {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub slack: Option<Value>,
+    pub slack: Option<SlackDefaults>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub github: Option<Value>,
+    pub github: Option<GitHubDefaults>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<LocalDefaults>,
@@ -111,6 +117,9 @@ pub struct Defaults {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SourceConfig {
+    /// A Slack conversation's top level, or one of its threads.
+    Slack(SlackConfig),
+
     /// The records appended to a JSON-lines file.
     File(FileConfig),
 
@@ -124,39 +133,49 @@ pub enum SourceConfig {
 
     /// A command's output.
     Command(CommandConfig),
+
+    /// A pull request's comments, reviews, head, state and checks.
+    #[serde(rename = "github")]
+    GitHub(GitHubConfig),
 }
 
 impl SourceConfig {
     /// Its key, derived from what it watches, such as `file:/home/me/session.jsonl`.
     pub fn key(&self) -> String {
         match self {
+            Self::Slack(source) => source.key(),
             Self::File(source) => source.key(),
             Self::Git(source) => source.key(),
             Self::Pubsub(source) => source.key(),
             Self::GcpIam(source) => source.key(),
             Self::Command(source) => source.key(),
+            Self::GitHub(source) => source.key(),
         }
     }
 
     /// Its `type`.
     pub fn kind(&self) -> &'static str {
         match self {
+            Self::Slack(_) => slack::TYPE,
             Self::File(_) => file::TYPE,
             Self::Git(_) => git::TYPE,
             Self::Pubsub(_) => pubsub::TYPE,
             Self::GcpIam(_) => gcp_iam::TYPE,
             Self::Command(_) => command::TYPE,
+            Self::GitHub(_) => github::TYPE,
         }
     }
 
     /// How long it can go quiet before it's reported, if ever.
     pub fn quiet_after(&self) -> Option<Duration> {
         let quiet_after = match self {
+            Self::Slack(source) => source.quiet_after,
             Self::File(source) => source.quiet_after,
             Self::Git(source) => source.quiet_after,
             Self::Pubsub(source) => source.quiet_after,
             Self::GcpIam(source) => source.quiet_after,
             Self::Command(source) => source.quiet_after,
+            Self::GitHub(source) => source.quiet_after,
         };
 
         quiet_after.map(|Span(duration)| duration)
@@ -165,11 +184,13 @@ impl SourceConfig {
     /// Checks the settings serde can't.
     pub fn check(&self) -> Result<(), InvalidSetting> {
         match self {
+            Self::Slack(source) => source.check(),
             Self::File(source) => source.check(),
             Self::Git(source) => source.check(),
             Self::Pubsub(source) => source.check(),
             Self::GcpIam(source) => source.check(),
             Self::Command(source) => source.check(),
+            Self::GitHub(source) => source.check(),
         }
     }
 
@@ -177,6 +198,9 @@ impl SourceConfig {
     /// unset.
     pub fn resolve(&self, defaults: &Defaults) -> Self {
         match self {
+            Self::Slack(source) => {
+                Self::Slack(source.resolve(&defaults.slack.clone().unwrap_or_default()))
+            }
             Self::File(source) => {
                 Self::File(source.resolve(&defaults.file.clone().unwrap_or_default()))
             }
@@ -192,12 +216,17 @@ impl SourceConfig {
             Self::Command(source) => {
                 Self::Command(source.resolve(&defaults.command.clone().unwrap_or_default()))
             }
+            Self::GitHub(source) => {
+                Self::GitHub(source.resolve(&defaults.github.clone().unwrap_or_default()))
+            }
         }
     }
 
-    /// Its source, from its stored state, or with `once`, for one look. A command runs in
-    /// `config_directory` unless it sets its own. A Pub/Sub or `gcp_iam` source needs its
-    /// client, so its type builds it instead.
+    /// Its source, from its stored state, or with `once`, for one look, for a type whose
+    /// sources are each built on their own. A command runs in `config_directory` unless it
+    /// sets its own. A Slack, GitHub, Pub/Sub or `gcp_iam` source is built by its type,
+    /// [`slack::SlackType`], [`github::GitHubType`], [`pubsub::PubsubType`] or
+    /// [`gcp_iam::GcpIamType`], with the rest of its type's sources and their client.
     pub fn watch(
         &self,
         stored: Option<&Value>,
@@ -205,23 +234,35 @@ impl SourceConfig {
         config_directory: &Path,
     ) -> Result<BoxSource, SourceError> {
         match self {
+            Self::Slack(_) => Err(SourceError::Failed(
+                "a Slack source is built with the rest of its type".into(),
+            )),
             Self::File(source) => source.watch(stored, once),
             Self::Git(source) => source.watch(stored, once),
             Self::Command(source) => source.watch(stored, once, config_directory),
-            Self::Pubsub(_) | Self::GcpIam(_) => Err(SourceError::Failed(Box::new(
-                InvalidSetting(format!("a {} source is built by its type", self.kind())),
-            ))),
+            Self::GitHub(_) => Err(SourceError::Failed(
+                "a GitHub source is built by its type, with its client".into(),
+            )),
+            Self::Pubsub(_) | Self::GcpIam(_) => Err(SourceError::Failed(
+                format!(
+                    "a {} source is built by its type, with its client",
+                    self.kind()
+                )
+                .into(),
+            )),
         }
     }
 
     /// Where a stored state says the source is up to, for people.
     pub fn describe(&self, stored: &Value) -> Option<String> {
         match self {
+            Self::Slack(_) => SlackConfig::describe(stored),
             Self::File(_) => FileConfig::describe(stored),
             Self::Git(_) => GitConfig::describe(stored),
             Self::Pubsub(_) => PubsubConfig::describe(stored),
             Self::GcpIam(_) => GcpIamConfig::describe(stored),
             Self::Command(_) => CommandConfig::describe(stored),
+            Self::GitHub(_) => GitHubConfig::describe(stored),
         }
     }
 }

@@ -10,6 +10,7 @@ use botwatch::config::Config;
 use botwatch::config::Defaults;
 use botwatch::files;
 use botwatch::gcp_iam::GcpIamDefaults;
+use botwatch::github::GitHubDefaults;
 use botwatch::pubsub::PubsubDefaults;
 use botwatch::yaml;
 use serde_json::Map;
@@ -53,6 +54,26 @@ pub struct DefaultsArgs {
     #[arg(long, value_name = "BYTES")]
     max_message: Option<u64>,
 
+    /// Slack only: how often to poll while active.
+    #[arg(long, value_name = "DURATION")]
+    active_poll_interval: Option<String>,
+
+    /// Slack only: how long a conversation stays active after a message.
+    #[arg(long, value_name = "DURATION")]
+    active_window: Option<String>,
+
+    /// Slack only: how long after a message's posting an edit to it is reported.
+    #[arg(long, value_name = "DURATION")]
+    edit_window: Option<String>,
+
+    /// Slack only: have each top level discover threads.
+    #[arg(long, overrides_with = "no_discover_threads")]
+    discover_threads: bool,
+
+    /// Slack only: have no top level discover threads.
+    #[arg(long, overrides_with = "discover_threads")]
+    no_discover_threads: bool,
+
     /// Slack and GitHub only: skip matching events, as a YAML mapping; repeatable.
     #[arg(long, value_name = "RULE")]
     exclude: Vec<String>,
@@ -66,6 +87,9 @@ fn given_settings(args: &DefaultsArgs) -> anyhow::Result<Map<String, Value>> {
         ("poll_interval", &args.poll_interval),
         ("delay", &args.delay),
         ("timeout", &args.timeout),
+        ("active_poll_interval", &args.active_poll_interval),
+        ("active_window", &args.active_window),
+        ("edit_window", &args.edit_window),
         ("quiet_after", &args.quiet_after),
     ];
 
@@ -77,6 +101,13 @@ fn given_settings(args: &DefaultsArgs) -> anyhow::Result<Map<String, Value>> {
 
     if let Some(max_message) = args.max_message {
         settings.insert("max_message".to_owned(), max_message.into());
+    }
+
+    if args.discover_threads || args.no_discover_threads {
+        settings.insert(
+            "discover_threads".to_owned(),
+            Value::Bool(args.discover_threads),
+        );
     }
 
     if !args.exclude.is_empty() {
@@ -108,6 +139,10 @@ fn with_type_defaults(
     settings: Value,
 ) -> anyhow::Result<Defaults> {
     let updated = match kind {
+        "slack" => Defaults {
+            slack: Some(serde_json::from_value(settings)?),
+            ..defaults.clone()
+        },
         "file" => Defaults {
             file: Some(serde_json::from_value(settings)?),
             ..defaults.clone()
@@ -118,6 +153,10 @@ fn with_type_defaults(
         },
         "command" => Defaults {
             command: Some(serde_json::from_value(settings)?),
+            ..defaults.clone()
+        },
+        "github" => Defaults {
+            github: Some(serde_json::from_value::<GitHubDefaults>(settings)?),
             ..defaults.clone()
         },
         "pubsub" => Defaults {
@@ -137,9 +176,11 @@ fn with_type_defaults(
 /// The type `kind`'s defaults as a config writes them, `{}` for none.
 fn written(defaults: &Defaults, kind: &str) -> anyhow::Result<Value> {
     let value = match kind {
+        "slack" => serde_json::to_value(defaults.slack.clone().unwrap_or_default())?,
         "file" => serde_json::to_value(defaults.file.clone().unwrap_or_default())?,
         "git" => serde_json::to_value(defaults.git.clone().unwrap_or_default())?,
         "command" => serde_json::to_value(defaults.command.clone().unwrap_or_default())?,
+        "github" => serde_json::to_value(defaults.github.clone().unwrap_or_default())?,
         "pubsub" => serde_json::to_value(defaults.pubsub.clone().unwrap_or_default())?,
         "gcp_iam" => serde_json::to_value(defaults.gcp_iam.clone().unwrap_or_default())?,
         other => bail!("{other} sources aren't supported yet"),
@@ -233,6 +274,35 @@ mod tests {
         assert_eq!(
             serde_json::to_value(written).unwrap(),
             serde_json::json!({"quiet_after": "72h"})
+        );
+    }
+
+    #[test]
+    fn set_defaults_sets_slacks_rules_and_thread_discovery() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("watch.yaml");
+
+        let set = set_defaults(&args(
+            &config,
+            r#"slack --discover-threads --edit-window 5m --exclude {"user":"U0123BOT"}"#,
+        ))
+        .unwrap();
+
+        let written = Config::load(&config)
+            .unwrap()
+            .defaults
+            .unwrap()
+            .slack
+            .unwrap();
+
+        assert_eq!(set, "updated");
+        assert_eq!(
+            serde_json::to_value(written).unwrap(),
+            serde_json::json!({
+                "exclude": [{"user": "U0123BOT"}],
+                "edit_window": "5m",
+                "discover_threads": true,
+            })
         );
     }
 

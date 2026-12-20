@@ -108,6 +108,7 @@ fn without_delays(config: &Config) -> Config {
         .iter()
         .cloned()
         .map(|source| match source {
+            SourceConfig::Slack(_) => source,
             SourceConfig::File(mut source) => {
                 source.delay = Some(Span::default());
 
@@ -128,7 +129,7 @@ fn without_delays(config: &Config) -> Config {
 
                 SourceConfig::Pubsub(source)
             }
-            SourceConfig::GcpIam(source) => SourceConfig::GcpIam(source),
+            undelayed @ (SourceConfig::GitHub(_) | SourceConfig::GcpIam(_)) => undelayed,
         })
         .collect();
 
@@ -150,7 +151,7 @@ fn plan(
     let context = run::build_context(config_path, true)?;
     let clients = Clients::of(config, false)?;
 
-    let built = run::registry(&clients)
+    let built = run::registry(config, &clients)?
         .build(&without_delays(config), &state.sources, &context)
         .context("starting the sources")?;
 

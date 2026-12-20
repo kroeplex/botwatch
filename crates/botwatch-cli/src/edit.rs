@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use anyhow::Context;
 use botwatch::config::Config;
@@ -13,33 +14,40 @@ use botwatch::files;
 use botwatch::git;
 use botwatch::settings::LocalPath;
 use botwatch::yaml;
+use regex::Regex;
 use serde_json::Map;
 use serde_json::Value;
 
-/// The source types `add` knows of, ported or not.
+/// The source types `add` knows of.
 pub const SOURCE_TYPES: [&str; 7] = [
     "slack", "github", "file", "git", "pubsub", "gcp_iam", "command",
 ];
 
-/// The source types this botwatch can add.
-const PORTED_TYPES: [&str; 5] = ["file", "git", "pubsub", "gcp_iam", "command"];
+/// A pull request, as `OWNER/REPO#NUMBER` or its URL, with anything after the number, such as
+/// a tab of its page or a comment's anchor.
+static PULL_REQUEST: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\A(?:https://github\.com/)?([\w.-]+/[\w.-]+)(?:#|/pull/)(\d+)(?:[/?#].*)?\z")
+        .unwrap()
+});
 
 /// Watch a source, creating the config if needed. For a source already watched, the options
-/// given replace its settings, and the rest are kept; --include and --field each replace the
-/// whole list.
+/// given replace its settings, and the rest are kept; --exclude, --include and --field each
+/// replace the whole list.
 #[derive(clap::Args, Debug)]
 pub struct AddArgs {
     /// A YAML (or JSON) file naming the sources to watch.
     #[arg(long)]
     pub config: PathBuf,
 
-    /// The kind of source: file, git, pubsub, gcp_iam or command.
+    /// The kind of source: slack, github, file, git, pubsub, gcp_iam or command.
     #[arg(value_name = "TYPE", value_parser = SOURCE_TYPES)]
     pub kind: String,
 
-    /// For file, its path; for git, the repository's path; for pubsub, the subscription's full
-    /// name, projects/PROJECT/subscriptions/NAME; for gcp_iam, the resource, projects/PROJECT
-    /// or buckets/BUCKET; for command, a name for it, such as app-log.
+    /// For slack, the conversation ID, e.g. C0123456789; for github, the pull request as
+    /// OWNER/REPO#NUMBER or its URL; for file, its path; for git, the repository's path; for
+    /// pubsub, the subscription's full name, projects/PROJECT/subscriptions/NAME; for gcp_iam,
+    /// the resource, projects/PROJECT or buckets/BUCKET; for command, a name for it, such as
+    /// app-log.
     pub target: String,
 
     /// Command only, and required for a new source: the command to run and its arguments,
@@ -47,6 +55,10 @@ pub struct AddArgs {
     /// its directory.
     #[arg(last = true, value_name = "COMMAND")]
     pub argv: Vec<String>,
+
+    /// Slack only: a thread's first message ts, to watch just that thread.
+    #[arg(long, value_name = "TS")]
+    pub thread: Option<String>,
 
     /// Git only, and required: the ref to watch, such as main or refs/heads/main; a short name
     /// is resolved to its full name.
@@ -63,13 +75,14 @@ pub struct AddArgs {
     #[arg(long, value_name = "PRINCIPAL")]
     pub member: Option<String>,
 
-    /// Where it starts until it has saved state: a byte offset (file); the full SHA of a commit
-    /// (git); a time such as 2026-08-01T16:00:00Z, reporting the messages published since that
-    /// the subscription still holds (pubsub); the bindings already known of, as a YAML list of
-    /// {role, member, condition}, so '[]' reports every binding the first poll finds
-    /// (gcp_iam); for command, the output already known of, such as '' to report the first
-    /// poll's, the ids as a JSON list for a json poll, such as '[]', or the first cursor for a
-    /// stream (default: the run that first watches it).
+    /// Where it starts until it has saved state: the newest ts (slack) or time such as
+    /// 2026-08-01T16:00:00Z (github) already read there, not that of your own reply; a byte
+    /// offset (file); the full SHA of a commit (git); a time (pubsub), reporting the messages
+    /// published since that the subscription still holds; the bindings already known of
+    /// (gcp_iam), as a YAML list of {role, member, condition}, so '[]' reports every binding
+    /// the first poll finds; for command, the output already known of, such as '' to report
+    /// the first poll's, the ids as a JSON list for a json poll, such as '[]', or the first
+    /// cursor for a stream (default: the run that first watches it).
     #[arg(long, value_name = "POSITION")]
     pub start_after: Option<String>,
 
@@ -123,14 +136,35 @@ pub struct AddArgs {
     #[arg(long, value_name = "BYTES")]
     pub max_message: Option<u64>,
 
-    /// How often to poll, e.g. 15s; not for pubsub (built in: 1s for file, 5s for git, 1m for
-    /// gcp_iam and command).
+    /// How often to poll, e.g. 15s; for slack, while quiet; not for pubsub (built in: 30s for
+    /// slack, 1m for github, 1s for file, 5s for git, 1m for gcp_iam and command).
     #[arg(long, value_name = "DURATION")]
     pub poll_interval: Option<String>,
 
-    /// File, git, pubsub and command only: hold what a source finds, and report it this long
-    /// after the first, with whatever it finds meanwhile, e.g. 60s; 0s reports at once (built
-    /// in: 0s).
+    /// Slack only: how often to poll while active (built in: 10s).
+    #[arg(long, value_name = "DURATION")]
+    pub active_poll_interval: Option<String>,
+
+    /// Slack only: how long a conversation stays active after a message (built in: 10m).
+    #[arg(long, value_name = "DURATION")]
+    pub active_window: Option<String>,
+
+    /// Slack only: how long after a message's posting an edit to it is reported; 0s reports
+    /// none (built in: 15m).
+    #[arg(long, value_name = "DURATION")]
+    pub edit_window: Option<String>,
+
+    /// Slack only: on a conversation's top level, also announce a reply in any of its threads
+    /// that no source watches, as slack.thread_active (built in: off).
+    #[arg(long, overrides_with = "no_discover_threads")]
+    pub discover_threads: bool,
+
+    /// Slack only: don't discover threads.
+    #[arg(long, overrides_with = "discover_threads")]
+    pub no_discover_threads: bool,
+
+    /// Hold what a source finds, and report it this long after the first, with whatever it
+    /// finds meanwhile, e.g. 60s; 0s reports at once (built in: 0s).
     #[arg(long, value_name = "DURATION")]
     pub delay: Option<String>,
 
@@ -144,6 +178,12 @@ pub struct AddArgs {
     /// (built in: never).
     #[arg(long, value_name = "DURATION")]
     pub quiet_after: Option<String>,
+
+    /// Slack and GitHub only: skip matching events: a YAML mapping of user and text (a regex),
+    /// plus bot_id and username for slack, and type (such as github.head_changed) for github,
+    /// e.g. "{user: U0123BOT}"; repeatable, together replacing the whole list.
+    #[arg(long, value_name = "RULE")]
+    pub exclude: Vec<String>,
 }
 
 /// Stop watching sources, by key. Their state is dropped on the next run.
@@ -196,6 +236,16 @@ fn parse_include(options: &[String]) -> anyhow::Result<Map<String, Value>> {
     Ok(rule)
 }
 
+/// The repository and number of the pull request `target` names, as `OWNER/REPO#NUMBER`,
+/// `OWNER/REPO/pull/NUMBER` or its URL on github.com, with anything after the number.
+fn parse_pull_request(target: &str) -> anyhow::Result<(String, u64)> {
+    let parsed = PULL_REQUEST
+        .captures(target)
+        .and_then(|captures| Some((captures[1].to_owned(), captures[2].parse().ok()?)));
+
+    parsed.with_context(|| format!("not a pull request such as octo-org/octo-repo#26: {target}"))
+}
+
 /// The repository at `path`, made absolute, and the full name of the ref `name` stands for
 /// there, as git resolves it.
 fn resolve_ref(path: &str, name: &str) -> anyhow::Result<(LocalPath, String)> {
@@ -211,19 +261,13 @@ fn resolve_ref(path: &str, name: &str) -> anyhow::Result<(LocalPath, String)> {
     Ok((repo, full_name))
 }
 
-/// The thing `add`'s arguments name, as the start of a source config: a file's path made
+/// The thing `add`'s arguments name, as the start of a source config: a Slack conversation,
+/// with its thread if given; a pull request's repository and number; a file's path made
 /// absolute; a repository's, with the full name of its ref; a Pub/Sub subscription, with its
 /// topic; a resource, with its member; or a command's name, with its
 /// `argv`, `cwd` and `env` if given. A command given runs in `--cwd`, or else the directory
 /// `add` runs in.
 fn describe_target(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
-    anyhow::ensure!(
-        PORTED_TYPES.contains(&args.kind.as_str()),
-        "{} sources aren't supported yet: this botwatch adds file, git, pubsub, gcp_iam and \
-         command sources",
-        args.kind
-    );
-
     anyhow::ensure!(
         args.reference.is_some() == (args.kind == "git"),
         "--ref is for git sources, and they need it"
@@ -240,6 +284,12 @@ fn describe_target(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
     );
 
     let is_command = args.kind == "command";
+    let is_slack = args.kind == "slack";
+
+    anyhow::ensure!(
+        is_slack || args.thread.is_none(),
+        "--thread is only for slack sources"
+    );
 
     anyhow::ensure!(
         is_command || (args.argv.is_empty() && args.cwd.is_none() && args.env.is_empty()),
@@ -249,7 +299,16 @@ fn describe_target(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
     let mut target = Map::new();
     target.insert("type".to_owned(), Value::String(args.kind.clone()));
 
-    if is_command {
+    if is_slack {
+        target.insert(
+            "conversation".to_owned(),
+            Value::String(args.target.clone()),
+        );
+
+        if let Some(thread) = &args.thread {
+            target.insert("thread_ts".to_owned(), Value::String(thread.clone()));
+        }
+    } else if is_command {
         target.insert("name".to_owned(), Value::String(args.target.clone()));
 
         if !args.argv.is_empty() {
@@ -264,6 +323,11 @@ fn describe_target(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
         if !args.env.is_empty() {
             target.insert("env".to_owned(), Value::Object(parse_env(&args.env)?));
         }
+    } else if args.kind == "github" {
+        let (repo, pull) = parse_pull_request(&args.target)?;
+
+        target.insert("repo".to_owned(), Value::String(repo));
+        target.insert("pull".to_owned(), Value::from(pull));
     } else if let Some(reference) = &args.reference {
         let (repo, full_name) = resolve_ref(&args.target, reference)?;
 
@@ -300,6 +364,9 @@ fn describe_settings(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
         ("poll_interval", &args.poll_interval),
         ("delay", &args.delay),
         ("timeout", &args.timeout),
+        ("active_poll_interval", &args.active_poll_interval),
+        ("active_window", &args.active_window),
+        ("edit_window", &args.edit_window),
         ("quiet_after", &args.quiet_after),
         ("mode", &args.mode),
         ("format", &args.format),
@@ -331,6 +398,20 @@ fn describe_settings(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
 
     if !args.fields.is_empty() {
         settings.insert("fields".to_owned(), serde_json::json!(args.fields));
+    }
+
+    if args.discover_threads || args.no_discover_threads {
+        settings.insert(
+            "discover_threads".to_owned(),
+            Value::Bool(args.discover_threads),
+        );
+    }
+
+    if !args.exclude.is_empty() {
+        let rules: Result<Vec<Value>, yaml::YamlError> =
+            args.exclude.iter().map(|rule| yaml::parse(rule)).collect();
+
+        settings.insert("exclude".to_owned(), Value::Array(rules?));
     }
 
     Ok(settings)
@@ -649,19 +730,148 @@ mod tests {
     }
 
     #[test]
-    fn add_refuses_an_unported_type_and_a_bad_setting() {
+    fn add_writes_a_pull_request_with_its_exclude_rules() {
         let directory = tempfile::tempdir().unwrap();
         let config = directory.path().join("watch.yaml");
 
-        let unported = add_source(&args(&config, &["slack", "C0123456789"]));
+        let status = add_source(&args(
+            &config,
+            &[
+                "github",
+                "https://github.com/octo-org/octo-repo/pull/26",
+                "--exclude",
+                "{user: kroebot, text: '^🤖'}",
+                "--start-after",
+                "2026-08-01T16:00:00Z",
+            ],
+        ))
+        .unwrap();
+
+        assert_eq!(status, "added github:octo-org/octo-repo#26");
+        assert_eq!(
+            written(&config),
+            serde_json::json!({"sources": [{
+                "type": "github",
+                "repo": "octo-org/octo-repo",
+                "pull": 26,
+                "exclude": [{"user": "kroebot", "text": "^🤖"}],
+                "start_after": "2026-08-01T16:00:00.000Z",
+            }]})
+        );
+    }
+
+    #[test]
+    fn parse_pull_request_reads_each_form() {
+        let forms = [
+            "octo-org/octo-repo#26",
+            "octo-org/octo-repo/pull/26",
+            "https://github.com/octo-org/octo-repo/pull/26",
+            "https://github.com/octo-org/octo-repo/pull/26/files?w=1",
+            "https://github.com/octo-org/octo-repo/pull/26#issuecomment-1",
+        ];
+
+        for form in forms {
+            assert_eq!(
+                parse_pull_request(form).unwrap(),
+                ("octo-org/octo-repo".to_owned(), 26)
+            );
+        }
+
+        assert!(parse_pull_request("octo-repo#26").is_err());
+        assert!(parse_pull_request("octo-org/octo-repo#twenty-six").is_err());
+    }
+
+    #[test]
+    fn add_refuses_a_setting_its_type_does_not_take() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("watch.yaml");
+
         let misplaced = add_source(&args(
             &config,
             &["file", "/var/log/app.jsonl", "--timeout", "5s"],
         ));
 
-        assert!(unported.is_err());
         assert!(misplaced.is_err());
         assert!(!config.exists());
+    }
+
+    #[test]
+    fn add_writes_a_slack_thread_with_its_rules() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("watch.yaml");
+
+        let status = add_source(&args(
+            &config,
+            &[
+                "slack",
+                "C0123456789",
+                "--thread",
+                "1785600000.000200",
+                "--edit-window",
+                "5m",
+                "--exclude",
+                "{user: U0123BOT}",
+                "--start-after",
+                "1785600000.000300",
+            ],
+        ))
+        .unwrap();
+
+        assert_eq!(status, "added slack:C0123456789/1785600000.000200");
+        assert_eq!(
+            written(&config),
+            serde_json::json!({"sources": [{
+                "type": "slack",
+                "conversation": "C0123456789",
+                "thread_ts": "1785600000.000200",
+                "edit_window": "5m",
+                "exclude": [{"user": "U0123BOT"}],
+                "start_after": "1785600000.000300",
+            }]})
+        );
+    }
+
+    #[test]
+    fn add_turns_thread_discovery_on_and_off_and_refuses_it_on_a_thread() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("watch.yaml");
+
+        add_source(&args(
+            &config,
+            &["slack", "C0123456789", "--discover-threads"],
+        ))
+        .unwrap();
+        let on = written(&config)["sources"][0]["discover_threads"].clone();
+        add_source(&args(
+            &config,
+            &["slack", "C0123456789", "--no-discover-threads"],
+        ))
+        .unwrap();
+        let off = written(&config)["sources"][0]["discover_threads"].clone();
+        let on_thread = add_source(&args(
+            &config,
+            &[
+                "slack",
+                "C0123456789",
+                "--thread",
+                "1785600000.000200",
+                "--discover-threads",
+            ],
+        ));
+        let misplaced = add_source(&args(
+            &config,
+            &[
+                "file",
+                "/var/log/app.jsonl",
+                "--thread",
+                "1785600000.000200",
+            ],
+        ));
+
+        assert_eq!(on, Value::Bool(true));
+        assert_eq!(off, Value::Bool(false));
+        assert!(on_thread.is_err());
+        assert!(misplaced.is_err());
     }
 
     #[test]

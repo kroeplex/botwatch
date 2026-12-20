@@ -483,6 +483,12 @@ class _Caller:
         return saved[-1]
 
 
+_PATIENT_QUIET_TIMEOUT = timedelta(seconds=0.5)
+"""The quiet timeout of the runs that wait for activity already made, long
+enough that a loaded machine's slow start and slow git calls still finish
+inside one."""
+
+
 async def _drain(
     caller: _Caller,
     config: _config.Config,
@@ -491,9 +497,9 @@ async def _drain(
 ) -> _state.StateFile:
     """Runs until a run finds nothing new, and the file and git sources have
     reported everything, so that every source has read the last activity
-    before more pushes it off the page. These runs wait longer, so that a
-    loaded machine's slow git calls still finish inside one."""
-    draining = config.model_copy(update={'quiet_timeout': timedelta(seconds=0.5)})
+    before more pushes it off the page. These runs wait
+    :data:`_PATIENT_QUIET_TIMEOUT`."""
+    draining = config.model_copy(update={'quiet_timeout': _PATIENT_QUIET_TIMEOUT})
     state = await caller.run(draining, state)
     for _ in range(100):
         if local.is_caught_up(state) and not any(
@@ -502,6 +508,36 @@ async def _drain(
             break
         state = await caller.run(draining, state)
     assert local.is_caught_up(state), state.sources
+    return state
+
+
+def _has_written(run: _Run, type_: str, id_: str) -> bool:
+    """Whether ``run`` wrote the top level's event of that type and id, new or
+    as a replay."""
+    return any(
+        (line['source'], line['event']['type'], line['event']['id'])
+        == (TOP.key, type_, id_)
+        for line in run.lines
+    )
+
+
+async def _run_until_written(
+    caller: _Caller,
+    config: _config.Config,
+    state: _state.StateFile,
+    type_: str,
+    id_: str,
+) -> _state.StateFile:
+    """Runs until a run writes the top level's event of that type and id, so
+    that what was just posted is read however slowly a loaded machine starts a
+    run. These runs wait :data:`_PATIENT_QUIET_TIMEOUT`."""
+    waiting = config.model_copy(update={'quiet_timeout': _PATIENT_QUIET_TIMEOUT})
+    state = await caller.run(waiting, state)
+    for _ in range(100):
+        if _has_written(caller.runs[-1], type_, id_):
+            break
+        state = await caller.run(waiting, state)
+    assert _has_written(caller.runs[-1], type_, id_), id_
     return state
 
 
@@ -517,8 +553,9 @@ async def _watch_in_runs(
     as a ring source, while messages, edits, comments, reviews, records,
     commits, Pub/Sub messages and command output arrive, and until a run finds
     nothing new and nothing is held.
-    Then, with a run between each, it posts :data:`_REPORTED`, its first
-    reply, and, having removed the thread source, a reply to that thread."""
+    Then it posts :data:`_REPORTED`, its first reply, and, having removed the
+    thread source, a reply to that thread, running after each until it's
+    reported."""
     fake = _fake_slack.FakeSlack()
     fake.post(PARENT)
     fake_github = _fake_github.FakeGitHub()
@@ -565,14 +602,32 @@ async def _watch_in_runs(
         caller.crashes = False
         state = await _drain(caller, config, state, local)
         fake.post(_REPORTED)
-        state = await caller.run(config, state)
+        state = await _run_until_written(
+            caller,
+            config,
+            state,
+            'slack.message_posted',
+            _REPORTED,
+        )
         fake.post(create_ts(14), thread_ts=_REPORTED)
-        state = await caller.run(config, state)
+        state = await _run_until_written(
+            caller,
+            config,
+            state,
+            'slack.thread_active',
+            f'{_REPORTED}/{create_ts(14)}',
+        )
         removed = state.sources[THREAD.key]
         assert isinstance(removed, slack.SlackState)
         config = config.without([THREAD.key])
         fake.post(create_ts(15), thread_ts=PARENT)
-        state = await caller.run(config, state)
+        state = await _run_until_written(
+            caller,
+            config,
+            state,
+            'slack.thread_active',
+            f'{PARENT}/{create_ts(15)}',
+        )
         caller.crashes = False
         await caller.run(config, state)
 
@@ -687,10 +742,13 @@ def _check_edits(watched: _Watched) -> None:
         (timedelta(seconds=0.03), None, 'exit'),
         (timedelta(seconds=0.3), None, 'prefix'),
         (timedelta(seconds=0.03), None, 'none'),
-        (timedelta(seconds=0.03), timedelta(seconds=0.05), 'all'),
-        (timedelta(seconds=0.03), timedelta(seconds=0.05), 'exit'),
-        (timedelta(seconds=0.03), timedelta(seconds=0.05), 'prefix'),
-        (timedelta(seconds=0.03), timedelta(seconds=0.05), 'none'),
+        # Lingering past `crash_after`, a crashing run that writes anything is
+        # killed before it departs, even one that starts with replays that
+        # wake, whose linger starts with the select.
+        (timedelta(seconds=0.08), timedelta(seconds=0.05), 'all'),
+        (timedelta(seconds=0.08), timedelta(seconds=0.05), 'exit'),
+        (timedelta(seconds=0.08), timedelta(seconds=0.05), 'prefix'),
+        (timedelta(seconds=0.08), timedelta(seconds=0.05), 'none'),
     ],
 )
 @pytest.mark.timeout(30)  # runs botwatch dozens of times, with git

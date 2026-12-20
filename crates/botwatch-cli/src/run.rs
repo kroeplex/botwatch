@@ -7,9 +7,11 @@ use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::Context;
 use anyhow::bail;
+use anyhow::ensure;
 use botwatch::command;
 use botwatch::config::Config;
 use botwatch::engine;
@@ -22,6 +24,8 @@ use botwatch::engine::Watched;
 use botwatch::file;
 use botwatch::gcp_iam::GcpIamType;
 use botwatch::git;
+use botwatch::github;
+use botwatch::github::GitHubType;
 use botwatch::pubsub::PubsubType;
 use botwatch::pubsub::engine::Engine;
 use botwatch::pubsub::rings::RingConfig;
@@ -29,6 +33,9 @@ use botwatch::pubsub::rings::RingSource;
 use botwatch::registry::Context as BuildContext;
 use botwatch::registry::Independent;
 use botwatch::registry::Registry;
+use botwatch::slack;
+use botwatch::slack::SlackType;
+use botwatch::slack::web::WebApi;
 use botwatch::state::Lock;
 use botwatch::state::StateFile;
 use botwatch::state::StateStore;
@@ -48,6 +55,12 @@ pub const TERMINATED: i32 = 128 + libc::SIGTERM;
 /// The exit status for a bad command line, config, state file or environment, and for a
 /// run whose save or output failed.
 pub const USAGE_ERROR: i32 = 2;
+
+/// The variable holding the token Slack sources read with.
+const SLACK_TOKEN: &str = "SLACK_TOKEN";
+
+/// The test setting that points Slack sources at a fake of the Web API.
+const SLACK_API_URL: &str = "BOTWATCH_SLACK_API_URL";
 
 /// Wait until something happens at a configured source, write the events to stdout as JSON
 /// lines, and exit, first writing again those not yet acknowledged.
@@ -109,13 +122,55 @@ fn acknowledge(state: StateFile, seq: u64) -> StateFile {
     }
 }
 
-/// The source types botwatch runs, the Google Cloud ones on `clients`, where a source needs
-/// them.
-pub fn registry(clients: &Clients) -> Registry {
+/// The variable GitHub sources read their token from.
+const GITHUB_TOKEN: &str = "GITHUB_TOKEN";
+
+/// A test setting: the GitHub REST API's base URL, in place of GitHub's.
+const GITHUB_API_URL: &str = "BOTWATCH_GITHUB_API_URL";
+
+/// The environment variable `name`, if it's set and not empty.
+fn read_env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// The Slack source type, calling the Web API with `$SLACK_TOKEN`, at
+/// `$BOTWATCH_SLACK_API_URL` if that's set.
+fn slack_type() -> anyhow::Result<SlackType> {
+    let token = read_env(SLACK_TOKEN).with_context(|| format!("set {SLACK_TOKEN}"))?;
+    let api = WebApi::new(&token, read_env(SLACK_API_URL).as_deref())?;
+
+    Ok(SlackType::new(Arc::new(api)))
+}
+
+/// The source types botwatch runs for `config`: the Slack type only if it has Slack sources,
+/// and the Google Cloud ones on `clients`, where a source needs them. It fails when `config`
+/// watches a GitHub or Slack source whose token isn't set.
+pub fn registry(config: &Config, clients: &Clients) -> anyhow::Result<Registry> {
+    let token = read_env(GITHUB_TOKEN);
+
+    let needs_token = config
+        .sources()
+        .iter()
+        .any(|source| source.kind() == github::TYPE);
+
+    ensure!(token.is_some() || !needs_token, "set {GITHUB_TOKEN}");
+
+    let github = GitHubType::new(token.unwrap_or_default(), read_env(GITHUB_API_URL));
+
     let mut registry = Registry::default();
     registry.register(Box::new(Independent(file::TYPE)));
     registry.register(Box::new(Independent(git::TYPE)));
     registry.register(Box::new(Independent(command::TYPE)));
+    registry.register(Box::new(github));
+
+    let has_slack = config
+        .sources()
+        .iter()
+        .any(|source| source.kind() == slack::TYPE);
+
+    if has_slack {
+        registry.register(Box::new(slack_type()?));
+    }
 
     if let Some(engine) = &clients.engine {
         registry.register(Box::new(PubsubType(engine.clone())));
@@ -125,7 +180,7 @@ pub fn registry(clients: &Clients) -> Registry {
         registry.register(Box::new(GcpIamType(iam.clone())));
     }
 
-    registry
+    Ok(registry)
 }
 
 /// What the sources are built with: one look each, with `once`, and commands run in the
@@ -173,7 +228,7 @@ async fn plan(
         }
     }
 
-    let built = registry(&clients)
+    let built = registry(config, &clients)?
         .build(config, &state.sources, &context)
         .context("starting the sources")?;
 
