@@ -285,10 +285,10 @@ mod tests {
     use tokio::io::AsyncBufReadExt;
     use tokio::io::BufReader;
 
-    /// A command that writes `stopped.txt` and exits once it's sent SIGTERM, and until then
-    /// waits on a `sleep 30`.
-    const GRACEFUL: &str =
-        "trap 'echo stopped > stopped.txt; exit 0' TERM; echo ready; sleep 30 & wait";
+    /// What a command that traps SIGTERM runs until it's sent it: up to 30s of `sleep 1`, in a
+    /// loop rather than a `wait`, since once the signal ends what its last command waits on,
+    /// sh can exit without running a pending trap.
+    const WAITING: &str = "i=0; while [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done";
 
     /// A command that ignores SIGTERM, and sleeps for 30s.
     const STUBBORN: &str = "trap '' TERM; echo ready; exec sleep 30";
@@ -346,8 +346,10 @@ mod tests {
     #[tokio::test]
     async fn adopt_sends_sigterm_and_close_waits_for_the_command_to_exit() {
         let directory = tempfile::tempdir().unwrap();
+        let script =
+            format!("trap 'echo stopped > stopped.txt; exit 0' TERM; echo ready; {WAITING}");
 
-        let pid = abandon_and_close(Supervisor::default(), GRACEFUL, directory.path()).await;
+        let pid = abandon_and_close(Supervisor::default(), &script, directory.path()).await;
 
         let stopped = std::fs::read_to_string(directory.path().join("stopped.txt")).unwrap();
         assert_eq!(stopped, "stopped\n");
@@ -357,10 +359,12 @@ mod tests {
     #[tokio::test]
     async fn close_drains_stdout_so_a_command_printing_as_it_stops_can_exit() {
         let directory = tempfile::tempdir().unwrap();
-        let script = "trap 'head -c 200000 /dev/zero; echo stopped > stopped.txt; exit 0' TERM; \
-                      echo ready; sleep 30 & wait";
+        let script = format!(
+            "trap 'head -c 200000 /dev/zero; echo stopped > stopped.txt; exit 0' TERM; \
+             echo ready; {WAITING}"
+        );
 
-        abandon_and_close(Supervisor::default(), script, directory.path()).await;
+        abandon_and_close(Supervisor::default(), &script, directory.path()).await;
 
         let stopped = std::fs::read_to_string(directory.path().join("stopped.txt")).unwrap();
         assert_eq!(stopped, "stopped\n");
