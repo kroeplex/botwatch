@@ -1807,6 +1807,19 @@ mod tests {
         }
     }
 
+    /// What a command wrote to `path`, once it has written a whole line.
+    async fn written_line(path: &Path) -> String {
+        loop {
+            let written = std::fs::read_to_string(path).unwrap_or_default();
+
+            if written.ends_with('\n') {
+                break written;
+            }
+
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     #[test]
     fn command_digest_matches_python() {
         let argv = vec![
@@ -2098,12 +2111,15 @@ mod tests {
     }
 
     /// Polls, under `supervisor`, a command that runs in `directory` with `trap` as its
-    /// SIGTERM trap, starts a background process, writing its pid to `pid`, and waits for it.
-    /// The poll is dropped once the command has started that process, however long that
-    /// takes, so that there's a group to stop. Returns that process's pid.
+    /// SIGTERM trap, and starts a background process, writing its pid to `pid` once the trap
+    /// is set. The poll is dropped once it has, however long that takes, so that there's a
+    /// trap to run and a group to stop. Returns that process's pid. The command then loops on
+    /// `sleep 1` rather than `wait`ing: once the signal ends what its last command waits on,
+    /// sh can exit without running a pending trap.
     async fn drop_mid_poll(directory: &Path, trap: &str, supervisor: &Supervisor) -> i32 {
         let script = format!(
-            "cd '{}' && trap '{trap}' TERM; sleep 30 & echo $! > pid; wait",
+            "cd '{}' && trap '{trap}' TERM; sleep 30 & echo $! > pid; \
+             i=0; while [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done",
             directory.display()
         );
         let config = config(&format!("{{name: slow, argv: [sh, -c, \"{script}\"]}}"));
@@ -2124,17 +2140,20 @@ mod tests {
         .unwrap()
     }
 
+    /// The command traps SIGTERM by writing `stopped`, which appears before the supervisor
+    /// closes only if taking the command over sent it.
     #[tokio::test]
-    async fn poll_dropped_mid_run_leaves_its_group_to_the_supervisor_to_stop() {
+    async fn poll_dropped_mid_run_is_sent_sigterm_as_the_supervisor_takes_it_over() {
         let directory = tempfile::tempdir().unwrap();
         let supervisor = Supervisor::default();
         let trap = "echo stopped > stopped; exit 0";
 
         let pid = drop_mid_poll(directory.path(), trap, &supervisor).await;
+        let stopped_file = directory.path().join("stopped");
+        let stopped = tokio::time::timeout(PROCESS_WAIT, written_line(&stopped_file)).await;
         Box::new(supervisor).close().await;
 
-        let stopped = std::fs::read_to_string(directory.path().join("stopped")).unwrap();
-        assert_eq!(stopped, "stopped\n");
+        assert_eq!(stopped.ok().as_deref(), Some("stopped\n"));
         assert!(goes(pid).await);
     }
 
