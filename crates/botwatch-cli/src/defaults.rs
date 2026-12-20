@@ -6,16 +6,18 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use anyhow::bail;
+use botwatch::command;
 use botwatch::command::CommandDefaults;
 use botwatch::config::Config;
-use botwatch::config::Defaults;
+use botwatch::file;
 use botwatch::file::FileDefaults;
 use botwatch::files;
+use botwatch::registry::Registry;
 use botwatch::yaml;
 use serde_json::Map;
 use serde_json::Value;
 
-use crate::edit;
+use crate::types;
 
 /// Set the defaults for every source of a type, unless a source sets its own. The options
 /// given replace those settings, and the rest are kept.
@@ -26,7 +28,7 @@ pub struct DefaultsArgs {
     config: PathBuf,
 
     /// The kind of source.
-    #[arg(value_name = "TYPE", value_parser = edit::SOURCE_TYPES)]
+    #[arg(value_name = "TYPE", value_parser = types::SOURCE_TYPES)]
     kind: String,
 
     /// Drop the type's defaults before applying the options given.
@@ -101,32 +103,11 @@ fn merged(existing: &Value, given: Map<String, Value>, is_reset: bool) -> Value 
     Value::Object(settings)
 }
 
-/// `defaults` with the type `kind`'s replaced by `settings`, which must fit it.
-fn with_type_defaults(
-    defaults: &Defaults,
-    kind: &str,
-    settings: Value,
-) -> anyhow::Result<Defaults> {
-    let updated = match kind {
-        "file" => Defaults {
-            file: Some(serde_json::from_value::<FileDefaults>(settings)?),
-            ..defaults.clone()
-        },
-        "command" => Defaults {
-            command: Some(serde_json::from_value::<CommandDefaults>(settings)?),
-            ..defaults.clone()
-        },
-        other => bail!("{other} sources aren't supported yet"),
-    };
-
-    Ok(updated)
-}
-
-/// The type `kind`'s defaults as a config writes them, `{}` for none.
-fn written(defaults: &Defaults, kind: &str) -> anyhow::Result<Value> {
+/// The type `kind`'s defaults, from `settings`, which must fit it, as its type writes them.
+fn normalized(kind: &str, settings: &Value) -> anyhow::Result<Value> {
     let value = match kind {
-        "file" => serde_json::to_value(defaults.file.clone().unwrap_or_default())?,
-        "command" => serde_json::to_value(defaults.command.clone().unwrap_or_default())?,
+        file::TYPE => serde_json::to_value(FileDefaults::read(Some(settings))?)?,
+        command::TYPE => serde_json::to_value(CommandDefaults::read(Some(settings))?)?,
         other => bail!("{other} sources aren't supported yet"),
     };
 
@@ -134,33 +115,32 @@ fn written(defaults: &Defaults, kind: &str) -> anyhow::Result<Value> {
 }
 
 /// Sets the defaults `args` give, and says whether that `updated` or left `unchanged` them.
-fn set_defaults(args: &DefaultsArgs) -> anyhow::Result<&'static str> {
+fn set_defaults(args: &DefaultsArgs, registry: &Registry) -> anyhow::Result<&'static str> {
     let _lock = files::lock_directory(&args.config)
         .with_context(|| format!("locking the config {}", args.config.display()))?;
 
     let config = if args.config.exists() {
-        Config::load(&args.config)
+        registry
+            .load(&args.config)
             .with_context(|| format!("bad config {}", args.config.display()))?
     } else {
         Config::default()
     };
 
-    let defaults = config.defaults.clone().unwrap_or_default();
-    let existing = written(&defaults, &args.kind)?;
+    let written = config
+        .defaults_of(&args.kind)
+        .cloned()
+        .unwrap_or_else(|| Value::Object(Map::new()));
 
+    let existing = normalized(&args.kind, &written)?;
     let settings = merged(&existing, given_settings(args)?, args.reset);
-    let updated = with_type_defaults(&defaults, &args.kind, settings).context("bad defaults")?;
+    let updated = normalized(&args.kind, &settings).context("bad defaults")?;
 
-    let status = if written(&updated, &args.kind)? == existing {
+    let status = if updated == existing {
         "unchanged"
     } else {
-        let edited = Config {
-            defaults: Some(updated),
-            ..config
-        };
-
-        edited
-            .save(&args.config)
+        registry
+            .save(&config.with_defaults(&args.kind, updated), &args.config)
             .with_context(|| format!("saving the config {}", args.config.display()))?;
 
         "updated"
@@ -171,7 +151,7 @@ fn set_defaults(args: &DefaultsArgs) -> anyhow::Result<&'static str> {
 
 /// Runs `botwatch defaults`.
 pub fn defaults(args: DefaultsArgs) -> anyhow::Result<()> {
-    let status = set_defaults(&args)?;
+    let status = set_defaults(&args, &types::registry())?;
     println!("{status} defaults for {}", args.kind);
 
     Ok(())
@@ -203,21 +183,22 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let config = directory.path().join("watch.yaml");
 
-        let set = set_defaults(&args(&config, "file --poll-interval 10s --delay 30s")).unwrap();
-        let kept = set_defaults(&args(&config, "file --delay 30s")).unwrap();
-        set_defaults(&args(&config, "file --reset --quiet-after 3d")).unwrap();
+        let registry = types::registry();
 
-        let written = Config::load(&config)
-            .unwrap()
-            .defaults
-            .unwrap()
-            .file
-            .unwrap();
+        let set = set_defaults(
+            &args(&config, "file --poll-interval 10s --delay 30s"),
+            &registry,
+        )
+        .unwrap();
+        let kept = set_defaults(&args(&config, "file --delay 30s"), &registry).unwrap();
+        set_defaults(&args(&config, "file --reset --quiet-after 3d"), &registry).unwrap();
+
+        let loaded = registry.load(&config).unwrap();
         assert_eq!(set, "updated");
         assert_eq!(kept, "unchanged");
         assert_eq!(
-            serde_json::to_value(written).unwrap(),
-            serde_json::json!({"quiet_after": "72h"})
+            loaded.defaults_of("file"),
+            Some(&serde_json::json!({"quiet_after": "72h"}))
         );
     }
 
@@ -226,7 +207,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let config = directory.path().join("watch.yaml");
 
-        let refused = set_defaults(&args(&config, "command --max-message 1024"));
+        let refused = set_defaults(
+            &args(&config, "command --max-message 1024"),
+            &types::registry(),
+        );
 
         assert!(refused.is_err());
         assert!(!config.exists());

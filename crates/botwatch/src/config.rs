@@ -1,28 +1,24 @@
 //! The config: the sources to watch, the run's two clocks, and what acknowledges its output.
 //! It's read from YAML, or from JSON for a path ending in `.json`, and keeps just the
-//! settings given, so a config edited by a command is written back as it was written.
-//! Its YAML is read and written as [`crate::yaml`] has it.
+//! settings given, as written, so a config edited by a command is written back as it was.
+//! Each source's settings, and each type's defaults, are its type's to read, through
+//! [`crate::registry`]. Its YAML is read and written as [`crate::yaml`] has it.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::Deserialize;
+use serde::Deserializer;
 use serde::Serialize;
+use serde::Serializer;
+use serde::de::DeserializeOwned;
+use serde_json::Map;
 use serde_json::Value;
 
-use crate::command;
-use crate::command::CommandConfig;
-use crate::command::CommandDefaults;
 use crate::duration::Span;
-use crate::file;
-use crate::file::FileConfig;
-use crate::file::FileDefaults;
-use crate::files;
 use crate::settings;
 use crate::settings::InvalidSetting;
-use crate::source::BoxSource;
 use crate::source::SourceError;
 use crate::yaml;
 use crate::yaml::YamlError;
@@ -33,7 +29,7 @@ pub const DEFAULT_QUIET_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 /// How much longer a run collects events after its first, unless the config sets it.
 pub const DEFAULT_LINGER: Duration = Duration::from_secs(5);
 
-/// Why a config couldn't be read or written.
+/// Why a config couldn't be read, written or built.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     /// The file couldn't be read or written.
@@ -47,13 +43,21 @@ pub enum ConfigError {
     #[error(transparent)]
     Yaml(#[from] YamlError),
 
-    /// It isn't JSON for a config.
+    /// It isn't JSON for a config, or a source's settings aren't its type's.
     #[error(transparent)]
     Json(#[from] serde_json::Error),
 
     /// A setting is outside the values it takes.
     #[error(transparent)]
     Invalid(#[from] InvalidSetting),
+
+    /// No type is registered for a source's or a default's `type`.
+    #[error("no source type {0} is registered")]
+    Unregistered(String),
+
+    /// A source couldn't be built, such as from a stored state its type can't read.
+    #[error("{key}: {error}")]
+    Source { key: String, error: SourceError },
 }
 
 /// What acknowledges a run's output.
@@ -68,110 +72,64 @@ pub enum Ack {
     Exit,
 }
 
-/// Settings for every source of each type. The types not yet ported are kept as written.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Defaults {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub slack: Option<Value>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub github: Option<Value>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file: Option<FileDefaults>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub git: Option<Value>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pubsub: Option<Value>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gcp_iam: Option<Value>,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command: Option<CommandDefaults>,
-}
-
-/// A source in the select.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum SourceConfig {
-    /// The records appended to a JSON-lines file.
-    File(FileConfig),
-
-    /// A command's output.
-    Command(CommandConfig),
+/// A source as a config writes it: an object tagged with its `type`, whose other settings
+/// only its type reads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SourceConfig {
+    kind: String,
+    settings: Map<String, Value>,
 }
 
 impl SourceConfig {
-    /// Its key, derived from what it watches, such as `file:/home/me/session.jsonl`.
-    pub fn key(&self) -> String {
-        match self {
-            Self::File(source) => source.key(),
-            Self::Command(source) => source.key(),
+    /// A source of the type `kind`, with `settings`, less any `type` among them.
+    pub fn new(kind: &str, mut settings: Map<String, Value>) -> Self {
+        settings.remove("type");
+
+        Self {
+            kind: kind.to_owned(),
+            settings,
         }
     }
 
     /// Its `type`.
-    pub fn kind(&self) -> &'static str {
-        match self {
-            Self::File(_) => file::TYPE,
-            Self::Command(_) => command::TYPE,
-        }
+    pub fn kind(&self) -> &str {
+        &self.kind
     }
 
-    /// How long it can go quiet before it's reported, if ever.
-    pub fn quiet_after(&self) -> Option<Duration> {
-        let quiet_after = match self {
-            Self::File(source) => source.quiet_after,
-            Self::Command(source) => source.quiet_after,
-        };
-
-        quiet_after.map(|Span(duration)| duration)
+    /// Its settings, as written, without its `type`.
+    pub fn settings(&self) -> &Map<String, Value> {
+        &self.settings
     }
 
-    /// Checks the settings serde can't.
-    pub fn check(&self) -> Result<(), InvalidSetting> {
-        match self {
-            Self::File(source) => source.check(),
-            Self::Command(source) => source.check(),
-        }
+    /// Its settings read as `T`, as its type reads them.
+    pub fn read<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
+        serde_json::from_value(Value::Object(self.settings.clone()))
     }
+}
 
-    /// The source as it runs, with its type's defaults applied to the settings it leaves
-    /// unset.
-    pub fn resolve(&self, defaults: &Defaults) -> Self {
-        match self {
-            Self::File(source) => {
-                Self::File(source.resolve(&defaults.file.clone().unwrap_or_default()))
-            }
-            Self::Command(source) => {
-                Self::Command(source.resolve(&defaults.command.clone().unwrap_or_default()))
-            }
-        }
+impl Serialize for SourceConfig {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let kind = Value::String(self.kind.clone());
+
+        let fields = std::iter::once(("type", &kind)).chain(
+            self.settings
+                .iter()
+                .map(|(name, value)| (name.as_str(), value)),
+        );
+
+        serializer.collect_map(fields)
     }
+}
 
-    /// Its source, from its stored state, or with `once`, for one look. A command runs in
-    /// `config_directory` unless it sets its own.
-    pub fn watch(
-        &self,
-        stored: Option<&Value>,
-        once: bool,
-        config_directory: &Path,
-    ) -> Result<BoxSource, SourceError> {
-        match self {
-            Self::File(source) => source.watch(stored, once),
-            Self::Command(source) => source.watch(stored, once, config_directory),
-        }
-    }
+impl<'de> Deserialize<'de> for SourceConfig {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut settings: Map<String, Value> = Map::deserialize(deserializer)?;
 
-    /// Where a stored state says the source is up to, for people.
-    pub fn describe(&self, stored: &Value) -> Option<String> {
-        match self {
-            Self::File(_) => FileConfig::describe(stored),
-            Self::Command(_) => CommandConfig::describe(stored),
+        match settings.remove("type") {
+            Some(Value::String(kind)) => Ok(Self { kind, settings }),
+            _ => Err(serde::de::Error::custom(
+                "a source needs its type, such as `type: file`",
+            )),
         }
     }
 }
@@ -190,29 +148,16 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ack: Option<Ack>,
 
+    /// Settings for every source of a type, by `type`, each as written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub defaults: Option<Defaults>,
+    pub defaults: Option<Map<String, Value>>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sources: Option<Vec<SourceConfig>>,
 }
 
-/// The keys of `sources` that appear more than once, sorted.
-fn duplicate_keys(sources: &[SourceConfig]) -> BTreeSet<String> {
-    let mut seen = BTreeSet::new();
-    let mut duplicates = BTreeSet::new();
-
-    for key in sources.iter().map(SourceConfig::key) {
-        if !seen.insert(key.clone()) {
-            duplicates.insert(key);
-        }
-    }
-
-    duplicates
-}
-
 /// Whether `path` names a JSON config rather than a YAML one.
-fn is_json(path: &Path) -> bool {
+pub(crate) fn is_json(path: &Path) -> bool {
     path.extension()
         .is_some_and(|extension| extension == "json")
 }
@@ -240,88 +185,38 @@ impl Config {
         self.sources.as_deref().unwrap_or_default()
     }
 
-    /// Checks what serde can't: positive timeouts, each source's settings, and no source
-    /// watched twice.
-    pub fn check(&self) -> Result<(), InvalidSetting> {
-        settings::check_positive("quiet_timeout", self.quiet_timeout)?;
-
-        for source in self.sources() {
-            source.check()?;
-            source
-                .resolve(&self.defaults.clone().unwrap_or_default())
-                .check()?;
-        }
-
-        let duplicates = duplicate_keys(self.sources());
-
-        if duplicates.is_empty() {
-            Ok(())
-        } else {
-            let listed: Vec<String> = duplicates.into_iter().collect();
-
-            Err(InvalidSetting(format!(
-                "sources watched twice: {}",
-                listed.join(", ")
-            )))
-        }
+    /// The defaults the config gives every source of the type `kind`, as written, if any.
+    pub fn defaults_of(&self, kind: &str) -> Option<&Value> {
+        self.defaults.as_ref()?.get(kind)
     }
 
-    /// `source` as it runs, with its type's defaults applied.
-    pub fn resolve(&self, source: &SourceConfig) -> SourceConfig {
-        source.resolve(&self.defaults.clone().unwrap_or_default())
-    }
-
-    /// The source with `key`, if it's watched.
-    pub fn find(&self, key: &str) -> Option<&SourceConfig> {
-        self.sources().iter().find(|source| source.key() == key)
-    }
-
-    /// This config with `source` added, or replacing the one with its key in place.
-    pub fn with_source(&self, source: SourceConfig) -> Self {
-        let key = source.key();
-        let mut sources = self.sources().to_vec();
-
-        match sources.iter_mut().find(|existing| existing.key() == key) {
-            Some(existing) => *existing = source,
-            None => sources.push(source),
-        }
+    /// This config with the defaults of the type `kind` replaced by `defaults`.
+    pub fn with_defaults(&self, kind: &str, defaults: Value) -> Self {
+        let mut by_type = self.defaults.clone().unwrap_or_default();
+        by_type.insert(kind.to_owned(), defaults);
 
         Self {
-            sources: Some(sources),
+            defaults: Some(by_type),
             ..self.clone()
         }
     }
 
-    /// This config without the sources whose keys are in `keys`.
-    pub fn without(&self, keys: &BTreeSet<String>) -> Self {
-        let sources = self
-            .sources()
-            .iter()
-            .filter(|source| !keys.contains(&source.key()))
-            .cloned()
-            .collect();
-
-        Self {
-            sources: Some(sources),
-            ..self.clone()
-        }
-    }
-
-    /// Parses and checks a config, as JSON or YAML.
-    pub fn parse(text: &str, is_json: bool) -> Result<Self, ConfigError> {
+    /// Parses a config, as JSON or YAML, and checks the settings that are its own, leaving
+    /// its sources and defaults to their types.
+    pub(crate) fn parse(text: &str, is_json: bool) -> Result<Self, ConfigError> {
         let config: Self = if is_json {
             serde_json::from_str(text)?
         } else {
             yaml::from_str(text)?
         };
 
-        config.check()?;
+        settings::check_positive("quiet_timeout", config.quiet_timeout)?;
 
         Ok(config)
     }
 
     /// The config as YAML, or JSON, with just the settings that were given.
-    pub fn to_text(&self, is_json: bool) -> Result<String, ConfigError> {
+    pub(crate) fn to_text(&self, is_json: bool) -> Result<String, ConfigError> {
         let text = if is_json {
             serde_json::to_string_pretty(self)? + "\n"
         } else {
@@ -329,28 +224,6 @@ impl Config {
         };
 
         Ok(text)
-    }
-
-    /// Reads a config file: JSON when `path` ends in `.json`, and YAML otherwise.
-    pub fn load(path: &Path) -> Result<Self, ConfigError> {
-        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-
-        Self::parse(&text, is_json(path))
-    }
-
-    /// Writes the config atomically, as JSON when `path` ends in `.json` and as YAML
-    /// otherwise, once it reads back as itself.
-    pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
-        let text = self.to_text(is_json(path))?;
-        Self::parse(&text, is_json(path))?;
-
-        files::write_atomically(path, &text).map_err(|source| ConfigError::Io {
-            path: path.to_path_buf(),
-            source,
-        })
     }
 }
 
@@ -381,21 +254,19 @@ sources:
     fn parse_reads_a_yaml_config() {
         let config = Config::parse(YAML, false).unwrap();
 
-        let keys: Vec<String> = config.sources().iter().map(SourceConfig::key).collect();
+        let kinds: Vec<&str> = config.sources().iter().map(SourceConfig::kind).collect();
         assert_eq!(config.quiet_timeout(), Duration::from_secs(55 * 60));
         assert_eq!(config.linger(), DEFAULT_LINGER);
         assert_eq!(config.ack(), Ack::Exit);
+        assert_eq!(kinds, ["file", "command"]);
         assert_eq!(
-            keys,
-            [
-                "file:/home/me/.claude/projects/session.jsonl",
-                "command:ci-status"
-            ]
+            config.defaults_of("file"),
+            Some(&serde_json::json!({"delay": "30s"}))
         );
     }
 
     #[test]
-    fn to_text_keeps_just_the_settings_given() {
+    fn to_text_writes_the_settings_as_they_were_written() {
         let config = Config::parse(YAML, false).unwrap();
 
         let text = config.to_text(true).unwrap();
@@ -409,7 +280,7 @@ sources:
                 {
                     "type": "file",
                     "path": "/home/me/.claude/projects/session.jsonl",
-                    "include": [{"isSidechain": "false", "type": "assistant"}],
+                    "include": [{"type": "assistant", "isSidechain": false}],
                     "fields": ["message.role"],
                 },
                 {
@@ -424,43 +295,47 @@ sources:
     }
 
     #[test]
-    fn resolve_applies_the_type_defaults_to_unset_settings() {
-        let config = Config::parse(YAML, false).unwrap();
-
-        let resolved = config.resolve(&config.sources()[0]);
-
-        let SourceConfig::File(resolved) = resolved else {
-            panic!("not a file source");
-        };
-        assert_eq!(resolved.delay, Some(Span(Duration::from_secs(30))));
-    }
-
-    #[test]
-    fn parse_refuses_a_source_watched_twice_and_an_unknown_setting() {
-        let twice = r#"{"sources": [
-            {"type": "file", "path": "/var/log/app.jsonl"},
-            {"type": "file", "path": "/var/log//app.jsonl"}
-        ]}"#;
+    fn parse_refuses_an_untyped_source_an_unknown_setting_and_a_zero_quiet_timeout() {
+        let untyped = r#"{"sources": [{"path": "/var/log/app.jsonl"}]}"#;
         let unknown = r#"{"quiet_timeout": "5m", "lingering": "5s"}"#;
+        let zero = r#"{"quiet_timeout": "0s"}"#;
 
-        assert!(Config::parse(twice, true).is_err());
+        assert!(Config::parse(untyped, true).is_err());
         assert!(Config::parse(unknown, true).is_err());
+        assert!(Config::parse(zero, true).is_err());
     }
 
     #[test]
-    fn with_source_replaces_in_place_and_without_removes() {
+    fn source_config_reads_its_settings_without_its_type() {
+        let settings = serde_json::json!({"type": "command", "name": "ci-status"});
+        let Value::Object(settings) = settings else {
+            panic!("not an object");
+        };
+
+        let source = SourceConfig::new("file", settings);
+        let read: Map<String, Value> = source.read().unwrap();
+
+        assert_eq!(source.kind(), "file");
+        assert_eq!(read, *source.settings());
+        assert_eq!(
+            serde_json::to_value(&source).unwrap(),
+            serde_json::json!({"type": "file", "name": "ci-status"})
+        );
+    }
+
+    #[test]
+    fn with_defaults_replaces_the_types_defaults_only() {
         let config = Config::parse(YAML, false).unwrap();
-        let replacement: SourceConfig = serde_json::from_value(serde_json::json!({
-            "type": "file",
-            "path": "/home/me/.claude/projects/session.jsonl",
-        }))
-        .unwrap();
 
-        let replaced = config.with_source(replacement.clone());
-        let removed = config.without(&BTreeSet::from(["command:ci-status".to_owned()]));
+        let updated = config.with_defaults("command", serde_json::json!({"timeout": "10s"}));
 
-        assert_eq!(replaced.sources()[0], replacement);
-        assert_eq!(replaced.sources().len(), 2);
-        assert_eq!(removed.sources().len(), 1);
+        assert_eq!(
+            updated.defaults,
+            serde_json::from_value(serde_json::json!({
+                "file": {"delay": "30s"},
+                "command": {"timeout": "10s"},
+            }))
+            .unwrap()
+        );
     }
 }

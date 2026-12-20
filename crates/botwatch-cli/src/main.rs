@@ -1,6 +1,7 @@
 //! The `botwatch` command: block until something happens at a configured source, then write
 //! the events to stdout as JSON lines. `run` is the default command.
 
+mod types;
 mod edit;
 mod defaults;
 mod show;

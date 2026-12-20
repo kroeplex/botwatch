@@ -9,12 +9,12 @@ use std::time::SystemTime;
 use anyhow::Context;
 use anyhow::bail;
 use botwatch::config::Config;
-use botwatch::config::SourceConfig;
 use botwatch::duration::Span;
 use botwatch::peek;
 use botwatch::peek::Peek;
 use botwatch::peek::PeekOutcome;
-use botwatch::service::Services;
+use botwatch::registry::Policy;
+use botwatch::registry::Registry;
 use botwatch::state::Lock;
 use botwatch::state::PeekLockError;
 use botwatch::state::StateFile;
@@ -23,6 +23,7 @@ use tokio::signal::unix::SignalKind;
 use tokio_util::sync::CancellationToken;
 
 use crate::run;
+use crate::types;
 
 /// The exit status when every source finished its look and found nothing.
 const NOTHING: i32 = 1;
@@ -99,49 +100,25 @@ fn is_recent(path: &Path, idle: Duration) -> bool {
     age.is_some_and(|age| age < idle)
 }
 
-/// `config` with every source's delay off, since a peek saves nothing for a delay to
-/// protect.
-fn without_delays(config: &Config) -> Config {
-    let sources = config
-        .sources()
-        .iter()
-        .cloned()
-        .map(|source| match source {
-            SourceConfig::File(mut source) => {
-                source.delay = Some(Span::default());
-
-                SourceConfig::File(source)
-            }
-            SourceConfig::Command(mut source) => {
-                source.delay = Some(Span::default());
-
-                SourceConfig::Command(source)
-            }
-        })
-        .collect();
-
-    Config {
-        sources: Some(sources),
-        ..config.clone()
-    }
-}
-
-/// What the peek looks at: every configured source, built for one look from `state`.
-fn plan(
+/// What the peek looks at: every configured source, started for one look from `state` with
+/// the services they need.
+async fn plan(
+    registry: &Registry,
     config: &Config,
     config_path: &Path,
     state: &StateFile,
     timeout: Duration,
 ) -> anyhow::Result<Peek> {
-    let context = run::build_context(config_path, true)?;
+    let directory = run::config_directory(config_path)?;
 
-    let built = run::registry()
-        .build(&without_delays(config), &state.sources, &context)
+    let (services, built) = registry
+        .start(config, &directory, &state.sources, Policy::Peek)
+        .await
         .context("starting the sources")?;
 
     Ok(Peek {
         sources: built.sources,
-        services: Services::default(),
+        services,
         timeout,
     })
 }
@@ -183,13 +160,14 @@ fn status(outcome: PeekOutcome) -> i32 {
 /// Looks at the watch set from its state file, and returns how the peek ended.
 async fn look_at(
     args: &PeekArgs,
+    registry: &Registry,
     config: &Config,
     stop: CancellationToken,
 ) -> anyhow::Result<PeekOutcome> {
     let state = StateFile::load(&args.state)
         .with_context(|| format!("bad state file {}", args.state.display()))?;
 
-    let plan = plan(config, &args.config, &state, args.timeout.0)?;
+    let plan = plan(registry, config, &args.config, &state, args.timeout.0).await?;
     let writer = Writer::spawn(run::open_output()?);
 
     let outcome = peek::peek(plan, &state.buffer, writer, stop).await?;
@@ -199,7 +177,12 @@ async fn look_at(
 
 /// Looks at the watch set, holding the lock, unless the state file was saved within
 /// `--idle`, and returns the exit status.
-async fn look(args: &PeekArgs, config: &Config, stop: CancellationToken) -> anyhow::Result<i32> {
+async fn look(
+    args: &PeekArgs,
+    registry: &Registry,
+    config: &Config,
+    stop: CancellationToken,
+) -> anyhow::Result<i32> {
     let is_busy = args
         .idle
         .is_some_and(|Span(idle)| is_recent(&args.state, idle));
@@ -207,7 +190,7 @@ async fn look(args: &PeekArgs, config: &Config, stop: CancellationToken) -> anyh
     let status = if is_busy {
         BUSY
     } else {
-        status(look_at(args, config, stop).await?)
+        status(look_at(args, registry, config, stop).await?)
     };
 
     Ok(status)
@@ -215,7 +198,10 @@ async fn look(args: &PeekArgs, config: &Config, stop: CancellationToken) -> anyh
 
 /// Runs `botwatch peek`, returning its exit status.
 pub async fn peek(args: PeekArgs) -> anyhow::Result<i32> {
-    let config = Config::load(&args.config)
+    let registry = types::registry();
+
+    let config = registry
+        .load(&args.config)
         .with_context(|| format!("bad config {}", args.config.display()))?;
 
     let stop = CancellationToken::new();
@@ -233,7 +219,7 @@ pub async fn peek(args: PeekArgs) -> anyhow::Result<i32> {
     let status = match lock(&args.state, &stop).await? {
         Err(status) => Some(status),
         Ok(lock) => {
-            let status = look(&args, &config, stop.clone()).await?;
+            let status = look(&args, &registry, &config, stop.clone()).await?;
             drop(lock);
 
             (!stop.is_cancelled()).then_some(status)
@@ -256,22 +242,6 @@ mod tests {
     fn parse_timeout_refuses_zero() {
         assert!(parse_timeout("0s").is_err());
         assert_eq!(parse_timeout("30s").unwrap(), Span(Duration::from_secs(30)));
-    }
-
-    #[test]
-    fn without_delays_turns_every_delay_off() {
-        let config = Config::parse(
-            "{sources: [{type: file, path: /var/log/app.jsonl, delay: 1m}]}",
-            false,
-        )
-        .unwrap();
-
-        let looked = without_delays(&config);
-
-        let SourceConfig::File(source) = &looked.sources()[0] else {
-            panic!("not a file source");
-        };
-        assert_eq!(source.delay, Some(Span(Duration::ZERO)));
     }
 
     #[test]

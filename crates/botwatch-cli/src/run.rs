@@ -10,25 +10,21 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use anyhow::bail;
-use botwatch::command;
 use botwatch::config::Config;
 use botwatch::engine;
 use botwatch::engine::Outcome;
-use botwatch::engine::Policy;
 use botwatch::engine::Run;
 use botwatch::engine::RunError;
-use botwatch::engine::Watched;
-use botwatch::file;
-use botwatch::registry::Context as BuildContext;
-use botwatch::registry::Independent;
+use botwatch::registry::Policy;
 use botwatch::registry::Registry;
-use botwatch::service::Services;
 use botwatch::state::Lock;
 use botwatch::state::StateFile;
 use botwatch::state::StateStore;
 use botwatch::writer::Writer;
 use tokio::signal::unix::SignalKind;
 use tokio_util::sync::CancellationToken;
+
+use crate::types;
 
 /// The exit status for SIGINT.
 pub const INTERRUPTED: i32 = 128 + libc::SIGINT;
@@ -100,44 +96,31 @@ fn acknowledge(state: StateFile, seq: u64) -> StateFile {
     }
 }
 
-/// The source types botwatch runs.
-pub fn registry() -> Registry {
-    let mut registry = Registry::default();
-    registry.register(Box::new(Independent(file::TYPE)));
-    registry.register(Box::new(Independent(command::TYPE)));
-
-    registry
-}
-
-/// What the sources are built with: one look each, with `once`, and commands run in the
-/// config file's directory unless they set their own.
-pub fn build_context(config_path: &Path, once: bool) -> anyhow::Result<BuildContext> {
+/// The directory of the config file at `config_path`, made absolute, where a command runs
+/// unless it sets its own.
+pub fn config_directory(config_path: &Path) -> anyhow::Result<PathBuf> {
     let absolute = std::path::absolute(config_path)?;
 
-    Ok(BuildContext {
-        once,
-        config_directory: absolute.parent().unwrap_or(Path::new("/")).to_path_buf(),
-    })
+    Ok(absolute.parent().unwrap_or(Path::new("/")).to_path_buf())
 }
 
-/// What the run runs: its policy, and every configured source, built from `state`.
-fn plan(config: &Config, config_path: &Path, state: &StateFile) -> anyhow::Result<Run> {
-    let context = build_context(config_path, false)?;
+/// What the run runs: its policy, and every configured source, started from `state` with
+/// the services they need.
+async fn plan(
+    registry: &Registry,
+    config: &Config,
+    config_path: &Path,
+    state: &StateFile,
+) -> anyhow::Result<Run> {
+    let directory = config_directory(config_path)?;
+    let watched = registry.watched(config)?;
 
-    let built = registry()
-        .build(config, &state.sources, &context)
+    let (services, built) = registry
+        .start(config, &directory, &state.sources, Policy::Run)
+        .await
         .context("starting the sources")?;
 
-    let watched = config
-        .sources()
-        .iter()
-        .map(|source| Watched {
-            key: source.key(),
-            quiet_after: config.resolve(source).quiet_after(),
-        })
-        .collect();
-
-    let policy = Policy {
+    let policy = engine::Policy {
         quiet_timeout: config.quiet_timeout(),
         linger: config.linger(),
         ack: config.ack(),
@@ -148,7 +131,7 @@ fn plan(config: &Config, config_path: &Path, state: &StateFile) -> anyhow::Resul
         watched,
         sources: built.sources,
         keep: built.keep,
-        services: Services::default(),
+        services,
     })
 }
 
@@ -182,6 +165,7 @@ async fn take_lock(path: &Path, stop: &CancellationToken) -> anyhow::Result<Opti
 /// it, returning the exit status.
 async fn watch(
     args: &RunArgs,
+    registry: &Registry,
     config: &Config,
     stop: CancellationToken,
 ) -> anyhow::Result<Option<i32>> {
@@ -201,7 +185,7 @@ async fn watch(
         state = acknowledge(state, seq);
     }
 
-    let run = plan(config, &args.config, &state)?;
+    let run = plan(registry, config, &args.config, &state).await?;
     let writer = Writer::spawn(open_output()?);
 
     let outcome = engine::run(run, state, store, writer, stop).await;
@@ -238,7 +222,10 @@ pub async fn run(args: RunArgs) -> anyhow::Result<i32> {
         bail!("--ack needs --state, which holds what it acknowledges");
     }
 
-    let config = Config::load(&args.config)
+    let registry = types::registry();
+
+    let config = registry
+        .load(&args.config)
         .with_context(|| format!("bad config {}", args.config.display()))?;
 
     if let Some(path) = &args.state {
@@ -269,7 +256,7 @@ pub async fn run(args: RunArgs) -> anyhow::Result<i32> {
     let status = if stop.is_cancelled() {
         None
     } else {
-        watch(&args, &config, stop.clone()).await?
+        watch(&args, &registry, &config, stop.clone()).await?
     };
 
     drop(lock);

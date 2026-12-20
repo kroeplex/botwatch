@@ -19,6 +19,8 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::config::ConfigError;
+use crate::config::SourceConfig;
 use crate::delay::Delay;
 use crate::delay::Held;
 use crate::driver::Driver;
@@ -31,6 +33,14 @@ use crate::filter::FieldPath;
 use crate::filter::Filter;
 use crate::filter::IncludeRule;
 use crate::filter::Object;
+use crate::registry::Built;
+use crate::registry::Configs;
+use crate::registry::Policy;
+use crate::registry::SourceType;
+use crate::registry::Stored;
+use crate::registry::Watched;
+use crate::service::Needs;
+use crate::service::Services;
 use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::settings::LocalPath;
@@ -106,6 +116,18 @@ pub struct FileDefaults {
     /// The `quiet_after` of each source that doesn't set its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_after: Option<Span>,
+}
+
+impl FileDefaults {
+    /// The defaults a config gives every file source, read from `written`, as the config
+    /// writes them, or none without it.
+    pub fn read(written: Option<&Value>) -> Result<Self, ConfigError> {
+        let defaults: Option<Self> = written
+            .map(|written| serde_json::from_value(written.clone()))
+            .transpose()?;
+
+        Ok(defaults.unwrap_or_default())
+    }
 }
 
 /// Why a file was read again from its beginning.
@@ -802,9 +824,31 @@ impl Source for FileSource {
 }
 
 impl FileConfig {
+    /// A file source's config, as its type reads it, checked.
+    pub fn parse(source: &SourceConfig) -> Result<Self, ConfigError> {
+        let config: Self = source.read()?;
+        config.check()?;
+
+        Ok(config)
+    }
+
+    /// A file source as it runs: its config, with `defaults`, its type's as written, applied
+    /// to the settings it leaves unset, each checked.
+    pub fn running(source: &SourceConfig, defaults: Option<&Value>) -> Result<Self, ConfigError> {
+        let running = Self::parse(source)?.resolve(&FileDefaults::read(defaults)?);
+        running.check()?;
+
+        Ok(running)
+    }
+
     /// The source's key, `file:<path>`.
     pub fn key(&self) -> String {
         format!("{TYPE}:{}", self.path)
+    }
+
+    /// How long it can go quiet before it's reported, if ever.
+    pub fn quiet_after(&self) -> Option<Duration> {
+        self.quiet_after.map(|Span(duration)| duration)
     }
 
     /// Checks the settings serde can't: a poll interval more than zero, and a `quiet_after`
@@ -825,8 +869,9 @@ impl FileConfig {
     }
 
     /// Its source, from `stored`, its saved state, or else its `start_after`, or else from
-    /// the end of the file as it first polls. With `once`, it makes one poll.
-    pub fn watch(&self, stored: Option<&Value>, once: bool) -> Result<BoxSource, SourceError> {
+    /// the end of the file as it first polls. For a peek, it makes one poll, and holds
+    /// nothing back, since a peek saves nothing for a delay to protect.
+    pub fn watch(&self, stored: Option<&Value>, policy: Policy) -> Result<BoxSource, SourceError> {
         let stored: Option<FileState> = source::untag_state(TYPE, stored)?;
 
         let start = stored.or_else(|| {
@@ -845,12 +890,19 @@ impl FileConfig {
             max_line: self.max_line.map_or(DEFAULT_MAX_LINE, NonZeroU64::get),
         };
 
+        let is_peek = policy == Policy::Peek;
+
+        let delay = self
+            .delay
+            .filter(|_delay| !is_peek)
+            .map_or(Duration::ZERO, |span| span.0);
+
         let pacing = Pacing {
             poll_interval: self
                 .poll_interval
                 .map_or(DEFAULT_POLL_INTERVAL, |span| span.0),
-            delay: Delay(self.delay.map_or(Duration::ZERO, |span| span.0)),
-            once,
+            delay: Delay(delay),
+            once: is_peek,
         };
 
         let source = FileSource {
@@ -868,6 +920,76 @@ impl FileConfig {
         let state: Option<FileState> = source::untag_state(TYPE, Some(stored)).ok().flatten();
 
         state.map(|state| state.describe())
+    }
+}
+
+/// A file source as it runs, from its config, with `defaults` applied, and its stored state
+/// in `stored`, by its key.
+fn build_source(
+    source: &SourceConfig,
+    defaults: Option<&Value>,
+    stored: &Stored,
+    policy: Policy,
+) -> Result<(String, BoxSource), ConfigError> {
+    let config = FileConfig::running(source, defaults)?;
+    let key = config.key();
+    let state = stored.get(&key);
+
+    let watching = config
+        .watch(state, policy)
+        .map_err(|error| ConfigError::Source {
+            key: key.clone(),
+            error,
+        })?;
+
+    Ok((key, watching))
+}
+
+/// The file source type, whose sources are each built on their own.
+pub struct FileType;
+
+impl SourceType for FileType {
+    fn kind(&self) -> &'static str {
+        TYPE
+    }
+
+    fn check_defaults(&self, defaults: &Value) -> Result<(), ConfigError> {
+        FileDefaults::read(Some(defaults))?;
+
+        Ok(())
+    }
+
+    fn watched(
+        &self,
+        source: &SourceConfig,
+        defaults: Option<&Value>,
+    ) -> Result<Watched, ConfigError> {
+        let running = FileConfig::running(source, defaults)?;
+
+        Ok(Watched {
+            key: running.key(),
+            quiet_after: running.quiet_after(),
+        })
+    }
+
+    fn needs(&self, _configs: &Configs) -> Needs {
+        Needs::new()
+    }
+
+    fn build(
+        &self,
+        configs: Configs,
+        stored: Stored,
+        policy: Policy,
+        _services: &Services,
+    ) -> Result<Built, ConfigError> {
+        let sources: Result<Vec<(String, BoxSource)>, ConfigError> = configs
+            .sources
+            .iter()
+            .map(|source| build_source(source, configs.defaults.as_ref(), &stored, policy))
+            .collect();
+
+        Ok(Built::new(sources?))
     }
 }
 
@@ -1139,7 +1261,7 @@ mod tests {
         let path = directory.path().join("session.jsonl");
         append(&path, "{\"uuid\": \"a1\"}\n");
         let config = config(serde_json::json!({"path": path, "poll_interval": "10ms"}));
-        let mut source = config.watch(None, false).unwrap();
+        let mut source = config.watch(None, Policy::Run).unwrap();
 
         let checkpoint = next(&mut source).await;
         append(&path, "{\"uuid\": \"b2\"}\n");
@@ -1161,7 +1283,7 @@ mod tests {
         let path = directory.path().join("session.jsonl");
         append(&path, "{\"uuid\": \"a1\"}\n{\"uuid\": \"b2\"}\n");
         let config = config(serde_json::json!({"path": path, "poll_interval": "10ms"}));
-        let mut source = config.watch(None, false).unwrap();
+        let mut source = config.watch(None, Policy::Run).unwrap();
         next(&mut source).await;
 
         std::fs::write(&path, "{\"uuid\": \"c3\"}\n").unwrap();
@@ -1186,7 +1308,7 @@ mod tests {
         append(&path, "");
         let config =
             config(serde_json::json!({"path": path, "poll_interval": "10ms", "delay": "100ms"}));
-        let mut source = config.watch(None, false).unwrap();
+        let mut source = config.watch(None, Policy::Run).unwrap();
         next(&mut source).await;
 
         append(&path, "{\"uuid\": \"a1\"}\n");
@@ -1209,9 +1331,9 @@ mod tests {
         append(&path, "{\"uuid\": \"a1\"}\n");
         let stored = serde_json::json!({"type": "file", "offset": 0, "rewinds": 0});
         let watched = config(serde_json::json!({"path": path, "poll_interval": "10ms"}));
-        let mut source = watched.watch(Some(&stored), true).unwrap();
+        let mut source = watched.watch(Some(&stored), Policy::Peek).unwrap();
         let broken = config(serde_json::json!({"path": directory.path()}));
-        let mut failing = broken.watch(None, false).unwrap();
+        let mut failing = broken.watch(None, Policy::Run).unwrap();
 
         next(&mut source).await;
         let update = next(&mut source).await;
@@ -1221,5 +1343,67 @@ mod tests {
         assert_eq!(events(&update)[0]["id"], "0:0");
         assert_eq!(ended, Step::Done);
         assert!(matches!(failed, Err(SourceError::Failed(_))));
+    }
+
+    fn source_config(json: serde_json::Value) -> SourceConfig {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn watched_applies_the_types_defaults_to_the_settings_a_source_leaves_unset() {
+        let defaults = serde_json::json!({"delay": "30s", "quiet_after": "3d"});
+        let plain =
+            source_config(serde_json::json!({"type": "file", "path": "/var/log/app.jsonl"}));
+        let own = source_config(serde_json::json!({
+            "type": "file",
+            "path": "/var/log/web.jsonl",
+            "quiet_after": "1h",
+        }));
+
+        let plain = FileType.watched(&plain, Some(&defaults)).unwrap();
+        let own = FileType.watched(&own, Some(&defaults)).unwrap();
+        let refused = FileType.check_defaults(&serde_json::json!({"timeout": "5s"}));
+
+        assert_eq!(
+            plain,
+            Watched {
+                key: "file:/var/log/app.jsonl".to_owned(),
+                quiet_after: Some(Duration::from_secs(3 * 86_400)),
+            }
+        );
+        assert_eq!(own.quiet_after, Some(Duration::from_secs(3600)));
+        assert!(refused.is_err());
+    }
+
+    #[tokio::test]
+    async fn build_holds_nothing_back_for_a_peek() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("session.jsonl");
+        append(&path, "");
+        let configs = Configs {
+            sources: vec![source_config(serde_json::json!({
+                "type": "file",
+                "path": path,
+                "poll_interval": "10ms",
+                "delay": "1m",
+            }))],
+            defaults: None,
+            directory: directory.path().to_path_buf(),
+        };
+        let mut built = FileType
+            .build(configs, Stored::new(), Policy::Peek, &Services::default())
+            .unwrap();
+        let (_key, source) = &mut built.sources[0];
+
+        source.next().await.unwrap();
+        append(&path, "{\"uuid\": \"a1\"}\n");
+        let found = tokio::time::timeout(TIMEOUT, source.next())
+            .await
+            .unwrap()
+            .unwrap();
+        let ended = source.next().await.unwrap();
+
+        assert_eq!(events(&found).len(), 1);
+        assert_eq!(ended, Step::Done);
     }
 }
