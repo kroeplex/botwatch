@@ -25,7 +25,6 @@ use std::time::Duration;
 
 use regex::Regex;
 use serde::Deserialize;
-use serde::Deserializer;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -34,7 +33,6 @@ use crate::delay::Delay;
 use crate::driver::Active;
 use crate::driver::Pacing;
 use crate::duration::Span;
-use crate::lax;
 use crate::pubsub::rings;
 use crate::pubsub::rings::RingSource;
 use crate::registry::Built;
@@ -79,13 +77,6 @@ static CONVERSATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[A-Z0-9]+
 static THREAD_KEY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\Aslack:([A-Z0-9]+)/([0-9]{10}\.[0-9]{6})\z").unwrap());
 
-/// A `discover_threads` setting, read as 0.x read a boolean.
-fn deserialize_discover_threads<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<bool>, D::Error> {
-    lax::boolean(deserializer).map(Some)
-}
-
 /// Settings for every Slack source.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -113,11 +104,7 @@ pub struct SlackDefaults {
 
     /// Whether each top level that doesn't set its own discovers threads. Thread sources
     /// never do.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_discover_threads",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discover_threads: Option<bool>,
 
     /// The `quiet_after` of each thread source that doesn't set its own. Top levels never
@@ -166,11 +153,7 @@ pub struct SlackConfig {
 
     /// For a top level: also announce a reply in any of the conversation's threads that no
     /// source watches, as `slack.thread_active`.
-    #[serde(
-        default,
-        deserialize_with = "deserialize_discover_threads",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discover_threads: Option<bool>,
 
     /// How long it can go without events before it's reported as `botwatch.source_quiet`.
@@ -498,20 +481,26 @@ mod tests {
     }
 
     #[test]
-    fn deserialize_reads_discover_threads_as_0x_did() {
-        let lenient = config(serde_json::json!({
+    fn deserialize_reads_discover_threads_only_as_a_boolean() {
+        let set = config(serde_json::json!({
             "conversation": "C0123456789",
-            "discover_threads": "Yes",
+            "discover_threads": true,
         }));
         let unset = config(serde_json::json!({"conversation": "C0123456789"}));
-        let refused = serde_json::from_value::<SlackConfig>(serde_json::json!({
-            "conversation": "C0123456789",
-            "discover_threads": 2,
-        }));
+        let refused: Vec<bool> = [serde_json::json!("yes"), serde_json::json!(1)]
+            .into_iter()
+            .map(|written| {
+                serde_json::from_value::<SlackConfig>(serde_json::json!({
+                    "conversation": "C0123456789",
+                    "discover_threads": written,
+                }))
+                .is_err()
+            })
+            .collect();
 
-        assert_eq!(lenient.discover_threads, Some(true));
+        assert_eq!(set.discover_threads, Some(true));
         assert_eq!(unset.discover_threads, None);
-        assert!(refused.is_err());
+        assert_eq!(refused, [true, true]);
     }
 
     #[test]

@@ -1290,7 +1290,12 @@ mod tests {
     async fn doorbell_with(safety_net: Duration) -> (Arc<FakePubSub>, RingSource) {
         let pubsub = FakePubSub::new();
         let (engine, _outages) = Engine::new(pubsub.clone());
-        let ring_source = RingSource::new(&engine, pubsub::testing::SUBSCRIPTION, None, safety_net);
+        let ring_source = RingSource::new(
+            &engine,
+            pubsub::testing::SUBSCRIPTION,
+            pubsub::testing::TOPIC,
+            safety_net,
+        );
 
         (pubsub, ring_source)
     }

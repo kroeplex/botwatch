@@ -13,13 +13,14 @@ base64 = "0.22"
 blake2 = "0.10"
 bytes = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-fancy-regex = "0.21"
 futures = "0.3"
 libc = "0.2"
 regex = "1"
+regex-syntax = "0.8"
 reqwest = { version = "0.13", default-features = false, features = ["form", "query", "rustls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+serde_norway = "0.9"
 sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"] }

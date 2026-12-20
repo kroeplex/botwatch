@@ -1,8 +1,7 @@
 //! The ring source: a Pub/Sub subscription whose messages ring Slack sources, as doorbells,
 //! rather than being reported, so that they poll at once. Each Slack source hears the rings
 //! for its view of a conversation through a [`Listener`], and acknowledges each once a poll
-//! has answered it. Its config is a `pubsub` entry with `rings: slack`, or the top-level
-//! `doorbell`.
+//! has answered it. Its config is the top-level `doorbell`.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -510,12 +509,7 @@ pub struct RingSource {
 impl RingSource {
     /// A ring source on `subscription`, created on `topic` if it's missing, with its feed on
     /// `engine`, whose sources poll every `poll_interval` while it's up.
-    pub fn new(
-        engine: &Engine,
-        subscription: &str,
-        topic: Option<&str>,
-        poll_interval: Duration,
-    ) -> Self {
+    pub fn new(engine: &Engine, subscription: &str, topic: &str, poll_interval: Duration) -> Self {
         let shared = Arc::new(RingShared {
             subscription: subscription.to_owned(),
             poll_interval,
@@ -533,7 +527,7 @@ impl RingSource {
         let spec = FeedSpec {
             key: None,
             subscription,
-            topic,
+            topic: Some(topic),
             mode: Mode::Ring,
             may_create: true,
         };
@@ -618,61 +612,8 @@ impl Service for RingSource {
     }
 }
 
-/// What a ring source's messages ring.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Rings {
-    /// Slack sources, as Slack doorbells.
-    Slack,
-}
-
-/// A `pubsub` entry in `sources` whose messages ring other sources rather than being
-/// reported. It configures the Pub/Sub engine rather than being a source in the select, so it
-/// has no key, state or activity, and `defaults.pubsub` doesn't apply to it.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct RingConfig {
-    #[serde(deserialize_with = "pubsub::deserialize_subscription")]
-    pub subscription: String,
-
-    /// The topic the publisher rings, to create the subscription on if it's missing, which it
-    /// must then be attached to; without it, a missing subscription leaves the doorbell down.
-    #[serde(
-        default,
-        deserialize_with = "pubsub::deserialize_optional_topic",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub topic: Option<String>,
-
-    pub rings: Rings,
-
-    /// How often a rung source polls while the ring source is up.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub safety_net: Option<Span>,
-}
-
-impl RingConfig {
-    /// Checks what serde can't.
-    pub fn check(&self) -> Result<(), InvalidSetting> {
-        settings::check_positive("safety_net", self.safety_net)
-    }
-
-    /// Its ring source, on `engine`.
-    pub fn create(&self, engine: &Engine) -> RingSource {
-        let safety_net = self
-            .safety_net
-            .map_or(DEFAULT_SAFETY_NET, |Span(duration)| duration);
-
-        RingSource::new(
-            engine,
-            &self.subscription,
-            self.topic.as_deref(),
-            safety_net,
-        )
-    }
-}
-
-/// Where a doorbell hears its rings.
+/// Where a doorbell hears its rings: the subscription, which is created on the topic the
+/// publisher rings if it's missing.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DoorbellPubsub {
@@ -683,8 +624,10 @@ pub struct DoorbellPubsub {
     pub subscription: String,
 }
 
-/// The top-level `doorbell`, shorthand for a ring source: `pubsub` gives its topic and
-/// subscription, and `poll_interval` its safety net.
+/// The `doorbell` a config sets: `pubsub` gives where it hears its rings, and `poll_interval`
+/// its safety net, how often a rung source polls while it's up. It configures a service, not
+/// a source in the select, so it has no key, state or activity, and `defaults.pubsub` doesn't
+/// apply to it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DoorbellConfig {
@@ -700,52 +643,51 @@ impl DoorbellConfig {
         settings::check_positive("poll_interval", self.poll_interval)
     }
 
-    /// The ring source it stands for.
-    pub fn to_ring(&self) -> RingConfig {
-        RingConfig {
-            subscription: self.pubsub.subscription.clone(),
-            topic: Some(self.pubsub.topic.clone()),
-            rings: Rings::Slack,
-            safety_net: self.poll_interval,
-        }
+    /// How often a rung source polls while the doorbell is up.
+    pub fn safety_net(&self) -> Duration {
+        self.poll_interval
+            .map_or(DEFAULT_SAFETY_NET, |Span(duration)| duration)
+    }
+
+    /// Its ring source, on `engine`.
+    pub fn create(&self, engine: &Engine) -> RingSource {
+        RingSource::new(
+            engine,
+            &self.pubsub.subscription,
+            &self.pubsub.topic,
+            self.safety_net(),
+        )
     }
 }
 
 /// The name the doorbell's service is started by.
 pub const SERVICE: &str = "doorbell";
 
-/// The ring source `config` sets, from its `doorbell` key or its ring entry in `sources`, if
-/// either, checked.
-pub fn ring(config: &Config) -> Result<Option<RingConfig>, ConfigError> {
-    let ring = match (&config.doorbell, &config.ring_entry) {
-        (Some(doorbell), _) => {
-            let doorbell: DoorbellConfig = serde_json::from_value(doorbell.clone())?;
-            doorbell.check()?;
+/// The doorbell `config` sets, if any, checked.
+pub fn doorbell(config: &Config) -> Result<Option<DoorbellConfig>, ConfigError> {
+    let doorbell: Option<DoorbellConfig> = config
+        .doorbell
+        .clone()
+        .map(serde_json::from_value)
+        .transpose()?;
 
-            Some(doorbell.to_ring())
-        }
-        (None, Some(entry)) => {
-            let ring: RingConfig = entry.ring.read()?;
-            ring.check()?;
+    if let Some(doorbell) = &doorbell {
+        doorbell.check()?;
+    }
 
-            Some(ring)
-        }
-        (None, None) => None,
-    };
-
-    Ok(ring)
+    Ok(doorbell)
 }
 
 /// The doorbell, as a service: a config's ring source, on the run's Pub/Sub engine, which a
 /// run starts once it sets one, whether or not a source type needs it.
 pub struct DoorbellType {
-    ring: RingConfig,
+    doorbell: DoorbellConfig,
 }
 
 impl DoorbellType {
-    /// The doorbell on `ring`.
-    pub fn new(ring: RingConfig) -> Self {
-        Self { ring }
+    /// The doorbell `doorbell` sets.
+    pub fn new(doorbell: DoorbellConfig) -> Self {
+        Self { doorbell }
     }
 }
 
@@ -773,7 +715,7 @@ impl ServiceType for DoorbellType {
                 .ok_or("the Pub/Sub engine isn't started")?;
 
             Ok(Started {
-                service: Box::new(self.ring.create(engine)),
+                service: Box::new(self.doorbell.create(engine)),
                 reports: None,
             })
         })
@@ -805,7 +747,7 @@ mod tests {
 
     fn ring_source(fake: &Arc<FakePubSub>) -> (Engine, Outages, RingSource) {
         let (engine, outages) = Engine::new(fake.clone());
-        let ring_source = RingSource::new(&engine, SUBSCRIPTION, Some(TOPIC), DEFAULT_SAFETY_NET);
+        let ring_source = RingSource::new(&engine, SUBSCRIPTION, TOPIC, DEFAULT_SAFETY_NET);
 
         (engine, outages, ring_source)
     }
@@ -898,27 +840,22 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn start_is_down_on_another_topic_or_a_missing_subscription_without_one() {
+    async fn start_is_down_on_a_subscription_attached_to_another_topic() {
         let fake = FakePubSub::new();
         fake.state().subscriptions.insert(
             SUBSCRIPTION.to_owned(),
             "projects/app-project/topics/other".to_owned(),
         );
-        let (engine, mut outages, ring_source) = ring_source(&fake);
+        let (_engine, mut outages, ring_source) = ring_source(&fake);
 
         ring_source.open().await;
         let wrong = doorbells(&mut outages);
-        fake.state().subscriptions.clear();
-        let missing = RingSource::new(&engine, SUBSCRIPTION, None, DEFAULT_SAFETY_NET);
-        missing.open().await;
 
         assert!(!ring_source.is_up());
         assert!(
             wrong[0].contains("is attached to projects/app-project/topics/other"),
             "{wrong:?}"
         );
-        assert!(!missing.is_up());
-        assert!(doorbells(&mut outages)[0].contains("no topic is given"));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1194,27 +1131,25 @@ mod tests {
     }
 
     #[test]
-    fn doorbell_config_stands_for_a_ring_config() {
+    fn doorbell_config_needs_its_topic_and_defaults_its_safety_net() {
         let doorbell: DoorbellConfig = serde_json::from_value(serde_json::json!({
-            "poll_interval": "10m",
             "pubsub": {
                 "topic": "projects/app-project/topics/slack-doorbells",
                 "subscription": "projects/my-project/subscriptions/botwatch-me",
             },
         }))
         .unwrap();
-        let ring: RingConfig = serde_json::from_value(serde_json::json!({
-            "subscription": "projects/my-project/subscriptions/botwatch-me",
-            "topic": "projects/app-project/topics/slack-doorbells",
-            "rings": "slack",
-            "safety_net": "10m",
-        }))
-        .unwrap();
         let topicless: Result<DoorbellConfig, _> = serde_json::from_value(serde_json::json!({
             "pubsub": {"subscription": "projects/my-project/subscriptions/botwatch-me"},
         }));
+        let zero: DoorbellConfig = serde_json::from_value(serde_json::json!({
+            "poll_interval": "0s",
+            "pubsub": doorbell.pubsub,
+        }))
+        .unwrap();
 
-        assert_eq!(doorbell.to_ring(), ring);
+        assert_eq!(doorbell.safety_net(), DEFAULT_SAFETY_NET);
+        assert!(zero.check().is_err());
         assert!(topicless.is_err());
     }
 }

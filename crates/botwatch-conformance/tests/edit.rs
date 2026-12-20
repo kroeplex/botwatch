@@ -1,4 +1,4 @@
-//! Editing and showing the watch set: `add`, `remove` and `show` for file and command
+//! Editing and showing the watch set: `add`, `remove` and `show`, mostly for file and command
 //! sources.
 
 use botwatch_conformance::config;
@@ -76,6 +76,32 @@ fn add_file_writes_its_path_absolute_with_its_settings() {
                     "include": [{"type": "assistant", "message.stop_reason": "end_turn|stop=1"}],
                     "fields": ["uuid", "message.role"],
                     "max_line": 4096,
+                }],
+            }),
+        );
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn add_writes_start_after_as_the_type_its_source_needs() {
+    Harness::test(|harness| {
+        let slack = add(
+            harness,
+            "slack C0123456789 --start-after 1785600000.000300 --discover-threads",
+        );
+        let offset = add(harness, "file log.jsonl --start-after 1e3");
+
+        assert_eq!(outcomes(&slack), [("added", "slack:C0123456789")]);
+        offset.assert_code(2);
+        assert_eq!(
+            harness.yaml(CONFIG),
+            serde_json::json!({
+                "sources": [{
+                    "type": "slack",
+                    "conversation": "C0123456789",
+                    "start_after": "1785600000.000300",
+                    "discover_threads": true,
                 }],
             }),
         );

@@ -487,30 +487,21 @@ fn slack_skips_the_messages_its_exclude_rules_match() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
-fn slack_exclude_text_patterns_can_look_ahead() {
+fn slack_refuses_an_exclude_text_pattern_that_looks_ahead() {
     Harness::test(|harness| {
-        let fake = serve_slack(harness);
+        let _fake = serve_slack(harness);
         let mut source = starting_after(top_level(CONVERSATION), EARLIER);
         source["exclude"] = serde_json::json!([{"text": "^(?!\\[_Operator_ )"}]);
+        harness.configure(&config::watching(&[source], config::AWAKE));
 
-        serve_history(
-            &fake,
-            CONVERSATION,
-            &[
-                message(FIRST, "U0GRACE", "Can someone review #26?"),
-                message(
-                    SECOND,
-                    "U0ADA",
-                    "[_Operator_ `a1b2c`] Deployed 2.4.1 to staging.",
-                ),
-                message(THIRD, "U0GRACE", "Thanks!"),
-            ],
-        );
-        let records = report(harness, &[source], config::AWAKE);
+        let finished = harness.watch(&[]);
 
-        assert_eq!(
-            record::kinds_and_ids(&records),
-            [("slack.message_posted", SECOND)]
+        finished.assert_code(2);
+        assert_eq!(finished.records(), []);
+        assert!(
+            finished.stderr.contains("lookarounds aren't supported"),
+            "{}",
+            finished.stderr
         );
     });
 }

@@ -9,6 +9,83 @@
 
 ## [Unreleased]
 
+### Deployment notes
+
+A 0.x config isn't migrated: botwatch 1.0 refuses one that needs any of the
+edits below, naming what it refused. The state file is migrated on its own.
+
+#### Move a ring source to the `doorbell` key
+
+A `pubsub` entry in `sources` is always a Pub/Sub source, so one with `rings`
+or `safety_net` fails. Replace it with the top-level `doorbell` key:
+
+```yaml
+# 0.x
+sources:
+  - type: pubsub
+    subscription: projects/my-project/subscriptions/botwatch-me
+    topic: projects/app-project/topics/slack-doorbells
+    rings: slack
+    safety_net: 5m
+
+# 1.0
+doorbell:
+  poll_interval: 5m
+  pubsub:
+    subscription: projects/my-project/subscriptions/botwatch-me
+    topic: projects/app-project/topics/slack-doorbells
+```
+
+`pubsub.topic` is required: for a ring source without one, name the topic its
+subscription is attached to.
+
+#### Write the scalars only YAML 1.1 types as YAML 1.2 reads them
+
+A config is YAML 1.2, so these plain scalars are now strings:
+- `yes`, `no`, `on` and `off`, such as `Yes` or `OFF`: write `true` or `false`
+  where a boolean is meant.
+- `1_000`, `0777` and `1:30`: write `1000`, `0o777` and `90` where a number is
+  meant.
+
+In an include pattern, the plain forms now match their own text, so
+`{answer: no}` matches `"no"`, not `false`. A command's `start_after` id
+written `1e3` is now a float, which fails: quote it, `'1e3'`.
+
+#### Rewrite patterns in the `regex` crate's syntax
+
+Exclude and include patterns use the
+[`regex` crate's syntax](https://docs.rs/regex/latest/regex/#syntax). A
+lookaround, `(?=…)`, `(?!…)`, `(?<=…)` or `(?<!…)`, or a backreference, such as
+`\1`, fails the config. An exclude rule that skips text not starting with a
+prefix, such as `^(?!\[op\])`, becomes a nested alternation over the prefix's
+characters: at each one, the text ends, or has another character there, or has
+that one and goes on, as in
+`^(?:$|[^\[]|\[(?:$|[^o]|o(?:$|[^p]|p(?:$|[^\]]))))`.
+
+Python's `re` read some patterns differently:
+- `\Z` is `\z`.
+- `$` matches only at the end of the text, not before a final newline.
+- `\<` and `\>` are word boundaries: write `<` and `>` for the characters.
+- In a class, escape `[`, and `&&`, `--` and `~~`, which are set operations.
+
+#### Write each setting as its own type
+
+A setting reads only a value of its own type. Write `discover_threads` as
+`true` or `false`, not `yes`, `off`, `0`, `1` or `"true"`, and `pull` and any
+other integer as a plain integer, not `"26"` or `26.0`.
+
+#### Let the first run migrate the state file
+
+A run on a state file 0.x wrote migrates it: it keeps the 0.x file beside it,
+as `state.yaml.0x`, with the state file's mode, and saves it in 1.0's form,
+with every stored state and the buffer. 0.x can't read the 1.0 file, so to go
+back to 0.x, restore `state.yaml.0x` as `state.yaml`.
+
+#### Read `doorbell` from `show --json`
+
+`show --json` no longer prints `ring`. Read `doorbell`, which gives the doorbell
+as it runs, with its built-in `poll_interval`.
+
 ## <span id="0-16-0" /> [0.16.0](https://github.com/kroeplex/botwatch/compare/0.15.0...0.16.0) - 2026-12-17
 
 ### Changes
