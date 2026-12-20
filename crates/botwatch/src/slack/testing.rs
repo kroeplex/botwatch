@@ -1,6 +1,6 @@
 //! An in-memory Slack conversation for tests, answering `conversations.history` and
 //! `conversations.replies` as Slack does: history newest first, replies oldest first with the
-//! first message atop every page, both in pages of `page_size`.
+//! first message atop every page, both in pages of `page_size`. It can be down for a while.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -9,6 +9,7 @@ use std::sync::PoisonError;
 use futures::future::BoxFuture;
 use serde_json::Value;
 
+use crate::http::HttpError;
 use crate::slack::api::Method;
 use crate::slack::api::Params;
 use crate::slack::api::SlackApi;
@@ -57,6 +58,9 @@ struct Conversation {
     replies: BTreeMap<Ts, Vec<Held>>,
 
     calls: Vec<Call>,
+
+    /// How many more calls fail as Slack being down does.
+    failing: usize,
 }
 
 /// `text` as a `ts`, for a test's literal.
@@ -217,8 +221,8 @@ impl Conversation {
         })
     }
 
-    /// The answer to a call, which it records.
-    fn answer(&mut self, method: Method, params: Params) -> Value {
+    /// The answer to a call, which it records: an outage, while it's failing.
+    fn answer(&mut self, method: Method, params: Params) -> Result<Value, SlackError> {
         let params: BTreeMap<String, String> = params
             .into_iter()
             .map(|(name, value)| (name.to_owned(), value))
@@ -232,12 +236,19 @@ impl Conversation {
         let thread_ts = params.get("ts").and_then(|text| Ts::parse(text).ok());
         let first = thread_ts.and_then(|thread_ts| self.first_message(thread_ts));
 
-        if params.get("channel").map(String::as_str) != Some(CONVERSATION) {
-            serde_json::json!({"ok": false, "error": "channel_not_found"})
+        if self.failing > 0 {
+            self.failing -= 1;
+
+            Err(SlackError::Http {
+                method: method.as_str(),
+                error: HttpError::OutOfRetries("HTTP 503".to_owned()),
+            })
+        } else if params.get("channel").map(String::as_str) != Some(CONVERSATION) {
+            Ok(serde_json::json!({"ok": false, "error": "channel_not_found"}))
         } else if method == Method::Replies && first.is_none() {
-            serde_json::json!({"ok": false, "error": "thread_not_found"})
+            Ok(serde_json::json!({"ok": false, "error": "thread_not_found"}))
         } else {
-            self.page(method, &params, first.filter(|_| method == Method::Replies))
+            Ok(self.page(method, &params, first.filter(|_| method == Method::Replies)))
         }
     }
 }
@@ -296,6 +307,12 @@ impl FakeSlack {
         }
     }
 
+    /// Fails the next `calls` calls as a call does once Slack has been down through its
+    /// retries.
+    pub fn fail(&self, calls: usize) {
+        self.conversation().failing = calls;
+    }
+
     /// The calls answered so far, and forgets them.
     pub fn take_calls(&self) -> Vec<Call> {
         std::mem::take(&mut self.conversation().calls)
@@ -306,6 +323,6 @@ impl SlackApi for FakeSlack {
     fn call(&self, method: Method, params: Params) -> BoxFuture<'_, Result<Value, SlackError>> {
         let answer = self.conversation().answer(method, params);
 
-        Box::pin(async move { Ok(answer) })
+        Box::pin(async move { answer })
     }
 }

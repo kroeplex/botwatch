@@ -1,6 +1,6 @@
 //! The Slack Web API over HTTP, at Slack's base URL or a test's, called with a bot or user
-//! token. Rate limiting, honouring `Retry-After`, server errors and network errors are retried
-//! without limit.
+//! token. Rate limiting is waited out, honouring `Retry-After`, and server errors, network
+//! errors and timeouts are retried within a budget.
 
 use std::time::Duration;
 
@@ -8,6 +8,7 @@ use futures::future::BoxFuture;
 use serde_json::Value;
 
 use crate::http;
+use crate::http::Budget;
 use crate::http::HttpError;
 use crate::http::Response;
 use crate::http::Retry;
@@ -38,15 +39,18 @@ pub struct WebApi {
     http: reqwest::Client,
     base_url: String,
     token: String,
+    budget: Budget,
 }
 
 impl WebApi {
-    /// The API at `base_url`, or else Slack's own, called with `token`.
-    pub fn new(token: &str, base_url: Option<&str>) -> Result<Self, HttpError> {
+    /// The API at `base_url`, or else Slack's own, called with `token`, each call retrying
+    /// the API failing within `budget`.
+    pub fn new(token: &str, base_url: Option<&str>, budget: Budget) -> Result<Self, HttpError> {
         Ok(Self {
             http: http::client(TIMEOUT, TIMEOUT)?,
             base_url: base_url.unwrap_or(BASE_URL).to_owned(),
             token: token.to_owned(),
+            budget,
         })
     }
 
@@ -59,7 +63,7 @@ impl WebApi {
             .bearer_auth(&self.token)
             .query(&params);
 
-        let response = http::send(request, &Rules)
+        let response = http::send_within(request, &Rules, self.budget)
             .await
             .map_err(|error| SlackError::Http {
                 method: name,
@@ -95,6 +99,8 @@ mod tests {
     use wiremock::ResponseTemplate;
     use wiremock::matchers;
 
+    use crate::source;
+
     fn params() -> Params {
         vec![
             ("channel", "C0123456789".to_owned()),
@@ -116,7 +122,12 @@ mod tests {
             .mount(&server)
             .await;
 
-        let api = WebApi::new("xoxb-test", Some(&format!("{}/slack", server.uri()))).unwrap();
+        let api = WebApi::new(
+            "xoxb-test",
+            Some(&format!("{}/slack", server.uri())),
+            Budget::default(),
+        )
+        .unwrap();
 
         let answered = api.call(Method::History, params()).await.unwrap();
 
@@ -137,13 +148,37 @@ mod tests {
             .mount(&server)
             .await;
 
-        let api = WebApi::new("xoxb-test", Some(&server.uri())).unwrap();
+        let api = WebApi::new("xoxb-test", Some(&server.uri()), Budget::default()).unwrap();
 
         let missing = api.call(Method::History, params()).await.unwrap_err();
         let garbled = api.call(Method::Replies, params()).await.unwrap_err();
 
         assert!(matches!(missing, SlackError::Status { status: 404, .. }));
         assert!(matches!(garbled, SlackError::Malformed { .. }));
+    }
+
+    #[tokio::test]
+    async fn call_fails_as_an_outage_once_its_retries_run_out() {
+        let server = MockServer::start().await;
+
+        Mock::given(matchers::path("/conversations.history"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+
+        let budget = Budget {
+            backoff: Duration::from_millis(1),
+        };
+        let api = WebApi::new("xoxb-test", Some(&server.uri()), budget).unwrap();
+
+        let error = api.call(Method::History, params()).await.unwrap_err();
+
+        assert!(error.is_outage());
+        assert_eq!(
+            source::chain(&error),
+            "calling conversations.history: HTTP 503, after 5 retries"
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 6);
     }
 
     #[tokio::test]
@@ -164,7 +199,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let api = WebApi::new("xoxb-test", Some(&server.uri())).unwrap();
+        let api = WebApi::new("xoxb-test", Some(&server.uri()), Budget::default()).unwrap();
 
         let started = std::time::Instant::now();
         let answered = api.call(Method::History, params()).await.unwrap();

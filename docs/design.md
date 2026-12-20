@@ -161,10 +161,11 @@ ends one this way ([the lock](#the-lock)).
 **Failures.** A source that raises is reported as a `botwatch.source_failed`
 event with a fresh id, and stays down for the rest of the run. It keeps the
 state from its last update before the failure. Errors that are only transient
-never get this far: the API client retries them, or for a Pub/Sub source, the
-engine, which reports a subscription that's down as `botwatch.source_down`
-and recovers within the run, or for a command source, the source itself,
-which counts failed runs and reports the third in a row likewise. A failure, like a `botwatch.doorbell_failed` or
+never get this far: a Pub/Sub source's engine reports a subscription that's
+down as `botwatch.source_down` and recovers within the run, a command source
+counts failed runs and reports the third in a row likewise, and a Slack or
+GitHub source reports its API down once a call's retries run out
+([outages](#slack-and-github-outages)). A failure, like a `botwatch.doorbell_failed` or
 a `botwatch.source_down`, carries a `seq`, saved before it's written, but is
 never buffered or replayed: it describes the run it happened in, and the next
 run retries.
@@ -305,6 +306,37 @@ config. [RFC 0016](issues/0016.md) has the reasoning. The logic is in
   were made, before the run's final save. They're buffered and acknowledged
   like events.
 
+### Slack and GitHub outages
+
+A Slack or GitHub source reports `botwatch.source_down` when its API fails,
+rather than retrying in silence. The calls' budget is in `http.rs`, and the
+reporting in the driver (`driver.rs`), as for a command poll.
+- **A failed poll** is one with a call whose retries run out. A call retries
+  server errors, network errors and timeouts after 1s, 2s, 4s, 8s and 16s,
+  its `Budget`, and then fails with `HttpError::OutOfRetries`, which the
+  poller returns as `PollError::Down`. The source logs it and polls again at
+  its pace. A fresh source's start, such as Slack's newest message or GitHub's
+  clock and head, is tried again likewise (`Deferred::retrying`).
+- **Rate limiting never fails a poll.** A call waits it out, honouring
+  `Retry-After` or GitHub's reset however long they are, and those waits
+  spend none of its retries: the API is up, and says when to come back.
+- **The report** is a `botwatch.source_down` under the source's key, with the
+  error, once per run of failed polls, which a successful poll ends.
+- **A shared Slack page** that can't be fetched is one outage for every
+  source on its conversation that reads it, reported once, under the key of
+  the source whose poll found it. The client records the outage on the page
+  until a fetch succeeds: the fetch that finds it fails with its own error,
+  and every caller after it, including one whose own fetch fails again, with
+  `SlackError::SharedOutage`, which its poller returns as
+  `PollError::SharedDown`, logged and never reported. A failed fetch is
+  shared as a page is, with the callers asking within half their poll
+  interval of when it began. A thread's own `conversations.replies` calls,
+  and a top level's own `conversations.history` calls past the page, are its
+  own.
+- **Errors that aren't transient**, such as a Slack error response or a
+  GitHub 401 that outlasts its three retries, still fail the source.
+- **In a peek**, a failed poll isn't a finished look ([peek](#peek)).
+
 ## Peek
 
 `botwatch peek --config CONFIG --state STATE [--idle D] [--timeout D]`
@@ -377,6 +409,11 @@ the caller's credentials, and its lock has to be the caller's.
     deadline of 0, so the next run gets it at once. A pull request still in
     flight as it closes is abandoned (`Feed.is_cut_off`), and its messages
     come back only after the subscription's own deadline.
+- **A one-pass Slack or GitHub source** whose poll fails as its API is down
+  hasn't finished its look. It's printed `botwatch.source_down`, as a run
+  prints it, and tries again at its pace until the peek's `--timeout`, when
+  it's reported `botwatch.source_unchecked` (`timeout`), so exit 1 still means
+  every source looked and found nothing.
 - **A one-pass command source** runs a poll's command once, within the
   peek's `--timeout`, which cuts a longer `timeout` short. A stream's command
   is started with `BOTWATCH_ONCE=1`; one that honours it prints what's
@@ -392,7 +429,7 @@ the caller's credentials, and its lock has to be the caller's.
   One not fully looked at gets `botwatch.source_unchecked`, with a `reason`:
   `dead_letter_policy`, `missing_subscription`, `cut_off` for a Pub/Sub
   pull request in flight at the timeout, or `timeout` for any other source
-  still looking then, such as one waiting to try a failed pull again.
+  still looking then, such as one waiting to try a failed pull or poll again.
   Neither wakes the caller. A peek that has printed a record that would wake
   the caller ends without reporting the sources still looking.
 - **Exit status.** 0 if it printed a record that would wake the caller; 1 if
@@ -512,7 +549,8 @@ is listening.
   `conversations.history` page, the conversation's newest 200 top-level
   messages. A caller gets any page fetched up to half its current poll
   interval before it asked. The top level and the threads in the page see the
-  same activity, so they poll in step and share one call, even a slow one.
+  same activity, so they poll in step and share one call, even a slow one, and
+  one outage of it ([outages](#slack-and-github-outages)).
   - **A thread** looks up its first message in that page. Slack marks it with
     `latest_reply`, and when that isn't after the thread's `after`, the thread
     has nothing new and makes no call. Otherwise it calls
@@ -533,9 +571,11 @@ is listening.
   this stays inside the client and the poller (`slack/poller.rs`): each source
   is still its own generator.
 - **The client** (`slack/api.rs`, over `slack/web.rs`) parses Slack's
-  responses into private models. It retries rate limiting (honouring
-  `Retry-After`), server errors and network errors without limit, through
-  `http.rs`, logging each retry to stderr. A Slack error response raises `SlackError`.
+  responses into private models. It waits out rate limiting, honouring
+  `Retry-After`, and retries server errors, network errors and timeouts
+  within its budget ([outages](#slack-and-github-outages)), through
+  `http.rs`, logging each retry to stderr. A Slack error response is a
+  `SlackError` that fails the source.
 - **Events** are botwatch's own models (`slack/events.rs`).
   `slack.MessagePosted` carries `conversation`, `ts`, `thread_ts`, `user`,
   `bot_id`, `username`, `subtype` and `text`. `slack.MessageEdited` carries
@@ -783,9 +823,10 @@ test vectors.
 - **The client** (`github/api.rs`) counts a list's pages, since a 304 carries
   no `Link` header, and keeps each page's `ETag` to ask again conditionally.
   An unchanged poll is then answered with 304s, which GitHub doesn't count
-  against the rate limit. It retries rate limiting (honouring `Retry-After`,
-  the rate limit's reset, or a minute for a secondary limit), server errors and
-  network errors without limit. It retries a 401, since GitHub now and then
+  against the rate limit. It waits out rate limiting, honouring `Retry-After`,
+  the rate limit's reset, or a minute for a secondary limit, and retries server
+  errors, network errors and timeouts within its budget
+  ([outages](#slack-and-github-outages)). It retries a 401, since GitHub now and then
   briefly rejects a valid token, but only three times, so a bad or revoked
   token still fails. It follows redirects. Any other error raises
   `GitHubError`, with one exception. GitHub answers 422 for a pull request's
@@ -1272,7 +1313,7 @@ everything a run does, in `crates/botwatch/src/`:
 | Module | What it holds |
 | --- | --- |
 | `source.rs` | The source contract, `Source`, with `next` and `saved`, its `Update`, and the type-erased form the engine selects over |
-| `driver.rs` | The source driver, which turns a `Poller` into a source: pacing, prompts to poll at once, the capped delay, one-pass mode, `botwatch.source_down` after `DOWN_AFTER` failed polls in a row, and where a fresh source starts |
+| `driver.rs` | The source driver, which turns a `Poller` into a source: pacing, prompts to poll at once, the capped delay, one-pass mode, `botwatch.source_down` after `DOWN_AFTER` failed polls in a row or at an API's outage, and where a fresh source starts, tried again through an outage |
 | `registry.rs` | Source types, registered by their config's `type`: each reads its sources' settings and defaults, declares the services they need, and builds them |
 | `service.rs` | Services, the per-run resources sources share, such as the Pub/Sub engine: started before any source, after the services they need, and closed after every source |
 | `engine.rs` | The engine, under a run's policy: the replay, the select, saving each update before writing it, the departure, quiet reports and the final save |
@@ -1290,7 +1331,7 @@ everything a run does, in `crates/botwatch/src/`:
 | `filter.rs` | Include rules and fields, for the file, Pub/Sub and command sources |
 | `pattern.rs` | A config's regular expressions, in the `regex` crate's syntax, refusing a lookaround or a backreference by name |
 | `files.rs` | The atomic file write, the lock on a config's directory, and random names |
-| `http.rs` | HTTP calls for the API clients, retried by each service's rules |
+| `http.rs` | HTTP calls for the API clients, retried by each service's rules: rate limiting waited out, and the API failing retried without limit or within a `Budget` |
 | `gcp.rs` | What the Google Cloud clients share: their authorization, its errors, `MAX_AUTH_FAILURES`, and reading Google's responses and the `Date` header |
 | `adc.rs` | Tokens from Application Default Credentials |
 | `slack.rs`, `slack/` | The Slack source type; its client (`api.rs`, over `web.rs`), timestamps (`ts.rs`), events, the pure step that folds a poll into the state (`state.rs`), the poller, its pacing, thread discovery (`threads.rs`) and exclude rules |

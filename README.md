@@ -79,8 +79,8 @@ a hosted service. botwatch is a small, one-shot command-line tool.
   the next run. Dedupe on `(source, id)`.
 - **Failures don't wake you early.** A source that breaks prints a
   `botwatch.source_failed` line and stays down for that run. A Pub/Sub
-  subscription that's unreachable for a while prints `botwatch.source_down`,
-  and recovers within the run. A run with nothing
+  subscription, or Slack or GitHub, that's unreachable for a while prints
+  `botwatch.source_down`, and recovers within the run. A run with nothing
   to report always lasts the full quiet timeout, so a loop around botwatch never
   spins.
 

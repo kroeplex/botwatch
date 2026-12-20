@@ -1,7 +1,7 @@
 //! The source driver: it turns a poller, which only polls, into a source, and owns what
 //! every polling source shares: pacing, by activity too, prompts to poll at once, the capped
-//! delay, one-pass mode, counting transient failures into `botwatch.source_down`, and finding
-//! where a fresh source starts.
+//! delay, one-pass mode, counting transient failures and outages into `botwatch.source_down`,
+//! and finding where a fresh source starts.
 
 use std::future::Future;
 use std::time::Duration;
@@ -55,13 +55,68 @@ pub struct Detected<S> {
 #[derive(Debug, thiserror::Error)]
 pub enum PollError {
     /// It may succeed next time, as when a command exits non-zero. Counted, and reported as
-    /// `botwatch.source_down` at [`DOWN_AFTER`] in a row.
+    /// `botwatch.source_down` at [`DOWN_AFTER`] in a row. It fails a one-pass source.
     #[error("{0}")]
     Transient(BoxError),
+
+    /// An API it reads is down: a call's retries ran out. Reported as `botwatch.source_down`
+    /// at once, once per run of failed polls, which a poll that succeeds ends. A one-pass
+    /// source polls again at its pace, since its look isn't finished.
+    #[error("{0}")]
+    Down(BoxError),
+
+    /// As [`Self::Down`], for an outage that another source reports, such as of a page that
+    /// sources share, so this one never reports it.
+    #[error("{0}")]
+    SharedDown(BoxError),
 
     /// It fails the source.
     #[error("{0}")]
     Fatal(BoxError),
+}
+
+impl PollError {
+    /// Whether it's an outage, which leaves a one-pass source's look unfinished.
+    pub fn is_outage(&self) -> bool {
+        matches!(self, Self::Down(_) | Self::SharedDown(_))
+    }
+}
+
+/// A source's run of failed polls: how many transient failures in a row, and whether it has
+/// been reported down.
+#[derive(Debug, Default)]
+struct Failures {
+    count: u32,
+    is_down: bool,
+}
+
+impl Failures {
+    /// Records a poll that failed with `error`, in one-pass mode if `once`, and logs it. It
+    /// returns why the source is down at the failure that makes it so, once per run of them,
+    /// and fails the source on an error that isn't transient, or in one-pass mode on one that
+    /// isn't an outage.
+    fn fail(&mut self, error: PollError, once: bool) -> Result<Option<String>, SourceError> {
+        let (error, is_due) = match error {
+            PollError::Transient(error) if !once => {
+                self.count += 1;
+
+                (error, self.count >= DOWN_AFTER)
+            }
+            PollError::Down(error) => (error, true),
+            PollError::SharedDown(error) => (error, false),
+            PollError::Transient(error) | PollError::Fatal(error) => {
+                return Err(SourceError::Failed(error));
+            }
+        };
+
+        let message = source::chain(&*error);
+        let is_newly_down = is_due && !self.is_down;
+
+        tracing::warn!("{message}");
+        self.is_down = self.is_down || is_due;
+
+        Ok(is_newly_down.then_some(message))
+    }
 }
 
 /// A source that polls: the driver calls `poll` at its pace, and decides what to deliver.
@@ -184,7 +239,7 @@ pub struct Driver<P: Poller> {
     saved: P::State,
 
     phase: Phase,
-    failures: u32,
+    failures: Failures,
 
     /// Whether the poller is owed a `saved` once the run saves the last update.
     is_owed_saved: bool,
@@ -210,7 +265,7 @@ impl<P: Poller> Driver<P> {
             pacing,
             saved: start,
             phase: Phase::Starting,
-            failures: 0,
+            failures: Failures::default(),
             is_owed_saved: false,
             checkpointed_at: Instant::now(),
             polled_at: Instant::now(),
@@ -294,29 +349,19 @@ impl<P: Poller> Driver<P> {
         Step::Update(update)
     }
 
-    /// The step a poll's outcome makes, if any: an update, or the third transient failure in
-    /// a row. In one-pass mode any failure fails the source.
+    /// The step a poll's outcome makes, if any: an update, or the failure that reports the
+    /// source down. In one-pass mode any failure but an outage fails the source.
     fn step_after(
         &mut self,
         polled: Result<Option<DriverUpdate<P>>, PollError>,
     ) -> Result<Option<DriverStep<P>>, SourceError> {
         let step = match polled {
-            Err(PollError::Transient(error)) if !self.pacing.once => {
-                let message = source::chain(&*error);
-
-                self.failures += 1;
-                tracing::warn!("{message}");
-
-                (self.failures == DOWN_AFTER).then(|| Step::Down(message))
-            }
-            Err(PollError::Transient(error) | PollError::Fatal(error)) => {
-                return Err(SourceError::Failed(error));
-            }
             Ok(update) => {
-                self.failures = 0;
+                self.failures = Failures::default();
 
                 update.map(|update| self.deliver(update))
             }
+            Err(error) => self.failures.fail(error, self.pacing.once)?.map(Step::Down),
         };
 
         Ok(step)
@@ -342,7 +387,7 @@ impl<P: Poller> Driver<P> {
     }
 
     /// Polls at its pace until there's a step to take, or a one-pass source has made its
-    /// poll.
+    /// look, which a poll an outage fails doesn't.
     async fn poll_until_step(&mut self, mut is_first: bool) -> Next<P::State, P::Event> {
         loop {
             if !is_first {
@@ -354,16 +399,17 @@ impl<P: Poller> Driver<P> {
             let polled = self.poll_once().await;
             self.polled_at = Instant::now();
 
+            let is_ending = self.pacing.once && !polled.as_ref().is_err_and(PollError::is_outage);
             let step = self.step_after(polled);
 
-            self.phase = if self.pacing.once {
+            self.phase = if is_ending {
                 Phase::Ended
             } else {
                 Phase::Polling { is_first: false }
             };
 
             match step {
-                Ok(None) if !self.pacing.once => {}
+                Ok(None) if !is_ending => {}
                 Ok(step) => break Ok(step.unwrap_or(Step::Done)),
                 Err(error) => break Err(error),
             }
@@ -400,15 +446,76 @@ impl<P: Poller> Source for Driver<P> {
     }
 }
 
+/// Why a deferred source's start, or one try at it, built no driver.
+enum Unstarted<P: Poller> {
+    /// It fails the source.
+    Failed(SourceError),
+
+    /// An API it reads is down, as `error` says, and `again` is the next try, at the source's
+    /// pace.
+    Down {
+        error: PollError,
+        again: Building<P>,
+    },
+}
+
+/// A deferred source's start, under way: its driver, once built.
+type Building<P> = BoxFuture<'static, Result<Driver<P>, Unstarted<P>>>;
+
+/// One try, after `wait`, at finding a fresh source's start with `find`, and the driver of the
+/// poller that `poller` makes for it, or, while an API it reads is down, the outage and the
+/// next try, at `pacing`'s interval.
+fn try_finding<P, F, Fut, M>(mut find: F, poller: M, pacing: Pacing, wait: Duration) -> Building<P>
+where
+    P: Poller + 'static,
+    F: FnMut() -> Fut + Send + 'static,
+    Fut: Future<Output = Result<P::State, PollError>> + Send + 'static,
+    M: FnOnce(&P::State) -> P + Send + 'static,
+{
+    Box::pin(async move {
+        if !wait.is_zero() {
+            tokio::time::sleep(wait).await;
+        }
+
+        match find().await {
+            Ok(start) => Ok(Driver::new(poller(&start), pacing, start)),
+            Err(error @ (PollError::Down(_) | PollError::SharedDown(_))) => {
+                let again = try_finding(find, poller, pacing, pacing.poll_interval);
+
+                Err(Unstarted::Down { error, again })
+            }
+            Err(PollError::Transient(error) | PollError::Fatal(error)) => {
+                Err(Unstarted::Failed(SourceError::Failed(error)))
+            }
+        }
+    })
+}
+
 /// A source whose driver is built as it first starts, from its saved state, or else from the
 /// state it finds, for a poller whose fresh start needs a look at its source, such as where a
 /// file ends. Dropped mid-start, its next call resumes the start.
 pub struct Deferred<P: Poller> {
-    building: Option<BoxFuture<'static, Result<Driver<P>, SourceError>>>,
+    building: Option<Building<P>>,
     driver: Option<Driver<P>>,
+
+    /// Its start's run of failed tries.
+    failures: Failures,
+
+    /// Whether it makes one look, for a peek.
+    once: bool,
 }
 
 impl<P: Poller + 'static> Deferred<P> {
+    /// A source whose driver `building` builds, paced by `pacing`.
+    fn of(building: Building<P>, pacing: Pacing) -> Self {
+        Self {
+            building: Some(building),
+            driver: None,
+            failures: Failures::default(),
+            once: pacing.once,
+        }
+    }
+
     /// A source as [`Self::new`] builds it, whose found start counts as its first poll when
     /// `is_found_polled`.
     fn build<F, M>(
@@ -425,7 +532,7 @@ impl<P: Poller + 'static> Deferred<P> {
         let building = async move {
             let (start, is_found) = match start {
                 Some(start) => (start, false),
-                None => (find.await?, true),
+                None => (find.await.map_err(Unstarted::Failed)?, true),
             };
 
             let mut driver = Driver::new(poller(&start), pacing, start);
@@ -434,10 +541,7 @@ impl<P: Poller + 'static> Deferred<P> {
             Ok(driver)
         };
 
-        Self {
-            building: Some(Box::pin(building)),
-            driver: None,
-        }
+        Self::of(Box::pin(building), pacing)
     }
 
     /// A source that starts from `start`, or without one, from what `find` finds as it first
@@ -460,6 +564,52 @@ impl<P: Poller + 'static> Deferred<P> {
     {
         Self::build(start, find, poller, pacing, true)
     }
+
+    /// As [`Self::new`], for a poller whose start is found through an API that can be down:
+    /// each call of `find` is one try. A try that an outage fails is reported as a poll's
+    /// is, and the source tries again at its pace, in one-pass mode too.
+    pub fn retrying<F, Fut, M>(start: Option<P::State>, find: F, poller: M, pacing: Pacing) -> Self
+    where
+        F: FnMut() -> Fut + Send + 'static,
+        Fut: Future<Output = Result<P::State, PollError>> + Send + 'static,
+        M: FnOnce(&P::State) -> P + Send + 'static,
+    {
+        let building = match start {
+            Some(start) => {
+                let driver = Driver::new(poller(&start), pacing, start);
+
+                Box::pin(async move { Ok(driver) })
+            }
+            None => try_finding(find, poller, pacing, Duration::ZERO),
+        };
+
+        Self::of(building, pacing)
+    }
+
+    /// Builds its driver, trying again while an API its start reads is down, unless a try
+    /// reports the source down first, as the step it returns.
+    async fn start(&mut self) -> Result<Option<DriverStep<P>>, SourceError> {
+        let mut down = None;
+
+        while down.is_none()
+            && let Some(building) = self.building.as_mut()
+        {
+            let built = building.await;
+
+            self.building = None;
+
+            match built {
+                Ok(driver) => self.driver = Some(driver),
+                Err(Unstarted::Failed(error)) => return Err(error),
+                Err(Unstarted::Down { error, again }) => {
+                    self.building = Some(again);
+                    down = self.failures.fail(error, self.once)?.map(Step::Down);
+                }
+            }
+        }
+
+        Ok(down)
+    }
 }
 
 impl<P: Poller + 'static> Source for Deferred<P> {
@@ -468,16 +618,12 @@ impl<P: Poller + 'static> Source for Deferred<P> {
     type Event = P::Event;
 
     async fn next(&mut self) -> Next<P::State, P::Event> {
-        if let Some(building) = self.building.as_mut() {
-            let built = building.await;
+        let down = self.start().await?;
 
-            self.building = None;
-            self.driver = Some(built?);
-        }
-
-        match self.driver.as_mut() {
-            Some(driver) => driver.next().await,
-            None => Ok(Step::Done),
+        match (down, self.driver.as_mut()) {
+            (Some(down), _) => Ok(down),
+            (None, Some(driver)) => driver.next().await,
+            (None, None) => Ok(Step::Done),
         }
     }
 
@@ -514,12 +660,31 @@ mod tests {
         }
     }
 
-    /// A poller that replays scripted results, each the number of events found or whether a
-    /// failure is transient, and reports everything found since the state last saved, as
-    /// active now when `is_active`. It counts its full polls, and it's prompted through
-    /// `prompt`.
+    /// How a scripted poll fails.
+    #[derive(Clone, Copy, Debug)]
+    enum Failure {
+        Transient,
+        Down,
+        SharedDown,
+        Fatal,
+    }
+
+    impl Failure {
+        fn error(self) -> PollError {
+            match self {
+                Self::Transient => PollError::Transient("exit status 1".into()),
+                Self::Down => PollError::Down("HTTP 503, after 5 retries".into()),
+                Self::SharedDown => PollError::SharedDown("HTTP 502, after 5 retries".into()),
+                Self::Fatal => PollError::Fatal("no such file".into()),
+            }
+        }
+    }
+
+    /// A poller that replays scripted results, each the number of events found or how it
+    /// fails, and reports everything found since the state last saved, as active now when
+    /// `is_active`. It counts its full polls, and it's prompted through `prompt`.
     struct Script {
-        results: VecDeque<Result<u64, bool>>,
+        results: VecDeque<Result<u64, Failure>>,
         found: u64,
         polls: u32,
         is_active: bool,
@@ -527,7 +692,7 @@ mod tests {
     }
 
     impl Script {
-        fn new(results: Vec<Result<u64, bool>>) -> Self {
+        fn new(results: Vec<Result<u64, Failure>>) -> Self {
             Self {
                 results: results.into(),
                 found: 0,
@@ -545,8 +710,7 @@ mod tests {
 
                     Ok(())
                 }
-                Err(true) => Err(PollError::Transient("exit status 1".into())),
-                Err(false) => Err(PollError::Fatal("no such file".into())),
+                Err(failure) => Err(failure.error()),
             }
         }
 
@@ -606,12 +770,16 @@ mod tests {
         }
     }
 
-    fn driver(script: Vec<Result<u64, bool>>, delay: Duration, once: bool) -> Driver<Script> {
+    fn driver(script: Vec<Result<u64, Failure>>, delay: Duration, once: bool) -> Driver<Script> {
         Driver::new(Script::new(script), pacing(delay, once), count(0))
     }
 
     /// A driver of `script`, paced by `pacing`, as active now when `is_active`.
-    fn driven(script: Vec<Result<u64, bool>>, pacing: Pacing, is_active: bool) -> Driver<Script> {
+    fn driven(
+        script: Vec<Result<u64, Failure>>,
+        pacing: Pacing,
+        is_active: bool,
+    ) -> Driver<Script> {
         let script = Script {
             is_active,
             ..Script::new(script)
@@ -673,7 +841,12 @@ mod tests {
     #[tokio::test]
     async fn next_reports_the_third_transient_failure_as_down() {
         let mut driver = driver(
-            vec![Err(true), Err(true), Err(true), Ok(1)],
+            vec![
+                Err(Failure::Transient),
+                Err(Failure::Transient),
+                Err(Failure::Transient),
+                Ok(1),
+            ],
             Duration::ZERO,
             false,
         );
@@ -688,7 +861,75 @@ mod tests {
 
     #[tokio::test]
     async fn next_fails_on_a_fatal_error() {
-        let mut driver = driver(vec![Err(false)], Duration::ZERO, false);
+        let mut driver = driver(vec![Err(Failure::Fatal)], Duration::ZERO, false);
+        next_update(&mut driver).await;
+
+        assert!(matches!(driver.next().await, Err(SourceError::Failed(_))));
+    }
+
+    #[tokio::test]
+    async fn next_reports_an_outage_once_per_run_of_failed_polls() {
+        let script = vec![
+            Err(Failure::Down),
+            Err(Failure::Down),
+            Ok(1),
+            Err(Failure::Down),
+            Ok(1),
+        ];
+        let mut driver = driver(script, Duration::ZERO, false);
+        next_update(&mut driver).await;
+
+        let down = driver.next().await.unwrap();
+        let recovered = next_update(&mut driver).await;
+        let down_again = driver.next().await.unwrap();
+        let recovered_again = next_update(&mut driver).await;
+
+        let error = "HTTP 503, after 5 retries".to_owned();
+        assert_eq!(down, Step::Down(error.clone()));
+        assert_eq!(recovered.events, vec![0]);
+        assert_eq!(down_again, Step::Down(error));
+        assert_eq!(recovered_again.events, vec![1]);
+    }
+
+    #[tokio::test]
+    async fn next_leaves_an_outage_another_source_reports_unreported() {
+        let script = vec![
+            Err(Failure::SharedDown),
+            Ok(1),
+            Err(Failure::SharedDown),
+            Err(Failure::Down),
+            Ok(1),
+        ];
+        let mut driver = driver(script, Duration::ZERO, false);
+        next_update(&mut driver).await;
+
+        let recovered = next_update(&mut driver).await;
+        let down = driver.next().await.unwrap();
+        let recovered_again = next_update(&mut driver).await;
+
+        assert_eq!(recovered.events, vec![0]);
+        assert_eq!(down, Step::Down("HTTP 503, after 5 retries".to_owned()));
+        assert_eq!(recovered_again.events, vec![1]);
+    }
+
+    #[tokio::test]
+    async fn next_polls_again_after_an_outage_in_one_pass_mode() {
+        let script = vec![Err(Failure::Down), Err(Failure::SharedDown), Ok(1)];
+        let mut driver = driver(script, Duration::ZERO, true);
+        next_update(&mut driver).await;
+
+        let down = driver.next().await.unwrap();
+        let looked = driver.next().await.unwrap();
+        let ended = driver.next().await.unwrap();
+
+        assert_eq!(down, Step::Down("HTTP 503, after 5 retries".to_owned()));
+        assert!(matches!(looked, Step::Update(update) if update.events == vec![0]));
+        assert_eq!(ended, Step::Done);
+    }
+
+    #[tokio::test]
+    async fn next_fails_on_a_transient_failure_in_one_pass_mode() {
+        let mut driver = driver(vec![Err(Failure::Transient)], Duration::ZERO, true);
         next_update(&mut driver).await;
 
         assert!(matches!(driver.next().await, Err(SourceError::Failed(_))));
@@ -771,6 +1012,81 @@ mod tests {
         assert!(matches!(polled, Step::Update(update) if update.events == vec![0]));
         assert!(started.elapsed() >= Duration::from_secs(60));
         assert!(matches!(given_polled, Step::Update(update) if update.events == vec![0]));
+    }
+
+    /// A start found from `tries`, one each call, each the count found or how it fails.
+    fn finding(
+        tries: Vec<Result<u64, Failure>>,
+    ) -> impl FnMut() -> BoxFuture<'static, Result<Count, PollError>> + Send + 'static {
+        let mut tries: VecDeque<Result<u64, Failure>> = tries.into();
+
+        move || {
+            let tried = tries.pop_front().unwrap_or(Ok(0));
+
+            Box::pin(async move { tried.map(count).map_err(Failure::error) })
+        }
+    }
+
+    /// A source whose start is found from `tries`, polling every minute.
+    fn retrying(tries: Vec<Result<u64, Failure>>, once: bool) -> Deferred<Script> {
+        let pacing = Pacing {
+            poll_interval: Duration::from_secs(60),
+            ..pacing(Duration::ZERO, once)
+        };
+
+        Deferred::retrying(
+            None,
+            finding(tries),
+            |_start: &Count| Script::new(Vec::new()),
+            pacing,
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retrying_reports_a_start_that_is_down_once_and_tries_again_at_its_pace() {
+        let mut source = retrying(vec![Err(Failure::Down), Err(Failure::Down), Ok(5)], false);
+        let started = Instant::now();
+
+        let down = source.next().await.unwrap();
+        let start = source.next().await.unwrap();
+
+        assert_eq!(down, Step::Down("HTTP 503, after 5 retries".to_owned()));
+        assert_eq!(start, Step::Update(Update::checkpoint(count(5))));
+        assert_eq!(started.elapsed(), Duration::from_secs(120));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retrying_keeps_trying_a_start_that_is_down_in_one_pass_mode() {
+        let mut source = retrying(vec![Err(Failure::SharedDown), Ok(5)], true);
+
+        let start = source.next().await.unwrap();
+
+        assert_eq!(start, Step::Update(Update::checkpoint(count(5))));
+    }
+
+    #[tokio::test]
+    async fn retrying_fails_on_a_start_that_fails_otherwise() {
+        let mut source = retrying(vec![Err(Failure::Fatal)], false);
+
+        let failed = source.next().await;
+        let after = source.next().await.unwrap();
+
+        assert!(matches!(failed, Err(SourceError::Failed(_))));
+        assert_eq!(after, Step::Done);
+    }
+
+    #[tokio::test]
+    async fn retrying_starts_from_a_given_start_without_finding_one() {
+        let mut source = Deferred::retrying(
+            Some(count(2)),
+            finding(vec![Err(Failure::Fatal)]),
+            |_start: &Count| Script::new(Vec::new()),
+            pacing(Duration::ZERO, false),
+        );
+
+        let start = source.next().await.unwrap();
+
+        assert_eq!(start, Step::Update(Update::checkpoint(count(2))));
     }
 
     #[tokio::test]

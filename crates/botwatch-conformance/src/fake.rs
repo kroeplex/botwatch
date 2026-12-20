@@ -1,9 +1,10 @@
 //! A fake HTTP API for the binary under test to call, such as GitHub's or Slack's. It answers
 //! each request with the response a test scripted for its path and query, which the test can
-//! change between runs, or one a function of the request computes, and it records every
-//! request it gets.
+//! change between runs, or one a function of the request computes, or, for a while, with one
+//! whatever the request, as an API that's down does. It records every request it gets.
 
 use std::collections::BTreeMap;
+use std::collections::VecDeque;
 use std::future::Future;
 use std::future::IntoFuture;
 use std::hash::DefaultHasher;
@@ -191,6 +192,10 @@ impl Route {
 #[derive(Default)]
 struct Script {
     routes: Vec<Route>,
+
+    /// The responses to the next requests, whatever they ask, ahead of the routes.
+    ahead: VecDeque<Response>,
+
     exchanges: Vec<Exchange>,
 }
 
@@ -203,6 +208,15 @@ impl Script {
             .filter(|route| route.matches(&request.path, &request.query))
             .max_by_key(|route| route.query.len())
             .map(|route| route.answer.clone())
+    }
+
+    /// What `request` is answered with: the next response ahead of the routes, if any, or
+    /// else its route's.
+    fn take_answer(&mut self, request: &Request) -> Option<Answer> {
+        self.ahead
+            .pop_front()
+            .map(Answer::Scripted)
+            .or_else(|| self.find(request))
     }
 }
 
@@ -248,7 +262,7 @@ async fn answer(
     let found = script
         .lock()
         .expect("the script isn't poisoned")
-        .find(&request);
+        .take_answer(&request);
     let response = respond(found, request.clone()).await;
     let exchange = Exchange {
         request,
@@ -348,6 +362,16 @@ impl Fake {
     /// query parameters to match.
     pub fn serve(&self, path: &str, response: Response) {
         self.serve_where(path, &[], response);
+    }
+
+    /// Answers the next `count` requests, whatever they ask, with `response`, ahead of what's
+    /// scripted, as an API that's down or rate limiting for a while does.
+    pub fn serve_next(&self, count: usize, response: &Response) {
+        let mut script = self.script.lock().expect("the script isn't poisoned");
+
+        script
+            .ahead
+            .extend(std::iter::repeat_n(response, count).cloned());
     }
 
     /// The requests it has answered, with the status of each answer, in the order it answered

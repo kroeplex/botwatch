@@ -1,6 +1,7 @@
-//! HTTP calls for the API clients, over reqwest on rustls: each response is read whole,
-//! transient failures are retried without limit, and flaky ones a few times, by rules each
-//! service sets. A caller that counts its own failures makes single attempts instead.
+//! HTTP calls for the API clients, over reqwest on rustls: each response is read whole, rate
+//! limiting is waited out, the API failing is retried without limit or within a budget, and
+//! flaky errors a few times, by rules each service sets. A caller that counts its own failures
+//! makes single attempts instead.
 
 use std::borrow::Cow;
 use std::time::Duration;
@@ -21,6 +22,10 @@ pub const MAX_BACKOFF: Duration = Duration::from_secs(60);
 
 /// How many times one call retries flaky failures, in all.
 pub const MAX_FLAKY_RETRIES: u32 = 3;
+
+/// How many times a call within a [`Budget`] retries the API failing: after 1s, 2s, 4s, 8s
+/// and 16s, with the default budget.
+pub const MAX_RETRIES: u32 = 5;
 
 const USER_AGENT: &str = concat!("botwatch/", env!("CARGO_PKG_VERSION"));
 
@@ -54,10 +59,17 @@ pub fn retry_after(response: &Response) -> Option<Duration> {
 /// A service's rules for which responses a call retries, and how long it waits first. The
 /// network failing is always retried, after the backoff.
 pub trait Retry: Sync {
-    /// Whether `response` failed in a way worth retrying without limit: by default, rate
-    /// limiting or a server error.
+    /// Whether `response` is rate limiting, which a call waits out however long it takes,
+    /// spending none of its budget: by default, a 429.
+    fn is_rate_limited(&self, response: &Response) -> bool {
+        response.status == StatusCode::TOO_MANY_REQUESTS
+    }
+
+    /// Whether `response` failed in a way worth retrying: by default, rate limiting or a
+    /// server error. Anything but rate limiting is the API failing, which spends a retry of a
+    /// call's budget, if it has one.
     fn is_transient(&self, response: &Response) -> bool {
-        response.status == StatusCode::TOO_MANY_REQUESTS || response.status.as_u16() >= 500
+        self.is_rate_limited(response) || response.status.is_server_error()
     }
 
     /// Whether `response` is a flaky error, usually brief but possibly lasting, which a call
@@ -79,6 +91,24 @@ pub fn join(base_url: &str, path: &str) -> String {
     format!("{}/{}", base_url.trim_end_matches('/'), path)
 }
 
+/// What a call may spend on retrying the API failing, with server errors, network errors
+/// and timeouts: [`MAX_RETRIES`] retries, the first after `backoff` and each later one after
+/// twice the wait before it. Rate limiting, which a call waits out, spends none of it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Budget {
+    /// The wait before the first retry.
+    pub backoff: Duration,
+}
+
+impl Default for Budget {
+    /// Retries after 1s, 2s, 4s, 8s and 16s.
+    fn default() -> Self {
+        Self {
+            backoff: INITIAL_BACKOFF,
+        }
+    }
+}
+
 /// Why a call couldn't be made.
 #[derive(Debug, thiserror::Error)]
 pub enum HttpError {
@@ -94,6 +124,10 @@ pub enum HttpError {
     /// The request streams its body, so it can't be sent again.
     #[error("a request with a streamed body can't be retried")]
     Unrepeatable,
+
+    /// The API kept failing until the call's budget ran out, the last time as this says.
+    #[error("{0}, after {MAX_RETRIES} retries")]
+    OutOfRetries(String),
 }
 
 /// An HTTP client on rustls that gives up on connecting after `connect_timeout`, and on a
@@ -117,7 +151,18 @@ pub type Outcome = Result<Response, reqwest::Error>;
 #[derive(Debug)]
 enum Verdict {
     Settle(Response),
-    Retry { wait: Duration, reason: String },
+    Retry {
+        wait: Duration,
+        reason: String,
+    },
+
+    /// The API failing has spent the call's budget, the last time as this says.
+    GiveUp(String),
+}
+
+/// A response's status, as a retry gives its reason.
+fn describe(response: &Response) -> String {
+    format!("HTTP {}", response.status.as_u16())
 }
 
 /// How far a call's retries have got.
@@ -125,33 +170,61 @@ enum Verdict {
 struct Retries {
     backoff: Duration,
     flaky: u32,
+
+    /// How many retries of the API failing it has left, or `None` without a budget.
+    left: Option<u32>,
 }
 
 impl Retries {
+    /// Retries without limit.
     fn new() -> Self {
         Self {
             backoff: INITIAL_BACKOFF,
             flaky: 0,
+            left: None,
         }
     }
 
-    /// Whether to settle on `outcome` or retry it, and after how long, by `retry`'s rules.
+    /// Retries within `budget`.
+    fn within(budget: Budget) -> Self {
+        Self {
+            backoff: budget.backoff,
+            flaky: 0,
+            left: Some(MAX_RETRIES),
+        }
+    }
+
+    /// A retry of the API failing, as `reason` says, after `wait`, spending one of the
+    /// budget's, or giving up once they're spent.
+    fn spend(&mut self, wait: Duration, reason: String) -> Verdict {
+        match self.left {
+            Some(0) => Verdict::GiveUp(reason),
+            left => {
+                self.left = left.map(|left| left - 1);
+
+                Verdict::Retry { wait, reason }
+            }
+        }
+    }
+
+    /// Whether to settle on `outcome`, retry it, and after how long, or give up, by `retry`'s
+    /// rules.
     fn judge(&mut self, outcome: Outcome, retry: &impl Retry) -> Verdict {
         let verdict = match outcome {
-            Err(error) => Verdict::Retry {
-                wait: self.backoff,
-                reason: source::chain(&error),
-            },
-            Ok(response) if retry.is_transient(&response) => Verdict::Retry {
+            Err(error) => self.spend(self.backoff, source::chain(&error)),
+            Ok(response) if retry.is_rate_limited(&response) => Verdict::Retry {
                 wait: retry.delay(&response, self.backoff),
-                reason: format!("HTTP {}", response.status.as_u16()),
+                reason: describe(&response),
             },
+            Ok(response) if retry.is_transient(&response) => {
+                self.spend(retry.delay(&response, self.backoff), describe(&response))
+            }
             Ok(response) if retry.is_flaky(&response) && self.flaky < MAX_FLAKY_RETRIES => {
                 self.flaky += 1;
 
                 Verdict::Retry {
                     wait: retry.delay(&response, self.backoff),
-                    reason: format!("HTTP {}", response.status.as_u16()),
+                    reason: describe(&response),
                 }
             }
             Ok(response) => Verdict::Settle(response),
@@ -197,13 +270,16 @@ pub async fn attempt(request: RequestBuilder) -> Result<Outcome, HttpError> {
     execute(&client, request.map_err(HttpError::Unsendable)?).await
 }
 
-/// Sends `request` until it doesn't fail transiently, by `retry`'s rules, and returns the
-/// response, which may be an error response. Each retry is logged as a warning.
-pub async fn send(request: RequestBuilder, retry: &impl Retry) -> Result<Response, HttpError> {
+/// Sends `request` until `retries` settle on a response, by `retry`'s rules, and returns it,
+/// which may be an error response. Each retry is logged as a warning.
+async fn send_with(
+    request: RequestBuilder,
+    retry: &impl Retry,
+    mut retries: Retries,
+) -> Result<Response, HttpError> {
     let (client, request) = request.build_split();
     let request = request.map_err(HttpError::Unsendable)?;
     let url = request.url().clone();
-    let mut retries = Retries::new();
 
     loop {
         let copy = request.try_clone().ok_or(HttpError::Unrepeatable)?;
@@ -211,6 +287,7 @@ pub async fn send(request: RequestBuilder, retry: &impl Retry) -> Result<Respons
 
         match retries.judge(outcome, retry) {
             Verdict::Settle(response) => break Ok(response),
+            Verdict::GiveUp(reason) => break Err(HttpError::OutOfRetries(reason)),
             Verdict::Retry { wait, reason } => {
                 tracing::warn!(
                     "{} {}: {reason}; retrying in {:.1}s",
@@ -223,6 +300,22 @@ pub async fn send(request: RequestBuilder, retry: &impl Retry) -> Result<Respons
             }
         }
     }
+}
+
+/// Sends `request` until it doesn't fail transiently, by `retry`'s rules, and returns the
+/// response, which may be an error response. Each retry is logged as a warning.
+pub async fn send(request: RequestBuilder, retry: &impl Retry) -> Result<Response, HttpError> {
+    send_with(request, retry, Retries::new()).await
+}
+
+/// Sends `request` as [`send`] does, but retries the API failing only within `budget`, and
+/// then fails, so that a caller can tell an outage. Rate limiting is still waited out.
+pub async fn send_within(
+    request: RequestBuilder,
+    retry: &impl Retry,
+    budget: Budget,
+) -> Result<Response, HttpError> {
+    send_with(request, retry, Retries::within(budget)).await
 }
 
 #[cfg(test)]
@@ -270,10 +363,18 @@ mod tests {
         }
     }
 
+    /// The wait before the retry `verdict` makes, or `None` if it makes none.
     fn wait(verdict: Verdict) -> Option<Duration> {
         match verdict {
             Verdict::Retry { wait, .. } => Some(wait),
-            Verdict::Settle(_) => None,
+            Verdict::Settle(_) | Verdict::GiveUp(_) => None,
+        }
+    }
+
+    /// A budget whose first retry waits `millis` milliseconds.
+    fn budget(millis: u64) -> Budget {
+        Budget {
+            backoff: Duration::from_millis(millis),
         }
     }
 
@@ -337,6 +438,41 @@ mod tests {
             .map(|seconds| seconds.map(Duration::from_secs))
             .collect();
         assert_eq!(waits, expected);
+    }
+
+    #[test]
+    fn judge_gives_up_on_the_api_failing_once_its_budget_is_spent() {
+        let mut retries = Retries::within(Budget::default());
+        let mut judge = |status: u16| retries.judge(Ok(response(status, &[])), &Rules);
+
+        let waits: Vec<Option<Duration>> = [503, 502, 500, 503, 504]
+            .into_iter()
+            .map(|status| wait(judge(status)))
+            .collect();
+        let last = judge(503);
+
+        let expected: Vec<Option<Duration>> = [1, 2, 4, 8, 16]
+            .into_iter()
+            .map(|seconds| Some(Duration::from_secs(seconds)))
+            .collect();
+        assert_eq!(waits, expected);
+        assert!(matches!(last, Verdict::GiveUp(reason) if reason == "HTTP 503"));
+    }
+
+    #[test]
+    fn judge_waits_out_rate_limiting_without_spending_its_budget() {
+        let mut retries = Retries::within(budget(10));
+        let limited = response(429, &[("retry-after", "2")]);
+
+        let limits: Vec<Option<Duration>> = (0..=MAX_RETRIES)
+            .map(|_| wait(retries.judge(Ok(limited.clone()), &Rules)))
+            .collect();
+        let failures: Vec<bool> = (0..=MAX_RETRIES)
+            .map(|_| wait(retries.judge(Ok(response(503, &[])), &Rules)).is_some())
+            .collect();
+
+        assert_eq!(limits, vec![Some(Duration::from_secs(2)); 6]);
+        assert_eq!(failures, [true, true, true, true, true, false]);
     }
 
     #[test]
@@ -441,6 +577,48 @@ mod tests {
 
         assert_eq!(response.status, StatusCode::OK);
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn send_within_gives_up_once_the_api_has_failed_through_its_budget() {
+        let server = server(&vec![ResponseTemplate::new(503); 7]).await;
+
+        let sent = send_within(get(&server), &Rules, budget(1)).await;
+
+        assert!(matches!(sent, Err(HttpError::OutOfRetries(reason)) if reason == "HTTP 503"));
+        assert_eq!(server.received_requests().await.unwrap().len(), 6);
+    }
+
+    #[tokio::test]
+    async fn send_within_returns_once_the_api_recovers() {
+        let mut answers = vec![ResponseTemplate::new(503); 5];
+        answers.push(ResponseTemplate::new(200).set_body_string(r#"{"id": 1296269}"#));
+        let server = server(&answers).await;
+
+        let response = send_within(get(&server), &Rules, budget(1)).await.unwrap();
+
+        assert_eq!(response.status, StatusCode::OK);
+        assert_eq!(server.received_requests().await.unwrap().len(), 6);
+    }
+
+    #[tokio::test]
+    async fn send_within_gives_up_on_the_network_failing_through_its_budget() {
+        let slow = ResponseTemplate::new(200).set_delay(Duration::from_secs(5));
+        let server = server(&vec![slow; 6]).await;
+        let client = client(Duration::from_secs(5), Duration::from_millis(100)).unwrap();
+        let request = client.get(format!("{}/api/repos/kroeplex/botwatch", server.uri()));
+
+        let sent = send_within(request, &Rules, budget(1)).await;
+
+        assert!(matches!(sent, Err(HttpError::OutOfRetries(_))));
+        assert_eq!(server.received_requests().await.unwrap().len(), 6);
+    }
+
+    #[test]
+    fn out_of_retries_says_how_the_api_last_failed() {
+        let error = HttpError::OutOfRetries("HTTP 503".to_owned());
+
+        assert_eq!(error.to_string(), "HTTP 503, after 5 retries");
     }
 
     #[tokio::test]
