@@ -81,8 +81,13 @@ pub enum ServiceError {
     Cycle(String),
 
     /// A service failed as it started.
-    #[error("starting {name}: {error}")]
-    Start { name: String, error: BoxError },
+    #[error("starting {name}")]
+    Start {
+        name: String,
+
+        #[source]
+        error: BoxError,
+    },
 }
 
 /// Starts `name` into `services`, after the services it needs, unless it's started already.

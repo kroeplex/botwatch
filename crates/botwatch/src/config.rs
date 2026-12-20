@@ -56,8 +56,13 @@ pub enum ConfigError {
     Unregistered(String),
 
     /// A source couldn't be built, such as from a stored state its type can't read.
-    #[error("{key}: {error}")]
-    Source { key: String, error: SourceError },
+    #[error("{key}")]
+    Source {
+        key: String,
+
+        #[source]
+        error: SourceError,
+    },
 }
 
 /// What acknowledges a run's output.

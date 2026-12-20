@@ -5,11 +5,12 @@
 
 pub mod time;
 pub mod duration;
+pub mod source;
 pub mod filter;
 pub mod settings;
 pub mod files;
 pub mod yaml;
-pub mod source;
+pub mod http;
 pub mod delay;
 pub mod driver;
 pub mod config;

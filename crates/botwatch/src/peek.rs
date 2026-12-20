@@ -17,6 +17,7 @@ use crate::engine::Pending;
 use crate::record;
 use crate::record::RunEvent;
 use crate::service::Services;
+use crate::source;
 use crate::source::BoxSource;
 use crate::source::Step;
 use crate::state::Buffered;
@@ -210,8 +211,10 @@ fn handle(
         }
         Ok(Ok(Step::Done)) => None,
         Ok(Err(error)) => {
-            tracing::error!("source {key} failed: {error}");
-            look.report(key, failed(error.to_string()));
+            let message = source::chain(&error);
+
+            tracing::error!("source {key} failed: {message}");
+            look.report(key, failed(message));
 
             None
         }
