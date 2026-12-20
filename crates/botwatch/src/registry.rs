@@ -38,8 +38,13 @@ pub enum BuildError {
     Unregistered(String),
 
     /// A source couldn't be built.
-    #[error("{key}: {error}")]
-    Source { key: String, error: SourceError },
+    #[error("{key}")]
+    Source {
+        key: String,
+
+        #[source]
+        error: SourceError,
+    },
 }
 
 /// A source type: it builds its sources from their configs and stored states.

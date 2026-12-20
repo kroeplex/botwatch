@@ -3,7 +3,6 @@
 //! service sets. A caller that counts its own failures makes single attempts instead.
 
 use std::borrow::Cow;
-use std::error::Error;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -12,6 +11,8 @@ use reqwest::RequestBuilder;
 use reqwest::StatusCode;
 use reqwest::header::HeaderMap;
 use reqwest::header::RETRY_AFTER;
+
+use crate::source;
 
 /// The wait before a call's first retry, doubling per retry up to [`MAX_BACKOFF`].
 pub const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
@@ -112,19 +113,6 @@ pub fn client(
 /// What one attempt at a call produced: a response, or the network failing.
 pub type Outcome = Result<Response, reqwest::Error>;
 
-/// `error` and each error under it, joined, since reqwest's own message leaves out the cause.
-fn chain(error: &reqwest::Error) -> String {
-    let mut text = error.to_string();
-    let mut source = error.source();
-
-    while let Some(cause) = source {
-        text = format!("{text}: {cause}");
-        source = cause.source();
-    }
-
-    text
-}
-
 /// What a call does after an attempt.
 #[derive(Debug)]
 enum Verdict {
@@ -152,7 +140,7 @@ impl Retries {
         let verdict = match outcome {
             Err(error) => Verdict::Retry {
                 wait: self.backoff,
-                reason: chain(&error),
+                reason: source::chain(&error),
             },
             Ok(response) if retry.is_transient(&response) => Verdict::Retry {
                 wait: retry.delay(&response, self.backoff),
