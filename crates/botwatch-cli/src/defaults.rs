@@ -11,6 +11,7 @@ use botwatch::config::Config;
 use botwatch::config::Defaults;
 use botwatch::file::FileDefaults;
 use botwatch::files;
+use botwatch::git::GitDefaults;
 use botwatch::yaml;
 use serde_json::Map;
 use serde_json::Value;
@@ -112,6 +113,10 @@ fn with_type_defaults(
             file: Some(serde_json::from_value::<FileDefaults>(settings)?),
             ..defaults.clone()
         },
+        "git" => Defaults {
+            git: Some(serde_json::from_value::<GitDefaults>(settings)?),
+            ..defaults.clone()
+        },
         "command" => Defaults {
             command: Some(serde_json::from_value::<CommandDefaults>(settings)?),
             ..defaults.clone()
@@ -126,6 +131,7 @@ fn with_type_defaults(
 fn written(defaults: &Defaults, kind: &str) -> anyhow::Result<Value> {
     let value = match kind {
         "file" => serde_json::to_value(defaults.file.clone().unwrap_or_default())?,
+        "git" => serde_json::to_value(defaults.git.clone().unwrap_or_default())?,
         "command" => serde_json::to_value(defaults.command.clone().unwrap_or_default())?,
         other => bail!("{other} sources aren't supported yet"),
     };

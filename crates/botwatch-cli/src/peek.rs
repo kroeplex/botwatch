@@ -111,6 +111,11 @@ fn without_delays(config: &Config) -> Config {
 
                 SourceConfig::File(source)
             }
+            SourceConfig::Git(mut source) => {
+                source.delay = Some(Span::default());
+
+                SourceConfig::Git(source)
+            }
             SourceConfig::Command(mut source) => {
                 source.delay = Some(Span::default());
 
