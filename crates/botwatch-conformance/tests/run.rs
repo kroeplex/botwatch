@@ -89,6 +89,11 @@ fn run_replays_unacknowledged_records_before_anything_new() {
         harness.configure(&config::watching(&[source], config::AWAKE));
         let first = harness.watch(&[]).records();
 
+        // The replays wake, so the second run's linger starts with its select: give it long
+        // enough to read turn 3 on a loaded machine.
+        let mut lingering = config::watching(&[config::file_from_start(&log)], config::AWAKE);
+        lingering["linger"] = serde_json::json!("2s");
+        harness.configure(&lingering);
         harness.append("log.jsonl", &transcript::turn(3));
 
         let finished = harness.watch(&[]);
