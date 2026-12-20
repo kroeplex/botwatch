@@ -1,6 +1,7 @@
 //! The Slack source, against a fake of Slack's Web API: a conversation's top-level posts, a
 //! thread's replies, edits, thread discovery, exclude rules, quiet reports, a history read
-//! page by page, and a conversation it can't read.
+//! page by page, a conversation it can't read, and Slack down, saying it's failing, or rate
+//! limiting.
 
 use std::time::SystemTime;
 
@@ -8,7 +9,9 @@ use botwatch_conformance::config;
 use botwatch_conformance::fake::Fake;
 use botwatch_conformance::fake::Request;
 use botwatch_conformance::fake::Response;
+use botwatch_conformance::harness::CONFIG;
 use botwatch_conformance::harness::Harness;
+use botwatch_conformance::harness::STATE;
 use botwatch_conformance::record;
 use botwatch_conformance::record::Record;
 use chrono::DateTime;
@@ -146,6 +149,18 @@ fn serve_slack(harness: &Harness) -> Fake {
     harness.set_env("SLACK_TOKEN", TOKEN);
 
     fake
+}
+
+/// A fake Slack, as [`serve_slack`] gives, whose calls the harness's runs retry briefly.
+fn serve_flaky_slack(harness: &Harness) -> Fake {
+    harness.set_env(config::RETRY_BACKOFF, config::BRIEF_BACKOFF);
+
+    serve_slack(harness)
+}
+
+/// Slack's answer while it's down.
+fn unavailable() -> Response {
+    Response::text("upstream connect error").with_status(503)
 }
 
 /// A source on `conversation`'s top level, polled often.
@@ -571,6 +586,181 @@ fn slack_fails_on_a_conversation_it_cannot_read() {
         assert_eq!(records[0].source, KEY);
         assert!(!records[0].wake);
         assert!(records[0].event["error"].is_string());
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_reports_an_outage_once_then_what_it_missed() {
+    Harness::test(|harness| {
+        let fake = serve_flaky_slack(harness);
+
+        serve_history(
+            &fake,
+            CONVERSATION,
+            &[message(FIRST, "U0GRACE", "Can someone review #26?")],
+        );
+        fake.serve_next(config::TWO_POLLS_DOWN, &unavailable());
+        let source = starting_after(top_level(CONVERSATION), EARLIER);
+        let records = report(harness, &[source], config::AWAKE);
+
+        assert_eq!(records.len(), 2, "{records:?}");
+        assert_eq!(records[0].kind(), "botwatch.source_down");
+        assert_eq!(records[0].source, KEY);
+        assert!(!records[0].wake);
+        assert_eq!(
+            records[0].event["error"],
+            "calling conversations.history: HTTP 503, after 5 retries"
+        );
+        assert_eq!(records[1].kind(), "slack.message_posted");
+        assert_eq!(records[1].id(), FIRST);
+        assert_eq!(harness.buffer().len(), 1);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_reports_its_own_answer_that_it_is_failing_as_an_outage() {
+    Harness::test(|harness| {
+        let fake = serve_flaky_slack(harness);
+        let failing = serde_json::json!({"ok": false, "error": "service_unavailable"});
+
+        serve_history(
+            &fake,
+            CONVERSATION,
+            &[message(FIRST, "U0GRACE", "Can someone review #26?")],
+        );
+        fake.serve_next(config::TWO_POLLS_DOWN, &Response::json(&failing));
+        let source = starting_after(top_level(CONVERSATION), EARLIER);
+        let records = report(harness, &[source], config::AWAKE);
+
+        assert_eq!(records.len(), 2, "{records:?}");
+        assert_eq!(records[0].kind(), "botwatch.source_down");
+        assert_eq!(
+            records[0].event["error"],
+            "calling conversations.history: HTTP 200: service_unavailable, after 5 retries"
+        );
+        assert_eq!(records[1].id(), FIRST);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_waits_out_rate_limiting_without_reporting_it() {
+    Harness::test(|harness| {
+        let fake = serve_flaky_slack(harness);
+        let limited = Response::json(&serde_json::json!({"ok": false, "error": "ratelimited"}))
+            .with_status(429)
+            .with_header("retry-after", "0");
+
+        serve_history(
+            &fake,
+            CONVERSATION,
+            &[message(FIRST, "U0GRACE", "Can someone review #26?")],
+        );
+        fake.serve_next(8, &limited);
+        let source = starting_after(top_level(CONVERSATION), EARLIER);
+        let records = report(harness, &[source], config::AWAKE);
+        let limits = fake
+            .exchanges()
+            .iter()
+            .filter(|exchange| exchange.status == 429)
+            .count();
+
+        assert_eq!(
+            record::kinds_and_ids(&records),
+            [("slack.message_posted", FIRST)]
+        );
+        assert_eq!(limits, 8);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_reports_its_shared_page_down_once_for_the_conversation() {
+    Harness::test(|harness| {
+        let fake = serve_flaky_slack(harness);
+        let parent = message(FIRST, "U0GRACE", "Can someone review #26?");
+        let replies = [reply("1785600090.000500", FIRST, "U0ADA", "Looking now.")];
+        let sources = [
+            starting_after(top_level(CONVERSATION), FIRST),
+            starting_after(thread(FIRST), FIRST),
+        ];
+
+        serve_history(
+            &fake,
+            CONVERSATION,
+            &[
+                with_replies(&parent, &replies),
+                message(SECOND, "U0ADA", "Release notes draft is up."),
+            ],
+        );
+        serve_replies(&fake, &parent, &replies);
+        fake.serve_next(config::TWO_POLLS_DOWN, &unavailable());
+
+        // A linger long enough for both sources' polls to land in the run.
+        let mut watching = config::watching(&sources, config::AWAKE);
+        watching["linger"] = serde_json::json!("2s");
+
+        harness.configure(&watching);
+        let finished = harness.watch(&[]);
+
+        finished.assert_code(0);
+        let records = finished.records();
+        let downs = of_kind(&records, "botwatch.source_down");
+        let posted = of_kind(&records, "slack.message_posted");
+        let posts: Vec<(&str, &str)> = posted
+            .iter()
+            .map(|record| (record.source.as_str(), record.id()))
+            .collect();
+        let thread_key = format!("{KEY}/{FIRST}");
+
+        assert_eq!(downs.len(), 1, "{records:?}");
+        assert!(downs[0].source == KEY || downs[0].source == thread_key);
+        assert!(posts.contains(&(KEY, SECOND)), "{records:?}");
+        assert!(
+            posts.contains(&(thread_key.as_str(), "1785600090.000500")),
+            "{records:?}"
+        );
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_peek_while_slack_is_down_leaves_the_source_unchecked() {
+    Harness::test(|harness| {
+        let fake = serve_flaky_slack(harness);
+        let source = starting_after(top_level(CONVERSATION), EARLIER);
+
+        fake.serve("/conversations.history", unavailable());
+        harness.configure(&config::watching(&[source], config::ASLEEP));
+
+        let finished = harness.run(&[
+            "peek",
+            "--config",
+            CONFIG,
+            "--state",
+            STATE,
+            "--timeout",
+            "3s",
+        ]);
+
+        finished.assert_code(4);
+        let records = finished.records();
+
+        assert_eq!(
+            record::kinds_and_sources(&records),
+            [
+                ("botwatch.source_down", KEY),
+                ("botwatch.source_unchecked", KEY),
+            ],
+        );
+
+        let unchecked = of_kind(&records, "botwatch.source_unchecked");
+
+        assert_eq!(unchecked[0].event["reason"], "timeout");
+        assert_eq!(unchecked[0].seq, None);
+        assert!(!unchecked[0].wake);
     });
 }
 

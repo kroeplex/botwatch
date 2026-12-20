@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use anyhow::Context;
 use anyhow::ensure;
 use botwatch::command;
 use botwatch::command::CommandConfig;
@@ -11,6 +12,7 @@ use botwatch::command::CommandType;
 use botwatch::config::Config;
 use botwatch::config::ConfigError;
 use botwatch::config::SourceConfig;
+use botwatch::duration::Span;
 use botwatch::file;
 use botwatch::file::FileConfig;
 use botwatch::file::FileType;
@@ -23,6 +25,7 @@ use botwatch::git::GitType;
 use botwatch::github;
 use botwatch::github::GitHubConfig;
 use botwatch::github::GitHubType;
+use botwatch::http::Budget;
 use botwatch::pubsub;
 use botwatch::pubsub::PubsubConfig;
 use botwatch::pubsub::PubsubType;
@@ -54,23 +57,48 @@ const SLACK_TOKEN: &str = "SLACK_TOKEN";
 /// A test setting: the Slack Web API's base URL, in place of Slack's.
 const SLACK_API_URL: &str = "BOTWATCH_SLACK_API_URL";
 
+/// A test setting: the wait before a Slack or GitHub call's first retry of the API failing,
+/// in place of 1s.
+const RETRY_BACKOFF: &str = "BOTWATCH_RETRY_BACKOFF";
+
 /// The environment variable `name`, if it's set and not empty.
 fn read_env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// What a Slack or GitHub call may spend on retrying the API failing: the default, or with
+/// the first wait `BOTWATCH_RETRY_BACKOFF` gives.
+fn read_budget() -> anyhow::Result<Budget> {
+    let budget = match read_env(RETRY_BACKOFF) {
+        Some(text) => {
+            let Span(backoff) = text
+                .parse()
+                .with_context(|| format!("reading {RETRY_BACKOFF}"))?;
+
+            Budget { backoff }
+        }
+        None => Budget::default(),
+    };
+
+    Ok(budget)
 }
 
 /// The source types botwatch runs, each with the token it reads, if set, and the Pub/Sub
 /// engine its Pub/Sub sources need, as a service. The doorbell's service is a run's to
 /// register, once its config sets one.
 pub fn registry() -> anyhow::Result<Registry> {
+    let budget = read_budget()?;
+
     let github = GitHubType::new(
         read_env(GITHUB_TOKEN).unwrap_or_default(),
         read_env(GITHUB_API_URL),
+        budget,
     );
 
     let slack_api = WebApi::new(
         &read_env(SLACK_TOKEN).unwrap_or_default(),
         read_env(SLACK_API_URL).as_deref(),
+        budget,
     )?;
 
     let apis = Apis::new()?;

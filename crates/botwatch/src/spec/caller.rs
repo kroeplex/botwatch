@@ -29,6 +29,7 @@ use crate::gcp_iam::GcpIamType;
 use crate::gcp_iam::api::IamApi;
 use crate::git::GitType;
 use crate::github::GitHubType;
+use crate::http::Budget;
 use crate::pubsub::PubsubType;
 use crate::pubsub::api::PubSubApi;
 use crate::pubsub::engine::EngineType;
@@ -155,7 +156,11 @@ impl Apis {
     /// The source types a run of the spec's config needs, each on its fake, and the Pub/Sub
     /// engine on its own.
     fn registry(&self) -> Registry {
-        let github = GitHubType::new(GITHUB_TOKEN.to_owned(), Some(self.github_url.clone()));
+        let github = GitHubType::new(
+            GITHUB_TOKEN.to_owned(),
+            Some(self.github_url.clone()),
+            Budget::default(),
+        );
         let slack: Arc<dyn SlackApi> = self.slack.clone();
         let iam: Arc<dyn IamApi> = self.iam.clone();
         let pubsub: Arc<dyn PubSubApi> = self.pubsub.clone();

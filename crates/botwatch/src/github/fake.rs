@@ -1,6 +1,7 @@
 //! An in-memory GitHub pull request, served over HTTP the way GitHub answers the calls a
 //! GitHub source makes: lists oldest first, in pages of `per_page`, with `ETag`s that turn a
-//! repeated call into a 304, which carries no `Link` header.
+//! repeated call into a 304, which carries no `Link` header. It can be down or rate limiting
+//! for a while, and its client retries without waiting long.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -20,6 +21,7 @@ use wiremock::ResponseTemplate;
 use wiremock::matchers;
 
 use crate::github::api::Client;
+use crate::http::Budget;
 use crate::time::Time;
 
 pub const REPO: &str = "octo-org/octo-repo";
@@ -81,6 +83,12 @@ pub struct Pull {
 
     pub served: Vec<Served>,
     pub after_each: Option<Hook>,
+
+    /// How many more requests it answers with a 503, as GitHub down does.
+    pub failing: u32,
+
+    /// How many more requests it answers with a 429 that says to retry at once.
+    pub limited: u32,
 
     last_id: u64,
 }
@@ -290,16 +298,27 @@ impl Pull {
         }
     }
 
-    /// The answer to `request`, by its path, and its status.
+    /// The answer to `request`, by its path, and its status: an outage or rate limiting while
+    /// it has either.
     fn answer(
-        &self,
+        &mut self,
         request: &Request,
         path: &str,
         query: &BTreeMap<String, String>,
     ) -> (u16, ResponseTemplate) {
         let prefix = format!("/repos/{REPO}");
 
-        if path == "/rate_limit" {
+        if self.failing > 0 {
+            self.failing -= 1;
+
+            json_answer(503, json!({"message": "Service Unavailable"}))
+        } else if self.limited > 0 {
+            self.limited -= 1;
+
+            let (status, template) = json_answer(429, json!({"message": "Too Many Requests"}));
+
+            (status, template.insert_header("Retry-After", "0"))
+        } else if path == "/rate_limit" {
             let now = DateTime::from_timestamp_millis(self.now().millis()).unwrap();
             let date = now.format("%a, %d %b %Y %H:%M:%S GMT").to_string();
 
@@ -424,8 +443,12 @@ impl FakeGitHub {
         self.with(|pull| pull.served.clone())
     }
 
-    /// A client of this fake.
+    /// A client of this fake, whose retries wait a millisecond, doubling.
     pub fn client(&self) -> Client {
-        Client::new("ghp-test", Some(&self.server.uri())).unwrap()
+        let budget = Budget {
+            backoff: Duration::from_millis(1),
+        };
+
+        Client::new("ghp-test", Some(&self.server.uri()), budget).unwrap()
     }
 }

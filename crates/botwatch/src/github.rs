@@ -1,5 +1,6 @@
 //! The GitHub source: one pull request's comments, reviews, head, state and checks, read
-//! through the REST API by a poller that the driver paces.
+//! through the REST API by a poller that the driver paces, and that GitHub being down fails a
+//! poll or a start of, which the driver reports and tries again.
 
 pub mod api;
 pub mod events;
@@ -42,6 +43,7 @@ use crate::github::events::GitHubEvent;
 use crate::github::events::ReviewComment;
 use crate::github::events::StateName;
 use crate::github::exclude::ExcludeRule;
+use crate::http::Budget;
 use crate::registry::Built;
 use crate::registry::Configs;
 use crate::registry::Policy;
@@ -52,6 +54,7 @@ use crate::service::Services;
 use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::source;
+use crate::source::BoxError;
 use crate::source::BoxSource;
 use crate::source::SourceError;
 use crate::source::Update;
@@ -539,6 +542,17 @@ impl PullRequest {
     }
 }
 
+/// `error` as a failed poll's: GitHub down, or else an error that fails the source.
+fn poll_error(error: GitHubError) -> PollError {
+    let failure: fn(BoxError) -> PollError = if error.is_outage() {
+        PollError::Down
+    } else {
+        PollError::Fatal
+    };
+
+    failure(Box::new(error))
+}
+
 /// The GitHub poller: each poll reads the pull request through the API, and drops the
 /// events its exclude rules match, which still advance the state.
 struct GitHubPoller {
@@ -555,11 +569,7 @@ impl Poller for GitHubPoller {
         &mut self,
         saved: &GitHubState,
     ) -> Result<Polled<GitHubState, GitHubEvent>, PollError> {
-        let update = self
-            .pull
-            .poll(saved)
-            .await
-            .map_err(|error| PollError::Fatal(Box::new(error)))?;
+        let update = self.pull.poll(saved).await.map_err(poll_error)?;
 
         let events = update
             .events
@@ -576,7 +586,8 @@ impl Poller for GitHubPoller {
 }
 
 /// A source of `pull`, skipping what `exclude` matches, that finds its starting state through
-/// the API as it first starts, from `start` if given, and then drives its poller.
+/// the API as it first starts, from `start` if given, trying again while GitHub is down, and
+/// then drives its poller.
 fn deferred(
     pull: PullRequest,
     exclude: Arc<[ExcludeRule]>,
@@ -589,16 +600,17 @@ fn deferred(
     let find = {
         let pull = Arc::clone(&pull);
 
-        async move {
-            pull.start_state(start)
-                .await
-                .map_err(|error| SourceError::Failed(Box::new(error)))
+        move || {
+            let pull = Arc::clone(&pull);
+            let start = start.clone();
+
+            async move { pull.start_state(start).await.map_err(poll_error) }
         }
     };
 
     let poller = move |_start: &GitHubState| GitHubPoller { pull, exclude };
 
-    Deferred::new(None, find, poller, pacing)
+    Deferred::retrying(None, find, poller, pacing)
 }
 
 /// Settings for every GitHub source.
@@ -756,12 +768,18 @@ impl GitHubConfig {
 pub struct GitHubType {
     token: String,
     base_url: Option<String>,
+    budget: Budget,
 }
 
 impl GitHubType {
-    /// The type whose sources read with `token`, from the API at `base_url`, or else GitHub's.
-    pub fn new(token: String, base_url: Option<String>) -> Self {
-        Self { token, base_url }
+    /// The type whose sources read with `token`, from the API at `base_url`, or else GitHub's,
+    /// each call retrying GitHub failing within `budget`.
+    pub fn new(token: String, base_url: Option<String>, budget: Budget) -> Self {
+        Self {
+            token,
+            base_url,
+            budget,
+        }
     }
 }
 
@@ -777,12 +795,13 @@ impl TypedSourceType for GitHubType {
         policy: Policy,
         _services: &Services,
     ) -> Result<Built, ConfigError> {
-        let client = Client::new(&self.token, self.base_url.as_deref()).map_err(|error| {
-            ConfigError::Type {
-                kind: TYPE.to_owned(),
-                error: Box::new(error),
-            }
-        })?;
+        let client =
+            Client::new(&self.token, self.base_url.as_deref(), self.budget).map_err(|error| {
+                ConfigError::Type {
+                    kind: TYPE.to_owned(),
+                    error: Box::new(error),
+                }
+            })?;
 
         let client = Arc::new(client);
 
@@ -896,6 +915,14 @@ mod tests {
             }
             other => panic!("not an update: {other:?}"),
         }
+    }
+
+    /// The source's next step, whatever it is.
+    async fn step(source: &mut Deferred<GitHubPoller>) -> Step<GitHubState, GitHubEvent> {
+        tokio::time::timeout(TIMEOUT, source.next())
+            .await
+            .unwrap()
+            .unwrap()
     }
 
     /// The events of the source's first poll that finds any, from `start`.
@@ -1063,6 +1090,48 @@ mod tests {
         };
         assert!(checkpoint.events.is_empty());
         assert_eq!(checkpoint.state, expected);
+    }
+
+    #[tokio::test]
+    async fn next_starts_once_github_is_back_reporting_it_down_meanwhile() {
+        let fake = FakeGitHub::start().await;
+        fake.with(|pull| pull.failing = 7);
+        let mut source = source(&fake, None, "[]", false);
+
+        let down = step(&mut source).await;
+        let checkpoint = next(&mut source).await;
+
+        let error = "/rate_limit: HTTP 503, after 5 retries".to_owned();
+        assert_eq!(down, Step::Down(error));
+        assert_eq!(checkpoint.state.head.as_deref(), Some(HEAD));
+    }
+
+    #[tokio::test]
+    async fn next_reports_github_down_once_per_outage_then_carries_on() {
+        let fake = FakeGitHub::start().await;
+        let mut source = source(&fake, Some(state(at(0), &[])), "[]", false);
+        next(&mut source).await;
+
+        fake.with(|pull| {
+            pull.comment(5, "octocat", "Ready for review.");
+            pull.failing = 13;
+        });
+        let down = step(&mut source).await;
+        let update = next(&mut source).await;
+
+        let error = "/rate_limit: HTTP 503, after 5 retries".to_owned();
+        assert_eq!(down, Step::Down(error));
+        assert_eq!(bodies(&update.events), ["Ready for review."]);
+    }
+
+    #[tokio::test]
+    async fn next_fails_on_an_error_github_answers() {
+        let fake = FakeGitHub::start().await;
+        let mut source = source_of(&fake, fake::PULL + 1, Some(state(at(0), &[])), "[]", false);
+
+        let failed = tokio::time::timeout(TIMEOUT, source.next()).await.unwrap();
+
+        assert!(matches!(failed, Err(SourceError::Failed(_))));
     }
 
     #[tokio::test]

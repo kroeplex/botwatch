@@ -19,6 +19,18 @@ pub const ASLEEP_FOR: Duration = Duration::from_secs(1);
 /// A linger for a run that should end soon after its first event.
 pub const LINGER: &str = "200ms";
 
+/// The variable naming the wait before an API call's first retry, a test setting.
+pub const RETRY_BACKOFF: &str = "BOTWATCH_RETRY_BACKOFF";
+
+/// A wait before an API call's first retry short enough that its retries, doubling it, run out
+/// in a third of a second rather than half a minute.
+pub const BRIEF_BACKOFF: &str = "10ms";
+
+/// How many requests to fail for an API that's down through two polls and then recovers: the
+/// first two polls' failing call, each tried once and retried five times, which is 12, and
+/// the first three tries of the third poll's, whose fourth succeeds within its budget.
+pub const TWO_POLLS_DOWN: usize = 15;
+
 /// A config watching `sources`, waiting up to `quiet_timeout` for an event.
 pub fn watching(sources: &[serde_json::Value], quiet_timeout: &str) -> serde_json::Value {
     serde_json::json!({

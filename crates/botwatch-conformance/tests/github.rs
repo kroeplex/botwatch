@@ -1,6 +1,6 @@
 //! The GitHub source, against a fake of GitHub's REST API: a pull request's comments,
 //! reviews, pushes, state changes and checks, its exclude rules, its paged lists, its number
-//! given as a string, and a pull request GitHub doesn't have.
+//! given as a string, a pull request GitHub doesn't have, and GitHub down or rate limiting.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -10,7 +10,9 @@ use botwatch_conformance::fake::Exchange;
 use botwatch_conformance::fake::Fake;
 use botwatch_conformance::fake::Request;
 use botwatch_conformance::fake::Response;
+use botwatch_conformance::harness::CONFIG;
 use botwatch_conformance::harness::Harness;
+use botwatch_conformance::harness::STATE;
 use botwatch_conformance::process;
 use botwatch_conformance::record;
 use botwatch_conformance::record::Record;
@@ -334,6 +336,22 @@ fn serve_github(harness: &Harness, pull: &Pull) -> Fake {
     harness.set_env("BOTWATCH_GITHUB_API_URL", fake.url());
     harness.set_env("GITHUB_TOKEN", TOKEN);
     serve(&fake, pull);
+
+    fake
+}
+
+/// GitHub's answer while it's down.
+fn unavailable() -> Response {
+    Response::json(&serde_json::json!({"message": "Service Unavailable"})).with_status(503)
+}
+
+/// A fake GitHub serving `pull`, as [`serve_github`] gives, whose calls the harness's runs
+/// retry briefly, once a run of [`source`] has saved its baseline.
+fn start_on_flaky_github(harness: &Harness, pull: &Pull) -> Fake {
+    harness.set_env(config::RETRY_BACKOFF, config::BRIEF_BACKOFF);
+
+    let fake = serve_github(harness, pull);
+    start(harness, &source());
 
     fake
 }
@@ -862,6 +880,105 @@ fn github_reads_a_new_pull_requests_head_from_the_pull_request() {
         start(harness, &source());
 
         assert_eq!(harness.source_state(KEY)["head"], HEAD);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn github_reports_an_outage_once_then_what_it_missed() {
+    Harness::test(|harness| {
+        let mut pull = Pull::opened();
+        let fake = start_on_flaky_github(harness, &pull);
+
+        pull.now = 180;
+        pull.comments
+            .push(comment(1002, 120, "octocat", "Ready for review."));
+        serve(&fake, &pull);
+        fake.serve_next(config::TWO_POLLS_DOWN, &unavailable());
+        let records = report(harness, &source(), config::AWAKE);
+
+        assert_eq!(records.len(), 2, "{records:?}");
+        assert_eq!(records[0].kind(), "botwatch.source_down");
+        assert_eq!(records[0].source, KEY);
+        assert!(!records[0].wake);
+        assert_eq!(
+            records[0].event["error"],
+            "/rate_limit: HTTP 503, after 5 retries"
+        );
+        assert_eq!(records[1].kind(), "github.comment_posted");
+        assert_eq!(records[1].id(), "comment-1002");
+        assert_eq!(harness.buffer().len(), 1);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn github_waits_out_rate_limiting_without_reporting_it() {
+    Harness::test(|harness| {
+        let mut pull = Pull::opened();
+        let fake = start_on_flaky_github(harness, &pull);
+        let limited = Response::json(&serde_json::json!({"message": "API rate limit exceeded"}))
+            .with_status(403)
+            .with_header("x-ratelimit-remaining", "0")
+            .with_header("retry-after", "0");
+
+        pull.now = 180;
+        pull.comments
+            .push(comment(1002, 120, "octocat", "Ready for review."));
+        serve(&fake, &pull);
+        fake.serve_next(7, &limited);
+        let records = report(harness, &source(), config::AWAKE);
+        let limits = fake
+            .exchanges()
+            .iter()
+            .filter(|exchange| exchange.status == 403)
+            .count();
+
+        assert_eq!(
+            record::kinds_and_ids(&records),
+            [("github.comment_posted", "comment-1002")]
+        );
+        assert_eq!(limits, 7);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn github_peek_while_github_is_down_leaves_the_source_unchecked() {
+    Harness::test(|harness| {
+        let fake = start_on_flaky_github(harness, &Pull::opened());
+
+        fake.serve("/rate_limit", unavailable());
+
+        let finished = harness.run(&[
+            "peek",
+            "--config",
+            CONFIG,
+            "--state",
+            STATE,
+            "--timeout",
+            "3s",
+        ]);
+
+        finished.assert_code(4);
+        let records = finished.records();
+
+        assert_eq!(
+            record::kinds_and_sources(&records),
+            [
+                ("botwatch.source_down", KEY),
+                ("botwatch.source_unchecked", KEY),
+            ],
+        );
+
+        let unchecked = records
+            .iter()
+            .find(|record| record.kind() == "botwatch.source_unchecked")
+            .expect("the source is reported unchecked");
+
+        assert_eq!(unchecked.event["reason"], "timeout");
+        assert_eq!(unchecked.seq, None);
+        assert!(!unchecked.wake);
     });
 }
 

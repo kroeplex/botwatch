@@ -1,5 +1,6 @@
 //! The Slack poller, which polls a conversation's top level or one thread, reading the shared
 //! page wherever it can, and the source that starts it just after Slack's newest message.
+//! Slack being down fails a poll, or a start, which the driver reports and tries again.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -33,8 +34,20 @@ use crate::slack::threads::Discovery;
 use crate::slack::threads::Records;
 use crate::slack::threads::Shown;
 use crate::slack::ts::Ts;
-use crate::source::SourceError;
+use crate::source::BoxError;
 use crate::time::Time;
+
+/// `error` as a failed poll's: Slack down, as the poll that found it or as an outage another
+/// source's found, or else an error that fails the source.
+fn poll_error(error: SlackError) -> PollError {
+    let failure: fn(BoxError) -> PollError = match &error {
+        SlackError::SharedOutage { .. } => PollError::SharedDown,
+        found if found.is_outage() => PollError::Down,
+        _ => PollError::Fatal,
+    };
+
+    failure(Box::new(error))
+}
 
 /// What one Slack source watches, and how.
 pub struct Watch {
@@ -192,7 +205,9 @@ fn find_skipped(messages: &[Message], announced: &[Ts]) -> Vec<Ts> {
 /// How a source stands with its doorbell.
 #[derive(Default)]
 struct Ringing {
-    /// When its last poll began, and ended.
+    /// When its last poll began, and ended. A failed poll begins as it ends, so that a
+    /// doorbell that came up meanwhile prompts no poll straight after it: the next, at the
+    /// source's pace, catches up.
     started_at: Option<Instant>,
     ended_at: Option<Instant>,
 
@@ -707,13 +722,22 @@ impl Poller for SlackPoller {
 
     type Event = SlackEvent;
 
+    /// Polls once from `saved`. A poll that fails paces the next from its end, as one that
+    /// succeeds does, since its doorbell would otherwise prompt one at once.
     async fn poll(
         &mut self,
         saved: &SlackState,
     ) -> Result<Polled<SlackState, SlackEvent>, PollError> {
-        self.poll_once(saved)
-            .await
-            .map_err(|error| PollError::Fatal(Box::new(error)))
+        let polled = self.poll_once(saved).await;
+
+        if polled.is_err() {
+            let ended = Instant::now();
+
+            self.ringing.started_at = Some(ended);
+            self.ringing.ended_at = Some(ended);
+        }
+
+        polled.map_err(poll_error)
     }
 
     /// Acknowledges the rings that the update just saved answers, as 0.x's listener does once
@@ -797,25 +821,30 @@ fn start_records(state: SlackState, discovery: Option<&Discovery>) -> SlackState
 
 /// Where a fresh source starts: just after the newest message already there, with the
 /// records it starts from.
-async fn find_start(watch: Arc<Watch>) -> Result<SlackState, SourceError> {
-    let state = fetch_start_state(&watch)
-        .await
-        .map_err(|error| SourceError::Failed(Box::new(error)))?;
+async fn find_start(watch: Arc<Watch>) -> Result<SlackState, PollError> {
+    let state = fetch_start_state(&watch).await.map_err(poll_error)?;
 
     Ok(start_records(state, watch.discovery.as_ref()))
 }
 
 /// A Slack source watching `watch`: from `start`, or else from just after the newest message
-/// already there, found as it first starts, and with the records it starts from.
+/// already there, found as it first starts, tried again while Slack is down, and with the
+/// records it starts from.
 pub fn source(watch: Watch, start: Option<SlackState>) -> Deferred<SlackPoller> {
     let watch = Arc::new(watch);
     let pacing = watch.pacing;
 
     let start = start.map(|start| start_records(start, watch.discovery.as_ref()));
-    let find = find_start(Arc::clone(&watch));
+
+    let find = {
+        let watch = Arc::clone(&watch);
+
+        move || find_start(Arc::clone(&watch))
+    };
+
     let poller = move |_start: &SlackState| SlackPoller::new(watch);
 
-    Deferred::new(start, find, poller, pacing)
+    Deferred::retrying(start, find, poller, pacing)
 }
 
 #[cfg(test)]
@@ -893,6 +922,34 @@ mod tests {
         calls.iter().map(|call| call.method).collect()
     }
 
+    /// The source's next `count` steps, each update saved as a run saves it.
+    async fn steps(
+        source: &mut Deferred<SlackPoller>,
+        count: usize,
+    ) -> Vec<Step<SlackState, SlackEvent>> {
+        let mut steps = Vec::new();
+
+        for _ in 0..count {
+            let step = source.next().await.unwrap();
+
+            if matches!(step, Step::Update(_)) {
+                source.saved();
+            }
+
+            steps.push(step);
+        }
+
+        steps
+    }
+
+    /// The events of `step`, which must be an update.
+    fn events_of(step: &Step<SlackState, SlackEvent>) -> Vec<String> {
+        match step {
+            Step::Update(update) => testing::ids(&update.events),
+            other => panic!("not an update: {other:?}"),
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn next_starts_after_the_newest_message() {
         let (fake, client) = fake(200);
@@ -904,6 +961,84 @@ mod tests {
         let start = next_update(&mut source).await.unwrap();
 
         assert_eq!(start, Update::checkpoint(SlackState::after(newest)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_starts_once_slack_is_back_reporting_it_down_meanwhile() {
+        let (fake, client) = fake(200);
+        let newest = testing::ago(30);
+        fake.post(newest, None, USER, "deploy?");
+        fake.fail(2);
+        let mut source = source(watch(&client, None, None), None);
+        let started = Instant::now();
+
+        let steps = steps(&mut source, 2).await;
+
+        let down = "calling conversations.history: HTTP 503, after 5 retries".to_owned();
+        assert_eq!(steps[0], Step::Down(down));
+        assert_eq!(
+            steps[1],
+            Step::Update(Update::checkpoint(SlackState::after(newest)))
+        );
+        assert_eq!(started.elapsed(), Duration::from_secs(60));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_reports_the_shared_page_down_once_for_its_conversation() {
+        let (fake, client) = fake(200);
+        let thread_ts = testing::ago(3600);
+        let reply = testing::ago(3500);
+        fake.post(thread_ts, None, USER, "deploy?");
+        fake.post(reply, Some(thread_ts), USER, "on it");
+        let mut top = source(
+            watch(&client, None, None),
+            Some(SlackState::after(thread_ts)),
+        );
+        let mut thread = source(
+            watch(&client, Some(thread_ts), None),
+            Some(SlackState::after(reply)),
+        );
+        next_update(&mut top).await.unwrap();
+        next_update(&mut thread).await.unwrap();
+        let (posted, replied) = (testing::ago(10), testing::ago(5));
+        fake.post(posted, None, USER, "deployed");
+        fake.post(replied, Some(thread_ts), USER, "done");
+        fake.fail(3);
+
+        let polls = async { tokio::join!(steps(&mut top, 2), steps(&mut thread, 1)) };
+        let (top_steps, thread_steps) = tokio::time::timeout(NOTHING_FOR, polls).await.unwrap();
+
+        let down = "calling conversations.history: HTTP 503, after 5 retries".to_owned();
+        assert_eq!(top_steps[0], Step::Down(down));
+        assert_eq!(events_of(&top_steps[1]), [posted.to_string()]);
+        assert_eq!(events_of(&thread_steps[0]), [replied.to_string()]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_reports_a_threads_own_replies_down_as_its_own() {
+        let (fake, client) = fake(200);
+        let thread_ts = testing::ago(3600);
+        let after = testing::ago(3500);
+        fake.post(thread_ts, None, USER, "deploy?");
+        fake.post(after, Some(thread_ts), USER, "on it");
+        let mut thread = source(
+            watch(&client, Some(thread_ts), None),
+            Some(SlackState::after(after)),
+        );
+        next_update(&mut thread).await.unwrap();
+        let reply = testing::ago(10);
+        fake.post(reply, Some(thread_ts), USER, "done");
+        client
+            .fetch_recent_history(CONVERSATION, Duration::from_secs(15), None)
+            .await
+            .unwrap();
+        fake.fail(1);
+
+        let steps = steps(&mut thread, 2).await;
+
+        let down = "calling conversations.replies: HTTP 503, after 5 retries".to_owned();
+        assert_eq!(steps[0], Step::Down(down));
+        assert_eq!(events_of(&steps[1]), [reply.to_string()]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1396,6 +1531,49 @@ mod tests {
         let _polling = tokio::time::timeout(Duration::from_secs(60), source.next()).await;
 
         assert_eq!(pubsub.state().acked, [ack_id]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn prompted_waits_after_a_failed_poll_with_the_doorbell_up() {
+        let (slack, client) = fake(200);
+        let (_pubsub, ring_source) = doorbell().await;
+        let listener = ring_source.listen(CONVERSATION, None, false);
+        ring_source.open().await;
+        let mut poller = SlackPoller::new(Arc::new(Watch {
+            doorbell: Some(listener),
+            ..watch(&client, None, None)
+        }));
+        slack.fail(1);
+
+        let polled = poller.poll(&SlackState::after(testing::ago(60))).await;
+        let prompted = tokio::time::timeout(Duration::from_secs(60), poller.prompted()).await;
+
+        assert!(matches!(polled, Err(PollError::Down(_))));
+        assert!(prompted.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_polls_at_its_pace_while_slack_is_down_with_the_doorbell_up() {
+        let (slack, client) = fake(200);
+        let (_pubsub, ring_source) = doorbell().await;
+        ring_source.open().await;
+        let after = testing::ago(600);
+        slack.post(after, None, USER, "deploy?");
+        let mut source = rung_source(&client, &ring_source, Some(SlackState::after(after)));
+        next_update(&mut source).await.unwrap();
+        let posted = testing::ago(0);
+        slack.post(posted, None, USER, "deployed");
+        slack.fail(3);
+
+        let down = source.next().await.unwrap();
+        let started = Instant::now();
+        let update = next_update(&mut source).await.unwrap();
+
+        let down_error = "calling conversations.history: HTTP 503, after 5 retries".to_owned();
+        assert_eq!(down, Step::Down(down_error));
+        assert_eq!(testing::ids(&update.events), [posted.to_string()]);
+        assert_eq!(started.elapsed(), rings::DEFAULT_SAFETY_NET * 3);
+        assert_eq!(slack.take_calls().len(), 4);
     }
 
     #[tokio::test(start_paused = true)]
