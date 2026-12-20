@@ -1,6 +1,7 @@
 //! A thin client for the parts of the GitHub REST API that a GitHub source reads. It keeps
 //! each page's `ETag` and asks for it again conditionally, so a poll that finds nothing
-//! changed is answered with 304s, which GitHub doesn't count against its rate limit.
+//! changed is answered with 304s, which GitHub doesn't count against its rate limit. It waits
+//! out rate limiting, and retries GitHub failing within a budget.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -22,6 +23,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::http;
+use crate::http::Budget;
 use crate::http::HttpError;
 use crate::http::Response;
 use crate::http::Retry;
@@ -56,6 +58,16 @@ pub enum GitHubError {
     #[error(transparent)]
     Http(#[from] HttpError),
 
+    /// GitHub kept failing, with server errors, network errors or timeouts, until the call's
+    /// retries ran out.
+    #[error("{path}")]
+    Unavailable {
+        path: String,
+
+        #[source]
+        error: HttpError,
+    },
+
     /// The API's base URL, with a path, isn't a URL.
     #[error("not a URL: {0}")]
     BadUrl(String),
@@ -72,6 +84,14 @@ pub enum GitHubError {
     /// GitHub's answer isn't one the call can read.
     #[error("{path}: {reason}")]
     Malformed { path: String, reason: String },
+}
+
+impl GitHubError {
+    /// Whether GitHub is down, as a call whose retries ran out finds, so that a source polls
+    /// again rather than failing.
+    pub fn is_outage(&self) -> bool {
+        matches!(self, Self::Unavailable { .. })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
@@ -268,13 +288,13 @@ fn until_reset(response: &Response) -> Option<Duration> {
     Some(Duration::try_from_secs_f64(seconds).unwrap_or(Duration::ZERO))
 }
 
-/// GitHub's rules for retrying: rate limiting and server errors without limit, and a 401 a
-/// few times, since GitHub now and then briefly rejects a valid token.
+/// GitHub's rules for retrying: rate limiting, however long it lasts, server errors, and a
+/// 401 a few times, since GitHub now and then briefly rejects a valid token.
 pub struct RateLimits;
 
 impl Retry for RateLimits {
-    fn is_transient(&self, response: &Response) -> bool {
-        is_rate_limited(response) || response.status.as_u16() >= 500
+    fn is_rate_limited(&self, response: &Response) -> bool {
+        is_rate_limited(response)
     }
 
     fn is_flaky(&self, response: &Response) -> bool {
@@ -326,20 +346,23 @@ fn read_list<T: DeserializeOwned>(content: &[u8]) -> Result<Vec<T>, serde_json::
 }
 
 /// A client for the GitHub REST API, for one token, which every GitHub source of a run
-/// shares. Rate limiting, server errors and network errors are retried without limit, and a
-/// 401 a few times, each retry logged as a warning. Any other error response is a
+/// shares. Rate limiting is waited out, server errors, network errors and timeouts are retried
+/// within a budget, and then are a [`GitHubError::Unavailable`], and a 401 is retried a few
+/// times, each retry logged as a warning. Any other error response is a
 /// [`GitHubError::Status`], except a 422 for a pull request's head (see
 /// [`Client::fetch_head`]).
 pub struct Client {
     http: reqwest::Client,
     base_url: String,
     token: String,
+    budget: Budget,
     cache: Mutex<Cache>,
 }
 
 impl Client {
-    /// A client authorized by `token`, calling the API at `base_url`, or else GitHub's.
-    pub fn new(token: &str, base_url: Option<&str>) -> Result<Self, GitHubError> {
+    /// A client authorized by `token`, calling the API at `base_url`, or else GitHub's, each
+    /// call retrying GitHub failing within `budget`.
+    pub fn new(token: &str, base_url: Option<&str>, budget: Budget) -> Result<Self, GitHubError> {
         let base_url = base_url.unwrap_or(BASE_URL);
 
         Url::parse(base_url).map_err(|_| GitHubError::BadUrl(base_url.to_owned()))?;
@@ -348,6 +371,7 @@ impl Client {
             http: http::client(TIMEOUT, TIMEOUT)?,
             base_url: base_url.to_owned(),
             token: token.to_owned(),
+            budget,
             cache: Mutex::new(BTreeMap::new()),
         })
     }
@@ -365,7 +389,8 @@ impl Client {
     }
 
     /// GETs `url` in the media type `accept`, conditionally on `etag` if given, until it
-    /// doesn't fail transiently. An error response is a [`GitHubError::Status`].
+    /// doesn't fail transiently, or GitHub has failed through the budget. An error response is
+    /// a [`GitHubError::Status`].
     async fn get(
         &self,
         url: &Url,
@@ -383,7 +408,15 @@ impl Client {
             request = request.header(IF_NONE_MATCH, etag);
         }
 
-        let response = http::send(request, &RateLimits).await?;
+        let response = http::send_within(request, &RateLimits, self.budget)
+            .await
+            .map_err(|error| match error {
+                HttpError::OutOfRetries(_) => GitHubError::Unavailable {
+                    path: url.path().to_owned(),
+                    error,
+                },
+                error => GitHubError::Http(error),
+            })?;
 
         if response.status.is_client_error() || response.status.is_server_error() {
             let body: Option<ErrorBody> = serde_json::from_slice(&response.body).ok();
@@ -666,6 +699,7 @@ mod tests {
 
     use crate::github::fake;
     use crate::github::fake::FakeGitHub;
+    use crate::source;
 
     fn response(status: u16, headers: &[(&'static str, &'static str)], body: &str) -> Response {
         let mut map = HeaderMap::new();
@@ -691,7 +725,10 @@ mod tests {
 
         assert!(!RateLimits.is_transient(&refused));
         assert!(RateLimits.is_transient(&limited));
-        assert!(RateLimits.is_transient(&response(429, &[], "")));
+        assert!(RateLimits.is_rate_limited(&limited));
+        assert!(RateLimits.is_rate_limited(&response(429, &[], "")));
+        assert!(RateLimits.is_transient(&response(502, &[], "")));
+        assert!(!RateLimits.is_rate_limited(&response(502, &[], "")));
         assert!(!RateLimits.is_transient(&response(404, &[], "")));
         assert!(!RateLimits.is_transient(&response(401, &[], "")));
         assert!(RateLimits.is_flaky(&response(401, &[], "")));
@@ -909,12 +946,46 @@ mod tests {
                 .await;
         }
 
-        let client = Client::new("ghp-test", Some(&server.uri())).unwrap();
+        let client = Client::new("ghp-test", Some(&server.uri()), Budget::default()).unwrap();
 
         let reviews = client.fetch_reviews(fake::REPO, fake::PULL).await.unwrap();
 
         assert!(reviews.is_empty());
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn fetch_reviews_waits_out_rate_limiting_past_its_retries() {
+        let fake = FakeGitHub::start().await;
+
+        fake.with(|pull| {
+            pull.review(1, "Looks good.");
+            pull.limited = 7;
+        });
+
+        let reviews = fake.client().fetch_reviews(fake::REPO, fake::PULL).await;
+
+        assert_eq!(reviews.unwrap().len(), 1);
+        assert_eq!(fake.served().len(), 8);
+    }
+
+    #[tokio::test]
+    async fn fetch_reviews_fails_as_an_outage_once_its_retries_run_out() {
+        let fake = FakeGitHub::start().await;
+        fake.with(|pull| pull.failing = 6);
+
+        let error = fake
+            .client()
+            .fetch_reviews(fake::REPO, fake::PULL)
+            .await
+            .unwrap_err();
+
+        assert!(error.is_outage());
+        assert_eq!(
+            source::chain(&error),
+            "/repos/octo-org/octo-repo/pulls/26/reviews: HTTP 503, after 5 retries"
+        );
+        assert_eq!(fake.served().len(), 6);
     }
 
     #[tokio::test]
@@ -928,7 +999,12 @@ mod tests {
             .mount(&server)
             .await;
 
-        let client = Client::new("ghp-test", Some(&format!("{}/api/v3/", server.uri()))).unwrap();
+        let client = Client::new(
+            "ghp-test",
+            Some(&format!("{}/api/v3/", server.uri())),
+            Budget::default(),
+        )
+        .unwrap();
 
         let reviews = client.fetch_reviews(fake::REPO, fake::PULL).await.unwrap();
 

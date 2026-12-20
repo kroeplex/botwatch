@@ -98,6 +98,18 @@ up the sources, only the run's exit, and one that has gone ends the run with
 exit status 2, acknowledging nothing. Diagnostics and retries are logged to
 stderr.
 
+**Outages.** A Slack or GitHub call retries server errors, network errors and
+timeouts after 1s, 2s, 4s, 8s and 16s, and so a Slack answer of
+`service_unavailable`, `internal_error` or `fatal_error`. Once its retries
+run out, its poll has failed: the source prints `botwatch.source_down`, once
+per run of failed polls, which a poll that succeeds ends, and polls again at
+its pace. Rate limiting is waited out, however long Slack or GitHub asks,
+never fails a poll, and never lengthens those retries' waits. The sources on
+one Slack conversation share its newest page, so an outage of that page is
+printed once, under the key of the source that found it. An error that isn't
+transient, such as any other Slack error response or a GitHub 401 that
+outlasts its three retries, fails the source, as `botwatch.source_failed`.
+
 ## `peek`
 
 ```console
@@ -131,8 +143,9 @@ replay, since a peek issues none:
 ```
 
 A source that fails is printed as `botwatch.source_failed`, as a run prints
-it, and one it couldn't fully look at as `botwatch.source_unchecked`, with a
-`reason`:
+it, and a Slack or GitHub source whose API is down as `botwatch.source_down`,
+which keeps trying until the timeout. One it couldn't fully look at is
+printed as `botwatch.source_unchecked`, with a `reason`:
 - `dead_letter_policy`: its Pub/Sub subscription has a dead-letter policy,
   under which handing a message back counts as a delivery attempt, so it
   isn't pulled.
@@ -142,9 +155,10 @@ it, and one it couldn't fully look at as `botwatch.source_unchecked`, with a
   rare, since a peek's pulls are answered at once. Its messages come back to
   the caller after the subscription's acknowledgement deadline.
 - `timeout`: it hadn't finished its look by then, such as a command stream
-  that ignores `BOTWATCH_ONCE` and printed no record.
+  that ignores `BOTWATCH_ONCE` and printed no record, or a Slack or GitHub
+  source whose API is down.
 
-Neither wakes the caller, and neither has a `seq`.
+None of these wakes the caller, and none has a `seq`.
 
 **What it changes.** It never saves the state file, so every source's
 position stays where the caller left it. It starts no doorbell, since that
@@ -399,10 +413,10 @@ has ended normally.
 
 ## Test settings
 
-These point botwatch at fakes of the APIs it calls, for black-box tests of the
-`botwatch` command, such as the conformance suite. They're **not for
-production use**: botwatch sends its tokens and credentials wherever they
-point.
+These point botwatch at fakes of the APIs it calls, and shorten its waits on
+them, for black-box tests of the `botwatch` command, such as the conformance
+suite. They're **not for production use**: botwatch sends its tokens and
+credentials wherever they point.
 
 | Environment | Meaning |
 | --- | --- |
@@ -411,10 +425,12 @@ point.
 | `BOTWATCH_PUBSUB_API_URL` | The Pub/Sub REST API's, for Pub/Sub sources and the doorbell, in place of `https://pubsub.googleapis.com/v1/`. |
 | `BOTWATCH_RESOURCE_MANAGER_API_URL` | Resource Manager's, for a `gcp_iam` source on a project, in place of `https://cloudresourcemanager.googleapis.com/v3/`. |
 | `BOTWATCH_STORAGE_API_URL` | The Cloud Storage JSON API's, for a `gcp_iam` source on a bucket, in place of `https://storage.googleapis.com/storage/v1/`. |
+| `BOTWATCH_RETRY_BACKOFF` | The wait before a Slack or GitHub call's first retry of the API failing, with a server error, a network error or a timeout, in place of `1s`, such as `10ms`. Each later retry waits twice as long as the one before, and the call gives up after the fifth, failing its poll. |
 
-Each is the base URL the API's paths are appended to, with or without a
-trailing slash, such as `http://127.0.0.1:8080/`. Unset or empty, botwatch
-calls the API itself. `run` and `peek` read them.
+Each `_API_URL` is the base URL the API's paths are appended to, with or
+without a trailing slash, such as `http://127.0.0.1:8080/`. Unset or empty,
+botwatch calls the API itself, and retries after `1s`. `run` and `peek` read
+them.
 
 **Credentials.** Application Default Credentials can come from a fake too:
 point `GOOGLE_APPLICATION_CREDENTIALS` at a service account key file, with

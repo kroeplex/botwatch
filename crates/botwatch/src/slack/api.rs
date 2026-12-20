@@ -1,7 +1,7 @@
 //! The parts of the Slack Web API botwatch reads, `conversations.history` and
 //! `conversations.replies`, behind a trait a test can fake, and the client a run's Slack
 //! sources share. The client follows pagination, and shares each conversation's newest page
-//! among the sources watching it.
+//! among the sources watching it, and an outage of that page.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -16,6 +16,7 @@ use tokio::time::Instant;
 
 use crate::http::HttpError;
 use crate::slack::ts::Ts;
+use crate::source;
 use crate::time::Time;
 
 /// The most messages a page asks for: as many as Slack gives.
@@ -77,9 +78,29 @@ pub enum SlackError {
     /// Slack answered with an error status that isn't retried, such as 404.
     #[error("{method}: HTTP {status}")]
     Status { method: &'static str, status: u16 },
+
+    /// The conversation's newest page, which its sources share, can't be fetched: one
+    /// outage, which the poll that found it reports. `reason` is why, as that poll found it.
+    #[error("{reason}")]
+    SharedOutage { reason: String },
 }
 
-/// Calls the Slack Web API, retrying what fails transiently.
+impl SlackError {
+    /// Whether Slack is down, as a call whose retries ran out finds, so that a source polls
+    /// again rather than failing.
+    pub fn is_outage(&self) -> bool {
+        matches!(
+            self,
+            Self::Http {
+                error: HttpError::OutOfRetries(_),
+                ..
+            } | Self::SharedOutage { .. }
+        )
+    }
+}
+
+/// Calls the Slack Web API, waiting out rate limiting and retrying the API failing, within a
+/// budget.
 pub trait SlackApi: Send + Sync {
     /// Calls `method` with `params`, and returns Slack's answer.
     fn call(&self, method: Method, params: Params) -> BoxFuture<'_, Result<Value, SlackError>>;
@@ -223,9 +244,27 @@ struct Cached {
     history: Arc<RecentHistory>,
 }
 
-/// Each conversation's newest page, behind a lock of its own, so that sources asking while
-/// it's fetched wait to share it.
-type Recent = BTreeMap<String, Arc<tokio::sync::Mutex<Option<Cached>>>>;
+/// A fetch of a conversation's newest page that an outage failed.
+struct Failed {
+    /// When it began.
+    began: Instant,
+
+    /// Why it failed.
+    reason: String,
+}
+
+/// A conversation's newest page, as last fetched, and the fetch that an outage last failed,
+/// while one still does: once a fetch has found the outage, every source reading the page
+/// shares it, until a fetch succeeds.
+#[derive(Default)]
+struct Recent {
+    cached: Option<Cached>,
+    failed: Option<Failed>,
+}
+
+/// Each conversation's [`Recent`], behind a lock of its own, so that sources asking while
+/// its page is fetched wait to share it.
+type Pages = BTreeMap<String, Arc<tokio::sync::Mutex<Recent>>>;
 
 /// Pages merged into one list, oldest first, without duplicates: Slack pages history newest
 /// first, and a message can appear on both sides of a page boundary.
@@ -250,14 +289,14 @@ fn with(params: &Params, name: &'static str, value: String) -> Params {
 /// The client a run's Slack sources share.
 pub struct Client {
     api: Arc<dyn SlackApi>,
-    recent: Mutex<Recent>,
+    pages: Mutex<Pages>,
 }
 
 impl Client {
     pub fn new(api: Arc<dyn SlackApi>) -> Self {
         Self {
             api,
-            recent: Mutex::new(BTreeMap::new()),
+            pages: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -407,17 +446,55 @@ impl Client {
     }
 
     /// The lock on `conversation`'s newest page.
-    fn recent_slot(&self, conversation: &str) -> Arc<tokio::sync::Mutex<Option<Cached>>> {
-        let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+    fn recent_slot(&self, conversation: &str) -> Arc<tokio::sync::Mutex<Recent>> {
+        let mut pages = self.pages.lock().unwrap_or_else(PoisonError::into_inner);
 
-        Arc::clone(recent.entry(conversation.to_owned()).or_default())
+        Arc::clone(pages.entry(conversation.to_owned()).or_default())
+    }
+
+    /// Fetches `conversation`'s newest page into `recent`, which records an outage that
+    /// fails it until a fetch succeeds. A fetch that fails during one already recorded is
+    /// that outage's, which a source has reported.
+    async fn refetch(
+        &self,
+        recent: &mut Recent,
+        conversation: &str,
+    ) -> Result<Arc<RecentHistory>, SlackError> {
+        let began = Instant::now();
+
+        match self.fetch_recent_page(conversation).await {
+            Ok(fetched) => {
+                let history = Arc::clone(&fetched.history);
+
+                recent.cached = Some(fetched);
+                recent.failed = None;
+
+                Ok(history)
+            }
+            Err(error) if error.is_outage() => {
+                let reason = source::chain(&error);
+                let failed = Failed {
+                    began,
+                    reason: reason.clone(),
+                };
+
+                if recent.failed.replace(failed).is_some() {
+                    Err(SlackError::SharedOutage { reason })
+                } else {
+                    Err(error)
+                }
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// The conversation's newest top-level messages, fetched at most once per `max_age`
     /// however many sources ask, and, given `fetched_after`, by a fetch that began no
     /// earlier, as a doorbell's poll asks. The sources watching one conversation and its
     /// threads share this one call: a thread's first message carries `latest_reply`, so a
-    /// thread with no new replies costs no call of its own.
+    /// thread with no new replies costs no call of its own. They share an outage of the page
+    /// likewise: only the fetch that finds one fails with its own error, and every other
+    /// caller, until a fetch succeeds, with [`SlackError::SharedOutage`].
     pub async fn fetch_recent_history(
         &self,
         conversation: &str,
@@ -428,29 +505,31 @@ impl Client {
         // it rather than each fetching again.
         let requested_at = Instant::now();
 
-        let slot = self.recent_slot(conversation);
-        let mut cached = slot.lock().await;
-
-        let fresh = cached
-            .as_ref()
-            .filter(|cached| {
-                requested_at.saturating_duration_since(cached.fetched_at) <= max_age
-                    && fetched_after.is_none_or(|after| cached.fetched_at >= after)
-            })
-            .map(|cached| Arc::clone(&cached.history));
-
-        let history = match fresh {
-            Some(history) => history,
-            None => {
-                let fetched = self.fetch_recent_page(conversation).await?;
-                let history = Arc::clone(&fetched.history);
-                *cached = Some(fetched);
-
-                history
-            }
+        let is_recent = |began: Instant| {
+            requested_at.saturating_duration_since(began) <= max_age
+                && fetched_after.is_none_or(|after| began >= after)
         };
 
-        Ok(history)
+        let slot = self.recent_slot(conversation);
+        let mut recent = slot.lock().await;
+
+        let fresh = recent
+            .cached
+            .as_ref()
+            .filter(|cached| is_recent(cached.fetched_at))
+            .map(|cached| Arc::clone(&cached.history));
+
+        let failed = recent
+            .failed
+            .as_ref()
+            .filter(|failed| is_recent(failed.began))
+            .map(|failed| failed.reason.clone());
+
+        match (fresh, failed) {
+            (Some(history), _) => Ok(history),
+            (None, Some(reason)) => Err(SlackError::SharedOutage { reason }),
+            (None, None) => self.refetch(&mut recent, conversation).await,
+        }
     }
 
     /// One top-level message, by its `ts`, or `None` if it's gone, as a doorbell's poll reads
@@ -682,6 +761,64 @@ mod tests {
         assert_eq!(fake.take_calls().len(), 3);
         assert!(first.is_complete);
         assert!(first.fetched_at.is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fetch_recent_history_shares_an_outage_of_the_page_until_a_fetch_succeeds() {
+        let (client, fake) = client();
+        fake.post(testing::ts("1785600000.000100"), None, USER, "deploy?");
+        let max_age = Duration::from_secs(15);
+        let later = Duration::from_secs(20);
+        fake.fail(2);
+
+        let found = client
+            .fetch_recent_history(CONVERSATION, max_age, None)
+            .await;
+        let shared = client
+            .fetch_recent_history(CONVERSATION, max_age, None)
+            .await;
+        tokio::time::advance(later).await;
+        let still_down = client
+            .fetch_recent_history(CONVERSATION, max_age, None)
+            .await;
+        tokio::time::advance(later).await;
+        let back = client
+            .fetch_recent_history(CONVERSATION, max_age, None)
+            .await;
+        fake.fail(1);
+        tokio::time::advance(later).await;
+        let down_again = client
+            .fetch_recent_history(CONVERSATION, max_age, None)
+            .await;
+
+        let reason = "calling conversations.history: HTTP 503, after 5 retries";
+        assert!(matches!(found, Err(SlackError::Http { .. })));
+        assert!(
+            matches!(shared, Err(SlackError::SharedOutage { reason: shared }) if shared == reason)
+        );
+        assert!(matches!(still_down, Err(SlackError::SharedOutage { .. })));
+        assert_eq!(back.unwrap().messages.len(), 1);
+        assert!(matches!(down_again, Err(SlackError::Http { .. })));
+        assert_eq!(fake.take_calls().len(), 4);
+    }
+
+    #[test]
+    fn is_outage_tells_slack_down_from_an_error_answer() {
+        let down = SlackError::Http {
+            method: Method::History.as_str(),
+            error: HttpError::OutOfRetries("HTTP 503".to_owned()),
+        };
+        let shared = SlackError::SharedOutage {
+            reason: down.to_string(),
+        };
+        let refused = SlackError::Answered {
+            method: Method::History.as_str(),
+            error: "not_in_channel".to_owned(),
+        };
+
+        assert!(down.is_outage());
+        assert!(shared.is_outage());
+        assert!(!refused.is_outage());
     }
 
     #[tokio::test]
