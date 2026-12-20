@@ -59,6 +59,19 @@ pub fn kinds_and_ids(records: &[Record]) -> Vec<(&str, &str)> {
         .collect()
 }
 
+/// Each record's event type and source key, sorted, for the records of several sources, which
+/// interleave in no set order.
+pub fn kinds_and_sources(records: &[Record]) -> Vec<(&str, &str)> {
+    let mut kinds: Vec<_> = records
+        .iter()
+        .map(|record| (record.kind(), record.source.as_str()))
+        .collect();
+
+    kinds.sort_unstable();
+
+    kinds
+}
+
 /// Each record's `seq`, `replay` and `wake`, which say whether it woke the caller.
 pub fn wakes(records: &[Record]) -> Vec<(u64, bool, bool)> {
     records
