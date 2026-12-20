@@ -16,7 +16,10 @@ $ botwatch show --config CONFIG [--state STATE] [--json]
 ```
 
 `run` is the default command, so `botwatch --config CONFIG` runs. Every command
-takes `-h` for its own help, and `botwatch --version` prints the version.
+takes `-h` for its own help, and `botwatch --version` prints the version. The
+binary is the `botwatch-cli` crate's: `cargo install --path crates/botwatch-cli`
+installs it, and `cargo build` builds it as `target/debug/botwatch`. See
+[Install](../README.md#install).
 
 **Exit status**, for every command but `peek`, which has
 [its own](#peek):
@@ -55,9 +58,7 @@ The [test settings](#test-settings) point it at fakes of the APIs it calls.
 
 File, git and command sources need no token; a command runs with botwatch's
 environment, tokens included. Pub/Sub and `gcp_iam` sources, like the
-doorbell, use Application Default Credentials, and need botwatch's `gcp`
-extra, or the `pubsub` extra, which names the same dependencies: without
-either, a run exits 2.
+doorbell, use Application Default Credentials.
 
 A command source's command runs in its `cwd`, or else the config file's
 directory. stderr is forwarded to botwatch's, each line prefixed with the
@@ -117,8 +118,7 @@ caller's tokens and credentials, and takes the caller's lock.
 | `--idle DURATION` | Exits 3, printing nothing, if the state file was saved less than `DURATION` ago, such as `5m`. A run saves it as it goes and last as it ends, so its age is how long the caller has gone without a run, which tells a stalled caller from one still acting on its last output. |
 | `--timeout DURATION` | How long to look, `10s` unless given. Any length is safe: a newer run stops the look at once. |
 
-It takes the tokens a run does, and needs the `gcp` extra only for a Pub/Sub
-or `gcp_iam` source.
+It takes the tokens and credentials a run does.
 
 **What it prints.** First the events not yet acknowledged, as a run replays
 them, marking nothing replayed. If one of them would wake the caller, it
@@ -403,8 +403,10 @@ has ended normally.
 ## Test settings
 
 These point botwatch at fakes of the APIs it calls, for black-box tests of the
-`botwatch` command. They're **not for production use**: botwatch sends its
-tokens and credentials wherever they point.
+`botwatch` command, such as the conformance suite, which runs as
+`BOTWATCH_BIN=target/debug/botwatch cargo test -p botwatch-conformance -- --include-ignored`.
+They're **not for production use**: botwatch sends its tokens and credentials
+wherever they point.
 
 | Environment | Meaning |
 | --- | --- |
@@ -422,7 +424,7 @@ calls the API itself. `run` and `peek` read them.
 point `GOOGLE_APPLICATION_CREDENTIALS` at a service account key file, with
 any RSA key the test generates, whose `token_uri` is the fake's token
 endpoint. botwatch signs a JWT with the key and exchanges it there for the
-token it sends. An `authorized_user` file won't do, since google-auth sends
-its refresh to Google's token endpoint whatever the file's `token_uri` says.
+token it sends. An `authorized_user` file won't do, since botwatch sends its
+refresh to Google's token endpoint whatever the file's `token_uri` says.
 
 **Durations.** Every duration takes milliseconds, such as `50ms`.

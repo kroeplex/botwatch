@@ -16,7 +16,7 @@ const LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// A holder of the lock that ignores SIGTERM: it takes an `flock` on the sidecar, writes its
 /// host and PID there as a run does, and holds the lock until the release file appears, for
-/// at most 40s. It's Python, which every 0.x install has, for its `flock` and `gethostname`.
+/// at most 40s. It's Python, for its `flock` and `gethostname`, so the test needs `python3`.
 const HOLDER: &str = r#"
 import fcntl, os, signal, socket, sys, time
 

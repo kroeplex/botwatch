@@ -86,11 +86,16 @@ a hosted service. botwatch is a small, one-shot command-line tool.
 
 ## Install
 
-botwatch needs Python 3.14 and isn't on PyPI yet:
+botwatch is a single binary, built from source with Rust 1.96 or later. It
+isn't on crates.io yet, so from a clone of this repository:
 
 ```console
-$ pip install git+https://github.com/kroeplex/botwatch
+$ cargo install --path crates/botwatch-cli
 ```
+
+That installs `botwatch` into Cargo's bin directory, `~/.cargo/bin` by
+default. To build it in place instead, `cargo build --release` writes it to
+`target/release/botwatch`.
 
 For Slack, set `SLACK_TOKEN` to a bot or user token with the history scope for
 each kind of conversation you watch: `channels:history`, `groups:history`,
@@ -104,10 +109,9 @@ access to pull requests, checks and commit statuses.
 File, git and command sources need no token. A git source needs `git` on the
 `PATH`, and a command source runs with botwatch's own environment.
 
-Pub/Sub and `gcp_iam` sources, and the Slack doorbell, need the `gcp` extra,
-`botwatch[gcp]`, and Application Default Credentials, such as from
-`gcloud auth application-default login` or a service account. The `pubsub`
-extra names the same dependencies.
+Pub/Sub and `gcp_iam` sources, and the Slack doorbell, need Application
+Default Credentials, such as from `gcloud auth application-default login` or a
+service account.
 
 ## Using it from an agent
 
@@ -280,12 +284,13 @@ run needs no `--state` for it. A config has at most one, counting the
 
 It needs three things:
 - **A publisher**, run by whoever runs the Slack app. It takes the app's
-  `message.*` events and publishes each one's doorbells to the topic, using
-  `botwatch.slack.doorbells(event)`. [RFC 0018](docs/issues/0018.md) has the
-  contract, and [RFC 0019](docs/issues/0019.md) its rings for edits. The app
-  must be in every conversation you watch.
-- **The `gcp` extra**, `botwatch[gcp]`, and Application Default
-  Credentials, such as from `gcloud auth application-default login`.
+  `message.*` events and publishes each one's doorbells to the topic, as
+  [the doorbell contract](docs/doorbell.md) has it, with test vectors to check
+  it against. RFCs [0018](docs/issues/0018.md) and
+  [0019](docs/issues/0019.md) give the reasoning. The app must be in every
+  conversation you watch.
+- **Application Default Credentials**, such as from
+  `gcloud auth application-default login`.
 - **Permissions:** `pubsub.subscriptions.get`, `pubsub.subscriptions.create`
   and `pubsub.subscriptions.consume` in the subscription's project, and
   Pub/Sub Subscriber on the topic. The first run creates the subscription. It
@@ -647,17 +652,11 @@ reads any more, and 130 or 143 after SIGINT or SIGTERM, which is how a newer
 run on the same state file ends an older one. See the
 [CLI reference](docs/cli.md).
 
-## Using it from Python
-
-The same pieces work as a library: sources are async generators, and
-`botwatch.select` waits on them the way the command does. See the
-[Python API](docs/api.md).
-
 ## Learn more
 
 - [Design](docs/design.md): how botwatch works and why.
 - [CLI reference](docs/cli.md).
-- [Python API](docs/api.md).
+- [The doorbell contract](docs/doorbell.md), for publishing doorbells.
 - [Issue tracker](docs/issues/README.md), including the
   [design proposal](docs/issues/0015.md) it was built from.
 
