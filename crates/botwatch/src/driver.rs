@@ -332,9 +332,12 @@ impl<P: Poller> Driver<P> {
             .delay
             .wait(self.saved.held_since(), paced, Time::now());
 
+        // A prompt due with the pace wins, as a doorbell's ring does over its safety net.
         tokio::select! {
-            () = tokio::time::sleep(wait) => {}
+            biased;
+
             () = self.poller.prompted() => {}
+            () = tokio::time::sleep(wait) => {}
         }
     }
 

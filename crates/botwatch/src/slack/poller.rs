@@ -204,6 +204,10 @@ struct Ringing {
     tries: usize,
     trying_since: Option<Instant>,
 
+    /// When the first of the tries began that it has given up on, whose rings it
+    /// acknowledges once the last try's update is saved.
+    given_up: Option<Instant>,
+
     /// The state its last poll made, which its update, once saved, answers rings with, and the
     /// threads that poll checked.
     polled: Option<SlackState>,
@@ -334,6 +338,15 @@ impl SlackPoller {
         }
     }
 
+    /// Acknowledges what it has given up on, with `state` saved: every ring heard before the
+    /// first of the tries it gave up on.
+    fn settle_given_up(&mut self, listener: &Listener, state: &SlackState) {
+        if let Some(since) = self.ringing.given_up.take() {
+            listener.acknowledge(state.after, &state.reported, Some(since));
+            listener.acknowledge_threads(&listener.rung_threads(Some(since)));
+        }
+    }
+
     /// Counts a try at answering what `listener` rang before `started`, when a poll it
     /// prompted began, by whether `polled` and the threads it `checked` answer it, and after
     /// the last try, gives up on it, acknowledging what was rung before the first.
@@ -354,9 +367,7 @@ impl SlackPoller {
                     self.watch.conversation
                 );
 
-                listener.acknowledge(polled.after, &polled.reported, Some(since));
-                listener.acknowledge_threads(&listener.rung_threads(Some(since)));
-
+                self.ringing.given_up = Some(since);
                 self.ringing.tries = 0;
                 self.ringing.trying_since = None;
             }
@@ -391,8 +402,11 @@ impl SlackPoller {
         match &watch.doorbell {
             None => std::future::pending::<()>().await,
             Some(listener) => loop {
-                if let Some(state) = &self.ringing.polled {
-                    acknowledge_answered(listener, state);
+                // Its last poll's state is saved by now: the run saves an update before it
+                // asks for the next, and a poll without one left it as it was saved.
+                if let Some(state) = self.ringing.polled.clone() {
+                    self.settle_given_up(listener, &state);
+                    acknowledge_answered(listener, &state);
                 }
 
                 let now = Instant::now();
@@ -706,8 +720,11 @@ impl Poller for SlackPoller {
     /// its source is resumed: those its state reaches, and those for the threads its poll
     /// checked and found a reply in.
     fn saved(&mut self) {
-        if let (Some(listener), Some(state)) = (&self.watch.doorbell, &self.ringing.polled) {
-            acknowledge_answered(listener, state);
+        let watch = Arc::clone(&self.watch);
+
+        if let (Some(listener), Some(state)) = (&watch.doorbell, self.ringing.polled.clone()) {
+            self.settle_given_up(listener, &state);
+            acknowledge_answered(listener, &state);
 
             let rings = listener.rung_threads(self.ringing.started_at);
             listener.acknowledge_threads(&find_confirmed(rings, &self.ringing.checked));
@@ -1269,18 +1286,18 @@ mod tests {
         assert_eq!(start, Update::checkpoint(SlackState::after(thread_ts)));
     }
 
-    /// A doorbell on a fake subscription, open, and the fake.
-    async fn doorbell() -> (Arc<FakePubSub>, RingSource) {
+    /// A doorbell on a fake subscription whose safety net is `safety_net`, and the fake.
+    async fn doorbell_with(safety_net: Duration) -> (Arc<FakePubSub>, RingSource) {
         let pubsub = FakePubSub::new();
         let (engine, _outages) = Engine::new(pubsub.clone());
-        let ring_source = RingSource::new(
-            &engine,
-            pubsub::testing::SUBSCRIPTION,
-            None,
-            rings::DEFAULT_SAFETY_NET,
-        );
+        let ring_source = RingSource::new(&engine, pubsub::testing::SUBSCRIPTION, None, safety_net);
 
         (pubsub, ring_source)
+    }
+
+    /// A doorbell on a fake subscription, and the fake.
+    async fn doorbell() -> (Arc<FakePubSub>, RingSource) {
+        doorbell_with(rings::DEFAULT_SAFETY_NET).await
     }
 
     /// Rings `ts` at the top level, for an edit at `edited` if given, returning the ack ID of
@@ -1461,5 +1478,57 @@ mod tests {
         assert!(trailing.is_err());
         assert_eq!(posted, [announced, later]);
         assert_eq!(caught_up.state.after, later);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_takes_a_ring_due_with_the_safety_net_as_the_ring() {
+        let (slack, client) = fake(200);
+        let (pubsub, ring_source) = doorbell_with(Duration::from_secs(10)).await;
+        slack.post(testing::ago(600), None, USER, "deploy?");
+        let mut source = rung_source(&client, &ring_source, None);
+        ring_source.open().await;
+        next_update(&mut source).await;
+        let _first = tokio::time::timeout(Duration::from_millis(1), source.next()).await;
+
+        let (announced, later) = (testing::ago(2), testing::ago(1));
+        slack.post(later, None, USER, "and done");
+        ring(&pubsub, announced);
+        let due = tokio::time::timeout(Duration::from_millis(10_500), source.next()).await;
+
+        assert!(
+            due.is_err(),
+            "the safety net's poll applied what the ring's holds back"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_gives_up_on_a_ring_once_the_last_tries_update_is_saved() {
+        let (slack, client) = fake(200);
+        let (pubsub, ring_source) = doorbell().await;
+        let edited = testing::ago(60);
+        slack.post(edited, None, USER, "deploy?");
+        let start = SlackState {
+            reported: BTreeMap::from([(edited, None)]),
+            ..SlackState::after(edited)
+        };
+        let mut source = rung_source(&client, &ring_source, Some(start));
+        ring_source.open().await;
+        next_update(&mut source).await;
+        let _idle = tokio::time::timeout(Duration::from_secs(5), source.next()).await;
+
+        let ack_id = ring_edit(&pubsub, edited, Some(testing::ago(0)));
+        slack.post(testing::ago(0), None, USER, "first");
+        next_update(&mut source).await.unwrap();
+        let _retrying = tokio::time::timeout(Duration::from_millis(6_500), source.next()).await;
+        slack.post(testing::ago(0), None, USER, "second");
+        let last = tokio::time::timeout(Duration::from_secs(60), source.next()).await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let before = pubsub.state().acked.clone();
+        source.saved();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+
+        assert!(matches!(last, Ok(Ok(Step::Update(_)))));
+        assert_eq!(before, Vec::<String>::new());
+        assert_eq!(pubsub.state().acked, [ack_id]);
     }
 }
