@@ -5,6 +5,12 @@ describes the code, and the code wins any disagreement; a PR that changes what
 is described here updates it. For the reasoning that led here, see the design
 proposal, [0015](issues/0015.md).
 
+In places the prose still describes 0.x's Python implementation: its
+constructs, its names, and behaviour the Rust code doesn't have yet, such as
+the command supervisor's parent-death signal, which `command.rs` doesn't set.
+The code map and the module paths describe the Rust workspace.
+[0026](issues/0026.md) has the rest rewritten for Rust before 1.0.
+
 ## The problem
 
 An agent that reacts to outside activity has to notice it. Polling costs a full
@@ -167,7 +173,7 @@ run retries.
 A run with a state file holds an `flock` on a sidecar beside it,
 `<state>.lock`, for as long as it runs, so that only one run at a time reads
 and saves it, which a source whose reads can't be repeated needs
-([RFC 0022](issues/0022.md)). The logic is `_state.lock`.
+([RFC 0022](issues/0022.md)). The logic is `Lock::take`, in `state.rs`.
 - **Taken first,** before the state file is loaded, and released as the
   process ends. The descriptor isn't inherited, so a child process can't keep
   it.
@@ -189,7 +195,7 @@ and saves it, which a source whose reads can't be repeated needs
   it. Until the run starts, SIGTERM ends it with 143 too. A
   [peek](#peek) holding the lock writes the same first line, so a newer run
   signals it like any holder, and a second line, `peek`. Holders are read
-  from the first line only (`_read_holder`).
+  from the first line only (`parse_holder`).
 - **Never unlinked.** Removing a held lock's file would let a third run lock a
   fresh one.
 - **Every config.** The lock applies whatever the sources. A run without a
@@ -291,7 +297,7 @@ reasoning. It runs as the caller's user on the caller's host, since it needs
 the caller's credentials, and its lock has to be the caller's.
 
 - **Who else is running.** It takes the state file's
-  [lock](#the-lock) without waiting, through `_state.lock_for_peek`, which
+  [lock](#the-lock) without waiting, through `Lock::take_for_peek`, which
   never signals the holder.
   - A run holding it: the peek prints nothing and exits 3.
   - Another peek holding it, one whose sidecar's second line is `peek`: it
@@ -450,9 +456,10 @@ is listening.
   skew can't skip or repeat a message. An empty conversation starts at the
   beginning.
 - **Polling.** Each poll gets the messages after `after`, and those in
-  `reported` that it reads, and a pure step, `_apply_poll`, turns them into
-  events and the next state. A poll that changes nothing yields nothing, and
-  one that only drops or records entries in `reported` yields a checkpoint,
+  `reported` that it reads, and a pure step, `fold` (`slack/state.rs`), turns
+  them into events and the next state. A poll that changes nothing yields
+  nothing, and one that only drops or records entries in `reported` yields a
+  checkpoint,
   so the state file never keeps entries past their window.
 - **Edits.** A message in `reported` whose `edited.ts` is newer than the one
   recorded has been edited, whoever edited it. The edit is recorded, and
@@ -1315,8 +1322,9 @@ Adding a source type means adding:
 
 ## Design specs
 
-Properties the code is held to for as long as botwatch exists. Each is checked
-by a test, and a change to one is a deliberate decision.
+Properties the code is held to for as long as botwatch exists, and a change to
+one is a deliberate decision. Their tests are being ported to Rust as property
+tests; until then, 0.x's tests on `main` check them.
 
 ### Where a run ends never changes what is emitted
 

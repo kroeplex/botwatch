@@ -4,59 +4,65 @@
 ## the conformance suite and the issue index check).
 ##
 ## This is the *local* convenience runner; GitHub CI runs each check as its own
-## job (see `.github/workflows/`).  Any extra arguments are forwarded to
+## job (see `.github/workflows/ci.yml`).  Any extra arguments are forwarded to
 ## `cargo test --workspace`, e.g. `scripts/ci duration`.
 ##
 
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/base.sh"
 
-_fmt() {
+_check_format() {
   base::show_banner 'Running cargo fmt ...'
   cargo fmt --all --check
 }
 
-_clippy() {
+_run_clippy() {
   base::show_banner 'Running cargo clippy ...'
   cargo clippy --workspace --all-targets -- --deny warnings
 }
 
-_test() {
+_run_tests() {
   base::show_banner 'Running cargo test ...'
   cargo test --workspace "$@"
 }
 
-## Run the black-box conformance suite against the `botwatch` binary built from
-## this workspace. Its tests are ignored unless asked for, since each needs a
-## binary, so `_test` skips them.
-_conformance() {
+_run_conformance() {
+  ##
+  ## Run the black-box conformance suite against the `botwatch` binary built
+  ## from this workspace.
+  ##
+  ## Its tests are ignored unless asked for, since each needs a binary, so
+  ## `_run_tests` skips them.
+  ##
   base::show_banner 'Running the conformance suite ...'
   cargo build -p botwatch-cli
   BOTWATCH_BIN=target/debug/botwatch \
     cargo test -p botwatch-conformance -- --include-ignored
 }
 
-## Verify the generated issue index matches the issues on disk.
-##
-## `render_issues --check` re-renders and diffs rather than writing, so a
-## hand-edited index fails here instead of being silently reverted by the next
-## run.
-_render_issues() {
+_check_issue_index() {
+  ##
+  ## Verify the generated issue index matches the issues on disk.
+  ##
+  ## `render_issues --check` re-renders and diffs rather than writing, so a
+  ## hand-edited index fails here instead of being silently reverted by the
+  ## next run.
+  ##
   base::show_banner 'Checking the issue index ...'
   ./scripts/render_issues --check
 }
 
 _main() {
   cd "${BASE__ROOT_DIR}"
-  # `set -e` stops at the first failing step. Don't wrap the steps in a
-  # command whose status is tested, such as `if ! ( … )`: that turns it off.
+  ## `set -e` stops at the first failing step. Don't wrap the steps in a
+  ## command whose status is tested, such as `if ! ( … )`: that turns it off.
   trap '(( $? == 0 )) || base::log_error "CI failed."' EXIT
 
-  _fmt
-  _clippy
-  _test "$@"
-  _conformance
-  _render_issues
+  _check_format
+  _run_clippy
+  _run_tests "$@"
+  _run_conformance
+  _check_issue_index
 
   base::show_banner 'Done.'
 }

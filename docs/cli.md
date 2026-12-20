@@ -17,9 +17,8 @@ $ botwatch show --config CONFIG [--state STATE] [--json]
 
 `run` is the default command, so `botwatch --config CONFIG` runs. Every command
 takes `-h` for its own help, and `botwatch --version` prints the version. The
-binary is the `botwatch-cli` crate's: `cargo install --path crates/botwatch-cli`
-installs it, and `cargo build` builds it as `target/debug/botwatch`. See
-[Install](../README.md#install).
+binary is the `botwatch-cli` crate's, and [Install](../README.md#install) says
+how to build it.
 
 **Exit status**, for every command but `peek`, which has
 [its own](#peek):
@@ -403,10 +402,9 @@ has ended normally.
 ## Test settings
 
 These point botwatch at fakes of the APIs it calls, for black-box tests of the
-`botwatch` command, such as the conformance suite, which runs as
-`BOTWATCH_BIN=target/debug/botwatch cargo test -p botwatch-conformance -- --include-ignored`.
-They're **not for production use**: botwatch sends its tokens and credentials
-wherever they point.
+`botwatch` command, such as the conformance suite. They're **not for
+production use**: botwatch sends its tokens and credentials wherever they
+point.
 
 | Environment | Meaning |
 | --- | --- |

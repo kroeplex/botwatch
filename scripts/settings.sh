@@ -4,9 +4,11 @@
 ## customizations.
 ##
 
-## Sets the version every crate inherits, `[workspace.package]`'s in the root
-## Cargo.toml, rewriting only that line, and has Cargo.lock follow.
 settings::pre_release() {
+  ##
+  ## Sets the version every crate inherits, `[workspace.package]`'s in the root
+  ## Cargo.toml, rewriting only that line, and has Cargo.lock follow.
+  ##
   base::log_info 'Updating the workspace version in Cargo.toml...'
   if ! awk -v version="${_arg__new_version}" '
     /^\[/ { section = $0 }
@@ -26,7 +28,7 @@ settings::pre_release() {
 }
 
 settings::post_release() {
-  # Semver marks a prerelease with a `-` before any `+` build metadata.
+  ## Semver marks a prerelease with a `-` before any `+` build metadata.
   if [[ "${_arg__new_version%%+*}" == *-* ]]; then
     base::log_info 'Leaving the latest branch alone for prerelease %s.' "${_arg__new_version}"
   else
