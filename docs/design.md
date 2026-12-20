@@ -1579,8 +1579,7 @@ Adding a source type means adding:
 ## Design specs
 
 Properties the code is held to for as long as botwatch exists, and a change to
-one is a deliberate decision. Their tests are being ported to Rust as property
-tests; until then, 0.x's tests on `main` check them.
+one is a deliberate decision. Each is checked by a property test.
 
 ### Where a run ends never changes what is emitted
 
@@ -1651,22 +1650,26 @@ now. The gap between runs observes nothing, so
 several changes made inside it can surface as one, just as they would with a
 slower poll.
 
-0.x is checked against it by
-`test_run_once__where_a_run_ends_never_changes_what_is_emitted`, in
-`tests/test_run_spec.py` on `main`, which kills every other run in some of
-its cases, keeping the state from each killed run's last save, and acknowledges none,
-all, or a prefix of each run's output, or acknowledges by `ack: exit`. Its
-thread and pull request have a `quiet_after`, so quiet reports ride along, and
-it checks they are delivered like events without ever waking the caller. Its
-file, git and Pub/Sub sources have a delay, so holds are saved, and resumed,
-across runs that end and runs that are killed, and its git history has a
-merge. Its subscription holds a message published before the source started,
-which is never reported, and delivers what's leased again twice along the
-way. Its IAM source watches one member on a bucket whose bindings are
-granted, revoked, retitled and changed for that member and another. Its
-command sources poll a status file's text, with a delay, and a file of jobs
-as JSON lines, which come and go, one of them coming back, and stream a
-JSON-lines file through `tail`, with a delay, from a cursor it resumes
-inclusively. Its Slack sources have a doorbell, rung for each post and edit, on the
-engine the Pub/Sub source uses, set through the `doorbell` key in some cases
-and as a ring source in the others.
+Checked by `crates/botwatch/src/spec.rs`, which runs the engine in-process
+again and again, as a caller does, from a saved state in some cases and from
+each source's `start_after` in the others. Its cases acknowledge none, all, or
+a prefix of each run's output, or acknowledge by `ack: exit`, and some kill
+every other run once it has written something: as SIGKILL does, a save in
+flight landing or lost, at times just as a source hands an update over; or as
+SIGTERM does, through the stop token. Its thread and pull request have a
+`quiet_after`, so quiet reports ride along, and it checks they are delivered
+like events without ever waking the caller. Its file, git and Pub/Sub sources
+have a delay, so holds are saved, and resumed, across runs that end and runs
+that are killed, and its git history has a merge. Its subscription holds a
+message published before the source started, which is never reported, and
+delivers what's leased again twice along the way. Its IAM source watches one
+member on a bucket whose bindings are granted, revoked, retitled and changed
+for that member and another. Its command sources poll a status file's text,
+with a delay, and a file of jobs as JSON lines, which come and go, one of them
+coming back, and stream a JSON-lines file through `tail`, with a delay, from a
+cursor it resumes inclusively, each step ending on a record it reports. Its
+Slack sources have a doorbell, rung for each post and edit, on the engine the
+Pub/Sub source uses. Where the spec's form rests on a saved state, the activity
+waits for the save: a top-level post that scrolls a message out of the shared
+page waits until the message is read at its last edit, and the push waits
+until a state with the pull request's head is saved.
