@@ -9,6 +9,44 @@
 
 ## [Unreleased]
 
+## <span id="1-0-0-beta-1" /> [1.0.0-beta.1](https://github.com/kroeplex/botwatch/compare/0.16.0...1.0.0-beta.1) - 2026-12-20
+
+### Changes
+
+* Reserve RFC 0026 - Rewrite botwatch in Rust
+* Start the Rust workspace for botwatch 1.0
+* Propose rewriting botwatch in Rust (RFC 0026) ([#69](https://github.com/kroeplex/botwatch/pull/69))
+* Merge main into v1
+* Let a black-box test point botwatch at fake APIs ([#70](https://github.com/kroeplex/botwatch/pull/70))
+* Merge main into v1
+* Hold botwatch to its contract with a black-box conformance suite ([#71](https://github.com/kroeplex/botwatch/pull/71))
+* Publish the doorbell contract, with test vectors for publishers ([#73](https://github.com/kroeplex/botwatch/pull/73))
+* Run botwatch from a Rust core, for the file source and command polls ([#72](https://github.com/kroeplex/botwatch/pull/72))
+* Extend the conformance suite to git sources, command streams, defaults and the lock's wait ([#74](https://github.com/kroeplex/botwatch/pull/74))
+* Give the replay test's second run time to read its new record ([#76](https://github.com/kroeplex/botwatch/pull/76))
+* Add a retrying HTTP client for the network sources ([#75](https://github.com/kroeplex/botwatch/pull/75))
+* Run git sources on the Rust core ([#77](https://github.com/kroeplex/botwatch/pull/77))
+* Extend the conformance suite to the GitHub and Slack sources, against fake APIs ([#78](https://github.com/kroeplex/botwatch/pull/78))
+* Wait for a timed-out command's group to be gone, not a fixed second ([#81](https://github.com/kroeplex/botwatch/pull/81))
+* Make the run spec's checks hold on a loaded machine ([#83](https://github.com/kroeplex/botwatch/pull/83))
+* Merge main into v1
+* Run GitHub sources on the Rust core ([#79](https://github.com/kroeplex/botwatch/pull/79))
+* Run Slack sources on the Rust core ([#80](https://github.com/kroeplex/botwatch/pull/80))
+* Extend the conformance suite to Pub/Sub, gcp_iam and the doorbell, against fake Google APIs ([#84](https://github.com/kroeplex/botwatch/pull/84))
+* Run the Google Cloud sources on the Rust core: Pub/Sub, the doorbell and gcp_iam ([#82](https://github.com/kroeplex/botwatch/pull/82))
+* Read each source's config through its registered type ([#85](https://github.com/kroeplex/botwatch/pull/85))
+* Leave the latest branch alone when cutting a prerelease ([#86](https://github.com/kroeplex/botwatch/pull/86))
+* Free botwatch 1.0 from 0.x's quirks (RFC 0026) ([#87](https://github.com/kroeplex/botwatch/pull/87))
+* Remove the Python implementation from v1, leaving the Rust binary ([#88](https://github.com/kroeplex/botwatch/pull/88))
+* Drop 0.x's quirks from botwatch 1.0, migrating a 0.x state file on its first run ([#89](https://github.com/kroeplex/botwatch/pull/89))
+* Send a command SIGTERM when botwatch is killed, on Linux, as 0.x did ([#90](https://github.com/kroeplex/botwatch/pull/90))
+* Report Slack and GitHub outages as source_down once their retries run out ([#91](https://github.com/kroeplex/botwatch/pull/91))
+* Describe the Rust implementation in the design document ([#92](https://github.com/kroeplex/botwatch/pull/92))
+* Give a run's commands SIGTERM and a grace before SIGKILL ([#93](https://github.com/kroeplex/botwatch/pull/93))
+* Hold botwatch 1.0 to its design spec with property tests ([#94](https://github.com/kroeplex/botwatch/pull/94))
+* Wait for the stand-in command to trap SIGTERM before dropping its poll ([#96](https://github.com/kroeplex/botwatch/pull/96))
+* Hand back Pub/Sub messages a closing run already holds ([#95](https://github.com/kroeplex/botwatch/pull/95))
+
 ### Deployment notes
 
 A 0.x config isn't migrated: botwatch 1.0 refuses one that needs any of the
