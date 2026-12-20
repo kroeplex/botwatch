@@ -98,7 +98,7 @@ $ base="https://github.com/kroeplex/botwatch/releases/download/$tag"
 $ curl -fsSL --remote-name-all "$base/botwatch-$tag-$target.tar.gz" "$base/SHA256SUMS"
 $ sha256sum --check --ignore-missing SHA256SUMS
 $ tar -xzf "botwatch-$tag-$target.tar.gz"
-$ mv "botwatch-$tag-$target/botwatch" ~/.local/bin/
+$ mkdir -p ~/.local/bin && mv "botwatch-$tag-$target/botwatch" ~/.local/bin/
 ```
 
 Any directory on your `PATH` does in place of `~/.local/bin`. The Linux
