@@ -17,6 +17,7 @@ pub mod driver;
 pub mod file;
 pub mod command;
 pub mod pubsub;
+pub mod gcp_iam;
 pub mod config;
 pub mod registry;
 pub mod record;
