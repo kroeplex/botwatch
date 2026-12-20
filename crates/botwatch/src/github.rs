@@ -21,6 +21,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::config::SourceConfig;
 use crate::delay::Delay;
 use crate::delay::Held;
 use crate::driver::Driver;
@@ -42,6 +43,10 @@ use crate::github::events::ReviewComment;
 use crate::github::events::StateName;
 use crate::github::exclude::ExcludeRule;
 use crate::lax;
+use crate::registry::BuildError;
+use crate::registry::Built;
+use crate::registry::Context;
+use crate::registry::SourceType;
 use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::source;
@@ -711,9 +716,15 @@ impl GitHubConfig {
         }
     }
 
-    /// Its source, read through `client`, from `stored`, its saved state, or else from the
-    /// start of its `start_after`'s second, or else from now by GitHub's clock. With `once`, it
-    /// makes one poll.
+    /// The state it starts from while it has no saved state, if not now: from the start of
+    /// `start_after`'s second, since GitHub's times are whole seconds.
+    pub fn start_state(&self) -> Option<GitHubState> {
+        self.start_after
+            .map(|time| GitHubState::new(whole_second(time)))
+    }
+
+    /// Its source, read through `client`, from `stored`, its saved state, or else its start
+    /// state, or else from now by GitHub's clock. With `once`, it makes one poll.
     pub fn watch(
         &self,
         stored: Option<&Value>,
@@ -721,11 +732,7 @@ impl GitHubConfig {
         client: Arc<Client>,
     ) -> Result<BoxSource, SourceError> {
         let stored: Option<GitHubState> = source::untag_state(TYPE, stored)?;
-
-        let start = stored.or_else(|| {
-            self.start_after
-                .map(|time| GitHubState::new(whole_second(time)))
-        });
+        let start = stored.or_else(|| self.start_state());
 
         let pull = PullRequest {
             client,
@@ -761,6 +768,66 @@ impl GitHubConfig {
         let state: Option<GitHubState> = source::untag_state(TYPE, Some(stored)).ok().flatten();
 
         state.map(|state| state.describe())
+    }
+}
+
+/// The GitHub source type: it builds every GitHub source of a run on one client.
+pub struct GitHubType {
+    token: String,
+    base_url: Option<String>,
+}
+
+impl GitHubType {
+    /// The type whose sources read with `token`, from the API at `base_url`, or else GitHub's.
+    pub fn new(token: String, base_url: Option<String>) -> Self {
+        Self { token, base_url }
+    }
+}
+
+impl SourceType for GitHubType {
+    fn kind(&self) -> &'static str {
+        TYPE
+    }
+
+    fn build(
+        &self,
+        configs: &[SourceConfig],
+        stored: &BTreeMap<String, Value>,
+        context: &Context,
+    ) -> Result<Built, BuildError> {
+        let mut built = Built::default();
+        let mut client: Option<Arc<Client>> = None;
+
+        for config in configs {
+            let SourceConfig::GitHub(config) = config else {
+                continue;
+            };
+
+            let key = config.key();
+
+            let failed = |error: SourceError| BuildError::Source {
+                key: key.clone(),
+                error,
+            };
+
+            let shared = match &client {
+                Some(shared) => Arc::clone(shared),
+                None => {
+                    let created = Client::new(&self.token, self.base_url.as_deref())
+                        .map_err(|error| failed(SourceError::Failed(Box::new(error))))?;
+
+                    Arc::clone(client.insert(Arc::new(created)))
+                }
+            };
+
+            let source = config
+                .watch(stored.get(&key), context.once, shared)
+                .map_err(failed)?;
+
+            built.sources.push((key, source));
+        }
+
+        Ok(built)
     }
 }
 

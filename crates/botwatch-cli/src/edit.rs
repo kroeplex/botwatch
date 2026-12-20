@@ -10,6 +10,7 @@ use anyhow::Context;
 use botwatch::config::Config;
 use botwatch::config::SourceConfig;
 use botwatch::files;
+use botwatch::yaml;
 use serde_json::Map;
 use serde_json::Value;
 
@@ -19,7 +20,7 @@ pub const SOURCE_TYPES: [&str; 7] = [
 ];
 
 /// The source types this botwatch can add.
-const PORTED_TYPES: [&str; 2] = ["file", "command"];
+const PORTED_TYPES: [&str; 3] = ["file", "command", "github"];
 
 /// Watch a source, creating the config if needed. For a source already watched, the options
 /// given replace its settings, and the rest are kept; --include and --field each replace the
@@ -30,11 +31,12 @@ pub struct AddArgs {
     #[arg(long)]
     pub config: PathBuf,
 
-    /// The kind of source: file or command.
+    /// The kind of source: file, command or github.
     #[arg(value_name = "TYPE", value_parser = SOURCE_TYPES)]
     pub kind: String,
 
-    /// For file, its path; for command, a name for it, such as app-log.
+    /// For file, its path; for command, a name for it, such as app-log; for github, the pull
+    /// request as OWNER/REPO#NUMBER or its URL.
     pub target: String,
 
     /// Command only, and required for a new source: the command to run and its arguments,
@@ -45,8 +47,9 @@ pub struct AddArgs {
 
     /// Where it starts until it has saved state: a byte offset (file); for command, the output
     /// already known of, such as '' to report the first poll's, the ids as a JSON list for a
-    /// json poll, such as '[]', or the first cursor for a stream (default: the run that first
-    /// watches it).
+    /// json poll, such as '[]', or the first cursor for a stream; or a time such as
+    /// 2026-08-01T16:00:00Z already read there (github) (default: the run that first watches
+    /// it).
     #[arg(long, value_name = "POSITION")]
     pub start_after: Option<String>,
 
@@ -93,7 +96,7 @@ pub struct AddArgs {
     #[arg(long, value_name = "BYTES")]
     pub max_output: Option<u64>,
 
-    /// How often to poll, e.g. 15s (built in: 1s for file, 1m for command).
+    /// How often to poll, e.g. 15s (built in: 1s for file, 1m for command and github).
     #[arg(long, value_name = "DURATION")]
     pub poll_interval: Option<String>,
 
@@ -112,6 +115,12 @@ pub struct AddArgs {
     /// (built in: never).
     #[arg(long, value_name = "DURATION")]
     pub quiet_after: Option<String>,
+
+    /// GitHub only: skip matching events: a YAML mapping of user, text (a regex) and type
+    /// (such as github.head_changed), e.g. "{user: octocat}"; repeatable, together replacing
+    /// the whole list.
+    #[arg(long, value_name = "RULE")]
+    pub exclude: Vec<String>,
 }
 
 /// Stop watching sources, by key. Their state is dropped on the next run.
@@ -164,13 +173,30 @@ fn parse_include(options: &[String]) -> anyhow::Result<Map<String, Value>> {
     Ok(rule)
 }
 
+/// The repository and number of the pull request `target` names, as `OWNER/REPO#NUMBER`,
+/// `OWNER/REPO/pull/NUMBER` or its URL on github.com.
+fn parse_pull_request(target: &str) -> anyhow::Result<(String, u64)> {
+    let named = target.strip_prefix("https://github.com/").unwrap_or(target);
+
+    let parsed = named
+        .split_once('#')
+        .or_else(|| named.rsplit_once("/pull/"))
+        .filter(|(repo, number)| {
+            repo.split('/').count() == 2 && number.chars().all(|digit| digit.is_ascii_digit())
+        })
+        .and_then(|(repo, number)| Some((repo.to_owned(), number.parse().ok()?)));
+
+    parsed.with_context(|| format!("not a pull request such as octo-org/octo-repo#26: {target}"))
+}
+
 /// The thing `add`'s arguments name, as the start of a source config: a file's path made
-/// absolute, or a command's name, with its `argv`, `cwd` and `env` if given. A command given
-/// runs in `--cwd`, or else the directory `add` runs in.
+/// absolute, a command's name, with its `argv`, `cwd` and `env` if given, or a pull request's
+/// repository and number. A command given runs in `--cwd`, or else the directory `add` runs
+/// in.
 fn describe_target(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
     anyhow::ensure!(
         PORTED_TYPES.contains(&args.kind.as_str()),
-        "{} sources aren't supported yet: this botwatch adds file and command sources",
+        "{} sources aren't supported yet: this botwatch adds file, command and github sources",
         args.kind
     );
 
@@ -199,6 +225,10 @@ fn describe_target(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
         if !args.env.is_empty() {
             target.insert("env".to_owned(), Value::Object(parse_env(&args.env)?));
         }
+    } else if args.kind == "github" {
+        let (repo, pull) = parse_pull_request(&args.target)?;
+        target.insert("repo".to_owned(), Value::String(repo));
+        target.insert("pull".to_owned(), Value::from(pull));
     } else {
         let path = absolute(Path::new(&args.target))?;
         target.insert("path".to_owned(), Value::String(path));
@@ -242,6 +272,13 @@ fn describe_settings(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
 
     if !args.fields.is_empty() {
         settings.insert("fields".to_owned(), serde_json::json!(args.fields));
+    }
+
+    if !args.exclude.is_empty() {
+        let rules: Result<Vec<Value>, yaml::YamlError> =
+            args.exclude.iter().map(|rule| yaml::parse(rule)).collect();
+
+        settings.insert("exclude".to_owned(), Value::Array(rules?));
     }
 
     Ok(settings)
@@ -520,6 +557,56 @@ mod tests {
         assert_eq!(unchanged, "unchanged file:/var/log/app.jsonl");
         assert_eq!(source["delay"], "30s");
         assert_eq!(source["quiet_after"], "72h");
+    }
+
+    #[test]
+    fn add_writes_a_pull_request_with_its_exclude_rules() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("watch.yaml");
+
+        let status = add_source(&args(
+            &config,
+            &[
+                "github",
+                "https://github.com/octo-org/octo-repo/pull/26",
+                "--exclude",
+                "{user: kroebot, text: '^🤖'}",
+                "--start-after",
+                "2026-08-01T16:00:00Z",
+            ],
+        ))
+        .unwrap();
+
+        assert_eq!(status, "added github:octo-org/octo-repo#26");
+        assert_eq!(
+            written(&config),
+            serde_json::json!({"sources": [{
+                "type": "github",
+                "repo": "octo-org/octo-repo",
+                "pull": 26,
+                "exclude": [{"user": "kroebot", "text": "^🤖"}],
+                "start_after": "2026-08-01T16:00:00.000Z",
+            }]})
+        );
+    }
+
+    #[test]
+    fn parse_pull_request_reads_each_form() {
+        let forms = [
+            "octo-org/octo-repo#26",
+            "octo-org/octo-repo/pull/26",
+            "https://github.com/octo-org/octo-repo/pull/26",
+        ];
+
+        for form in forms {
+            assert_eq!(
+                parse_pull_request(form).unwrap(),
+                ("octo-org/octo-repo".to_owned(), 26)
+            );
+        }
+
+        assert!(parse_pull_request("octo-repo#26").is_err());
+        assert!(parse_pull_request("octo-org/octo-repo#twenty-six").is_err());
     }
 
     #[test]

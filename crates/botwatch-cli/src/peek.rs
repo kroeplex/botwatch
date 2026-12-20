@@ -116,6 +116,7 @@ fn without_delays(config: &Config) -> Config {
 
                 SourceConfig::Command(source)
             }
+            undelayed @ SourceConfig::GitHub(_) => undelayed,
         })
         .collect();
 
@@ -134,7 +135,7 @@ fn plan(
 ) -> anyhow::Result<Peek> {
     let context = run::build_context(config_path, true)?;
 
-    let built = run::registry()
+    let built = run::registry(config)?
         .build(&without_delays(config), &state.sources, &context)
         .context("starting the sources")?;
 
