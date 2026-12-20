@@ -37,6 +37,7 @@ use crate::pubsub::engine::Mode;
 use crate::pubsub::engine::Outage;
 use crate::settings;
 use crate::settings::InvalidSetting;
+use crate::slack::ts::Ts;
 use crate::time::Time;
 
 /// The doorbell contract's version, as its `botwatch` attribute carries it.
@@ -45,16 +46,16 @@ pub const CONTRACT_VERSION: &str = "1";
 /// How often a rung source polls while the ring source is up, unless its config sets it.
 pub const DEFAULT_SAFETY_NET: Duration = Duration::from_secs(5 * 60);
 
-/// A Slack message timestamp, such as `1785600000.000200`, whose fixed width makes text
-/// order time order.
-static TS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A\d{10}\.\d{6}\z").unwrap());
-
 /// A Slack conversation's ID, such as `C0123456789`.
 static CONVERSATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[A-Z0-9]+\z").unwrap());
 
-/// Whether `text`, if given, is a Slack timestamp.
-fn is_ts_or_none(text: Option<&String>) -> bool {
-    text.is_none_or(|text| TS.is_match(text))
+/// The Slack timestamp in `text`, if given: `Some(None)` without it, and `None` for one
+/// that isn't a timestamp.
+fn parse_optional_ts(text: Option<&String>) -> Option<Option<Ts>> {
+    match text {
+        None => Some(None),
+        Some(text) => Ts::parse(text).ok().map(Some),
+    }
 }
 
 /// A doorbell for one view of a conversation, its top level or one thread: for a new
@@ -64,13 +65,13 @@ pub struct Ring {
     pub conversation: String,
 
     /// The thread's parent `ts`, or `None` for the top level.
-    pub thread_ts: Option<String>,
+    pub thread_ts: Option<Ts>,
 
     /// The `ts` of the message that's new, or edited.
-    pub ts: String,
+    pub ts: Ts,
 
     /// The edit's own `ts`, on an edit's ring.
-    pub edited: Option<String>,
+    pub edited: Option<Ts>,
 }
 
 impl Ring {
@@ -79,19 +80,17 @@ impl Ring {
     pub fn parse(attributes: &BTreeMap<String, String>) -> Option<Self> {
         let attribute = |name: &str| attributes.get(name);
 
-        let is_valid = attribute("botwatch").map(String::as_str) == Some(CONTRACT_VERSION)
-            && attribute("type").map(String::as_str) == Some("slack")
-            && attribute("conversation")
-                .is_some_and(|conversation| CONVERSATION.is_match(conversation))
-            && attribute("ts").is_some_and(|ts| TS.is_match(ts))
-            && is_ts_or_none(attribute("thread_ts"))
-            && is_ts_or_none(attribute("edited"));
+        let is_known = attribute("botwatch").map(String::as_str) == Some(CONTRACT_VERSION)
+            && attribute("type").map(String::as_str) == Some("slack");
 
-        is_valid.then(|| Self {
-            conversation: attribute("conversation").cloned().unwrap_or_default(),
-            thread_ts: attribute("thread_ts").cloned(),
-            ts: attribute("ts").cloned().unwrap_or_default(),
-            edited: attribute("edited").cloned(),
+        let conversation = attribute("conversation")
+            .filter(|conversation| is_known && CONVERSATION.is_match(conversation))?;
+
+        Some(Self {
+            conversation: conversation.clone(),
+            thread_ts: parse_optional_ts(attribute("thread_ts"))?,
+            ts: Ts::parse(attribute("ts")?).ok()?,
+            edited: parse_optional_ts(attribute("edited"))?,
         })
     }
 
@@ -100,10 +99,10 @@ impl Ring {
     /// ring is answered once `after` reaches it; an edit's, once a poll has shown its message
     /// at that edit or later, and at once for a message the source doesn't watch for edits
     /// that `after` has passed.
-    pub fn is_answered(&self, after: &str, reported: &BTreeMap<String, Option<String>>) -> bool {
-        match (&self.edited, reported.get(&self.ts)) {
-            (Some(edited), Some(shown)) => shown.as_ref().is_some_and(|shown| shown >= edited),
-            _ => self.ts.as_str() <= after,
+    pub fn is_answered(&self, after: Ts, reported: &BTreeMap<Ts, Option<Ts>>) -> bool {
+        match (self.edited, reported.get(&self.ts)) {
+            (Some(edited), Some(shown)) => shown.is_some_and(|shown| shown >= edited),
+            _ => self.ts <= after,
         }
     }
 }
@@ -131,7 +130,7 @@ struct HeardRings {
     /// Rings for threads no source watches, which nothing else here sees.
     thread_heard: Vec<Heard>,
 
-    newest_heard: Option<String>,
+    newest_heard: Option<Ts>,
 }
 
 /// Locks `mutex`, through a panic that poisoned it.
@@ -171,11 +170,10 @@ impl ListenerShared {
 
         let is_newest = rings
             .newest_heard
-            .as_ref()
-            .is_none_or(|newest| heard.ring.ts > *newest);
+            .is_none_or(|newest| heard.ring.ts > newest);
 
         if is_newest {
-            rings.newest_heard = Some(heard.ring.ts.clone());
+            rings.newest_heard = Some(heard.ring.ts);
         }
 
         rings.heard.push(heard);
@@ -192,7 +190,7 @@ impl ListenerShared {
 
 /// A view of a conversation: its ID, and a thread's parent `ts`, or `None` for its top
 /// level.
-type View = (String, Option<String>);
+type View = (String, Option<Ts>);
 
 /// What the ring source, its runner and its listeners share.
 struct RingShared {
@@ -277,7 +275,7 @@ impl RingShared {
 
         let listener = ring.as_ref().and_then(|ring| {
             lock(&self.listeners)
-                .get(&(ring.conversation.clone(), ring.thread_ts.clone()))
+                .get(&(ring.conversation.clone(), ring.thread_ts))
                 .cloned()
         });
 
@@ -367,20 +365,20 @@ impl Listener {
     }
 
     /// The newest `ts` any ring has announced, if one has.
-    pub fn newest_heard(&self) -> Option<String> {
-        self.shared.lock().newest_heard.clone()
+    pub fn newest_heard(&self) -> Option<Ts> {
+        self.shared.lock().newest_heard
     }
 
     /// The `ts` of each message rung, as new or edited, and not yet reached by `after`, oldest
     /// first; given `heard_before`, only of those rung before then.
-    pub fn announced(&self, after: &str, heard_before: Option<Instant>) -> Vec<String> {
+    pub fn announced(&self, after: Ts, heard_before: Option<Instant>) -> Vec<Ts> {
         let rings = self.shared.lock();
 
-        let announced: BTreeSet<String> = rings
+        let announced: BTreeSet<Ts> = rings
             .heard
             .iter()
-            .filter(|heard| heard.ring.ts.as_str() > after && is_heard_before(heard, heard_before))
-            .map(|heard| heard.ring.ts.clone())
+            .filter(|heard| heard.ring.ts > after && is_heard_before(heard, heard_before))
+            .map(|heard| heard.ring.ts)
             .collect();
 
         announced.into_iter().collect()
@@ -390,22 +388,22 @@ impl Listener {
     /// oldest first; given `heard_before`, only of those rung before then.
     pub fn rung_edits(
         &self,
-        after: &str,
-        reported: &BTreeMap<String, Option<String>>,
+        after: Ts,
+        reported: &BTreeMap<Ts, Option<Ts>>,
         heard_before: Option<Instant>,
-    ) -> Vec<String> {
+    ) -> Vec<Ts> {
         let rings = self.shared.lock();
 
-        let rung: BTreeSet<String> = rings
+        let rung: BTreeSet<Ts> = rings
             .heard
             .iter()
             .filter(|heard| {
                 heard.ring.edited.is_some()
-                    && heard.ring.ts.as_str() <= after
+                    && heard.ring.ts <= after
                     && !heard.ring.is_answered(after, reported)
                     && is_heard_before(heard, heard_before)
             })
-            .map(|heard| heard.ring.ts.clone())
+            .map(|heard| heard.ring.ts)
             .collect();
 
         rung.into_iter().collect()
@@ -415,8 +413,8 @@ impl Listener {
     /// has it, and those heard before `heard_before`, as when a poll's retries have run out.
     pub fn acknowledge(
         &self,
-        after: &str,
-        reported: &BTreeMap<String, Option<String>>,
+        after: Ts,
+        reported: &BTreeMap<Ts, Option<Ts>>,
         heard_before: Option<Instant>,
     ) {
         let mut rings = self.shared.lock();
@@ -493,9 +491,12 @@ async fn run(ring_source: Arc<RingShared>, mut feed: Feed) {
 /// A subscription of the caller's own whose messages are Slack doorbells, each ringing the
 /// Slack sources it names, on the Pub/Sub engine, which closes it, handing back the rings
 /// not yet acknowledged.
+#[derive(Clone)]
 pub struct RingSource {
     shared: Arc<RingShared>,
-    feed: Mutex<Option<Feed>>,
+
+    /// Its feed, until it opens, when its runner takes it.
+    feed: Arc<Mutex<Option<Feed>>>,
 }
 
 impl RingSource {
@@ -547,7 +548,7 @@ impl RingSource {
 
         Self {
             shared,
-            feed: Mutex::new(Some(feed)),
+            feed: Arc::new(Mutex::new(Some(feed))),
         }
     }
 
@@ -557,14 +558,14 @@ impl RingSource {
     pub fn listen(
         &self,
         conversation: &str,
-        thread_ts: Option<&str>,
+        thread_ts: Option<Ts>,
         discovers_threads: bool,
     ) -> Listener {
         if discovers_threads && thread_ts.is_none() {
             lock(&self.shared.discovering).insert(conversation.to_owned());
         }
 
-        let view = (conversation.to_owned(), thread_ts.map(str::to_owned));
+        let view = (conversation.to_owned(), thread_ts);
         let listener = lock(&self.shared.listeners)
             .entry(view)
             .or_default()
@@ -719,7 +720,9 @@ mod tests {
 
     const THREAD: &str = "1785600000.000100";
 
-    const EPOCH: &str = "0000000000.000000";
+    fn ts(text: &str) -> Ts {
+        Ts::parse(text).unwrap()
+    }
 
     const WAIT: Duration = Duration::from_secs(1);
 
@@ -769,10 +772,10 @@ mod tests {
         fake.state().acked.clone()
     }
 
-    fn reported(entries: &[(&str, Option<&str>)]) -> BTreeMap<String, Option<String>> {
+    fn reported(entries: &[(&str, Option<&str>)]) -> BTreeMap<Ts, Option<Ts>> {
         entries
             .iter()
-            .map(|(ts, shown)| ((*ts).to_owned(), shown.map(str::to_owned)))
+            .map(|(message, shown)| (ts(message), shown.map(ts)))
             .collect()
     }
 
@@ -846,7 +849,7 @@ mod tests {
         let fake = FakePubSub::new();
         let (_engine, _outages, ring_source) = ring_source(&fake);
         let top_level = ring_source.listen(CHANNEL, None, false);
-        let thread = ring_source.listen(CHANNEL, Some(THREAD), false);
+        let thread = ring_source.listen(CHANNEL, Some(ts(THREAD)), false);
         start(&ring_source, &top_level).await;
 
         ring(&fake, CHANNEL, None, "1785600001.000000", None);
@@ -856,12 +859,12 @@ mod tests {
         top_level.wait(WAIT).await;
         settle().await;
 
-        assert_eq!(top_level.announced(EPOCH, None), ["1785600001.000000"]);
         assert_eq!(
-            top_level.newest_heard().as_deref(),
-            Some("1785600001.000000")
+            top_level.announced(Ts::EPOCH, None),
+            [ts("1785600001.000000")]
         );
-        assert_eq!(thread.announced(EPOCH, None), ["1785600002.000000"]);
+        assert_eq!(top_level.newest_heard(), Some(ts("1785600001.000000")));
+        assert_eq!(thread.announced(Ts::EPOCH, None), [ts("1785600002.000000")]);
         assert_eq!(acked(&fake).len(), 2);
         assert!(acked(&fake).contains(&elsewhere));
         assert!(!fake.state().messages_contain(&unknown));
@@ -878,15 +881,15 @@ mod tests {
         let second = ring(&fake, CHANNEL, None, "1785600002.000000", None);
         listener.wait(WAIT).await;
         settle().await;
-        listener.acknowledge("1785600001.000000", &BTreeMap::new(), None);
+        listener.acknowledge(ts("1785600001.000000"), &BTreeMap::new(), None);
         settle().await;
         let answered = acked(&fake);
-        let left = listener.announced("1785600001.000000", None);
-        listener.acknowledge(EPOCH, &BTreeMap::new(), Some(Instant::now()));
+        let left = listener.announced(ts("1785600001.000000"), None);
+        listener.acknowledge(Ts::EPOCH, &BTreeMap::new(), Some(Instant::now()));
         settle().await;
 
         assert_eq!(answered, std::slice::from_ref(&first));
-        assert_eq!(left, ["1785600002.000000"]);
+        assert_eq!(left, [ts("1785600002.000000")]);
         assert_eq!(acked(&fake), [first, second]);
     }
 
@@ -906,15 +909,15 @@ mod tests {
         );
         listener.wait(WAIT).await;
         let unshown = reported(&[("1785600001.000000", None)]);
-        let rung = listener.rung_edits("1785600005.000000", &unshown, None);
-        listener.acknowledge("1785600005.000000", &unshown, None);
+        let rung = listener.rung_edits(ts("1785600005.000000"), &unshown, None);
+        listener.acknowledge(ts("1785600005.000000"), &unshown, None);
         settle().await;
         let before = acked(&fake);
         let shown = reported(&[("1785600001.000000", Some("1785600009.000000"))]);
-        listener.acknowledge("1785600005.000000", &shown, None);
+        listener.acknowledge(ts("1785600005.000000"), &shown, None);
         settle().await;
 
-        assert_eq!(rung, ["1785600001.000000"]);
+        assert_eq!(rung, [ts("1785600001.000000")]);
         assert_eq!(before, Vec::<String>::new());
         assert_eq!(acked(&fake), [edit]);
     }
@@ -951,12 +954,12 @@ mod tests {
 
         let expected = Ring {
             conversation: CHANNEL.to_owned(),
-            thread_ts: Some(THREAD.to_owned()),
-            ts: "1785600002.000000".to_owned(),
+            thread_ts: Some(ts(THREAD)),
+            ts: ts("1785600002.000000"),
             edited: None,
         };
         assert_eq!(rung, [expected]);
-        assert_eq!(top_level.announced(EPOCH, None), Vec::<String>::new());
+        assert_eq!(top_level.announced(Ts::EPOCH, None), Vec::<Ts>::new());
         assert_eq!(other.rung_threads(None), []);
         assert_eq!(before, [edit.clone(), undiscovered.clone()]);
         assert_eq!(acked(&fake), [edit, undiscovered, reply]);
@@ -1062,10 +1065,12 @@ mod tests {
         for attributes in &rings {
             let ring = Ring::parse(attributes).unwrap();
 
+            let text = |ts: Option<Ts>| ts.map(|ts| ts.to_string());
+
             assert_eq!(ring.conversation, attributes["conversation"]);
-            assert_eq!(ring.ts, attributes["ts"]);
-            assert_eq!(ring.thread_ts.as_ref(), attributes.get("thread_ts"));
-            assert_eq!(ring.edited.as_ref(), attributes.get("edited"));
+            assert_eq!(ring.ts.to_string(), attributes["ts"]);
+            assert_eq!(text(ring.thread_ts).as_ref(), attributes.get("thread_ts"));
+            assert_eq!(text(ring.edited).as_ref(), attributes.get("edited"));
         }
 
         assert!(!rings.is_empty());

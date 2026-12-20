@@ -151,7 +151,7 @@ fn plan(
     let context = run::build_context(config_path, true)?;
     let clients = Clients::of(config, false)?;
 
-    let built = run::registry(config, &clients)?
+    let built = run::registry(config, &clients, None)?
         .build(&without_delays(config), &state.sources, &context)
         .context("starting the sources")?;
 

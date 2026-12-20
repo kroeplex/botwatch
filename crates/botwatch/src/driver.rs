@@ -110,6 +110,13 @@ pub trait Poller: Send {
     fn prompted(&mut self) -> impl Future<Output = ()> + Send {
         std::future::pending()
     }
+
+    /// How long after a poll ends the next starts, from `paced`, the driver's pace by the
+    /// poller's activity; by default, `paced`. A Slack source stretches it to its doorbell's
+    /// safety net while that's up.
+    fn pace(&self, paced: Duration) -> Duration {
+        paced
+    }
 }
 
 /// How a driver paces a poller while it's active, by when each poll says it last was.
@@ -318,7 +325,8 @@ impl<P: Poller> Driver<P> {
     /// Waits until the next poll is due: the interval after the last poll ended, or sooner
     /// while it holds events, as they fall due, or once the poller is prompted.
     async fn wait_for_poll(&mut self) {
-        let paced = (self.polled_at + self.interval).saturating_duration_since(Instant::now());
+        let interval = self.poller.pace(self.interval);
+        let paced = (self.polled_at + interval).saturating_duration_since(Instant::now());
         let wait = self
             .pacing
             .delay

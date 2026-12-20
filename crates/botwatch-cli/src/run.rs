@@ -27,6 +27,7 @@ use botwatch::git;
 use botwatch::github;
 use botwatch::github::GitHubType;
 use botwatch::pubsub::PubsubType;
+use botwatch::pubsub::rings::RingSource;
 use botwatch::registry::Context as BuildContext;
 use botwatch::registry::Independent;
 use botwatch::registry::Registry;
@@ -131,18 +132,23 @@ fn read_env(name: &str) -> Option<String> {
 }
 
 /// The Slack source type, calling the Web API with `$SLACK_TOKEN`, at
-/// `$BOTWATCH_SLACK_API_URL` if that's set.
-fn slack_type() -> anyhow::Result<SlackType> {
+/// `$BOTWATCH_SLACK_API_URL` if that's set, its sources listening on `doorbell`, if given.
+fn slack_type(doorbell: Option<RingSource>) -> anyhow::Result<SlackType> {
     let token = read_env(SLACK_TOKEN).with_context(|| format!("set {SLACK_TOKEN}"))?;
     let api = WebApi::new(&token, read_env(SLACK_API_URL).as_deref())?;
 
-    Ok(SlackType::new(Arc::new(api)))
+    Ok(SlackType::new(Arc::new(api)).with_doorbell(doorbell))
 }
 
 /// The source types botwatch runs for `config`: the Slack type only if it has Slack sources,
-/// and the Google Cloud ones on `clients`, where a source needs them. It fails when `config`
-/// watches a GitHub or Slack source whose token isn't set.
-pub fn registry(config: &Config, clients: &Clients) -> anyhow::Result<Registry> {
+/// its sources listening on `doorbell`, if given, and the Google Cloud ones on `clients`,
+/// where a source needs them. It fails when `config` watches a GitHub or Slack source whose
+/// token isn't set.
+pub fn registry(
+    config: &Config,
+    clients: &Clients,
+    doorbell: Option<RingSource>,
+) -> anyhow::Result<Registry> {
     let token = read_env(GITHUB_TOKEN);
 
     let needs_token = config
@@ -166,7 +172,7 @@ pub fn registry(config: &Config, clients: &Clients) -> anyhow::Result<Registry> 
         .any(|source| source.kind() == slack::TYPE);
 
     if has_slack {
-        registry.register(Box::new(slack_type()?));
+        registry.register(Box::new(slack_type(doorbell)?));
     }
 
     if let Some(engine) = &clients.engine {
@@ -200,15 +206,21 @@ fn plan(config: &Config, config_path: &Path, state: &StateFile) -> anyhow::Resul
     let mut clients = Clients::of(config, ring.is_some())?;
     let mut services: Vec<Box<dyn Service>> = Vec::new();
 
+    let doorbell = clients
+        .engine
+        .as_ref()
+        .zip(ring.as_ref())
+        .map(|(engine, ring)| ring.create(engine));
+
     if let Some(engine) = &clients.engine {
         services.push(Box::new(engine.clone()));
-
-        if let Some(ring) = &ring {
-            services.push(Box::new(ring.create(engine)));
-        }
     }
 
-    let built = registry(config, &clients)?
+    if let Some(doorbell) = &doorbell {
+        services.push(Box::new(doorbell.clone()));
+    }
+
+    let built = registry(config, &clients, doorbell)?
         .build(config, &state.sources, &context)
         .context("starting the sources")?;
 

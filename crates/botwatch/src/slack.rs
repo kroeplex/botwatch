@@ -35,6 +35,7 @@ use crate::driver::Active;
 use crate::driver::Pacing;
 use crate::duration::Span;
 use crate::lax;
+use crate::pubsub::rings::RingSource;
 use crate::registry::BuildError;
 use crate::registry::Built;
 use crate::registry::Context;
@@ -315,15 +316,25 @@ fn discovery(config: &SlackConfig, configs: &[SlackConfig], removed: &[Removed])
     Discovery { watched, seeds }
 }
 
-/// The Slack source type, which builds all of a run's Slack sources together on one client.
+/// The Slack source type, which builds all of a run's Slack sources together on one client,
+/// and on the doorbell, if there's one.
 pub struct SlackType {
     api: Arc<dyn SlackApi>,
+    doorbell: Option<RingSource>,
 }
 
 impl SlackType {
     /// The type, calling Slack through `api`.
     pub fn new(api: Arc<dyn SlackApi>) -> Self {
-        Self { api }
+        Self {
+            api,
+            doorbell: None,
+        }
+    }
+
+    /// The type, its sources each listening on `doorbell`, if given, for its view.
+    pub fn with_doorbell(self, doorbell: Option<RingSource>) -> Self {
+        Self { doorbell, ..self }
     }
 
     /// Builds the sources `configs` describe, each resolved, from `stored`, the stored Slack
@@ -366,7 +377,16 @@ impl SlackType {
                     }
                 })?;
 
+            let doorbell = self.doorbell.as_ref().map(|ring_source| {
+                ring_source.listen(
+                    &config.conversation,
+                    config.thread_ts,
+                    config.discovers_threads(),
+                )
+            });
+
             let watch = Watch {
+                doorbell,
                 client: Arc::clone(&client),
                 conversation: config.conversation.clone(),
                 thread_ts: config.thread_ts,

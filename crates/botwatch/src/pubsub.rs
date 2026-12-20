@@ -9,7 +9,7 @@ pub mod engine;
 pub mod rings;
 
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
