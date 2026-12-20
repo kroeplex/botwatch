@@ -180,7 +180,9 @@ output, acts on it, and starts its next wait with `--ack` set to the last
 ## Configuration
 
 A config is YAML 1.2, so `yes`, `off`, `0777` and `1_000` are strings, and JSON
-works too, since JSON is YAML. A setting reads only a value of its own type, so
+works too, since JSON is YAML. Anchors and merge keys, `<<: *anchor`, share
+settings between mappings, though `add`, `remove` and `defaults` write the config
+back with them expanded. A setting reads only a value of its own type, so
 `discover_threads: yes` or `pull: '26'` fails the config. Patterns, such as an
 exclude rule's `text` and an include rule's, use the
 [`regex` crate's syntax](https://docs.rs/regex/latest/regex/#syntax), which has
@@ -286,7 +288,9 @@ It needs three things:
   and `pubsub.subscriptions.consume` in the subscription's project, and
   Pub/Sub Subscriber on the topic. The first run creates the subscription. It
   keeps rings for 3 days while no run is listening, and expires after 4 days
-  without use.
+  without use. A subscription your infrastructure made needs only
+  `pubsub.subscriptions.get` and `pubsub.subscriptions.consume`, with `topic`
+  naming the topic it's attached to.
 
 Each caller needs a subscription of its own: callers sharing one split its
 doorbells. Polling stays the source of truth, so a doorbell that's down, or

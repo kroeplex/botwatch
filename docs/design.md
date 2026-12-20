@@ -1279,7 +1279,7 @@ everything a run does, in `crates/botwatch/src/`:
 | `peek.rs` | The peek policy, its `PeekRecord`, and `botwatch.source_unchecked` |
 | `config.rs` | The config: its sources, the run's two clocks and `ack`, kept as written, so that a config a command edits is written back as it was |
 | `settings.rs` | What source configs share: local paths, the local types' defaults, and the checks serde can't express |
-| `yaml.rs` | YAML 1.2, as the config and the state file are read and written, through `serde_norway` |
+| `yaml.rs` | YAML 1.2, as the config and the state file are read and written, through `serde_norway`, with a config's merge keys applied |
 | `duration.rs` | Durations as a config writes them |
 | `time.rs` | Times to the millisecond, written in RFC 3339 |
 | `state.rs`, `state/` | `StateFile`, with each source's activity and the buffer, under its format's `version`, `StateStore`, which saves it with the generation check, and its `Lock`, for a run and for a peek; and the migration from 0.x, with its YAML 1.1 reader (`migration.rs`) |

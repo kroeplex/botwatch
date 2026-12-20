@@ -486,9 +486,11 @@ impl Registry {
         let text = config.to_text(is_json)?;
         self.parse(&text, is_json)?;
 
-        files::write_atomically(path, &text).map_err(|source| ConfigError::Io {
-            path: path.to_path_buf(),
-            source,
+        files::write_atomically(path, &text, files::NEW_FILE_MODE).map_err(|source| {
+            ConfigError::Io {
+                path: path.to_path_buf(),
+                source,
+            }
         })
     }
 

@@ -1,6 +1,7 @@
 //! YAML as botwatch reads and writes its config and state file: YAML 1.2, through
 //! `serde_norway`, by way of a JSON value, so that a setting reads only a value of its own
-//! type. `yes`, `off`, `0777` and `1_000` are strings, and `1e3` is a float.
+//! type. `yes`, `off`, `0777` and `1_000` are strings, and `1e3` is a float. A config's merge
+//! keys, `<<`, are applied; a state file's records keep a `<<` key as it is.
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -9,7 +10,8 @@ use serde_json::Value;
 /// YAML that couldn't be read or written.
 #[derive(Debug, thiserror::Error)]
 pub enum YamlError {
-    /// It isn't YAML.
+    /// It isn't YAML, or a config's YAML uses what botwatch doesn't read, such as a key that
+    /// isn't a string or a merge key on what isn't a mapping.
     #[error(transparent)]
     Syntax(#[from] serde_norway::Error),
 
@@ -26,6 +28,16 @@ pub fn parse(text: &str) -> Result<Value, YamlError> {
 /// A YAML document read as `T`.
 pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, YamlError> {
     Ok(serde_json::from_value(parse(text)?)?)
+}
+
+/// A hand-written YAML document, such as a config, as a JSON value, with its merge keys,
+/// `<<`, applied, so that a mapping can take settings from an anchored one; `null` for an
+/// empty one. Each mapping key is a string.
+pub fn parse_merged(text: &str) -> Result<Value, YamlError> {
+    let mut document: serde_norway::Value = serde_norway::from_str(text)?;
+    document.apply_merge()?;
+
+    Ok(serde_norway::from_value(document)?)
 }
 
 /// `value` as a YAML document in block style, each string quoted where YAML 1.2 would read
@@ -57,6 +69,33 @@ mod tests {
 
         assert_eq!(value["no"]["poll_interval"], "5s");
         assert_eq!(value["1"], "one");
+    }
+
+    #[test]
+    fn parse_merged_applies_merge_keys_with_the_mappings_own_settings_first() {
+        let value = parse_merged(
+            "common: &common {poll_interval: 5s, delay: 1m}\nsources:\n  - <<: *common\n    type: file\n    delay: 2m\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            value["sources"][0],
+            serde_json::json!({"type": "file", "poll_interval": "5s", "delay": "2m"})
+        );
+        assert_eq!(parse_merged("").unwrap(), Value::Null);
+    }
+
+    #[test]
+    fn parse_merged_refuses_a_key_that_isnt_a_string_and_a_merge_of_a_scalar() {
+        assert!(parse_merged("{1: one}").is_err());
+        assert!(parse_merged("{<<: 3}").is_err());
+    }
+
+    #[test]
+    fn parse_keeps_a_merge_key_as_a_key() {
+        let value = parse("record: {<<: shifted}\n").unwrap();
+
+        assert_eq!(value["record"]["<<"], "shifted");
     }
 
     #[test]

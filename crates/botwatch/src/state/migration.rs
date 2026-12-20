@@ -18,6 +18,7 @@ use yaml_rust2::parser::Parser;
 use yaml_rust2::scanner::Marker;
 use yaml_rust2::scanner::TScalarStyle;
 
+use crate::files;
 use crate::state::StateFile;
 
 /// What a migrated 0.x state file is kept under: its own name, then this.
@@ -258,10 +259,7 @@ pub fn read(text: &str) -> Result<StateFile, MigrationError> {
 /// Where the 0.x state file at `path` is kept once a run has migrated it: beside it, with
 /// `.0x` after its name, such as `state.yaml.0x`.
 pub fn kept_path(path: &Path) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(KEPT_SUFFIX);
-
-    path.with_file_name(name)
+    files::suffixed(path, KEPT_SUFFIX)
 }
 
 #[cfg(test)]

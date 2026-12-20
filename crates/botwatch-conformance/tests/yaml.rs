@@ -1,5 +1,6 @@
 //! A config's plain scalars, read by YAML 1.2's rules: one that only YAML 1.1 reads as
-//! another type, such as `no`, `0777`, `1:30` or `1_000`, is a string, quoted or not.
+//! another type, such as `no`, `0777`, `1:30` or `1_000`, is a string, quoted or not. A merge
+//! key, `<<`, takes an anchored mapping's settings.
 
 use std::path::Path;
 
@@ -185,5 +186,49 @@ fn config_refuses_an_unquoted_start_after_id_that_yaml_1_2_reads_as_a_float() {
 
         finished.assert_code(2);
         assert_eq!(finished.records(), []);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn config_applies_a_merge_key_under_the_mappings_own_settings() {
+    Harness::test(|harness| {
+        let first = harness.write("first.jsonl", &transcript::turns(1..=2));
+        let second = harness.write("second.jsonl", &transcript::turns(1..=2));
+        let source = [
+            "&file".to_owned(),
+            "type: file".to_owned(),
+            format!("path: {}", config::quoted(&first)),
+            "start_after: 0".to_owned(),
+            format!("poll_interval: {}", config::POLL),
+            "include: [{turn: '1'}]".to_owned(),
+        ];
+        let merged = format!("  - <<: *file\n    path: {}\n", config::quoted(&second));
+
+        harness.write(CONFIG, &(config::as_yaml(config::AWAKE, &source) + &merged));
+
+        let finished = harness.watch(&[]);
+
+        finished.assert_code(0);
+        let mut sources: Vec<(String, serde_json::Value)> = finished
+            .records()
+            .into_iter()
+            .map(|record| (record.source, record.event["record"].clone()))
+            .collect();
+        sources.sort_by(|left, right| left.0.cmp(&right.0));
+
+        assert_eq!(
+            sources,
+            [
+                (
+                    harness.file_key("first.jsonl"),
+                    serde_json::json!({"turn": 1})
+                ),
+                (
+                    harness.file_key("second.jsonl"),
+                    serde_json::json!({"turn": 1})
+                ),
+            ]
+        );
     });
 }

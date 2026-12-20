@@ -238,7 +238,7 @@ impl Config {
         let config: Self = if is_json {
             serde_json::from_str(text)?
         } else {
-            yaml::from_str(text)?
+            serde_json::from_value(yaml::parse_merged(text)?)?
         };
 
         settings::check_positive("quiet_timeout", config.quiet_timeout)?;

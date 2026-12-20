@@ -46,6 +46,9 @@ pub const HOLDER_WAIT: Duration = Duration::from_secs(1);
 /// The sidecar's second line while a peek holds the lock.
 const PEEK_MARK: &str = "peek";
 
+/// What the lock sidecar's name is: the state file's, then this.
+const LOCK_SUFFIX: &str = ".lock";
+
 /// The `version` of the format a state file 1.0 writes is in, written first. A file 0.x wrote
 /// has none.
 const VERSION: u64 = 1;
@@ -259,12 +262,53 @@ pub struct StateStore {
 }
 
 impl StateStore {
+    /// Saves `state` atomically, with a fresh generation, once the file still holds the
+    /// generation this run last read or wrote.
+    pub fn save(&mut self, state: &StateFile) -> Result<(), StateError> {
+        let io_error = |source| StateError::Io {
+            path: self.path.clone(),
+            source,
+        };
+
+        if read_generation(&self.path)? != self.generation {
+            return Err(StateError::Conflict {
+                path: self.path.clone(),
+            });
+        }
+
+        let generation = files::random_hex(GENERATION_BYTES).map_err(io_error)?;
+
+        let saved = StateFile {
+            generation: Some(generation.clone()),
+            ..state.clone()
+        };
+
+        let text = saved.to_yaml().map_err(|source| StateError::Parse {
+            path: self.path.clone(),
+            source: source.into(),
+        })?;
+
+        files::write_atomically(&self.path, &text, files::NEW_FILE_MODE).map_err(io_error)?;
+        self.generation = Some(generation);
+
+        Ok(())
+    }
+
     /// Saves `state`, read from `text`, which 0.x wrote, in 1.0's form, having kept `text`
-    /// beside it.
+    /// beside it, with the state file's own mode, as the umask narrows it.
     fn migrate(&mut self, text: &str, state: &StateFile) -> Result<(), StateError> {
+        use std::os::unix::fs::PermissionsExt;
+
         let kept = migration::kept_path(&self.path);
 
-        files::write_atomically(&kept, text).map_err(|source| StateError::Io {
+        let mode = std::fs::metadata(&self.path)
+            .map(|metadata| metadata.permissions().mode())
+            .map_err(|source| StateError::Io {
+                path: self.path.clone(),
+                source,
+            })?;
+
+        files::write_atomically(&kept, text, mode).map_err(|source| StateError::Io {
             path: kept.clone(),
             source,
         })?;
@@ -301,38 +345,6 @@ impl StateStore {
 
         Ok((store, state))
     }
-
-    /// Saves `state` atomically, with a fresh generation, once the file still holds the
-    /// generation this run last read or wrote.
-    pub fn save(&mut self, state: &StateFile) -> Result<(), StateError> {
-        let io_error = |source| StateError::Io {
-            path: self.path.clone(),
-            source,
-        };
-
-        if read_generation(&self.path)? != self.generation {
-            return Err(StateError::Conflict {
-                path: self.path.clone(),
-            });
-        }
-
-        let generation = files::random_hex(GENERATION_BYTES).map_err(io_error)?;
-
-        let saved = StateFile {
-            generation: Some(generation.clone()),
-            ..state.clone()
-        };
-
-        let text = saved.to_yaml().map_err(|source| StateError::Parse {
-            path: self.path.clone(),
-            source: source.into(),
-        })?;
-
-        files::write_atomically(&self.path, &text).map_err(io_error)?;
-        self.generation = Some(generation);
-
-        Ok(())
-    }
 }
 
 /// Why a run couldn't take the state file's lock.
@@ -349,10 +361,7 @@ pub enum LockError {
 
 /// The lock sidecar beside the state file at `path`.
 pub fn lock_path(path: &Path) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".lock");
-
-    path.with_file_name(name)
+    files::suffixed(path, LOCK_SUFFIX)
 }
 
 /// This host's name.
@@ -683,18 +692,37 @@ generation: 1234567812345e67
         let path = directory.path().join("state.yaml");
         std::fs::write(&path, ZERO_X_STATE).unwrap();
 
+        let kept_path = directory.path().join("state.yaml.0x");
+
         let (mut store, state) = StateStore::open(&path).unwrap();
         let migrated = std::fs::read_to_string(&path).unwrap();
-        let kept = std::fs::read_to_string(directory.path().join("state.yaml.0x")).unwrap();
+        let kept = std::fs::read_to_string(&kept_path).unwrap();
         let saved = store.save(&state);
         let (_reopened, reread) = StateStore::open(&path).unwrap();
+        let kept_after = std::fs::read_to_string(&kept_path).unwrap();
 
         assert!(migrated.starts_with("version: 1\n"), "{migrated}");
         assert_eq!(kept, ZERO_X_STATE);
+        assert_eq!(kept_after, ZERO_X_STATE);
         assert!(saved.is_ok());
         assert_eq!(reread.sources, state.sources);
         assert_eq!(reread.buffer, state.buffer);
         assert_eq!(reread.next_seq, state.next_seq);
+    }
+
+    #[test]
+    fn open_keeps_a_state_file_0x_wrote_with_its_own_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.yaml");
+        std::fs::write(&path, ZERO_X_STATE).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        StateStore::open(&path).unwrap();
+        let kept = std::fs::metadata(directory.path().join("state.yaml.0x")).unwrap();
+
+        assert_eq!(kept.permissions().mode() & 0o777 & !0o600, 0);
     }
 
     #[test]
