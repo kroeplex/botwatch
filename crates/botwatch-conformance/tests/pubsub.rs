@@ -240,6 +240,7 @@ fn pubsub_starts_a_fresh_source_from_the_opening_calls_date() {
         let google = serve_google(harness);
         let closed = serde_json::json!({"alert": "disk-full", "state": "closed"});
         let open = serde_json::json!({"alert": "disk-full", "state": "open"});
+        let resolved = serde_json::json!({"alert": "disk-full", "state": "resolved"});
 
         google.pubsub.set_clock(60);
         google
@@ -247,15 +248,26 @@ fn pubsub_starts_a_fresh_source_from_the_opening_calls_date() {
             .publish(SUBSCRIPTION, json_message("1001", 30, &closed));
         google
             .pubsub
-            .publish(SUBSCRIPTION, json_message("1002", 90, &open));
+            .publish(SUBSCRIPTION, json_message("1002", 60, &open));
+        google
+            .pubsub
+            .publish(SUBSCRIPTION, json_message("1003", 90, &resolved));
         let records = report(harness, &source(), config::AWAKE);
 
+        // Only what was published before the source started is dropped, so a message
+        // published in the same instant is reported.
         assert_eq!(
             record::kinds_and_ids(&records),
-            [("pubsub.message_received", "1002")]
+            [
+                ("pubsub.message_received", "1002"),
+                ("pubsub.message_received", "1003"),
+            ],
         );
         assert_eq!(started(harness), clock::instant(60));
-        assert_eq!(google.pubsub.acknowledged(SUBSCRIPTION), ["1001", "1002"]);
+        assert_eq!(
+            google.pubsub.acknowledged(SUBSCRIPTION),
+            ["1001", "1002", "1003"]
+        );
     });
 }
 
@@ -310,32 +322,35 @@ fn pubsub_reports_json_number_text_and_empty_payloads() {
     });
 }
 
+/// The record of a run that reports the message `1001`, saving it, and is killed before its
+/// acknowledgement lands, which leaves the message leased until its lease lapses.
+fn report_and_die_before_acknowledging(harness: &Harness, pubsub: &PubSub) -> Record {
+    let alert = serde_json::json!({"alert": "disk-full", "state": "open"});
+
+    pubsub.stall(SUBSCRIPTION, Call::Acknowledge);
+    pubsub.publish(SUBSCRIPTION, json_message("1001", 90, &alert));
+    harness.configure(&config::watching(&[source()], config::AWAKE));
+    let mut running = harness.start_watch(&[]);
+    let reported = running.next_record();
+
+    running.signal(Signal::SIGKILL);
+
+    running.wait().assert_code(137);
+    assert_eq!(reported.id(), "1001");
+    assert_eq!(pubsub.acknowledged(SUBSCRIPTION), Vec::<String>::new());
+
+    pubsub.release(SUBSCRIPTION, Call::Acknowledge);
+
+    reported
+}
+
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn pubsub_drops_a_redelivery_it_has_seen_while_its_buffered_event_replays() {
     Harness::test(|harness| {
         let google = serve_google(harness);
-        let alert = serde_json::json!({"alert": "disk-full", "state": "open"});
+        let reported = report_and_die_before_acknowledging(harness, &google.pubsub);
 
-        // The acknowledgement never lands, so the kill leaves the message leased.
-        google.pubsub.stall(SUBSCRIPTION, Call::Acknowledge);
-        google
-            .pubsub
-            .publish(SUBSCRIPTION, json_message("1001", 90, &alert));
-        harness.configure(&config::watching(&[source()], config::AWAKE));
-        let mut running = harness.start_watch(&[]);
-        let reported = running.next_record();
-
-        running.signal(Signal::SIGKILL);
-
-        running.wait().assert_code(137);
-        assert_eq!(reported.id(), "1001");
-        assert_eq!(
-            google.pubsub.acknowledged(SUBSCRIPTION),
-            Vec::<String>::new()
-        );
-
-        google.pubsub.release(SUBSCRIPTION, Call::Acknowledge);
         google.pubsub.lapse_leases(SUBSCRIPTION);
 
         // Long enough for the redelivery to be pulled and dropped after the replay wakes.
@@ -352,6 +367,40 @@ fn pubsub_drops_a_redelivery_it_has_seen_while_its_buffered_event_replays() {
         assert!(records[0].replay);
         assert_eq!(records[0].seq(), reported.seq());
         assert_eq!(google.pubsub.acknowledged(SUBSCRIPTION), ["1001"]);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn pubsub_drops_a_redelivery_it_has_seen_while_it_holds_a_newer_message() {
+    Harness::test(|harness| {
+        let google = serve_google(harness);
+        let reported = report_and_die_before_acknowledging(harness, &google.pubsub);
+        let mut delayed = source();
+        delayed["delay"] = serde_json::json!("3s");
+
+        google.pubsub.publish(
+            SUBSCRIPTION,
+            json_message("1002", 120, &serde_json::json!({"alert": "cpu-high"})),
+        );
+        harness.configure(&config::watching(&[delayed], config::AWAKE));
+        let running = harness.start_watch(&["--ack", &reported.seq().to_string()]);
+
+        // Every lease lapses once the run has saved that it holds the newer message, so both
+        // come again well before the delay is up: the one it has seen, and the one it holds.
+        process::wait_for("the run to hold the newer message", || {
+            harness.source_state(KEY)["held_since"].is_string()
+        });
+        google.pubsub.lapse_leases(SUBSCRIPTION);
+
+        let finished = running.wait();
+
+        finished.assert_code(0);
+        assert_eq!(
+            record::kinds_and_ids(&finished.records()),
+            [("pubsub.message_received", "1002")]
+        );
+        assert_eq!(google.pubsub.acknowledged(SUBSCRIPTION), ["1001", "1002"]);
     });
 }
 
