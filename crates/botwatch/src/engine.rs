@@ -578,6 +578,7 @@ async fn select(
 
             () = stop.cancelled() => break Ok(Departure::Stopped),
             () = tokio::time::sleep_until(deadline) => break Ok(Departure::Departed),
+            (key, event) = next_report(&mut reports) => ledger.report(&key, &event).await?,
             Some((key, source, step)) = pending.next(), if !pending.is_empty() => {
                 let has_events = matches!(&step, Ok(Ok(Step::Update(update))) if !update.events.is_empty());
 
@@ -590,7 +591,6 @@ async fn select(
                     pending.push(pend(key, source));
                 }
             }
-            (key, event) = next_report(&mut reports) => ledger.report(&key, &event).await?,
         }
     }
 }
@@ -615,6 +615,7 @@ pub async fn run(
     } = run;
 
     ledger.replay();
+    services.open(&stop).await;
 
     let reports = services.reports();
     let departure = select(&mut ledger, sources, reports, policy, &stop).await;
@@ -656,6 +657,8 @@ mod tests {
 
     use crate::http;
     use crate::http::HttpError;
+    use crate::pubsub;
+    use crate::pubsub::engine::Outage;
     use crate::source::ErasedSource;
 
     #[derive(Clone, Default)]
@@ -1232,16 +1235,23 @@ mod tests {
 
     #[tokio::test]
     async fn run_writes_each_report_of_its_services_as_it_comes_and_never_buffers_it() {
+        let (sender, outages) = tokio::sync::mpsc::unbounded_channel();
         let (mut plan, _) = plan(vec![], false, Ack::Explicit);
         plan.policy.quiet_timeout = Duration::from_millis(50);
-        let down = RunEvent::SourceDown {
-            id: "4b0c7e1f".to_owned(),
-            time: Time::now(),
-            error: "HTTP 503: down".to_owned(),
-        };
-        let reports: Reports = Box::pin(futures::stream::iter([(KEY.to_owned(), down)]));
-        plan.services = Services::reporting(reports);
+        plan.services = Services::reporting(pubsub::engine::reports(outages));
         let out = Shared::default();
+
+        sender
+            .send(Outage::Source {
+                key: KEY.to_owned(),
+                error: "HTTP 503: down".to_owned(),
+            })
+            .unwrap();
+        sender
+            .send(Outage::Doorbell {
+                error: "not open within 10s".to_owned(),
+            })
+            .unwrap();
 
         let outcome = run(
             plan,
@@ -1257,9 +1267,10 @@ mod tests {
         let Outcome::Finished(saved) = outcome else {
             panic!("stopped");
         };
-        assert_eq!(records.len(), 1);
         assert_eq!(records[0].event["type"], record::SOURCE_DOWN);
-        assert!(!records[0].wake);
+        assert_eq!(records[1].source, record::DOORBELL_KEY);
+        assert_eq!(records[1].event["type"], record::DOORBELL_FAILED);
+        assert!(!records[1].wake);
         assert_eq!(saved.buffer, []);
     }
 }

@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +14,8 @@ use crate::driver::Pacing;
 use crate::driver::PollError;
 use crate::driver::Polled;
 use crate::driver::Poller;
+use crate::pubsub::rings::Listener;
+use crate::pubsub::rings::Ring;
 use crate::slack::api::Client;
 use crate::slack::api::Message;
 use crate::slack::api::RecentHistory;
@@ -51,6 +54,9 @@ pub struct Watch {
     /// For a top level that discovers threads, the threads with sources of their own, and
     /// its seeds.
     pub discovery: Option<Discovery>,
+
+    /// Its doorbell's listener for its view, if it has one.
+    pub doorbell: Option<Listener>,
 }
 
 /// What thread discovery makes of a poll from `saved`: its announcements, and the records
@@ -82,6 +88,132 @@ fn discover(
     }
 }
 
+/// How long after each try at reading what a doorbell rang the next is made, since the Web
+/// API can briefly trail the event that rang it. The try after the last gives up on it.
+const RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
+
+/// How old a message that no ring announced must be for a safety-net poll to log the doorbell
+/// as having missed it.
+const MISSED_AFTER: Duration = Duration::from_secs(30);
+
+/// How long a source waits on its doorbell at most before it looks again.
+const DOORBELL_IDLE: Duration = Duration::from_secs(3600);
+
+/// The rings for unwatched threads among `rings` that `threads`, a top level's records,
+/// reach, which are answered.
+fn find_recorded(rings: Vec<Ring>, threads: &Records) -> Vec<Ring> {
+    rings
+        .into_iter()
+        .filter(|ring| {
+            ring.thread_ts.is_some_and(|thread_ts| {
+                ring.ts <= threads.get(&thread_ts).copied().unwrap_or(Ts::EPOCH)
+            })
+        })
+        .collect()
+}
+
+/// The rings among `rings` for a thread whose check in `checked` showed a reply after its
+/// position, which they all come after, so that its announcement answers them.
+fn find_confirmed(rings: Vec<Ring>, checked: &BTreeMap<Ts, Checked>) -> Vec<Ring> {
+    rings
+        .into_iter()
+        .filter(|ring| {
+            ring.thread_ts
+                .and_then(|thread_ts| checked.get(&thread_ts))
+                .is_some_and(|checked| checked.newest().is_some())
+        })
+        .collect()
+}
+
+/// The threads off `recent` with one of `rings` that their record in `threads` doesn't
+/// reach, each to check from its record, or else from just before its oldest such ring,
+/// which is safe since a ring's `ts` is unique in its conversation.
+fn find_rung_sinces(rings: &[Ring], threads: &Records, recent: &RecentHistory) -> Records {
+    let mut sinces = Records::new();
+
+    for ring in rings.iter().rev() {
+        if let Some(thread_ts) = ring.thread_ts {
+            let record = threads.get(&thread_ts).copied();
+
+            if threads::is_off_page(recent, thread_ts) && ring.ts > record.unwrap_or(Ts::EPOCH) {
+                sinces.insert(thread_ts, record.unwrap_or_else(|| ring.ts.just_before()));
+            }
+        }
+    }
+
+    sinces
+}
+
+/// Acknowledges the rings that `state`, saved, answers: those `after` and `reported`
+/// reach, and those for unwatched threads its records reach.
+fn acknowledge_answered(listener: &Listener, state: &SlackState) {
+    listener.acknowledge(state.after, &state.reported, None);
+    listener.acknowledge_threads(&find_recorded(listener.rung_threads(None), &state.threads));
+}
+
+/// Whether `listener` has a ring heard before `heard_before`, if given, that `state` and the
+/// threads it `checked` haven't answered: a new message's, an edit's to a message in
+/// `reported`, or an unwatched thread's.
+fn is_unanswered(
+    listener: &Listener,
+    state: &SlackState,
+    checked: &BTreeMap<Ts, Checked>,
+    heard_before: Option<Instant>,
+) -> bool {
+    let threads = listener.rung_threads(heard_before);
+    let recorded = find_recorded(threads.clone(), &state.threads);
+    let confirmed = find_confirmed(threads.clone(), checked);
+
+    !listener.announced(state.after, heard_before).is_empty()
+        || !listener
+            .rung_edits(state.after, &state.reported, heard_before)
+            .is_empty()
+        || threads
+            .iter()
+            .any(|ring| !recorded.contains(ring) && !confirmed.contains(ring))
+}
+
+/// Each announced `ts` that `messages` show a message after without showing it, which
+/// applying them would put behind `after` for good.
+fn find_skipped(messages: &[Message], announced: &[Ts]) -> Vec<Ts> {
+    let shown: BTreeSet<Ts> = messages.iter().map(|message| message.ts).collect();
+
+    announced
+        .iter()
+        .filter(|ts| !shown.contains(ts) && messages.iter().any(|message| message.ts > **ts))
+        .copied()
+        .collect()
+}
+
+/// How a source stands with its doorbell.
+#[derive(Default)]
+struct Ringing {
+    /// When its last poll began, and ended.
+    started_at: Option<Instant>,
+    ended_at: Option<Instant>,
+
+    /// Whether a ring prompted the next poll.
+    is_prompted: bool,
+
+    /// How many polls a ring prompted in a row haven't shown what was rung before the first
+    /// of them began, and when it began.
+    tries: usize,
+    trying_since: Option<Instant>,
+
+    /// When the first of the tries began that it has given up on, whose rings it
+    /// acknowledges once the last try's update is saved.
+    given_up: Option<Instant>,
+
+    /// The state its last poll made, which its update, once saved, answers rings with, and the
+    /// threads that poll checked.
+    polled: Option<SlackState>,
+    checked: BTreeMap<Ts, Checked>,
+}
+
 /// The poller of one Slack source, and how it paces its reads.
 pub struct SlackPoller {
     watch: Arc<Watch>,
@@ -97,6 +229,8 @@ pub struct SlackPoller {
 
     /// When a thread last called `conversations.replies`, by the local clock.
     replies_fetched_at: Option<Time>,
+
+    ringing: Ringing,
 }
 
 impl SlackPoller {
@@ -107,6 +241,209 @@ impl SlackPoller {
             is_in_view: true,
             replies_at: None,
             replies_fetched_at: None,
+            ringing: Ringing::default(),
+        }
+    }
+
+    /// Its doorbell's listener, while the doorbell is up.
+    fn up_doorbell(&self) -> Option<&Listener> {
+        self.watch
+            .doorbell
+            .as_ref()
+            .filter(|listener| listener.is_up())
+    }
+
+    /// How old a shared page a poll may read: half its interval, the doorbell's safety net
+    /// while that's up.
+    fn max_age(&self) -> Duration {
+        self.up_doorbell()
+            .map_or(self.interval, |listener| listener.poll_interval())
+            / 2
+    }
+
+    /// When a shared page a poll reads must have been fetched since: for a poll a ring
+    /// prompted, its start, `started`, and otherwise, while the doorbell is up, its coming
+    /// up, since nothing rang for what came before.
+    fn fetched_after(&self, is_rung: bool, started: Instant) -> Option<Instant> {
+        match self.up_doorbell() {
+            Some(_listener) if is_rung => Some(started),
+            Some(listener) => listener.up_at(),
+            None => None,
+        }
+    }
+
+    /// `messages`, a poll a ring prompted, from `saved`, up to the first message announced
+    /// and not shown among them that a newer one comes after, which applying them in full
+    /// would put behind `after` for good, as the Web API can trail the event that rang. Only
+    /// the last try may skip one, and only one rung before the first, which it gives up on.
+    fn cut_at_skipped(
+        &self,
+        listener: &Listener,
+        saved: &SlackState,
+        messages: Vec<Message>,
+        started: Instant,
+    ) -> Vec<Message> {
+        let skipped = find_skipped(&messages, &listener.announced(saved.after, None));
+
+        let given_up: BTreeSet<Ts> = if self.ringing.tries == RETRY_DELAYS.len() {
+            let first = self.ringing.trying_since.unwrap_or(started);
+
+            listener
+                .announced(saved.after, Some(first))
+                .into_iter()
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+
+        let blocking = skipped.iter().find(|ts| !given_up.contains(ts)).copied();
+
+        if let (Some(first), None) = (skipped.first(), blocking) {
+            tracing::warn!(
+                "slack:{}: applying a poll that skips the announced {first}",
+                self.watch.conversation
+            );
+        }
+
+        messages
+            .into_iter()
+            .filter(|message| blocking.is_none_or(|blocking| message.ts < blocking))
+            .collect()
+    }
+
+    /// Logs a message after `saved.after` among `messages` that its doorbell, up, should
+    /// have announced long since, such as when the publisher is down.
+    fn warn_of_missed_rings(&self, saved: &SlackState, messages: &[Message]) {
+        if let Some(listener) = self.up_doorbell() {
+            let up_since = listener.up_since();
+            let newest = listener.newest_heard();
+            let now = Time::now();
+
+            let missed = messages.iter().find(|message| {
+                let posted = message.ts.time();
+
+                message.ts > saved.after
+                    && newest.is_none_or(|newest| message.ts > newest)
+                    && up_since.is_some_and(|since| since < posted)
+                    && now.since(posted) > MISSED_AFTER
+            });
+
+            if let Some(message) = missed {
+                tracing::warn!(
+                    "slack:{}: no doorbell announced {}",
+                    self.watch.conversation,
+                    message.ts
+                );
+            }
+        }
+    }
+
+    /// Acknowledges what it has given up on, with `state` saved: every ring heard before the
+    /// first of the tries it gave up on.
+    fn settle_given_up(&mut self, listener: &Listener, state: &SlackState) {
+        if let Some(since) = self.ringing.given_up.take() {
+            listener.acknowledge(state.after, &state.reported, Some(since));
+            listener.acknowledge_threads(&listener.rung_threads(Some(since)));
+        }
+    }
+
+    /// Counts a try at answering what `listener` rang before `started`, when a poll it
+    /// prompted began, by whether `polled` and the threads it `checked` answer it, and after
+    /// the last try, gives up on it, acknowledging what was rung before the first.
+    fn count_try(
+        &mut self,
+        listener: &Listener,
+        polled: &SlackState,
+        checked: &BTreeMap<Ts, Checked>,
+        started: Instant,
+    ) {
+        if is_unanswered(listener, polled, checked, Some(started)) {
+            self.ringing.tries += 1;
+            let since = *self.ringing.trying_since.get_or_insert(started);
+
+            if self.ringing.tries > RETRY_DELAYS.len() {
+                tracing::warn!(
+                    "slack:{}: no poll showed what its doorbell rang",
+                    self.watch.conversation
+                );
+
+                self.ringing.given_up = Some(since);
+                self.ringing.tries = 0;
+                self.ringing.trying_since = None;
+            }
+        } else {
+            self.ringing.tries = 0;
+            self.ringing.trying_since = None;
+        }
+    }
+
+    /// How long after its last poll a ring may prompt the next: the active poll interval, or
+    /// while it retries what a doorbell rang, the retry's delay.
+    fn ring_wait(&self) -> Duration {
+        let active = self
+            .watch
+            .pacing
+            .active
+            .map_or(Duration::ZERO, |active| active.poll_interval);
+
+        match self.ringing.tries.checked_sub(1) {
+            Some(retry) => RETRY_DELAYS[retry.min(RETRY_DELAYS.len() - 1)],
+            None => active,
+        }
+    }
+
+    /// Waits until its doorbell prompts a poll: once it has come up after the last poll
+    /// began, since nothing rang for what came before; once something rung waits, no sooner
+    /// than [`Self::ring_wait`] after the last poll; or, while it's down, once its own pace
+    /// has one due. Without a doorbell, never.
+    async fn wait_for_doorbell(&mut self) {
+        let watch = Arc::clone(&self.watch);
+
+        match &watch.doorbell {
+            None => std::future::pending::<()>().await,
+            Some(listener) => loop {
+                // Its last poll's state is saved by now: the run saves an update before it
+                // asks for the next, and a poll without one left it as it was saved.
+                if let Some(state) = self.ringing.polled.clone() {
+                    self.settle_given_up(listener, &state);
+                    acknowledge_answered(listener, &state);
+                }
+
+                let now = Instant::now();
+                let is_up = listener.is_up();
+                let ended = self.ringing.ended_at.unwrap_or(now);
+
+                let came_up = is_up
+                    && listener.up_at().is_some_and(|up_at| {
+                        self.ringing
+                            .started_at
+                            .is_none_or(|started| started < up_at)
+                    });
+
+                let is_rung = is_up
+                    && self.ringing.polled.as_ref().is_some_and(|state| {
+                        is_unanswered(listener, state, &BTreeMap::new(), None)
+                    });
+
+                let earliest = ended + self.ring_wait();
+                let own_due = ended + self.interval;
+
+                if came_up || (is_rung && now >= earliest) || (!is_up && now >= own_due) {
+                    self.ringing.is_prompted = is_rung;
+
+                    break;
+                }
+
+                let wait = if is_rung {
+                    earliest - now
+                } else if is_up {
+                    DOORBELL_IDLE
+                } else {
+                    own_due - now
+                };
+
+                listener.wait(wait).await;
+            },
         }
     }
 
@@ -116,6 +453,7 @@ impl SlackPoller {
         &self,
         saved: &SlackState,
         recent: &RecentHistory,
+        edits: &[Ts],
     ) -> Result<Vec<Message>, SlackError> {
         let mut messages = if recent.covers(saved.after) {
             recent
@@ -140,6 +478,15 @@ impl SlackPoller {
                 .filter(|message| saved.reported.contains_key(&message.ts))
                 .cloned(),
         );
+
+        for ts in edits {
+            if recent.find(*ts).is_none() && !recent.covers(*ts) {
+                let watch = &self.watch;
+                let message = watch.client.fetch_message(&watch.conversation, *ts).await?;
+
+                messages.extend(message);
+            }
+        }
 
         Ok(messages)
     }
@@ -195,20 +542,30 @@ impl SlackPoller {
     async fn read(
         &mut self,
         saved: &SlackState,
+        is_rung: bool,
+        started: Instant,
     ) -> Result<(Vec<Message>, Arc<RecentHistory>), SlackError> {
-        let recent = if self.is_in_view {
+        let is_direct = is_rung && self.watch.thread_ts.is_some();
+        let fetched_after = self.fetched_after(is_rung, started);
+
+        let recent = if self.is_in_view && !is_direct {
             // The sources reading one page see the same activity, so they poll in near step,
             // and half an interval is enough for them to share each call.
             self.watch
                 .client
-                .fetch_recent_history(&self.watch.conversation, self.interval / 2)
+                .fetch_recent_history(&self.watch.conversation, self.max_age(), fetched_after)
                 .await?
         } else {
             Arc::new(RecentHistory::OUT_OF_VIEW)
         };
 
+        let edits = match (&self.watch.doorbell, is_rung) {
+            (Some(listener), true) => listener.rung_edits(saved.after, &saved.reported, None),
+            _ => Vec::new(),
+        };
+
         let messages = match self.watch.thread_ts {
-            None => self.read_top_level(saved, &recent).await?,
+            None => self.read_top_level(saved, &recent, &edits).await?,
             Some(thread_ts) => self.read_thread(saved, &recent, thread_ts).await?,
         };
 
@@ -221,9 +578,18 @@ impl SlackPoller {
         &self,
         saved: &SlackState,
         recent: &RecentHistory,
+        started: Instant,
     ) -> Result<BTreeMap<Ts, Checked>, SlackError> {
+        let rings = self
+            .up_doorbell()
+            .map(|listener| listener.rung_threads(Some(started)))
+            .unwrap_or_default();
+
         let sinces = if self.watch.discovery.is_some() {
-            threads::sinces(&saved.threads, recent, &saved.unchecked)
+            let mut sinces = find_rung_sinces(&rings, &saved.threads, recent);
+            sinces.extend(threads::sinces(&saved.threads, recent, &saved.unchecked));
+
+            sinces
         } else {
             Records::new()
         };
@@ -293,15 +659,46 @@ impl SlackPoller {
         }
     }
 
-    /// Polls once from `saved`.
+    /// Polls once from `saved`, which the run has saved, so that the rings it answers are
+    /// acknowledged first.
     async fn poll_once(
         &mut self,
         saved: &SlackState,
     ) -> Result<Polled<SlackState, SlackEvent>, SlackError> {
-        let (messages, recent) = self.read(saved).await?;
-        let checked = self.check_threads(saved, &recent).await?;
+        if let Some(listener) = &self.watch.doorbell {
+            acknowledge_answered(listener, saved);
+        }
 
-        Ok(self.apply(saved, &messages, &recent, &checked))
+        let started = Instant::now();
+        let is_rung = self.ringing.is_prompted;
+
+        let (messages, recent) = self.read(saved, is_rung, started).await?;
+
+        if !is_rung {
+            self.warn_of_missed_rings(saved, &messages);
+        }
+
+        let watch = Arc::clone(&self.watch);
+
+        let messages = match (&watch.doorbell, is_rung) {
+            (Some(listener), true) => self.cut_at_skipped(listener, saved, messages, started),
+            _ => messages,
+        };
+
+        let checked = self.check_threads(saved, &recent, started).await?;
+        let polled = self.apply(saved, &messages, &recent, &checked);
+
+        if let (true, Some(listener)) = (is_rung, &watch.doorbell) {
+            self.count_try(listener, &polled.state, &checked, started);
+        }
+
+        self.ringing.started_at = Some(started);
+        self.ringing.ended_at = Some(Instant::now());
+        self.ringing.is_prompted = false;
+        self.ringing.polled = Some(polled.state.clone());
+        self.ringing.checked = checked;
+
+        Ok(polled)
     }
 }
 
@@ -317,6 +714,31 @@ impl Poller for SlackPoller {
         self.poll_once(saved)
             .await
             .map_err(|error| PollError::Fatal(Box::new(error)))
+    }
+
+    /// Acknowledges the rings that the update just saved answers, as 0.x's listener does once
+    /// its source is resumed: those its state reaches, and those for the threads its poll
+    /// checked and found a reply in.
+    fn saved(&mut self) {
+        let watch = Arc::clone(&self.watch);
+
+        if let (Some(listener), Some(state)) = (&watch.doorbell, self.ringing.polled.clone()) {
+            self.settle_given_up(listener, &state);
+            acknowledge_answered(listener, &state);
+
+            let rings = listener.rung_threads(self.ringing.started_at);
+            listener.acknowledge_threads(&find_confirmed(rings, &self.ringing.checked));
+        }
+    }
+
+    fn prompted(&mut self) -> impl Future<Output = ()> + Send {
+        self.wait_for_doorbell()
+    }
+
+    /// The doorbell's safety net while it's up, and its own pace otherwise.
+    fn pace(&self, paced: Duration) -> Duration {
+        self.up_doorbell()
+            .map_or(paced, |listener| listener.poll_interval())
     }
 }
 
@@ -339,7 +761,7 @@ async fn fetch_start_state(watch: &Watch) -> Result<SlackState, SlackError> {
     let conversation = &watch.conversation;
 
     let recent = client
-        .fetch_recent_history(conversation, watch.pacing.poll_interval / 2)
+        .fetch_recent_history(conversation, watch.pacing.poll_interval / 2, None)
         .await?;
 
     let latest = match (latest_on_page(&recent, watch.thread_ts), watch.thread_ts) {
@@ -401,6 +823,11 @@ mod tests {
     use super::*;
 
     use crate::driver::Active;
+    use crate::pubsub;
+    use crate::pubsub::engine::Engine;
+    use crate::pubsub::rings;
+    use crate::pubsub::rings::RingSource;
+    use crate::pubsub::testing::FakePubSub;
     use crate::slack::api::Method;
     use crate::slack::api::SlackApi;
     use crate::slack::testing;
@@ -440,6 +867,7 @@ mod tests {
             edit_window: Duration::from_secs(15 * 60),
             exclude: Vec::new(),
             discovery,
+            doorbell: None,
         }
     }
 
@@ -856,5 +1284,251 @@ mod tests {
         let start = next_update(&mut source).await.unwrap();
 
         assert_eq!(start, Update::checkpoint(SlackState::after(thread_ts)));
+    }
+
+    /// A doorbell on a fake subscription whose safety net is `safety_net`, and the fake.
+    async fn doorbell_with(safety_net: Duration) -> (Arc<FakePubSub>, RingSource) {
+        let pubsub = FakePubSub::new();
+        let (engine, _outages) = Engine::new(pubsub.clone());
+        let ring_source = RingSource::new(&engine, pubsub::testing::SUBSCRIPTION, None, safety_net);
+
+        (pubsub, ring_source)
+    }
+
+    /// A doorbell on a fake subscription, and the fake.
+    async fn doorbell() -> (Arc<FakePubSub>, RingSource) {
+        doorbell_with(rings::DEFAULT_SAFETY_NET).await
+    }
+
+    /// Rings `ts` at the top level, for an edit at `edited` if given, returning the ack ID of
+    /// its delivery.
+    fn ring_edit(pubsub: &FakePubSub, ts: Ts, edited: Option<Ts>) -> String {
+        let ts = ts.to_string();
+        let edited = edited.map(|edited| edited.to_string());
+
+        let mut attributes = vec![
+            ("botwatch", "1"),
+            ("type", "slack"),
+            ("conversation", CONVERSATION),
+            ("ts", ts.as_str()),
+        ];
+        attributes.extend(edited.as_deref().map(|edited| ("edited", edited)));
+
+        let message_id = pubsub.publish(b"", &attributes);
+
+        format!(
+            "ack-{}",
+            message_id.parse::<u64>().unwrap() - 17_284_711_290_000
+        )
+    }
+
+    /// Rings `ts` at the top level, returning the ack ID of its delivery.
+    fn ring(pubsub: &FakePubSub, ts: Ts) -> String {
+        ring_edit(pubsub, ts, None)
+    }
+
+    /// A top-level source on `client` rung through `ring_source`, from `start` if given.
+    fn rung_source(
+        client: &Arc<Client>,
+        ring_source: &RingSource,
+        start: Option<SlackState>,
+    ) -> Deferred<SlackPoller> {
+        let listener = ring_source.listen(CONVERSATION, None, false);
+
+        source(
+            Watch {
+                doorbell: Some(listener),
+                ..watch(client, None, None)
+            },
+            start,
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_polls_on_a_ring_and_acknowledges_it_once_saved() {
+        let (slack, client) = fake(200);
+        let (pubsub, ring_source) = doorbell().await;
+        let listener = ring_source.listen(CONVERSATION, None, false);
+        ring_source.open().await;
+        let mut source = source(
+            Watch {
+                doorbell: Some(listener),
+                ..watch(&client, None, None)
+            },
+            None,
+        );
+        next_update(&mut source).await;
+        let _idle = tokio::time::timeout(Duration::from_secs(5), source.next()).await;
+
+        let posted = testing::ago(0);
+        slack.post(posted, None, USER, "deploy done");
+        let ack_id = ring(&pubsub, posted);
+        let started = Instant::now();
+        let rung = next_update(&mut source).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+
+        assert_eq!(rung.state.after, posted);
+        assert!(started.elapsed() < Duration::from_secs(30));
+        assert_eq!(pubsub.state().acked, [ack_id]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_gives_up_on_a_ring_no_poll_answers() {
+        let (_slack, client) = fake(200);
+        let (pubsub, ring_source) = doorbell().await;
+        let listener = ring_source.listen(CONVERSATION, None, false);
+        ring_source.open().await;
+        let mut source = source(
+            Watch {
+                doorbell: Some(listener),
+                ..watch(&client, None, None)
+            },
+            None,
+        );
+        next_update(&mut source).await;
+
+        let ack_id = ring(&pubsub, testing::ago(0));
+        let _polling = tokio::time::timeout(Duration::from_secs(60), source.next()).await;
+
+        assert_eq!(pubsub.state().acked, [ack_id]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pace_is_the_doorbells_safety_net_while_it_is_up() {
+        let (_slack, client) = fake(200);
+        let (_pubsub, ring_source) = doorbell().await;
+        let listener = ring_source.listen(CONVERSATION, None, false);
+        let poller = SlackPoller::new(Arc::new(Watch {
+            doorbell: Some(listener),
+            ..watch(&client, None, None)
+        }));
+
+        let down = poller.pace(Duration::from_secs(30));
+        ring_source.open().await;
+        let up = poller.pace(Duration::from_secs(30));
+
+        assert_eq!(down, Duration::from_secs(30));
+        assert_eq!(up, rings::DEFAULT_SAFETY_NET);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_reads_a_rung_edit_off_the_page_on_its_own() {
+        let (slack, client) = fake(2);
+        let (pubsub, ring_source) = doorbell().await;
+        let edited = testing::ago(600);
+        slack.post(edited, None, USER, "deploy?");
+        slack.post(testing::ago(500), None, USER, "lunch?");
+        slack.post(testing::ago(400), None, USER, "tacos");
+        let newest = testing::ago(300);
+        slack.post(newest, None, USER, "done");
+        let start = SlackState {
+            reported: BTreeMap::from([(edited, None)]),
+            ..SlackState::after(newest)
+        };
+        let mut source = rung_source(&client, &ring_source, Some(start));
+        ring_source.open().await;
+        next_update(&mut source).await;
+        let _idle = tokio::time::timeout(Duration::from_secs(5), source.next()).await;
+        slack.take_calls();
+
+        let edited_at = testing::ago(0);
+        slack.edit(edited, None, edited_at);
+        let ack_id = ring_edit(&pubsub, edited, Some(edited_at));
+        let rung = next_update(&mut source).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+
+        let fetched = slack
+            .take_calls()
+            .into_iter()
+            .any(|call| call.param("latest") == Some(edited.to_string().as_str()));
+        assert!(matches!(
+            &rung.events[..],
+            [SlackEvent::MessageEdited { .. }]
+        ));
+        assert_eq!(rung.state.reported[&edited], Some(edited_at));
+        assert!(fetched);
+        assert_eq!(pubsub.state().acked, [ack_id]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_applies_a_rung_poll_only_up_to_an_announcement_it_skips() {
+        let (slack, client) = fake(200);
+        let (pubsub, ring_source) = doorbell().await;
+        slack.post(testing::ago(600), None, USER, "deploy?");
+        let mut source = rung_source(&client, &ring_source, None);
+        ring_source.open().await;
+        next_update(&mut source).await;
+        let _idle = tokio::time::timeout(Duration::from_secs(5), source.next()).await;
+
+        let (announced, later) = (testing::ago(2), testing::ago(1));
+        slack.post(later, None, USER, "and done");
+        ring(&pubsub, announced);
+        let trailing = tokio::time::timeout(Duration::from_secs(7), source.next()).await;
+        slack.post(announced, None, USER, "deploying");
+        let caught_up = next_update(&mut source).await.unwrap();
+
+        let posted: Vec<Ts> = caught_up
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                SlackEvent::MessagePosted { message, .. } => Some(message.ts),
+                _ => None,
+            })
+            .collect();
+        assert!(trailing.is_err());
+        assert_eq!(posted, [announced, later]);
+        assert_eq!(caught_up.state.after, later);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_takes_a_ring_due_with_the_safety_net_as_the_ring() {
+        let (slack, client) = fake(200);
+        let (pubsub, ring_source) = doorbell_with(Duration::from_secs(10)).await;
+        slack.post(testing::ago(600), None, USER, "deploy?");
+        let mut source = rung_source(&client, &ring_source, None);
+        ring_source.open().await;
+        next_update(&mut source).await;
+        let _first = tokio::time::timeout(Duration::from_millis(1), source.next()).await;
+
+        let (announced, later) = (testing::ago(2), testing::ago(1));
+        slack.post(later, None, USER, "and done");
+        ring(&pubsub, announced);
+        let due = tokio::time::timeout(Duration::from_millis(10_500), source.next()).await;
+
+        assert!(
+            due.is_err(),
+            "the safety net's poll applied what the ring's holds back"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_gives_up_on_a_ring_once_the_last_tries_update_is_saved() {
+        let (slack, client) = fake(200);
+        let (pubsub, ring_source) = doorbell().await;
+        let edited = testing::ago(60);
+        slack.post(edited, None, USER, "deploy?");
+        let start = SlackState {
+            reported: BTreeMap::from([(edited, None)]),
+            ..SlackState::after(edited)
+        };
+        let mut source = rung_source(&client, &ring_source, Some(start));
+        ring_source.open().await;
+        next_update(&mut source).await;
+        let _idle = tokio::time::timeout(Duration::from_secs(5), source.next()).await;
+
+        let ack_id = ring_edit(&pubsub, edited, Some(testing::ago(0)));
+        slack.post(testing::ago(0), None, USER, "first");
+        next_update(&mut source).await.unwrap();
+        let _retrying = tokio::time::timeout(Duration::from_millis(6_500), source.next()).await;
+        slack.post(testing::ago(0), None, USER, "second");
+        let last = tokio::time::timeout(Duration::from_secs(60), source.next()).await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let before = pubsub.state().acked.clone();
+        source.saved();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+
+        assert!(matches!(last, Ok(Ok(Step::Update(_)))));
+        assert_eq!(before, Vec::<String>::new());
+        assert_eq!(pubsub.state().acked, [ack_id]);
     }
 }

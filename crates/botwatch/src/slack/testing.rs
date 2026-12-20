@@ -122,17 +122,21 @@ impl Conversation {
 
     /// The messages a call matches, in the order Slack pages them, as JSON.
     fn matching(&self, method: Method, params: &BTreeMap<String, String>) -> Vec<Value> {
-        let oldest = params
-            .get("oldest")
-            .and_then(|text| Ts::parse(text).ok())
-            .unwrap_or(Ts::EPOCH);
+        let bound = |name: &str, default: Ts| {
+            params
+                .get(name)
+                .map_or(default, |text| Ts::parse(text).unwrap_or(default))
+        };
+
+        let oldest = bound("oldest", Ts::EPOCH);
+        let latest = bound("latest", ts("9999999999.999999"));
         let is_inclusive = params.get("inclusive").map(String::as_str) == Some("true");
 
         let is_between = |message: &&Held| {
             if is_inclusive {
-                oldest <= message.ts
+                oldest <= message.ts && message.ts <= latest
             } else {
-                oldest < message.ts
+                oldest < message.ts && message.ts < latest
             }
         };
 

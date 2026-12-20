@@ -15,6 +15,8 @@ use botwatch::engine;
 use botwatch::engine::Outcome;
 use botwatch::engine::Run;
 use botwatch::engine::RunError;
+use botwatch::pubsub::rings;
+use botwatch::pubsub::rings::DoorbellType;
 use botwatch::registry::Policy;
 use botwatch::registry::Registry;
 use botwatch::state::Lock;
@@ -245,11 +247,16 @@ pub async fn run(args: RunArgs) -> anyhow::Result<i32> {
         bail!("--ack needs --state, which holds what it acknowledges");
     }
 
-    let registry = types::registry()?;
+    let mut registry = types::registry()?;
 
     let config = registry
         .load(&args.config)
         .with_context(|| format!("bad config {}", args.config.display()))?;
+
+    // A run rings its config's doorbell; a peek never does, since that would lease its rings.
+    if let Some(ring) = rings::ring(&config)? {
+        registry.register_service(Box::new(DoorbellType::new(ring)));
+    }
 
     if let Some(path) = &args.state {
         let directory = path.parent().unwrap_or(Path::new("."));

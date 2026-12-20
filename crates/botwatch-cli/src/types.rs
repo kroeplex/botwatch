@@ -14,12 +14,19 @@ use botwatch::config::SourceConfig;
 use botwatch::file;
 use botwatch::file::FileConfig;
 use botwatch::file::FileType;
+use botwatch::gcp_iam;
+use botwatch::gcp_iam::GcpIamConfig;
+use botwatch::gcp_iam::GcpIamType;
 use botwatch::git;
 use botwatch::git::GitConfig;
 use botwatch::git::GitType;
 use botwatch::github;
 use botwatch::github::GitHubConfig;
 use botwatch::github::GitHubType;
+use botwatch::pubsub;
+use botwatch::pubsub::PubsubConfig;
+use botwatch::pubsub::PubsubType;
+use botwatch::pubsub::engine::EngineType;
 use botwatch::registry::Registry;
 use botwatch::registry::SourceSettings;
 use botwatch::slack;
@@ -28,18 +35,11 @@ use botwatch::slack::SlackType;
 use botwatch::slack::web::WebApi;
 use serde_json::Value;
 
-/// The source types botwatch knows of, ported or not.
+use crate::clients::Apis;
+
+/// The source types botwatch knows of.
 pub const SOURCE_TYPES: [&str; 7] = [
     "slack", "github", "file", "git", "pubsub", "gcp_iam", "command",
-];
-
-/// The source types this botwatch runs, and so can add.
-pub const PORTED_TYPES: [&str; 5] = [
-    slack::TYPE,
-    github::TYPE,
-    file::TYPE,
-    git::TYPE,
-    command::TYPE,
 ];
 
 /// The variable GitHub sources read their token from.
@@ -59,7 +59,9 @@ fn read_env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
-/// The source types botwatch runs, each with the token it reads, if set.
+/// The source types botwatch runs, each with the token it reads, if set, and the Pub/Sub
+/// engine its Pub/Sub sources need, as a service. The doorbell's service is a run's to
+/// register, once its config sets one.
 pub fn registry() -> anyhow::Result<Registry> {
     let github = GitHubType::new(
         read_env(GITHUB_TOKEN).unwrap_or_default(),
@@ -71,12 +73,17 @@ pub fn registry() -> anyhow::Result<Registry> {
         read_env(SLACK_API_URL).as_deref(),
     )?;
 
+    let apis = Apis::new()?;
+
     let mut registry = Registry::default();
     registry.register(Box::new(SlackType::new(Arc::new(slack_api))));
     registry.register(Box::new(github));
     registry.register(Box::new(FileType));
     registry.register(Box::new(GitType));
+    registry.register(Box::new(PubsubType));
+    registry.register(Box::new(GcpIamType(apis.iam)));
     registry.register(Box::new(CommandType));
+    registry.register_service(Box::new(EngineType::new(apis.pubsub)));
 
     Ok(registry)
 }
@@ -106,6 +113,8 @@ pub enum Typed {
     Slack(SlackConfig),
     File(FileConfig),
     Git(GitConfig),
+    Pubsub(PubsubConfig),
+    GcpIam(GcpIamConfig),
     Command(CommandConfig),
     GitHub(GitHubConfig),
 }
@@ -117,6 +126,8 @@ impl Typed {
             slack::TYPE => Self::Slack(SlackConfig::parse(source)?),
             file::TYPE => Self::File(FileConfig::parse(source)?),
             git::TYPE => Self::Git(GitConfig::parse(source)?),
+            pubsub::TYPE => Self::Pubsub(PubsubConfig::parse(source)?),
+            gcp_iam::TYPE => Self::GcpIam(GcpIamConfig::parse(source)?),
             command::TYPE => Self::Command(CommandConfig::parse(source)?),
             github::TYPE => Self::GitHub(GitHubConfig::parse(source)?),
             other => return Err(ConfigError::Unregistered(other.to_owned())),
@@ -133,6 +144,8 @@ impl Typed {
             slack::TYPE => Self::Slack(SlackConfig::running(source, defaults)?),
             file::TYPE => Self::File(FileConfig::running(source, defaults)?),
             git::TYPE => Self::Git(GitConfig::running(source, defaults)?),
+            pubsub::TYPE => Self::Pubsub(PubsubConfig::running(source, defaults)?),
+            gcp_iam::TYPE => Self::GcpIam(GcpIamConfig::running(source, defaults)?),
             command::TYPE => Self::Command(CommandConfig::running(source, defaults)?),
             github::TYPE => Self::GitHub(GitHubConfig::running(source, defaults)?),
             other => return Err(ConfigError::Unregistered(other.to_owned())),
@@ -147,6 +160,8 @@ impl Typed {
             Self::Slack(source) => source.key(),
             Self::File(source) => source.key(),
             Self::Git(source) => source.key(),
+            Self::Pubsub(source) => source.key(),
+            Self::GcpIam(source) => source.key(),
             Self::Command(source) => source.key(),
             Self::GitHub(source) => source.key(),
         }
@@ -158,6 +173,8 @@ impl Typed {
             Self::Slack(source) => serde_json::to_value(source),
             Self::File(source) => serde_json::to_value(source),
             Self::Git(source) => serde_json::to_value(source),
+            Self::Pubsub(source) => serde_json::to_value(source),
+            Self::GcpIam(source) => serde_json::to_value(source),
             Self::Command(source) => serde_json::to_value(source),
             Self::GitHub(source) => serde_json::to_value(source),
         }
@@ -169,6 +186,8 @@ impl Typed {
             Self::Slack(_) => slack::TYPE,
             Self::File(_) => file::TYPE,
             Self::Git(_) => git::TYPE,
+            Self::Pubsub(_) => pubsub::TYPE,
+            Self::GcpIam(_) => gcp_iam::TYPE,
             Self::Command(_) => command::TYPE,
             Self::GitHub(_) => github::TYPE,
         };
@@ -187,6 +206,8 @@ impl Typed {
             Self::Slack(_) => SlackConfig::describe(stored),
             Self::File(_) => FileConfig::describe(stored),
             Self::Git(_) => GitConfig::describe(stored),
+            Self::Pubsub(_) => PubsubConfig::describe(stored),
+            Self::GcpIam(_) => GcpIamConfig::describe(stored),
             Self::Command(_) => CommandConfig::describe(stored),
             Self::GitHub(_) => GitHubConfig::describe(stored),
         }

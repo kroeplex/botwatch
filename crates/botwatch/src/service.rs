@@ -20,6 +20,13 @@ use crate::source::BoxError;
 /// A per-run resource that sources share, which a source type finds by its name in
 /// [`Services`] as it builds them.
 pub trait Service: Any + Send + Sync {
+    /// Opens it, once the run has replayed its buffer, before any source starts, such as the
+    /// doorbell's subscription, which a message posted after a source's opening poll has to
+    /// ring: nothing, unless it says.
+    fn open(&mut self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
     /// Closes it, once every source is dropped.
     fn close(self: Box<Self>) -> BoxFuture<'static, ()>;
 }
@@ -92,6 +99,17 @@ impl Services {
         futures::stream::select_all(std::mem::take(reports))
     }
 
+    /// Opens every service, in the order they were started, unless `stop` ends the wait
+    /// first.
+    pub async fn open(&mut self, stop: &CancellationToken) {
+        for (_name, service) in &mut self.started {
+            tokio::select! {
+                () = stop.cancelled() => {}
+                () = service.open() => {}
+            }
+        }
+    }
+
     /// Closes every service, in the reverse of the order they were started.
     pub async fn close(self) {
         for (_name, service) in self.started.into_iter().rev() {
@@ -107,6 +125,12 @@ pub trait ServiceType: Send + Sync {
 
     /// The services it needs started before it.
     fn needs(&self) -> Needs;
+
+    /// Whether a run starts it whether or not a source type needs it, as the doorbell a
+    /// config sets: not, unless it says.
+    fn is_wanted(&self) -> bool {
+        false
+    }
 
     /// Starts it, with the services it needs, ending any wait, such as for a subscription to
     /// come up, once `stop` is cancelled.

@@ -12,10 +12,14 @@ use botwatch::config::Config;
 use botwatch::file;
 use botwatch::file::FileConfig;
 use botwatch::files;
+use botwatch::gcp_iam;
+use botwatch::gcp_iam::GcpIamConfig;
 use botwatch::git;
 use botwatch::git::GitConfig;
 use botwatch::github;
 use botwatch::github::GitHubConfig;
+use botwatch::pubsub;
+use botwatch::pubsub::PubsubConfig;
 use botwatch::registry::Registry;
 use botwatch::registry::SourceSettings;
 use botwatch::slack;
@@ -152,6 +156,8 @@ fn normalized(kind: &str, settings: &Value) -> anyhow::Result<Value> {
         github::TYPE => normalized_as::<GitHubConfig>(settings),
         file::TYPE => normalized_as::<FileConfig>(settings),
         git::TYPE => normalized_as::<GitConfig>(settings),
+        pubsub::TYPE => normalized_as::<PubsubConfig>(settings),
+        gcp_iam::TYPE => normalized_as::<GcpIamConfig>(settings),
         command::TYPE => normalized_as::<CommandConfig>(settings),
         other => bail!("{other} sources aren't supported yet"),
     }

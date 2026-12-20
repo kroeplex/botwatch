@@ -200,6 +200,12 @@ pub trait SourceType: Send + Sync {
         defaults: Option<&Value>,
     ) -> Result<Watched, ConfigError>;
 
+    /// Checks what this type reads from `config` beyond its sources and defaults, such as the
+    /// Pub/Sub type's ring source: nothing, unless it says.
+    fn check_config(&self, _config: &Config) -> Result<(), ConfigError> {
+        Ok(())
+    }
+
     /// The services this type's sources need, such as the Pub/Sub engine.
     fn needs(&self, configs: &Configs) -> Needs;
 
@@ -223,6 +229,12 @@ pub trait TypedSourceType: Send + Sync {
 
     /// The config's `type` it reads.
     const KIND: &'static str;
+
+    /// Checks what it reads from `config` beyond its sources and defaults, such as the
+    /// Pub/Sub type's ring source: nothing, unless it says.
+    fn check_config(&self, _config: &Config) -> Result<(), ConfigError> {
+        Ok(())
+    }
 
     /// The services its sources need, such as the Pub/Sub engine: none, unless it says.
     fn needs(&self, _configs: &Configs<Self::Settings>) -> Needs {
@@ -279,6 +291,10 @@ impl<T: TypedSourceType> SourceType for T {
             key: running.key(),
             quiet_after: running.quiet_after(),
         })
+    }
+
+    fn check_config(&self, config: &Config) -> Result<(), ConfigError> {
+        TypedSourceType::check_config(self, config)
     }
 
     // A config the registry starts is checked first, so its sources read; one that doesn't
@@ -416,10 +432,19 @@ impl Registry {
     }
 
     /// Checks `config` against the registered types: each type's defaults, each source's
-    /// settings, and no source watched twice.
+    /// settings, what each type reads from the config beyond them, such as the ring source,
+    /// and no source watched twice.
     pub fn check(&self, config: &Config) -> Result<(), ConfigError> {
         for (kind, defaults) in config.defaults.iter().flatten() {
             self.source_type(kind)?.check_defaults(defaults)?;
+        }
+
+        if config.doorbell.is_some() || config.ring_entry.is_some() {
+            self.source_type(config::RING_TYPE)?;
+        }
+
+        for source_type in self.types.values() {
+            source_type.check_config(config)?;
         }
 
         let duplicates = duplicate_keys(&self.watched(config)?);
@@ -503,26 +528,26 @@ impl Registry {
             None => sources.push(source),
         }
 
-        Ok(Config {
-            sources: Some(sources),
-            ..config.clone()
-        })
+        let ring_at = config.ring_entry.as_ref().map_or(0, |entry| entry.position);
+
+        Ok(config.with_sources(sources, ring_at))
     }
 
-    /// `config` without the sources whose keys are in `keys`.
+    /// `config` without the sources whose keys are in `keys`. The ring source stays where it
+    /// was among the sources left.
     pub fn without(&self, config: &Config, keys: &BTreeSet<String>) -> Result<Config, ConfigError> {
-        let kept: Vec<SourceConfig> = config
-            .sources()
-            .iter()
-            .zip(self.keys(config)?)
-            .filter(|(_source, key)| !keys.contains(key))
-            .map(|(source, _key)| source.clone())
-            .collect();
+        let ring_at = config.ring_entry.as_ref().map_or(0, |entry| entry.position);
+        let mut kept = Vec::new();
+        let mut kept_before = 0;
 
-        Ok(Config {
-            sources: Some(kept),
-            ..config.clone()
-        })
+        for (index, (source, key)) in config.sources().iter().zip(self.keys(config)?).enumerate() {
+            if !keys.contains(&key) {
+                kept_before += usize::from(index < ring_at);
+                kept.push(source.clone());
+            }
+        }
+
+        Ok(config.with_sources(kept, kept_before))
     }
 
     /// `config`'s sources by type, each with its type, its defaults and `directory`, in the
@@ -599,10 +624,11 @@ impl Registry {
         })
     }
 
-    /// Starts every source `config` watches, from `stored`, for `policy`: first the services
-    /// their types need, ending any start's wait once `stop` is cancelled, then the sources,
-    /// type by type, in the config's order. A command runs in `directory`, the config file's,
-    /// unless it sets its own. If a source can't be built, the services are closed again.
+    /// Starts every source `config` watches, from `stored`, for `policy`. First come the
+    /// services their types need, and those wanted whether or not a type needs them, ending
+    /// any start's wait once `stop` is cancelled; then the sources, type by type, in the
+    /// config's order. A command runs in `directory`, the config file's, unless it sets its
+    /// own. If a source can't be built, the services are closed again.
     pub async fn start(
         &self,
         config: &Config,
@@ -615,9 +641,16 @@ impl Registry {
 
         let by_type = self.by_type(config, directory)?;
 
+        let wanted = self
+            .services
+            .values()
+            .filter(|service_type| service_type.is_wanted())
+            .map(|service_type| service_type.name());
+
         let needs: Needs = by_type
             .iter()
             .flat_map(|(source_type, configs)| source_type.needs(configs))
+            .chain(wanted)
             .collect();
 
         let services = service::start(&self.services, &needs, stop).await?;

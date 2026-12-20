@@ -414,13 +414,15 @@ impl Client {
     }
 
     /// The conversation's newest top-level messages, fetched at most once per `max_age`
-    /// however many sources ask. The sources watching one conversation and its threads share
-    /// this one call: a thread's first message carries `latest_reply`, so a thread with no new
-    /// replies costs no call of its own.
+    /// however many sources ask, and, given `fetched_after`, by a fetch that began no
+    /// earlier, as a doorbell's poll asks. The sources watching one conversation and its
+    /// threads share this one call: a thread's first message carries `latest_reply`, so a
+    /// thread with no new replies costs no call of its own.
     pub async fn fetch_recent_history(
         &self,
         conversation: &str,
         max_age: Duration,
+        fetched_after: Option<Instant>,
     ) -> Result<Arc<RecentHistory>, SlackError> {
         // Judged from when the caller asked, so that callers queued behind a slow fetch share
         // it rather than each fetching again.
@@ -431,7 +433,10 @@ impl Client {
 
         let fresh = cached
             .as_ref()
-            .filter(|cached| requested_at.saturating_duration_since(cached.fetched_at) <= max_age)
+            .filter(|cached| {
+                requested_at.saturating_duration_since(cached.fetched_at) <= max_age
+                    && fetched_after.is_none_or(|after| cached.fetched_at >= after)
+            })
             .map(|cached| Arc::clone(&cached.history));
 
         let history = match fresh {
@@ -446,6 +451,25 @@ impl Client {
         };
 
         Ok(history)
+    }
+
+    /// One top-level message, by its `ts`, or `None` if it's gone, as a doorbell's poll reads
+    /// a rung edit's message that has scrolled off the shared page.
+    pub async fn fetch_message(
+        &self,
+        conversation: &str,
+        ts: Ts,
+    ) -> Result<Option<Message>, SlackError> {
+        let params = vec![
+            ("channel", conversation.to_owned()),
+            ("latest", ts.to_string()),
+            ("inclusive", "true".to_owned()),
+            ("limit", "1".to_owned()),
+        ];
+
+        let page = self.fetch_page(Method::History, params).await?;
+
+        Ok(page.messages.into_iter().find(|message| message.ts == ts))
     }
 
     /// The `ts` of the conversation's newest top-level message, or [`Ts::EPOCH`] when it has
@@ -633,25 +657,53 @@ mod tests {
         let max_age = Duration::from_secs(15);
 
         let first = client
-            .fetch_recent_history(CONVERSATION, max_age)
+            .fetch_recent_history(CONVERSATION, max_age, None)
             .await
             .unwrap();
         tokio::time::advance(Duration::from_secs(10)).await;
         let shared = client
-            .fetch_recent_history(CONVERSATION, max_age)
+            .fetch_recent_history(CONVERSATION, max_age, None)
             .await
             .unwrap();
         tokio::time::advance(Duration::from_secs(10)).await;
         let stale = client
-            .fetch_recent_history(CONVERSATION, max_age)
+            .fetch_recent_history(CONVERSATION, max_age, None)
+            .await
+            .unwrap();
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let fresh = client
+            .fetch_recent_history(CONVERSATION, max_age, Some(Instant::now()))
             .await
             .unwrap();
 
         assert!(Arc::ptr_eq(&first, &shared));
         assert!(!Arc::ptr_eq(&shared, &stale));
-        assert_eq!(fake.take_calls().len(), 2);
+        assert!(!Arc::ptr_eq(&stale, &fresh));
+        assert_eq!(fake.take_calls().len(), 3);
         assert!(first.is_complete);
         assert!(first.fetched_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn fetch_message_finds_one_message_or_none() {
+        let (client, fake) = client();
+        fake.post(testing::ts("1785600000.000100"), None, USER, "deploy?");
+        fake.post(testing::ts("1785600002.000000"), None, USER, "done");
+
+        let found = client
+            .fetch_message(CONVERSATION, testing::ts("1785600000.000100"))
+            .await
+            .unwrap();
+        let missing = client
+            .fetch_message(CONVERSATION, testing::ts("1785600001.000000"))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            found.map(|message| message.text),
+            Some("deploy?".to_owned())
+        );
+        assert_eq!(missing, None);
     }
 
     #[tokio::test]

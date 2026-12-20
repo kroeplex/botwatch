@@ -18,6 +18,9 @@ pub const DOORBELL_FAILED: &str = "botwatch.doorbell_failed";
 /// The `type` of a report that a source has gone quiet.
 pub const SOURCE_QUIET: &str = "botwatch.source_quiet";
 
+/// The key a `botwatch.doorbell_failed` is written under, reserved for it.
+pub const DOORBELL_KEY: &str = "botwatch:doorbell";
+
 /// An event a run emits itself, under a source's key.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type")]
@@ -33,6 +36,15 @@ pub enum RunEvent {
     /// A source went down, and keeps trying.
     #[serde(rename = "botwatch.source_down")]
     SourceDown {
+        id: String,
+        time: Time,
+        error: String,
+    },
+
+    /// The doorbell went down, or gave up for the run. Slack sources pace themselves without
+    /// it until it comes back.
+    #[serde(rename = "botwatch.doorbell_failed")]
+    DoorbellFailed {
         id: String,
         time: Time,
         error: String,

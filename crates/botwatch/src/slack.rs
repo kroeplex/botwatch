@@ -35,6 +35,8 @@ use crate::driver::Active;
 use crate::driver::Pacing;
 use crate::duration::Span;
 use crate::lax;
+use crate::pubsub::rings;
+use crate::pubsub::rings::RingSource;
 use crate::registry::Built;
 use crate::registry::Configs;
 use crate::registry::Policy;
@@ -327,7 +329,8 @@ fn discovery(config: &SlackConfig, configs: &[SlackConfig], removed: &[Removed])
     Discovery { watched, seeds }
 }
 
-/// The Slack source type, which builds all of a run's Slack sources together on one client.
+/// The Slack source type, which builds all of a run's Slack sources together on one client,
+/// and on the doorbell, if there's one.
 pub struct SlackType {
     api: Arc<dyn SlackApi>,
 }
@@ -339,15 +342,16 @@ impl SlackType {
     }
 
     /// Builds the sources `configs` describe, each resolved, from `stored`, the stored Slack
-    /// states by key, for `policy`: one look each for a peek. A top level that discovers
-    /// threads skips its conversation's watched threads, and starts from the positions of
-    /// the threads just removed, whose states are kept until it has saved its starting
-    /// checkpoint.
+    /// states by key, for `policy`: one look each for a peek. Each listens on `doorbell`, if
+    /// given, for its view. A top level that discovers threads skips its conversation's
+    /// watched threads, and starts from the positions of the threads just removed, whose
+    /// states are kept until it has saved its starting checkpoint.
     pub fn sources(
         &self,
         configs: &[SlackConfig],
         stored: &BTreeMap<String, Value>,
         policy: Policy,
+        doorbell: Option<&RingSource>,
     ) -> Result<Built, ConfigError> {
         let once = policy == Policy::Peek;
         let client = Arc::new(Client::new(Arc::clone(&self.api)));
@@ -379,7 +383,16 @@ impl SlackType {
                     }
                 })?;
 
+            let doorbell = doorbell.map(|ring_source| {
+                ring_source.listen(
+                    &config.conversation,
+                    config.thread_ts,
+                    config.discovers_threads(),
+                )
+            });
+
             let watch = Watch {
+                doorbell,
                 client: Arc::clone(&client),
                 conversation: config.conversation.clone(),
                 thread_ts: config.thread_ts,
@@ -409,9 +422,11 @@ impl TypedSourceType for SlackType {
         configs: Configs<SlackConfig>,
         stored: Stored,
         policy: Policy,
-        _services: &Services,
+        services: &Services,
     ) -> Result<Built, ConfigError> {
-        self.sources(&configs.sources, &stored, policy)
+        let doorbell: Option<&RingSource> = services.get(rings::SERVICE);
+
+        self.sources(&configs.sources, &stored, policy, doorbell)
     }
 }
 
@@ -574,6 +589,7 @@ mod tests {
                 Policy::Run {
                     has_state_file: true,
                 },
+                None,
             )
             .unwrap();
         let (key, top) = &mut built.sources[0];
@@ -613,6 +629,7 @@ mod tests {
                 Policy::Run {
                     has_state_file: true,
                 },
+                None,
             )
             .unwrap();
 
