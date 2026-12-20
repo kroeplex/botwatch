@@ -281,14 +281,14 @@ impl Retry for RateLimits {
         response.status == StatusCode::UNAUTHORIZED
     }
 
-    /// GitHub's `Retry-After` when it gave one; else at least the backoff, and on a rate
-    /// limit, until it resets when it's exhausted, or a minute otherwise.
+    /// At least the backoff: GitHub's `Retry-After` when it gave one, or else on a rate limit,
+    /// until it resets when it's exhausted, or a minute otherwise.
     fn delay(&self, response: &Response, backoff: Duration) -> Duration {
         let is_limited = is_rate_limited(response);
         let is_exhausted = is_limited && response.header(RATE_LIMIT_REMAINING) == Some("0");
 
         if let Some(retry_after) = http::retry_after(response) {
-            retry_after
+            backoff.max(retry_after)
         } else if let Some(reset) = until_reset(response).filter(|_| is_exhausted) {
             backoff.max(reset)
         } else if is_limited {
@@ -703,6 +703,7 @@ mod tests {
 
         let delays: Vec<u64> = [
             response(403, &[("retry-after", "7")], ""),
+            response(429, &[("retry-after", "1")], ""),
             response(
                 403,
                 &[
@@ -742,7 +743,7 @@ mod tests {
         .map(|response| RateLimits.delay(response, backoff).as_secs())
         .collect();
 
-        assert_eq!(delays, vec![7, 60, 4, 60, 60, 4, 4]);
+        assert_eq!(delays, vec![7, 4, 60, 4, 60, 60, 4, 4]);
     }
 
     #[tokio::test]
@@ -896,7 +897,6 @@ mod tests {
             ResponseTemplate::new(403)
                 .insert_header(RATE_LIMIT_REMAINING, "0")
                 .insert_header("retry-after", "0"),
-            ResponseTemplate::new(429).insert_header("retry-after", "0"),
             ResponseTemplate::new(200).set_body_string("[]"),
         ];
 
@@ -914,7 +914,7 @@ mod tests {
         let reviews = client.fetch_reviews(fake::REPO, fake::PULL).await.unwrap();
 
         assert!(reviews.is_empty());
-        assert_eq!(server.received_requests().await.unwrap().len(), 3);
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
     }
 
     #[tokio::test]
