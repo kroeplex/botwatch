@@ -56,12 +56,26 @@ pub type Next<S, E> = Result<Step<S, E>, SourceError>;
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
     /// Its stored state isn't one it can read.
-    #[error("reading its stored state: {0}")]
+    #[error("reading its stored state")]
     State(#[from] serde_json::Error),
 
     /// It failed, as its own error says.
     #[error(transparent)]
     Failed(BoxError),
+}
+
+/// `error` and each error under it, joined with ": ", as a record or a log line gives it,
+/// since an error's own message leaves out its causes.
+pub fn chain(error: &dyn Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+
+    while let Some(cause) = source {
+        text = format!("{text}: {cause}");
+        source = cause.source();
+    }
+
+    text
 }
 
 /// A source: one thing being watched.
@@ -232,5 +246,16 @@ mod tests {
 
         assert_eq!(own, Some(Position { offset: 7 }));
         assert_eq!(other, None);
+    }
+
+    #[test]
+    fn chain_gives_each_cause_once() {
+        let stored = serde_json::json!({"type": "counter", "offset": "7"});
+        let unreadable = untag_state::<Position>("counter", Some(&stored)).unwrap_err();
+
+        assert_eq!(
+            chain(&SourceError::from(unreadable)),
+            r#"reading its stored state: invalid type: string "7", expected u64"#
+        );
     }
 }

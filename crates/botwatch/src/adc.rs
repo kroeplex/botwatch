@@ -8,13 +8,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::RSA_PKCS1_SHA256;
+use aws_lc_rs::signature::RsaKeyPair;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures::future::BoxFuture;
-use ring::rand::SystemRandom;
-use ring::signature::RSA_PKCS1_SHA256;
-use ring::signature::RsaKeyPair;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -292,7 +292,7 @@ fn assertion(
     });
 
     let signed = format!("{}.{}", encode_part(&header), encode_part(&claims));
-    let mut signature = vec![0; account.key.public().modulus_len()];
+    let mut signature = vec![0; account.key.public_modulus_len()];
 
     account
         .key
@@ -526,8 +526,9 @@ mod tests {
 
     use std::sync::Mutex as StdMutex;
 
-    use ring::signature::RSA_PKCS1_2048_8192_SHA256;
-    use ring::signature::UnparsedPublicKey;
+    use aws_lc_rs::signature::KeyPair;
+    use aws_lc_rs::signature::RSA_PKCS1_2048_8192_SHA256;
+    use aws_lc_rs::signature::UnparsedPublicKey;
     use tempfile::TempDir;
 
     const KEY: &str = include_str!("../tests/data/test-rsa-2048.pem");
@@ -680,7 +681,7 @@ mod tests {
         let parts: Vec<&str> = assertion.split('.').collect();
         let claims = decode(parts[1]);
         let key = RsaKeyPair::from_pkcs8(&decode_pem(KEY).unwrap().0).unwrap();
-        let verified = UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, key.public()).verify(
+        let verified = UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, key.public_key().as_ref()).verify(
             format!("{}.{}", parts[0], parts[1]).as_bytes(),
             &URL_SAFE_NO_PAD.decode(parts[2]).unwrap(),
         );
