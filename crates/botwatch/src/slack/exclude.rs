@@ -1,7 +1,7 @@
 //! Rules for the messages a Slack source skips, posted or edited, such as the caller's own:
 //! skipped messages still advance the source, and announcements are never skipped.
 
-use regex::Regex;
+use fancy_regex::Regex;
 use serde::Deserialize;
 use serde::Serialize;
 use serde::Serializer;
@@ -9,7 +9,8 @@ use serde::Serializer;
 use crate::slack::events::MessageFields;
 use crate::slack::events::SlackEvent;
 
-/// A regular expression searched for anywhere in a message's text.
+/// A regular expression searched for anywhere in a message's text, in the syntax of Python's
+/// `re`, as 0.x read it, lookarounds and backreferences included.
 #[derive(Clone, Debug)]
 pub struct Search(Regex);
 
@@ -17,6 +18,16 @@ impl Search {
     /// The expression as written.
     pub fn as_str(&self) -> &str {
         self.0.as_str()
+    }
+
+    /// Whether it's found in `text`. One that can't be searched for in it, as when the search
+    /// backtracks without end, isn't found, with a warning, so the message is reported.
+    pub fn is_found(&self, text: &str) -> bool {
+        self.0.is_match(text).unwrap_or_else(|error| {
+            tracing::warn!("searching a message for {}: {error}", self.as_str());
+
+            false
+        })
     }
 }
 
@@ -60,7 +71,7 @@ pub enum RuleError {
 
     /// Its `text` doesn't compile.
     #[error("not a regular expression: {0}")]
-    Text(#[from] regex::Error),
+    Text(#[from] fancy_regex::Error),
 }
 
 /// Matches a message, posted or edited, when every field it sets matches it.
@@ -90,17 +101,18 @@ impl TryFrom<Written> for ExcludeRule {
     type Error = RuleError;
 
     fn try_from(written: Written) -> Result<Self, RuleError> {
-        let is_set = |field: &Option<String>| field.as_ref().is_some_and(|text| !text.is_empty());
-
-        if ![
+        let fields = [
             &written.user,
             &written.bot_id,
             &written.username,
             &written.text,
-        ]
-        .into_iter()
-        .any(is_set)
-        {
+        ];
+
+        let is_empty = fields
+            .into_iter()
+            .all(|field| field.as_deref().is_none_or(str::is_empty));
+
+        if is_empty {
             return Err(RuleError::Empty);
         }
 
@@ -132,7 +144,7 @@ impl ExcludeRule {
             && self
                 .text
                 .as_ref()
-                .is_none_or(|text| text.0.is_match(&message.text))
+                .is_none_or(|text| text.is_found(&message.text))
     }
 }
 
@@ -184,6 +196,18 @@ mod tests {
         assert!(loud.matches(&message("U0456ABC", None, "Starting a DEPLOY now")));
         assert!(app.matches(&message("U0456ABC", Some("B0789XYZ"), "hello")));
         assert!(!app.matches(&message("U0456ABC", None, "hello")));
+    }
+
+    #[test]
+    fn matches_reads_pythons_lookarounds() {
+        let operators_only = rule(serde_json::json!({
+            "user": "U0123BOT",
+            "text": "^(?!\\[_Operator_ )",
+        }))
+        .unwrap();
+
+        assert!(operators_only.matches(&message("U0123BOT", None, "on it")));
+        assert!(!operators_only.matches(&message("U0123BOT", None, "[_Operator_ o5xzj] on it")));
     }
 
     #[test]
