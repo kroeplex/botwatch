@@ -1,6 +1,9 @@
 //! The state file: how far each source has got, when each was last active, and the events
-//! written but not yet acknowledged, kept between runs; the store that saves it with its
-//! generation check; and the lock on it that one run holds.
+//! written but not yet acknowledged, kept between runs, under the `version` of its format; the
+//! store that saves it with its generation check, and migrates a file 0.x wrote; and the lock
+//! on it that one run holds.
+
+pub mod migration;
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -15,6 +18,7 @@ use std::time::SystemTime;
 
 use serde::Deserialize;
 use serde::Serialize;
+use serde_json::Map;
 use serde_json::Value;
 
 use crate::files;
@@ -41,6 +45,10 @@ pub const HOLDER_WAIT: Duration = Duration::from_secs(1);
 
 /// The sidecar's second line while a peek holds the lock.
 const PEEK_MARK: &str = "peek";
+
+/// The `version` of the format a state file 1.0 writes is in, written first. A file 0.x wrote
+/// has none.
+const VERSION: u64 = 1;
 
 fn is_false(value: &bool) -> bool {
     !value
@@ -89,6 +97,41 @@ pub struct StateFile {
     pub generation: Option<String>,
 }
 
+/// A state file as 1.0 writes it: the `version` of its format, then the state.
+#[derive(Serialize)]
+struct Written<'state> {
+    version: u64,
+
+    #[serde(flatten)]
+    state: &'state StateFile,
+}
+
+/// Which botwatch wrote a state file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Origin {
+    /// 1.0, or none yet, for a missing or empty file.
+    Current,
+
+    /// 0.x, so that a run migrates it.
+    Legacy,
+}
+
+/// Text that isn't a state file.
+#[derive(Debug, thiserror::Error)]
+pub enum ParseError {
+    /// It isn't YAML for a state file.
+    #[error(transparent)]
+    Yaml(#[from] YamlError),
+
+    /// Its `version` is one this botwatch doesn't read, such as a later one's.
+    #[error("a state file of version {0}, which this botwatch doesn't read")]
+    Version(Value),
+
+    /// It's a state file 0.x wrote, which couldn't be read to migrate it.
+    #[error("reading a state file 0.x wrote")]
+    Migration(#[from] migration::MigrationError),
+}
+
 /// Why the state file couldn't be read or saved.
 #[derive(Debug, thiserror::Error)]
 pub enum StateError {
@@ -96,9 +139,9 @@ pub enum StateError {
     #[error("{}", path.display())]
     Io { path: PathBuf, source: io::Error },
 
-    /// It isn't YAML for a state file.
+    /// It isn't a state file.
     #[error("{}", path.display())]
-    Yaml { path: PathBuf, source: YamlError },
+    Parse { path: PathBuf, source: ParseError },
 
     /// Another run has saved it since this one last read or wrote it.
     #[error(
@@ -118,33 +161,63 @@ pub fn clock_seq() -> u64 {
     u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// The text of the state file at `path`; empty for a missing one.
+fn read_text(path: &Path) -> Result<String, StateError> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(source) => Err(StateError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
 impl StateFile {
-    /// Parses a state file's YAML. An empty document is an empty state.
-    pub fn parse(text: &str) -> Result<Self, YamlError> {
-        let state: Option<Self> = yaml::from_str(text)?;
+    /// The state a file 1.0 wrote holds, from its `document` less its `version`, which must be
+    /// [`VERSION`].
+    fn of_document(version: Value, document: Map<String, Value>) -> Result<Self, ParseError> {
+        if version.as_u64() != Some(VERSION) {
+            return Err(ParseError::Version(version));
+        }
 
-        Ok(state.unwrap_or_default())
+        Ok(serde_json::from_value(Value::Object(document)).map_err(YamlError::from)?)
     }
 
-    /// The state as YAML.
-    pub fn to_yaml(&self) -> Result<String, YamlError> {
-        yaml::to_string(self)
-    }
+    /// The state a state file's YAML holds, and which botwatch wrote it: 1.0, under its
+    /// `version`, or 0.x, without one, read for migration. An empty document is an empty
+    /// state.
+    fn read(text: &str) -> Result<(Self, Origin), ParseError> {
+        let document: Option<Map<String, Value>> = yaml::from_str(text)?;
 
-    /// Reads a state file. A missing one is an empty state.
-    pub fn load(path: &Path) -> Result<Self, StateError> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(source) => {
-                return Err(StateError::Io {
-                    path: path.to_path_buf(),
-                    source,
-                });
-            }
+        let read = match document {
+            None => (Self::default(), Origin::Current),
+            Some(mut document) => match document.remove("version") {
+                Some(version) => (Self::of_document(version, document)?, Origin::Current),
+                None => (migration::read(text)?, Origin::Legacy),
+            },
         };
 
-        Self::parse(&text).map_err(|source| StateError::Yaml {
+        Ok(read)
+    }
+
+    /// Parses a state file's YAML, as 1.0 wrote it or, without a `version`, as 0.x did. An
+    /// empty document is an empty state.
+    pub fn parse(text: &str) -> Result<Self, ParseError> {
+        Ok(Self::read(text)?.0)
+    }
+
+    /// The state as YAML, under its format's `version`.
+    pub fn to_yaml(&self) -> Result<String, YamlError> {
+        yaml::to_string(&Written {
+            version: VERSION,
+            state: self,
+        })
+    }
+
+    /// Reads a state file, as 1.0 wrote it or as 0.x did. A missing one is an empty state.
+    pub fn load(path: &Path) -> Result<Self, StateError> {
+        Self::parse(&read_text(path)?).map_err(|source| StateError::Parse {
             path: path.to_path_buf(),
             source,
         })
@@ -173,28 +246,7 @@ impl StateFile {
 
 /// The generation the state file at `path` holds, if any. A missing file holds none.
 fn read_generation(path: &Path) -> Result<Option<String>, StateError> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(source) => {
-            return Err(StateError::Io {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-    };
-
-    let document = yaml::parse(&text).map_err(|source| StateError::Yaml {
-        path: path.to_path_buf(),
-        source,
-    })?;
-
-    let generation = document
-        .get("generation")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-
-    Ok(generation)
+    Ok(StateFile::load(path)?.generation)
 }
 
 /// A state file that one run saves as it goes, refusing to save over another run's save.
@@ -207,14 +259,45 @@ pub struct StateStore {
 }
 
 impl StateStore {
-    /// The store for `path`, and the state it holds.
-    pub fn open(path: &Path) -> Result<(Self, StateFile), StateError> {
-        let state = StateFile::load(path)?;
+    /// Saves `state`, read from `text`, which 0.x wrote, in 1.0's form, having kept `text`
+    /// beside it.
+    fn migrate(&mut self, text: &str, state: &StateFile) -> Result<(), StateError> {
+        let kept = migration::kept_path(&self.path);
 
-        let store = Self {
+        files::write_atomically(&kept, text).map_err(|source| StateError::Io {
+            path: kept.clone(),
+            source,
+        })?;
+
+        self.save(state)?;
+
+        tracing::warn!(
+            "migrated {} from botwatch 0.x, keeping 0.x's file as {}",
+            self.path.display(),
+            kept.display()
+        );
+
+        Ok(())
+    }
+
+    /// The store for `path`, and the state it holds. A state file 0.x wrote is migrated: saved
+    /// in 1.0's form, with 0.x's file kept beside it.
+    pub fn open(path: &Path) -> Result<(Self, StateFile), StateError> {
+        let text = read_text(path)?;
+
+        let (state, origin) = StateFile::read(&text).map_err(|source| StateError::Parse {
+            path: path.to_path_buf(),
+            source,
+        })?;
+
+        let mut store = Self {
             path: path.to_path_buf(),
             generation: state.generation.clone(),
         };
+
+        if origin == Origin::Legacy {
+            store.migrate(&text, &state)?;
+        }
 
         Ok((store, state))
     }
@@ -240,9 +323,9 @@ impl StateStore {
             ..state.clone()
         };
 
-        let text = saved.to_yaml().map_err(|source| StateError::Yaml {
+        let text = saved.to_yaml().map_err(|source| StateError::Parse {
             path: self.path.clone(),
-            source,
+            source: source.into(),
         })?;
 
         files::write_atomically(&self.path, &text).map_err(io_error)?;
@@ -491,8 +574,9 @@ impl Lock {
 mod tests {
     use super::*;
 
-    /// A state file as botwatch 0.x writes it.
-    const PYTHON_STATE: &str = r#"sources:
+    /// A state file as botwatch 1.0 writes it.
+    const STATE: &str = r#"version: 1
+sources:
   file:/home/me/session.jsonl:
     type: file
     offset: 1834
@@ -508,18 +592,18 @@ mod tests {
     changes: 2
 active:
   file:/home/me/session.jsonl:
-    at: '2026-08-01T16:00:00.123Z'
+    at: 2026-08-01T16:00:00.123Z
   command:ci-status:
-    at: '2026-08-01T15:00:00.000Z'
-    reported: '2026-08-02T15:00:00.000Z'
+    at: 2026-08-01T15:00:00.000Z
+    reported: 2026-08-02T15:00:00.000Z
 buffer:
 - seq: 1785600200041
   source: file:/home/me/session.jsonl
   replayed: true
   event:
     type: file.record_appended
-    id: '0:1702'
-    time: '2026-08-01T16:00:00.120Z'
+    id: 0:1702
+    time: 2026-08-01T16:00:00.120Z
     offset: 1702
     record:
       type: assistant
@@ -527,9 +611,32 @@ next_seq: 1785600200042
 generation: 0a1b2c3d4e5f6071
 "#;
 
+    /// A state file as botwatch 0.x writes it, with plain scalars that YAML 1.2 reads as
+    /// floats: a command id and a generation.
+    const ZERO_X_STATE: &str = r#"sources:
+  command:ids:
+    type: command
+    command: 91aceb2e2ced1343
+    ids:
+    - 2e5
+    - a1
+    changes: 1
+buffer:
+- seq: 1785600200041
+  source: command:ids
+  event:
+    type: command.record
+    id: 1:2e5
+    time: '2026-08-01T16:00:00.120Z'
+    record:
+      id: 2e5
+next_seq: 1785600200042
+generation: 1234567812345e67
+"#;
+
     #[test]
-    fn parse_reads_a_state_file_written_by_python() {
-        let state = StateFile::parse(PYTHON_STATE).unwrap();
+    fn parse_reads_a_state_file_1_0_wrote() {
+        let state = StateFile::parse(STATE).unwrap();
 
         assert_eq!(state.sources["command:ci-status"]["changes"], 2);
         assert_eq!(state.buffer[0].event["id"], "0:1702");
@@ -539,11 +646,29 @@ generation: 0a1b2c3d4e5f6071
     }
 
     #[test]
-    fn to_yaml_reads_back_the_same() {
-        let state = StateFile::parse(PYTHON_STATE).unwrap();
+    fn parse_reads_a_state_file_0x_wrote_by_yaml_1_1() {
+        let state = StateFile::parse(ZERO_X_STATE).unwrap();
 
-        let reparsed = StateFile::parse(&state.to_yaml().unwrap()).unwrap();
+        assert_eq!(state.sources["command:ids"]["ids"][0], "2e5");
+        assert_eq!(state.buffer[0].event["record"]["id"], "2e5");
+        assert_eq!(state.generation.as_deref(), Some("1234567812345e67"));
+    }
 
+    #[test]
+    fn parse_refuses_a_version_it_doesnt_read() {
+        let later = StateFile::parse("version: 2\nsources: {}\n");
+
+        assert!(matches!(later, Err(ParseError::Version(version)) if version == 2));
+    }
+
+    #[test]
+    fn to_yaml_writes_the_version_first_and_reads_back_the_same() {
+        let state = StateFile::parse(ZERO_X_STATE).unwrap();
+
+        let text = state.to_yaml().unwrap();
+        let reparsed = StateFile::parse(&text).unwrap();
+
+        assert!(text.starts_with("version: 1\n"), "{text}");
         assert_eq!(reparsed, state);
     }
 
@@ -553,8 +678,41 @@ generation: 0a1b2c3d4e5f6071
     }
 
     #[test]
+    fn open_migrates_a_state_file_0x_wrote_keeping_it_beside() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.yaml");
+        std::fs::write(&path, ZERO_X_STATE).unwrap();
+
+        let (mut store, state) = StateStore::open(&path).unwrap();
+        let migrated = std::fs::read_to_string(&path).unwrap();
+        let kept = std::fs::read_to_string(directory.path().join("state.yaml.0x")).unwrap();
+        let saved = store.save(&state);
+        let (_reopened, reread) = StateStore::open(&path).unwrap();
+
+        assert!(migrated.starts_with("version: 1\n"), "{migrated}");
+        assert_eq!(kept, ZERO_X_STATE);
+        assert!(saved.is_ok());
+        assert_eq!(reread.sources, state.sources);
+        assert_eq!(reread.buffer, state.buffer);
+        assert_eq!(reread.next_seq, state.next_seq);
+    }
+
+    #[test]
+    fn load_leaves_a_state_file_0x_wrote_as_it_is() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.yaml");
+        std::fs::write(&path, ZERO_X_STATE).unwrap();
+
+        let state = StateFile::load(&path).unwrap();
+
+        assert_eq!(state.next_seq, Some(1_785_600_200_042));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), ZERO_X_STATE);
+        assert!(!directory.path().join("state.yaml.0x").exists());
+    }
+
+    #[test]
     fn acknowledge_drops_up_to_and_including_seq() {
-        let state = StateFile::parse(PYTHON_STATE).unwrap();
+        let state = StateFile::parse(STATE).unwrap();
 
         let acknowledged = state.acknowledge(1_785_600_200_041);
 

@@ -722,6 +722,7 @@ mod tests {
     }"#;
 
     const STATE: &str = r#"
+version: 1
 sources:
   file:/var/log/app.jsonl:
     type: file
@@ -846,6 +847,7 @@ next_seq: 1785600200042
             .unwrap();
         let state = StateFile::parse(
             r#"
+version: 1
 sources:
   slack:C0123456789:
     type: slack
