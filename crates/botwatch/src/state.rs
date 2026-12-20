@@ -1,7 +1,7 @@
 //! The state file: how far each source has got, when each was last active, and the events
 //! written but not yet acknowledged, kept between runs, under the `version` of its format; the
-//! store that saves it with its generation check, and migrates a file 0.x wrote; and the lock
-//! on it that one run holds.
+//! store that saves it once the file is unchanged since the run last read or wrote it, and
+//! migrates a file 0.x wrote; and the lock on it that one run holds.
 
 pub mod migration;
 
@@ -146,9 +146,10 @@ pub enum StateError {
     #[error("{}", path.display())]
     Parse { path: PathBuf, source: ParseError },
 
-    /// Another run has saved it since this one last read or wrote it.
+    /// It has changed since this run last read or wrote it, as when another run has saved it
+    /// or it has been edited.
     #[error(
-        "another run has saved {} since this one last read or wrote it: only one run may use a state file at a time",
+        "{} has changed since this run last read or wrote it: another run has saved it, or it has been edited, while this run was using it",
         path.display()
     )]
     Conflict { path: PathBuf },
@@ -247,30 +248,38 @@ impl StateFile {
     }
 }
 
-/// The generation the state file at `path` holds, if any. A missing file holds none.
-fn read_generation(path: &Path) -> Result<Option<String>, StateError> {
-    Ok(StateFile::load(path)?.generation)
+/// The bytes of the state file at `path`; none for a missing one.
+fn read_bytes(path: &Path) -> Result<Vec<u8>, StateError> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(source) => Err(StateError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
 }
 
-/// A state file that one run saves as it goes, refusing to save over another run's save.
+/// A state file that one run saves as it goes, refusing to save over a change it didn't
+/// make, such as another run's save or an edit.
 #[derive(Clone, Debug)]
 pub struct StateStore {
     path: PathBuf,
 
-    /// What the file held when this run last read or wrote it.
-    generation: Option<String>,
+    /// The file's text as this run last read or wrote it, which holds its generation.
+    text: String,
 }
 
 impl StateStore {
-    /// Saves `state` atomically, with a fresh generation, once the file still holds the
-    /// generation this run last read or wrote.
+    /// Saves `state` atomically, with a fresh generation, once the file still holds, byte for
+    /// byte, what this run last read or wrote.
     pub fn save(&mut self, state: &StateFile) -> Result<(), StateError> {
         let io_error = |source| StateError::Io {
             path: self.path.clone(),
             source,
         };
 
-        if read_generation(&self.path)? != self.generation {
+        if read_bytes(&self.path)? != self.text.as_bytes() {
             return Err(StateError::Conflict {
                 path: self.path.clone(),
             });
@@ -279,7 +288,7 @@ impl StateStore {
         let generation = files::random_hex(GENERATION_BYTES).map_err(io_error)?;
 
         let saved = StateFile {
-            generation: Some(generation.clone()),
+            generation: Some(generation),
             ..state.clone()
         };
 
@@ -289,14 +298,14 @@ impl StateStore {
         })?;
 
         files::write_atomically(&self.path, &text, files::NEW_FILE_MODE).map_err(io_error)?;
-        self.generation = Some(generation);
+        self.text = text;
 
         Ok(())
     }
 
-    /// Saves `state`, read from `text`, which 0.x wrote, in 1.0's form, having kept `text`
+    /// Saves `state`, read from the text 0.x wrote, in 1.0's form, having kept that text
     /// beside it, with the state file's own mode, as the umask narrows it.
-    fn migrate(&mut self, text: &str, state: &StateFile) -> Result<(), StateError> {
+    fn migrate(&mut self, state: &StateFile) -> Result<(), StateError> {
         use std::os::unix::fs::PermissionsExt;
 
         let kept = migration::kept_path(&self.path);
@@ -308,7 +317,7 @@ impl StateStore {
                 source,
             })?;
 
-        files::write_atomically(&kept, text, mode).map_err(|source| StateError::Io {
+        files::write_atomically(&kept, &self.text, mode).map_err(|source| StateError::Io {
             path: kept.clone(),
             source,
         })?;
@@ -336,11 +345,11 @@ impl StateStore {
 
         let mut store = Self {
             path: path.to_path_buf(),
-            generation: state.generation.clone(),
+            text,
         };
 
         if origin == Origin::Legacy {
-            store.migrate(&text, &state)?;
+            store.migrate(&state)?;
         }
 
         Ok((store, state))
