@@ -1,6 +1,6 @@
 //! The command source in stream mode: one long-running command printing JSON records,
-//! resumed from `BOTWATCH_CURSOR`, restarted when it exits, and ended with the run, or on
-//! Linux with a botwatch that's killed.
+//! resumed from `BOTWATCH_CURSOR`, restarted when it exits, and ended with the run, with
+//! SIGTERM and a grace, or on Linux with a botwatch that's killed.
 
 use botwatch_conformance::config;
 use botwatch_conformance::harness::Harness;
@@ -29,6 +29,18 @@ count=$(cat starts.txt 2>/dev/null || echo 0)
 count=$((count + 1))
 echo "$count" > starts.txt
 printf '{"id": "start-%s"}\n' "$count"
+"#;
+
+/// A stream that prints one record and stays up, for at most 90s, until it's sent SIGTERM,
+/// when it writes `stopped.txt` and exits.
+const GRACEFUL: &str = r#"
+trap 'echo stopped > stopped.txt; exit 0' TERM
+printf '{"id": "a"}\n'
+i=0
+while [ "$i" -lt 90 ]; do
+    sleep 1
+    i=$((i + 1))
+done
 "#;
 
 /// A stream that ignores SIGTERM, notes its PID in `stream.pid`, prints one record, and stays
@@ -216,6 +228,21 @@ fn stream_that_exits_is_started_again_after_a_backoff_that_doubles() {
             assert_eq!(third.id(), "start-3");
             assert!(gap(&records[1], third) >= 2000);
         }
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn stream_is_sent_sigterm_and_given_a_grace_to_exit_as_the_run_ends() {
+    Harness::test(|harness| {
+        let source = stream(harness, GRACEFUL);
+
+        let records = report(harness, &source, config::LINGER, &[]);
+
+        let stopped = std::fs::read_to_string(harness.path("stopped.txt"))
+            .expect("the stream wrote its marker as it stopped");
+        assert_eq!(record::kinds_and_ids(&records), [("command.record", "a")]);
+        assert_eq!(stopped, "stopped\n");
     });
 }
 

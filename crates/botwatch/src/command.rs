@@ -3,6 +3,8 @@
 //! records whose ids are new (`json`). A stream runs it as one long-running process printing
 //! JSON-lines records, resumed from its cursor, and starts it again when it exits.
 
+pub mod supervisor;
+
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
@@ -11,6 +13,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitStatus;
 use std::process::Stdio;
+use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -27,6 +30,11 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Child;
 use tokio::process::Command;
 
+use crate::command::supervisor::GRACE;
+use crate::command::supervisor::Group;
+use crate::command::supervisor::Process;
+use crate::command::supervisor::Supervised;
+use crate::command::supervisor::Supervisor;
 use crate::config::ConfigError;
 use crate::delay::Held;
 use crate::driver::DOWN_AFTER;
@@ -46,6 +54,7 @@ use crate::registry::Policy;
 use crate::registry::SourceSettings;
 use crate::registry::Stored;
 use crate::registry::TypedSourceType;
+use crate::service::Needs;
 use crate::service::Services;
 use crate::settings;
 use crate::settings::InvalidSetting;
@@ -75,9 +84,6 @@ pub const DEFAULT_ID_FIELD: &str = "id";
 
 /// The longest line of a stream read, in bytes, without its newline: 1 MiB.
 pub const DEFAULT_MAX_LINE: u64 = 1 << 20;
-
-/// How long a command sent SIGTERM has to exit before its group is sent SIGKILL.
-pub const GRACE: Duration = Duration::from_secs(3);
 
 /// The variables only botwatch sets in a command's environment.
 const OWN_VARIABLES: [&str; 2] = ["BOTWATCH_CURSOR", "BOTWATCH_ONCE"];
@@ -556,14 +562,16 @@ impl CommandConfig {
     }
 
     /// Its source, from `stored`, its saved state, or else its start state, running its
-    /// command in `cwd` or else `config_directory`. A state saved by a command whose digest
-    /// differs starts afresh, keeping `changes`. For a peek, it makes one poll, or reads its
-    /// stream once, and holds nothing back, since a peek saves nothing for a delay to protect.
+    /// command in `cwd` or else `config_directory`, under `supervisor`. A state saved by a
+    /// command whose digest differs starts afresh, keeping `changes`. For a peek, it makes one
+    /// poll, or reads its stream once, and holds nothing back, since a peek saves nothing for a
+    /// delay to protect.
     pub fn watch(
         &self,
         stored: Option<&Value>,
         policy: Policy,
         config_directory: &Path,
+        supervisor: &Supervisor,
     ) -> Result<BoxSource, SourceError> {
         let cwd = self.cwd.as_ref().map_or_else(
             || config_directory.to_path_buf(),
@@ -584,10 +592,13 @@ impl CommandConfig {
         };
 
         let source = if self.mode() == Mode::Stream {
-            source::erase(TYPE, StreamSource::new(self.spec(cwd), pacing, start))
+            let stream = StreamSource::new(self.spec(cwd), pacing, start, supervisor);
+
+            source::erase(TYPE, stream)
         } else {
             let poller = CommandPoller {
                 spec: self.spec(cwd),
+                supervisor: supervisor.clone(),
             };
 
             source::erase(TYPE, Driver::new(poller, pacing, start))
@@ -944,27 +955,6 @@ fn find_json(
     }
 }
 
-/// Sends `signal` to the process group `group`, ignoring one that has already gone.
-fn signal_group(group: i32, signal: i32) {
-    // SAFETY: `killpg` takes plain integers and touches no memory; at worst it fails with
-    // `ESRCH` for a group that has gone, which is ignored.
-    unsafe {
-        libc::killpg(group, signal);
-    }
-}
-
-/// A command's process group, sent SIGKILL when dropped, so that whatever is left of it,
-/// once the command has exited or its poll has been dropped, is stopped.
-struct Group(Option<i32>);
-
-impl Drop for Group {
-    fn drop(&mut self) {
-        if let Some(group) = self.0 {
-            signal_group(group, libc::SIGKILL);
-        }
-    }
-}
-
 /// Splits stderr into lines, keeping at most [`MAX_ERROR_LINE`] bytes of one.
 #[derive(Default)]
 struct LineSplitter {
@@ -1064,48 +1054,25 @@ enum Outcome {
 
 /// Everything on `stdout`, until it closes, or `None` past `max_output` bytes.
 async fn read_output(
-    stdout: Option<impl AsyncRead + Unpin>,
+    stdout: impl AsyncRead + Unpin,
     max_output: u64,
 ) -> std::io::Result<Option<Vec<u8>>> {
     let mut output = Vec::new();
-
-    if let Some(stdout) = stdout {
-        stdout.take(max_output + 1).read_to_end(&mut output).await?;
-    }
+    stdout.take(max_output + 1).read_to_end(&mut output).await?;
 
     let fits = u64::try_from(output.len()).is_ok_and(|length| length <= max_output);
 
     Ok(fits.then_some(output))
 }
 
-/// Stops a command that's still going: SIGTERM to its group, SIGKILL to what's left after
-/// [`GRACE`], and reaps it.
-async fn stop(child: &mut Child, group: Option<i32>) -> std::io::Result<()> {
-    if let Some(group) = group {
-        signal_group(group, libc::SIGTERM);
-
-        if tokio::time::timeout(GRACE, child.wait()).await.is_err() {
-            signal_group(group, libc::SIGKILL);
-        }
-    }
-
-    child.wait().await.map(|_status| ())
-}
-
-/// Runs `child` to completion within `spec.timeout`, reading at most `spec.max_output` bytes of
-/// its stdout, and stops it if it outlasts the timeout or prints too much.
-async fn complete(
-    child: &mut Child,
-    spec: &Spec,
-    group: Option<i32>,
-) -> std::io::Result<(Outcome, Vec<u8>)> {
-    let stdout = child.stdout.take();
-
+/// Runs `process` to completion within `spec.timeout`, reading at most `spec.max_output` bytes
+/// of its stdout, and stops it if it outlasts the timeout or prints too much.
+async fn complete(process: &mut Process, spec: &Spec) -> std::io::Result<(Outcome, Vec<u8>)> {
     let running = async {
-        let output = read_output(stdout, spec.max_output).await?;
+        let output = read_output(&mut process.stdout, spec.max_output).await?;
 
         let completed = match output {
-            Some(output) => Some((child.wait().await?, output)),
+            Some(output) => Some((process.child.wait().await?, output)),
             None => None,
         };
 
@@ -1122,7 +1089,7 @@ async fn complete(
     };
 
     if !matches!(completed.0, Outcome::Exited(_)) {
-        stop(child, group).await?;
+        supervisor::stop(std::slice::from_mut(process)).await?;
     }
 
     Ok(completed)
@@ -1205,9 +1172,11 @@ fn set_parent_death_signal(parent: u32) -> std::io::Result<()> {
 }
 
 /// Has `command`'s process sent SIGTERM once botwatch dies, so that a killed botwatch doesn't
-/// leave it running. The kernel sends it once the thread that started the process ends: one
-/// of the async runtime's, which each last as long as the run. A command started from a
-/// thread that ends sooner, such as a `spawn_blocking` one, would be sent it then.
+/// leave it running. The kernel sends it once the thread that started the process ends, and
+/// the run and the peek poll their sources in their own select, not as tasks, so that's the
+/// thread polling the run: in the CLI, the main thread, inside `block_on`, which lasts until
+/// botwatch exits. A run polled from a thread that ends sooner, such as a `spawn_blocking`
+/// one, would have its commands sent it then.
 #[cfg(target_os = "linux")]
 fn tie_to_botwatch(command: &mut Command) {
     let parent = std::process::id();
@@ -1221,15 +1190,10 @@ fn tie_to_botwatch(command: &mut Command) {
 }
 
 /// Starts the command, without a shell, in a process group of its own, with stdin from
-/// `/dev/null`, and botwatch's environment with `env` merged over it. On Linux, it's sent
-/// SIGTERM if botwatch dies.
-fn spawn(spec: &Spec) -> Result<Child, CommandError> {
-    spawn_with(spec, &[])
-}
-
-/// Starts the command as [`spawn`] does, with `own` set among botwatch's own variables, such
-/// as `BOTWATCH_CURSOR`.
-fn spawn_with(spec: &Spec, own: &[(&str, String)]) -> Result<Child, CommandError> {
+/// `/dev/null`, and botwatch's environment with `env` merged over it and `own` set among
+/// botwatch's own variables, such as `BOTWATCH_CURSOR`. On Linux, it's sent SIGTERM if
+/// botwatch dies.
+fn spawn(spec: &Spec, own: &[(&str, String)]) -> Result<Child, CommandError> {
     let mut command = Command::new(&spec.argv[0]);
     command
         .args(&spec.argv[1..])
@@ -1258,40 +1222,51 @@ fn spawn_with(spec: &Spec, own: &[(&str, String)]) -> Result<Child, CommandError
     })
 }
 
-/// Runs the command to completion, returning its output, decoded as UTF-8 with replacement.
-/// Fails with [`CommandError::Failed`] for a run that exits non-zero, outlasts its timeout or
-/// prints more than `max_output`, stopping it if it's still going.
-async fn run_command(spec: &Spec) -> Result<String, CommandError> {
-    let mut child = spawn(spec)?;
+/// Starts the command as [`spawn`] does, forwarding its stderr from a task of its own, which
+/// keeps in `last_error` the last line that isn't blank.
+fn start(
+    spec: &Spec,
+    own: &[(&str, String)],
+    last_error: &Arc<Mutex<Option<String>>>,
+) -> Result<Process, CommandError> {
+    let mut child = spawn(spec, own)?;
+    let group = Group::of(&child);
 
-    // `process_group(0)` makes the command its group's leader, so its PID is the group's.
-    let group_id = child.id().and_then(|pid| i32::try_from(pid).ok());
-    let group = Group(group_id);
+    let stdout = child.stdout.take().ok_or_else(|| CommandError::Spawn {
+        program: spec.argv[0].clone(),
+        error: std::io::Error::other("no stdout"),
+    })?;
 
     let stderr = child.stderr.take();
-    let last_error = Mutex::new(None);
-    let forwarding = forward_stderr(stderr, &spec.key, &last_error);
-    tokio::pin!(forwarding);
+    let key = spec.key.clone();
+    let last_error = Arc::clone(last_error);
 
-    let running = complete(&mut child, spec, group_id);
-    tokio::pin!(running);
+    let forwarding = tokio::spawn(async move {
+        forward_stderr(stderr, &key, &last_error).await;
+    });
 
-    let mut is_forwarded = false;
+    Ok(Process {
+        child,
+        group,
+        stdout,
+        forwarding,
+    })
+}
 
-    let completed = loop {
-        tokio::select! {
-            completed = &mut running => break completed,
-            () = &mut forwarding, if !is_forwarded => is_forwarded = true,
-        }
-    };
+/// Runs the command to completion under `supervisor`, returning its output, decoded as UTF-8
+/// with replacement. Fails with [`CommandError::Failed`] for a run that exits non-zero,
+/// outlasts its timeout or prints more than `max_output`, stopping it if it's still going.
+async fn run_command(spec: &Spec, supervisor: &Supervisor) -> Result<String, CommandError> {
+    let last_error = Arc::new(Mutex::new(None));
+    let mut command = Supervised::new(start(spec, &[], &last_error)?, supervisor);
+
+    let completed = complete(&mut command, spec).await;
 
     // Whatever the command left in its group is stopped, so stderr closes, unless something
     // that left the group holds it open, which gets the grace.
-    drop(group);
-
-    if !is_forwarded {
-        let _timed_out = tokio::time::timeout(GRACE, forwarding).await;
-    }
+    let mut forwarding = command.finish();
+    let _timed_out = tokio::time::timeout(GRACE, &mut forwarding).await;
+    forwarding.abort();
 
     let (outcome, output) = completed.map_err(|error| CommandError::Wait {
         program: spec.argv[0].clone(),
@@ -1309,6 +1284,7 @@ async fn run_command(spec: &Spec) -> Result<String, CommandError> {
 /// A command source's poller.
 struct CommandPoller {
     spec: Spec,
+    supervisor: Supervisor,
 }
 
 impl Poller for CommandPoller {
@@ -1320,10 +1296,13 @@ impl Poller for CommandPoller {
         &mut self,
         saved: &CommandState,
     ) -> Result<Polled<CommandState, CommandEvent>, PollError> {
-        let output = run_command(&self.spec).await.map_err(|error| match error {
-            CommandError::Failed(_) => PollError::Transient(Box::new(error)),
-            _ => PollError::Fatal(Box::new(error)),
-        })?;
+        let output =
+            run_command(&self.spec, &self.supervisor)
+                .await
+                .map_err(|error| match error {
+                    CommandError::Failed(_) => PollError::Transient(Box::new(error)),
+                    _ => PollError::Fatal(Box::new(error)),
+                })?;
 
         let now = Time::now();
 
@@ -1353,9 +1332,7 @@ const READ_SIZE: usize = 1 << 16;
 
 /// A stream's command as it runs.
 struct Running {
-    child: Child,
-    stdout: tokio::process::ChildStdout,
-    group: Group,
+    command: Supervised,
     started: tokio::time::Instant,
 
     /// The cursor it was started from, which its first line is dropped at.
@@ -1375,8 +1352,14 @@ enum Read {
     Ended,
 }
 
-/// Starts a stream's command from `cursor`, forwarding its stderr from a task of its own.
-fn start_stream(spec: &Spec, cursor: Option<&String>, once: bool) -> Result<Running, CommandError> {
+/// Starts a stream's command from `cursor`, under `supervisor`, forwarding its stderr from a
+/// task of its own.
+fn start_stream(
+    spec: &Spec,
+    cursor: Option<&String>,
+    once: bool,
+    supervisor: &Supervisor,
+) -> Result<Running, CommandError> {
     let mut own: Vec<(&str, String)> = Vec::new();
 
     if let Some(cursor) = cursor {
@@ -1387,28 +1370,10 @@ fn start_stream(spec: &Spec, cursor: Option<&String>, once: bool) -> Result<Runn
         own.push(("BOTWATCH_ONCE", "1".to_owned()));
     }
 
-    let mut child = spawn_with(spec, &own)?;
-
-    // `process_group(0)` makes the command its group's leader, so its PID is the group's.
-    let group = Group(child.id().and_then(|pid| i32::try_from(pid).ok()));
-
-    let stderr = child.stderr.take();
-    let key = spec.key.clone();
-
-    tokio::spawn(async move {
-        let last = Mutex::new(None);
-        forward_stderr(stderr, &key, &last).await;
-    });
-
-    let stdout = child.stdout.take().ok_or_else(|| CommandError::Spawn {
-        program: spec.argv[0].clone(),
-        error: std::io::Error::other("no stdout"),
-    })?;
+    let process = start(spec, &own, &Arc::default())?;
 
     Ok(Running {
-        child,
-        stdout,
-        group,
+        command: Supervised::new(process, supervisor),
         started: tokio::time::Instant::now(),
         cursor: cursor.cloned(),
         is_first_line: true,
@@ -1454,7 +1419,7 @@ async fn read_lines(running: &mut Running, spec: &Spec) -> Read {
     let mut buffer = vec![0u8; READ_SIZE];
 
     loop {
-        match running.stdout.read(&mut buffer).await {
+        match running.command.stdout.read(&mut buffer).await {
             Ok(0) | Err(_) => break Read::Ended,
             Ok(read) => {
                 let lines = split_lines(running, &buffer[..read], spec);
@@ -1473,6 +1438,7 @@ async fn read_lines(running: &mut Running, spec: &Spec) -> Read {
 struct StreamSource {
     spec: Spec,
     pacing: Pacing,
+    supervisor: Supervisor,
 
     /// The state last delivered.
     saved: CommandState,
@@ -1494,11 +1460,13 @@ struct StreamSource {
 }
 
 impl StreamSource {
-    /// A stream that delivers `start` as its first checkpoint, and then starts its command.
-    fn new(spec: Spec, pacing: Pacing, start: CommandState) -> Self {
+    /// A stream that delivers `start` as its first checkpoint, and then starts its command,
+    /// under `supervisor`.
+    fn new(spec: Spec, pacing: Pacing, start: CommandState, supervisor: &Supervisor) -> Self {
         Self {
             spec,
             pacing,
+            supervisor: supervisor.clone(),
             read_cursor: start.cursor.clone(),
             saved: start,
             is_started: false,
@@ -1604,7 +1572,7 @@ impl StreamSource {
             return Ok(None);
         };
 
-        let status = running.child.wait().await.map_err(|error| {
+        let status = running.command.child.wait().await.map_err(|error| {
             SourceError::Failed(Box::new(CommandError::Wait {
                 program: self.spec.argv[0].clone(),
                 error,
@@ -1612,7 +1580,9 @@ impl StreamSource {
         })?;
 
         let stayed_up = running.started.elapsed() >= STAYED_UP;
-        drop(running.group);
+
+        // Its stderr is forwarded on in the background until it closes.
+        running.command.finish();
 
         let is_failure = !status.success() && !stayed_up;
 
@@ -1660,8 +1630,13 @@ impl StreamSource {
         self.held.clear();
         self.read_cursor = self.saved.cursor.clone();
 
-        let running = start_stream(&self.spec, self.saved.cursor.as_ref(), self.pacing.once)
-            .map_err(|error| SourceError::Failed(Box::new(error)))?;
+        let running = start_stream(
+            &self.spec,
+            self.saved.cursor.as_ref(),
+            self.pacing.once,
+            &self.supervisor,
+        )
+        .map_err(|error| SourceError::Failed(Box::new(error)))?;
 
         self.running = Some(running);
 
@@ -1725,7 +1700,8 @@ impl Source for StreamSource {
     fn saved(&mut self) {}
 }
 
-/// The command source type, whose sources are each built on their own.
+/// The command source type, whose sources are each built on their own, under the run's
+/// process supervisor.
 pub struct CommandType;
 
 impl TypedSourceType for CommandType {
@@ -1733,15 +1709,27 @@ impl TypedSourceType for CommandType {
 
     const KIND: &'static str = TYPE;
 
+    fn needs(&self, _configs: &Configs<CommandConfig>) -> Needs {
+        Needs::from([supervisor::SERVICE])
+    }
+
     fn build(
         &self,
         configs: Configs<CommandConfig>,
         stored: Stored,
         policy: Policy,
-        _services: &Services,
+        services: &Services,
     ) -> Result<Built, ConfigError> {
+        let supervisor: &Supervisor =
+            services
+                .get(supervisor::SERVICE)
+                .ok_or_else(|| ConfigError::Type {
+                    kind: TYPE.to_owned(),
+                    error: "the process supervisor isn't started".into(),
+                })?;
+
         Built::of(&configs.sources, &stored, |config, state| {
-            config.watch(state, policy, &configs.directory)
+            config.watch(state, policy, &configs.directory, supervisor)
         })
     }
 }
@@ -1750,8 +1738,14 @@ impl TypedSourceType for CommandType {
 mod tests {
     use super::*;
 
+    use tokio_util::sync::CancellationToken;
+
+    use crate::command::supervisor::SupervisorType;
     use crate::config::SourceConfig;
     use crate::registry::SourceType;
+    use crate::service;
+    use crate::service::Service;
+    use crate::service::ServiceTypes;
 
     /// How long a test waits for a process to start, or to be gone once stopped: generously,
     /// since a loaded machine can take seconds to do either, and well short of the 30 seconds
@@ -1775,7 +1769,10 @@ mod tests {
         config: &CommandConfig,
         saved: &CommandState,
     ) -> Result<Polled<CommandState, CommandEvent>, PollError> {
-        let mut poller = CommandPoller { spec: spec(config) };
+        let mut poller = CommandPoller {
+            spec: spec(config),
+            supervisor: Supervisor::default(),
+        };
 
         poller.poll(saved).await
     }
@@ -2106,24 +2103,48 @@ mod tests {
         assert!(goes(pid).await);
     }
 
-    #[tokio::test]
-    async fn poll_dropped_mid_run_stops_the_group() {
-        let directory = tempfile::tempdir().unwrap();
-        let pid_file = directory.path().join("pid");
+    /// Polls, under `supervisor`, a command that starts a background process, writing its pid
+    /// to `pid_file`, and waits for it, dropping the poll once it has started it, however long
+    /// that takes, so that there's a group to stop. Returns that process's pid.
+    async fn drop_mid_poll(pid_file: &Path, supervisor: &Supervisor) -> i32 {
         let script = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
         let config = config(&format!("{{name: slow, argv: [sh, -c, \"{script}\"]}}"));
+        let mut poller = CommandPoller {
+            spec: spec(&config),
+            supervisor: supervisor.clone(),
+        };
         let saved = CommandState::default();
 
-        // Dropped only once the command has started its background process, however long
-        // that takes, so that there's a group to stop.
-        let pid = tokio::time::timeout(PROCESS_WAIT, async {
+        tokio::time::timeout(PROCESS_WAIT, async {
             tokio::select! {
-                polled = poll(&config, &saved) => panic!("polled: {polled:?}"),
-                pid = started_pid(&pid_file) => pid,
+                polled = poller.poll(&saved) => panic!("polled: {polled:?}"),
+                pid = started_pid(pid_file) => pid,
             }
         })
         .await
-        .unwrap();
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn poll_dropped_mid_run_leaves_its_group_to_the_supervisor_to_stop() {
+        let directory = tempfile::tempdir().unwrap();
+        let supervisor = Supervisor::default();
+
+        let pid = drop_mid_poll(&directory.path().join("pid"), &supervisor).await;
+        let is_left = is_alive(pid);
+        Box::new(supervisor).close().await;
+
+        assert!(is_left);
+        assert!(goes(pid).await);
+    }
+
+    #[tokio::test]
+    async fn poll_dropped_mid_run_is_killed_once_its_supervisor_is_dropped_unclosed() {
+        let directory = tempfile::tempdir().unwrap();
+        let supervisor = Supervisor::default();
+
+        let pid = drop_mid_poll(&directory.path().join("pid"), &supervisor).await;
+        drop(supervisor);
 
         assert!(goes(pid).await);
     }
@@ -2149,6 +2170,7 @@ mod tests {
                     has_state_file: true,
                 },
                 &std::env::temp_dir(),
+                &Supervisor::default(),
             )
             .unwrap();
 
@@ -2178,6 +2200,7 @@ mod tests {
                     has_state_file: true,
                 },
                 &std::env::temp_dir(),
+                &Supervisor::default(),
             )
             .unwrap();
 
@@ -2217,6 +2240,13 @@ mod tests {
             directory: directory.path().canonicalize().unwrap(),
         };
 
+        let mut types = ServiceTypes::new();
+        types.insert(supervisor::SERVICE, Box::new(SupervisorType));
+        let needs = SourceType::needs(&CommandType, &configs);
+        let services = service::start(&types, &needs, &CancellationToken::new())
+            .await
+            .unwrap();
+
         let watched =
             SourceType::watched(&CommandType, &source, configs.defaults.as_ref()).unwrap();
         let mut built = SourceType::build(
@@ -2224,12 +2254,13 @@ mod tests {
             configs,
             Stored::new(),
             Policy::Peek,
-            &Services::default(),
+            &services,
         )
         .unwrap();
         let (key, built) = &mut built.sources[0];
         built.next().await.unwrap();
         let first = built.next().await.unwrap();
+        services.close().await;
 
         let Step::Update(first) = first else {
             panic!("not an update: {first:?}");
@@ -2245,5 +2276,29 @@ mod tests {
                 .to_string_lossy()
                 .as_ref()
         );
+    }
+    #[test]
+    fn build_refuses_without_the_process_supervisor() {
+        let source: SourceConfig = serde_json::from_value(serde_json::json!({
+            "type": "command",
+            "name": "here",
+            "argv": ["pwd"],
+        }))
+        .unwrap();
+        let configs = Configs {
+            sources: vec![source],
+            defaults: None,
+            directory: "/home/me".into(),
+        };
+
+        let built = SourceType::build(
+            &CommandType,
+            configs,
+            Stored::new(),
+            Policy::Peek,
+            &Services::default(),
+        );
+
+        assert!(matches!(built, Err(ConfigError::Type { kind, .. }) if kind == TYPE));
     }
 }
