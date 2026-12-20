@@ -1180,8 +1180,50 @@ fn describe_outcome(outcome: &Outcome, spec: &Spec, last_error: Option<String>) 
     })
 }
 
+/// Sets, in a command's process before it runs, its parent-death signal to SIGTERM, failing
+/// its start if botwatch, whose PID is `parent`, has already gone, since then no signal comes.
+#[cfg(target_os = "linux")]
+fn set_parent_death_signal(parent: u32) -> std::io::Result<()> {
+    // SAFETY: `signal` and `prctl` take plain integers and touch no memory of ours. SIGTERM's
+    // handling is reset first, since botwatch's handler, which the process keeps until
+    // `exec`, would catch a signal sent before then.
+    let is_set = unsafe {
+        libc::signal(libc::SIGTERM, libc::SIG_DFL) != libc::SIG_ERR
+            && libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong) == 0
+    };
+
+    if !is_set {
+        return Err(std::io::Error::last_os_error());
+    }
+
+    // An orphan is handed to another parent, so a botwatch that died before the signal was
+    // set shows here.
+    if std::os::unix::process::parent_id() != parent {
+        return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+    }
+
+    Ok(())
+}
+
+/// Has `command`'s process sent SIGTERM once botwatch dies, so that a killed botwatch doesn't
+/// leave it running. The kernel sends it once the thread that started the process ends: one
+/// of the async runtime's, which each last as long as the run. A command started from a
+/// thread that ends sooner, such as a `spawn_blocking` one, would be sent it then.
+#[cfg(target_os = "linux")]
+fn tie_to_botwatch(command: &mut Command) {
+    let parent = std::process::id();
+
+    // SAFETY: the closure runs in the child between `fork` and `exec`, where only
+    // async-signal-safe calls are sound. It makes only `signal`, `prctl` and `getppid`, and
+    // allocates nothing, since an `io::Error` of an OS error holds just its number.
+    unsafe {
+        command.pre_exec(move || set_parent_death_signal(parent));
+    }
+}
+
 /// Starts the command, without a shell, in a process group of its own, with stdin from
-/// `/dev/null`, and botwatch's environment with `env` merged over it.
+/// `/dev/null`, and botwatch's environment with `env` merged over it. On Linux, it's sent
+/// SIGTERM if botwatch dies.
 fn spawn(spec: &Spec) -> Result<Child, CommandError> {
     spawn_with(spec, &[])
 }
@@ -1207,6 +1249,9 @@ fn spawn_with(spec: &Spec, own: &[(&str, String)]) -> Result<Child, CommandError
     for (name, value) in own {
         command.env(name, value);
     }
+
+    #[cfg(target_os = "linux")]
+    tie_to_botwatch(&mut command);
 
     command.spawn().map_err(|error| CommandError::Spawn {
         program: spec.argv[0].clone(),
@@ -1714,6 +1759,12 @@ mod tests {
     /// a stray `sleep 30` lasts by itself.
     const PROCESS_WAIT: Duration = Duration::from_secs(10);
 
+    /// The variable that has this test binary act as the botwatch that
+    /// `spawn_stops_the_command_once_botwatch_is_killed` kills, naming the file its command
+    /// writes its PID to.
+    #[cfg(target_os = "linux")]
+    const PID_FILE_VARIABLE: &str = "BOTWATCH_TEST_PID_FILE";
+
     fn config(yaml: &str) -> CommandConfig {
         crate::yaml::from_str(yaml).unwrap()
     }
@@ -2091,6 +2142,64 @@ mod tests {
         let polled = poll(&config, &CommandState::default()).await;
 
         assert!(matches!(polled, Err(PollError::Fatal(_))));
+    }
+
+    /// Runs a command source whose command writes its PID to `pid_file` and runs on, until
+    /// this process is killed.
+    #[cfg(target_os = "linux")]
+    async fn watch_until_killed(pid_file: &Path) {
+        let script = format!("echo $$ > '{}'; exec sleep 30", pid_file.display());
+        let config = config(&format!("{{name: orphan, argv: [sh, -c, \"{script}\"]}}"));
+        let mut source = config
+            .watch(
+                None,
+                Policy::Run {
+                    has_state_file: true,
+                },
+                &std::env::temp_dir(),
+            )
+            .unwrap();
+
+        source.next().await.unwrap();
+        source.saved();
+        let _polled = source.next().await;
+    }
+
+    /// The botwatch that `spawn_stops_the_command_once_botwatch_is_killed` starts in a process
+    /// of its own and kills, on a runtime like botwatch's.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "run by `spawn_stops_the_command_once_botwatch_is_killed`, which sets its PID file"]
+    async fn spawn_as_the_botwatch_to_kill() {
+        if let Some(pid_file) = std::env::var_os(PID_FILE_VARIABLE) {
+            watch_until_killed(Path::new(&pid_file)).await;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn spawn_stops_the_command_once_botwatch_is_killed() {
+        let directory = tempfile::tempdir().unwrap();
+        let pid_file = directory.path().join("pid");
+        let test_binary = std::env::current_exe().unwrap();
+        let mut botwatch = Command::new(test_binary)
+            .args([
+                "--exact",
+                "command::tests::spawn_as_the_botwatch_to_kill",
+                "--ignored",
+            ])
+            .env(PID_FILE_VARIABLE, &pid_file)
+            .stdout(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+
+        let pid = tokio::time::timeout(PROCESS_WAIT, started_pid(&pid_file))
+            .await
+            .expect("the botwatch starts its command");
+        botwatch.kill().await.unwrap();
+
+        assert!(goes(pid).await);
     }
 
     #[tokio::test]

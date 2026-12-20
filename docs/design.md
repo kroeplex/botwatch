@@ -6,9 +6,8 @@ is described here updates it. For the reasoning that led here, see the design
 proposal, [0015](issues/0015.md).
 
 In places the prose still describes 0.x's Python implementation: its
-constructs, its names, and behaviour the Rust code doesn't have yet, such as
-the command supervisor's parent-death signal, which `command.rs` doesn't set.
-The code map and the module paths describe the Rust workspace.
+constructs, its names, and behaviour the Rust code doesn't have yet. The code
+map and the module paths describe the Rust workspace.
 [0026](issues/0026.md) has the rest rewritten for Rust before 1.0.
 
 ## The problem
@@ -1238,10 +1237,12 @@ it once the sources are closed, before the engine.
   closing run's commands take at most 3s, before the Pub/Sub
   engine's 5s drain, within a newer run's 10s wait for the lock.
 - **A botwatch that dies.** On Linux, each command's parent-death signal is
-  SIGTERM, set on the thread that starts it, the event loop's. It reaches
-  only that process, not what it starts, which runs on until it exits or
-  next writes to a closed pipe. Elsewhere, a command botwatch can't stop runs
-  on likewise.
+  SIGTERM, set before it runs, so the kernel sends it once the thread that
+  started it ends: one of the async runtime's, which each last as long as
+  the run. A command whose botwatch has already gone by then doesn't run. The
+  signal reaches only that process, not what it starts, which runs on until
+  it exits or next writes to a closed pipe. Elsewhere, a botwatch that dies
+  leaves its commands running.
 - **stderr.** A command's stderr is read until it closes, up to 3s after the
   command exits, as something it started outside its group may hold it
   open.
