@@ -1,5 +1,8 @@
 //! The records a run prints on stdout, one JSON object per line.
 
+use chrono::DateTime;
+use chrono::SubsecRound;
+use chrono::Utc;
 use serde::Deserialize;
 
 /// One line of a run's output.
@@ -34,6 +37,17 @@ impl Record {
     /// The record's `seq`, for a record that has one.
     pub fn seq(&self) -> u64 {
         self.seq.expect("a run's record has a seq")
+    }
+
+    /// When the event happened, its RFC 3339 `time` read to the millisecond, as 0.x writes
+    /// it, so that a time written more precisely compares the same.
+    pub fn time(&self) -> DateTime<Utc> {
+        let text = self.event["time"]
+            .as_str()
+            .expect("an event's time is a string");
+        let time = DateTime::parse_from_rfc3339(text).expect("an event's time is RFC 3339");
+
+        time.to_utc().trunc_subsecs(3)
     }
 }
 
