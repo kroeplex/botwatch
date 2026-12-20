@@ -27,6 +27,9 @@ use crate::github::GitHubDefaults;
 use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::settings::LocalDefaults;
+use crate::slack;
+use crate::slack::SlackConfig;
+use crate::slack::SlackDefaults;
 use crate::source::BoxSource;
 use crate::source::SourceError;
 use crate::yaml;
@@ -78,7 +81,7 @@ pub enum Ack {
 #[serde(deny_unknown_fields)]
 pub struct Defaults {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub slack: Option<Value>,
+    pub slack: Option<SlackDefaults>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github: Option<GitHubDefaults>,
@@ -103,6 +106,9 @@ pub struct Defaults {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SourceConfig {
+    /// A Slack conversation's top level, or one of its threads.
+    Slack(SlackConfig),
+
     /// The records appended to a JSON-lines file.
     File(FileConfig),
 
@@ -121,6 +127,7 @@ impl SourceConfig {
     /// Its key, derived from what it watches, such as `file:/home/me/session.jsonl`.
     pub fn key(&self) -> String {
         match self {
+            Self::Slack(source) => source.key(),
             Self::File(source) => source.key(),
             Self::Git(source) => source.key(),
             Self::Command(source) => source.key(),
@@ -131,6 +138,7 @@ impl SourceConfig {
     /// Its `type`.
     pub fn kind(&self) -> &'static str {
         match self {
+            Self::Slack(_) => slack::TYPE,
             Self::File(_) => file::TYPE,
             Self::Git(_) => git::TYPE,
             Self::Command(_) => command::TYPE,
@@ -141,6 +149,7 @@ impl SourceConfig {
     /// How long it can go quiet before it's reported, if ever.
     pub fn quiet_after(&self) -> Option<Duration> {
         let quiet_after = match self {
+            Self::Slack(source) => source.quiet_after,
             Self::File(source) => source.quiet_after,
             Self::Git(source) => source.quiet_after,
             Self::Command(source) => source.quiet_after,
@@ -153,6 +162,7 @@ impl SourceConfig {
     /// Checks the settings serde can't.
     pub fn check(&self) -> Result<(), InvalidSetting> {
         match self {
+            Self::Slack(source) => source.check(),
             Self::File(source) => source.check(),
             Self::Git(source) => source.check(),
             Self::Command(source) => source.check(),
@@ -164,6 +174,9 @@ impl SourceConfig {
     /// unset.
     pub fn resolve(&self, defaults: &Defaults) -> Self {
         match self {
+            Self::Slack(source) => {
+                Self::Slack(source.resolve(&defaults.slack.clone().unwrap_or_default()))
+            }
             Self::File(source) => {
                 Self::File(source.resolve(&defaults.file.clone().unwrap_or_default()))
             }
@@ -179,9 +192,10 @@ impl SourceConfig {
         }
     }
 
-    /// Its source, from its stored state, or with `once`, for one look. A command runs in
-    /// `config_directory` unless it sets its own. A GitHub source is built by its type,
-    /// [`github::GitHubType`], which gives it its client.
+    /// Its source, from its stored state, or with `once`, for one look, for a type whose
+    /// sources are each built on their own. A command runs in `config_directory` unless it
+    /// sets its own. A Slack or GitHub source is built by its type, [`slack::SlackType`] or
+    /// [`github::GitHubType`], with the rest of its type's sources and their client.
     pub fn watch(
         &self,
         stored: Option<&Value>,
@@ -189,6 +203,9 @@ impl SourceConfig {
         config_directory: &Path,
     ) -> Result<BoxSource, SourceError> {
         match self {
+            Self::Slack(_) => Err(SourceError::Failed(
+                "a Slack source is built with the rest of its type".into(),
+            )),
             Self::File(source) => source.watch(stored, once),
             Self::Git(source) => source.watch(stored, once),
             Self::Command(source) => source.watch(stored, once, config_directory),
@@ -201,6 +218,7 @@ impl SourceConfig {
     /// Where a stored state says the source is up to, for people.
     pub fn describe(&self, stored: &Value) -> Option<String> {
         match self {
+            Self::Slack(_) => SlackConfig::describe(stored),
             Self::File(_) => FileConfig::describe(stored),
             Self::Git(_) => GitConfig::describe(stored),
             Self::Command(_) => CommandConfig::describe(stored),

@@ -7,6 +7,7 @@ use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::Context;
 use anyhow::bail;
@@ -26,6 +27,9 @@ use botwatch::github::GitHubType;
 use botwatch::registry::Context as BuildContext;
 use botwatch::registry::Independent;
 use botwatch::registry::Registry;
+use botwatch::slack;
+use botwatch::slack::SlackType;
+use botwatch::slack::web::WebApi;
 use botwatch::state::Lock;
 use botwatch::state::StateFile;
 use botwatch::state::StateStore;
@@ -42,6 +46,12 @@ pub const TERMINATED: i32 = 128 + libc::SIGTERM;
 /// The exit status for a bad command line, config, state file or environment, and for a
 /// run whose save or output failed.
 pub const USAGE_ERROR: i32 = 2;
+
+/// The variable holding the token Slack sources read with.
+const SLACK_TOKEN: &str = "SLACK_TOKEN";
+
+/// The test setting that points Slack sources at a fake of the Web API.
+const SLACK_API_URL: &str = "BOTWATCH_SLACK_API_URL";
 
 /// Wait until something happens at a configured source, write the events to stdout as JSON
 /// lines, and exit, first writing again those not yet acknowledged.
@@ -114,8 +124,17 @@ fn read_env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
-/// The source types botwatch runs. It fails when `config` watches a GitHub source and its
-/// token isn't set.
+/// The Slack source type, calling the Web API with `$SLACK_TOKEN`, at
+/// `$BOTWATCH_SLACK_API_URL` if that's set.
+fn slack_type() -> anyhow::Result<SlackType> {
+    let token = read_env(SLACK_TOKEN).with_context(|| format!("set {SLACK_TOKEN}"))?;
+    let api = WebApi::new(&token, read_env(SLACK_API_URL).as_deref())?;
+
+    Ok(SlackType::new(Arc::new(api)))
+}
+
+/// The source types botwatch runs for `config`, the Slack type only if it has Slack sources.
+/// It fails when `config` watches a GitHub or Slack source whose token isn't set.
 pub fn registry(config: &Config) -> anyhow::Result<Registry> {
     let token = read_env(GITHUB_TOKEN);
 
@@ -133,6 +152,15 @@ pub fn registry(config: &Config) -> anyhow::Result<Registry> {
     registry.register(Box::new(Independent(git::TYPE)));
     registry.register(Box::new(Independent(command::TYPE)));
     registry.register(Box::new(github));
+
+    let has_slack = config
+        .sources()
+        .iter()
+        .any(|source| source.kind() == slack::TYPE);
+
+    if has_slack {
+        registry.register(Box::new(slack_type()?));
+    }
 
     Ok(registry)
 }
