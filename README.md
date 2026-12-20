@@ -145,7 +145,9 @@ output, acts on it, and starts its next wait with `--ack` set to the last
 
 - **Keep the next wake cheap.** If your model provider caches prompts for an
   hour, a `quiet_timeout` just under that (say `55m`) means the agent wakes at
-  least that often and its context stays cached.
+  least that often and its context stays cached. A run's clock stops while the
+  machine sleeps, so a sleep mid-run stretches the run by as long; a wrapper
+  that keeps a wall-clock deadline checks it between runs.
 - **Don't wake yourself.** If the agent posts to the conversations it watches,
   skip its own messages with an `exclude` rule in `defaults` (below), set once
   with `botwatch defaults`. Otherwise every reply it sends wakes it again.

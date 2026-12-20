@@ -101,7 +101,7 @@ pub struct FakeState {
     /// How long an empty pull is held open, unless it's told to return at once.
     pub hold: Duration,
 
-    /// Whether a pull hangs for `hold` and then times out.
+    /// Whether a pull hangs for `hold` and then fails with `failure`.
     pub hanging: bool,
 
     /// Pub/Sub's clock in its answers, or none, as without a `Date` header.
@@ -319,17 +319,17 @@ impl FakePubSub {
         max_messages: usize,
         return_immediately: bool,
     ) -> Result<Vec<ReceivedMessage>, PubSubError> {
-        let (hold, is_hanging) = {
+        let (hold, hung) = {
             let mut state = self.state();
             state.pulls.push((max_messages, return_immediately));
 
-            (state.hold, state.hanging)
+            (state.hold, state.hanging.then(|| state.failure.clone()))
         };
 
-        if is_hanging {
+        if let Some(failure) = hung {
             tokio::time::sleep(hold).await;
 
-            return Err(PubSubError::Timeout(format!("POST {name}:pull: timed out")));
+            return Err(failure);
         }
 
         let deadline = Instant::now()

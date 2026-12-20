@@ -1,6 +1,8 @@
 //! The Pub/Sub REST client, on the shared HTTP client. Each call is one attempt, since the
 //! engine counts its failures itself, to tell a blip from a subscription that's down.
 
+use std::error::Error;
+use std::io;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -46,12 +48,23 @@ fn credentials_error(error: CredentialsError) -> PubSubError {
     }
 }
 
-/// The network failing on `call`: a timeout, such as a pull that hung, or else a failure that
-/// may pass.
+/// Whether the OS failed `error`'s connection, as when TCP gives up on a peer it can no
+/// longer reach, rather than the client's own timeout ending the call.
+fn is_os_failure(error: &(dyn Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |&cause| cause.source()).any(|cause| {
+        cause
+            .downcast_ref::<io::Error>()
+            .is_some_and(|io_error| io_error.raw_os_error().is_some())
+    })
+}
+
+/// The network failing on `call`: the client's own timeout, such as a pull that hung, or else
+/// a failure that may pass. reqwest counts the OS timing a connection out as a timeout too,
+/// but that says nothing of how long the call had been failing, so it's one that may pass.
 fn network_error(call: &str, error: &reqwest::Error) -> PubSubError {
     let message = format!("{call}: {}", source::chain(error));
 
-    if error.is_timeout() {
+    if error.is_timeout() && !is_os_failure(error) {
         PubSubError::Timeout(message)
     } else {
         PubSubError::Failed(message)
@@ -458,5 +471,53 @@ mod tests {
         assert!(
             matches!(pulled, Err(PubSubError::Failed(message)) if message.starts_with("POST "))
         );
+    }
+
+    /// A connection's failure as hyper reports one, caused by the OS's error.
+    #[derive(Debug)]
+    struct Connection(io::Error);
+
+    impl std::fmt::Display for Connection {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("connection error")
+        }
+    }
+
+    impl Error for Connection {
+        fn source(&self) -> Option<&(dyn Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    #[tokio::test]
+    async fn network_error_counts_only_the_clients_own_timeout_as_a_hang() {
+        let server = MockServer::start().await;
+        Mock::given(matchers::method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
+            .mount(&server)
+            .await;
+        let http_client = http::client(CONNECT_TIMEOUT, Duration::from_millis(200)).unwrap();
+        let path = format!("{SUBSCRIPTION}:pull");
+        let request = http_client.post(format!("{}/v1/{path}", server.uri()));
+        let call = format!("POST {path}");
+
+        let hung = http::attempt(request).await.unwrap().unwrap_err();
+        let refused = http::attempt(http_client.post("http://127.0.0.1:9/v1/"))
+            .await
+            .unwrap()
+            .unwrap_err();
+        let timed_out = Connection(io::Error::from_raw_os_error(libc::ETIMEDOUT));
+
+        assert!(matches!(
+            network_error(&call, &hung),
+            PubSubError::Timeout(_)
+        ));
+        assert!(matches!(
+            network_error(&call, &refused),
+            PubSubError::Failed(_)
+        ));
+        assert!(!is_os_failure(&hung));
+        assert!(is_os_failure(&refused));
+        assert!(is_os_failure(&timed_out));
     }
 }

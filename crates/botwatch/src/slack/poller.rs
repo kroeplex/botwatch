@@ -1594,6 +1594,54 @@ mod tests {
         assert_eq!(up, rings::DEFAULT_SAFETY_NET);
     }
 
+    /// Waits up to a minute for `ring_source`, reopening with backoff, to come back up, and
+    /// then for its source's poll on coming up.
+    async fn wait_until_up(ring_source: &RingSource, source: &mut Deferred<SlackPoller>) {
+        let came_up = tokio::time::timeout(Duration::from_secs(60), async {
+            while !ring_source.is_up() {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        })
+        .await;
+
+        assert!(came_up.is_ok(), "the doorbell is still down");
+
+        let _polled = tokio::time::timeout(Duration::from_secs(5), source.next()).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_polls_at_its_own_pace_while_the_doorbell_is_down_and_on_rings_once_back() {
+        let (slack, client) = fake(200);
+        let (pubsub, ring_source) = doorbell().await;
+        let mut source = rung_source(&client, &ring_source, None);
+        ring_source.open().await;
+        next_update(&mut source).await;
+        let _idle = tokio::time::timeout(Duration::from_secs(5), source.next()).await;
+
+        let unrung = testing::ago(1);
+        slack.post(unrung, None, USER, "deploy done");
+        pubsub.state().failing = true;
+        let failing_at = Instant::now();
+        let caught = next_update(&mut source).await.unwrap();
+        let caught_after = failing_at.elapsed();
+        pubsub.state().failing = false;
+        wait_until_up(&ring_source, &mut source).await;
+        let rung = testing::ago(0);
+        slack.post(rung, None, USER, "rolled back");
+        ring(&pubsub, rung);
+        let rung_at = Instant::now();
+        let answered = next_update(&mut source).await.unwrap();
+
+        assert_eq!(testing::ids(&caught.events), [unrung.to_string()]);
+        assert!(
+            caught_after > pubsub::engine::DOWN_AFTER,
+            "{caught_after:?}"
+        );
+        assert!(caught_after < rings::DEFAULT_SAFETY_NET, "{caught_after:?}");
+        assert_eq!(testing::ids(&answered.events), [rung.to_string()]);
+        assert!(rung_at.elapsed() < Duration::from_secs(30));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn next_reads_a_rung_edit_off_the_page_on_its_own() {
         let (slack, client) = fake(2);

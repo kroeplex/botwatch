@@ -221,7 +221,10 @@ command sources need.
      starts with the select instead. Replays riding along, and quiet reports,
      never start it.
    - Checkpoints, failures and what the services report never start the
-     linger.
+     linger, nor move the quiet timeout.
+   - Both are timed on the runtime's monotonic clock, which stops while the
+     machine sleeps, so a run that spans a sleep lasts that much longer by
+     the wall clock.
    - If every source fails first, the run still lasts the quiet timeout, so a
      loop around botwatch is paced rather than spinning. Once the linger has
      started, the last source failing departs at once.
@@ -1286,10 +1289,12 @@ differs only where this section says.
   still in flight is abandoned, and its messages lapse with the subscription's
   own deadline.
 - **Down isn't failed.** A feed is down when it can't open within 10s, or
-  when pulls have failed for 30s in a row; a hung pull was failing from when
-  it began. Until then, a failed call is tried again after 1s. It reopens
-  with a backoff that doubles from 1s up to a minute, reset once a pull
-  succeeds, and recovers within the run. Each time it goes
+  when pulls have failed for 30s in a row. A pull the client's own timeout
+  ends had hung, so it was failing from when it began; one whose connection
+  the OS times out, as after the machine sleeps, is failing only from then,
+  like any other transport error. Until then, a failed call is tried again
+  after 1s. It reopens with a backoff that doubles from 1s up to a minute,
+  reset once a pull succeeds, and recovers within the run. Each time it goes
   down, the run writes `botwatch.source_down` under the source's key, or for
   the doorbell, `botwatch.doorbell_failed`, as it happens, never buffered, and
   never waking the caller, so a broken subscription is never silent.
