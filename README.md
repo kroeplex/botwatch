@@ -86,15 +86,35 @@ a hosted service. botwatch is a small, one-shot command-line tool.
 
 ## Install
 
-botwatch is a single binary, built from source with Rust 1.96 or later. It
-isn't on crates.io yet, so from a clone of this repository:
+botwatch is a single binary. Each
+[release](https://github.com/kroeplex/botwatch/releases) has one for macOS on
+Apple silicon (`aarch64-apple-darwin`) and Linux on x86-64 and ARM64
+(`x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`), as
+`botwatch-<tag>-<target>.tar.gz`, with a `SHA256SUMS` file to check it
+against. With `tag` set to the release's tag and `target` to your platform's:
 
 ```console
-$ cargo install --path crates/botwatch-cli
+$ base="https://github.com/kroeplex/botwatch/releases/download/$tag"
+$ curl -fsSL --remote-name-all "$base/botwatch-$tag-$target.tar.gz" "$base/SHA256SUMS"
+$ sha256sum --check --ignore-missing SHA256SUMS
+$ tar -xzf "botwatch-$tag-$target.tar.gz"
+$ mv "botwatch-$tag-$target/botwatch" ~/.local/bin/
+```
+
+Any directory on your `PATH` does in place of `~/.local/bin`. The Linux
+binaries are built against Ubuntu 24.04's glibc, so an older glibc may not run
+them.
+
+Elsewhere, build it from source with Rust 1.96 or later. botwatch isn't on
+crates.io yet, so Cargo installs the tag from this repository:
+
+```console
+$ cargo install --locked --git https://github.com/kroeplex/botwatch --tag "$tag" botwatch-cli
 ```
 
 That installs `botwatch` into Cargo's bin directory, `~/.cargo/bin` by
-default. To build it in place instead, `cargo build --release` writes it to
+default. From a clone, `cargo install --path crates/botwatch-cli` installs the
+checkout instead, and `cargo build --release` builds it in place, at
 `target/release/botwatch`.
 
 For Slack, set `SLACK_TOKEN` to a bot or user token with the history scope for

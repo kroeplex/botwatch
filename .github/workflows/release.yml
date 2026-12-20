@@ -1,0 +1,77 @@
+name: Release
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+*'
+permissions:
+  contents: read
+jobs:
+
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+    env:
+      ASSET: botwatch-${{ github.ref_name }}-${{ matrix.target }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the botwatch binary
+        run: cargo build --release --locked -p botwatch-cli
+      - name: Check the binary's version is the tag
+        run: |
+          version="$(target/release/botwatch --version)"
+          if [[ "${version}" != "botwatch ${TAG}" ]]; then
+            echo "::error::The binary reports '${version}', not the tag ${TAG}."
+            exit 1
+          fi
+      - name: Package the binary
+        run: |
+          mkdir -p "dist/${ASSET}"
+          cp target/release/botwatch LICENSE "dist/${ASSET}/"
+          tar -czf "dist/${ASSET}.tar.gz" -C dist "${ASSET}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ASSET }}
+          path: dist/${{ env.ASSET }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Write SHA256SUMS
+        working-directory: dist
+        run: sha256sum -- *.tar.gz > SHA256SUMS
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ## Semver marks a prerelease with a `-` before any `+` build metadata.
+          prerelease=()
+          if [[ "${TAG%%+*}" == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
+          gh release create "${TAG}" dist/*.tar.gz dist/SHA256SUMS \
+            --repo "${GITHUB_REPOSITORY}" \
+            --verify-tag \
+            --title "${TAG}" \
+            --notes "Changes: [CHANGELOG.md](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/blob/${TAG}/CHANGELOG.md)." \
+            "${prerelease[@]}"
