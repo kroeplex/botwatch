@@ -12,6 +12,8 @@ use serde::Serializer;
 use serde_json::Map;
 use serde_json::Value;
 
+use crate::source;
+
 /// A JSON object, as a record is.
 pub type Object = Map<String, Value>;
 
@@ -98,7 +100,7 @@ pub enum PatternError {
     NotScalar(Value),
 
     /// It doesn't compile.
-    #[error("not a regular expression: {0}")]
+    #[error("not a regular expression")]
     Invalid(#[from] regex::Error),
 }
 
@@ -145,7 +147,7 @@ impl<'de> Deserialize<'de> for Pattern {
         let text = scalar_text(&value)
             .ok_or_else(|| serde::de::Error::custom(PatternError::NotScalar(value.clone())))?;
 
-        Self::new(&text).map_err(serde::de::Error::custom)
+        Self::new(&text).map_err(|error| serde::de::Error::custom(source::chain(&error)))
     }
 }
 

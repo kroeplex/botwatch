@@ -27,6 +27,7 @@ use crate::record;
 use crate::record::Record;
 use crate::record::RunEvent;
 use crate::registry::Keep;
+use crate::source;
 use crate::source::BoxSource;
 use crate::source::ErasedStep;
 use crate::source::SourceError;
@@ -528,8 +529,10 @@ async fn handle(
         }
         Ok(Ok(Step::Done)) => None,
         Ok(Err(error)) => {
-            tracing::error!("source {key} failed: {error}");
-            ledger.report(key, &failure(error.to_string())).await?;
+            let message = source::chain(&error);
+
+            tracing::error!("source {key} failed: {message}");
+            ledger.report(key, &failure(message)).await?;
 
             None
         }
@@ -658,6 +661,8 @@ mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
 
+    use crate::http;
+    use crate::http::HttpError;
     use crate::source::ErasedSource;
 
     #[derive(Clone, Default)]
@@ -880,6 +885,47 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("a scripted panic")
+        );
+    }
+
+    /// A source that fails as soon as it's called, as `error` says.
+    struct Failing(Option<HttpError>);
+
+    impl ErasedSource for Failing {
+        fn next(&mut self) -> BoxFuture<'_, Result<ErasedStep, SourceError>> {
+            let error = self.0.take().expect("a failed source isn't called again");
+
+            Box::pin(async move { Err(SourceError::Failed(Box::new(error))) })
+        }
+
+        fn saved(&mut self) {}
+    }
+
+    #[tokio::test]
+    async fn run_reports_a_failure_with_its_causes() {
+        let client = http::client(Duration::from_secs(5), Duration::from_secs(5)).unwrap();
+        let unsendable = http::attempt(client.get("api.github.com/rate_limit"))
+            .await
+            .unwrap_err();
+        let (mut plan, _) = plan(vec![], false, Ack::Explicit);
+        plan.sources = vec![(KEY.to_owned(), Box::new(Failing(Some(unsendable))))];
+        let out = Shared::default();
+
+        run(
+            plan,
+            StateFile::default(),
+            None,
+            Writer::spawn(out.clone()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+        let records = out.records();
+        assert_eq!(records[0].event["type"], record::SOURCE_FAILED);
+        assert_eq!(
+            records[0].event["error"],
+            "sending a request: builder error: relative URL without a base"
         );
     }
 
