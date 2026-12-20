@@ -1776,7 +1776,10 @@ impl SourceType for CommandType {
             .map(|source| build_source(source, defaults, &stored, policy, &configs.directory))
             .collect();
 
-        Ok(Built::new(sources?))
+        Ok(Built {
+            sources: sources?,
+            ..Built::default()
+        })
     }
 }
 

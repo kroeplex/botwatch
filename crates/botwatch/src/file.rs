@@ -989,7 +989,10 @@ impl SourceType for FileType {
             .map(|source| build_source(source, configs.defaults.as_ref(), &stored, policy))
             .collect();
 
-        Ok(Built::new(sources?))
+        Ok(Built {
+            sources: sources?,
+            ..Built::default()
+        })
     }
 }
 

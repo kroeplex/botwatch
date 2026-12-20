@@ -62,39 +62,18 @@ pub struct Configs {
 /// Stored source states, by key, each tagged with its type.
 pub type Stored = BTreeMap<String, Value>;
 
-/// Which of a type's stored states, of sources no longer configured, a save keeps.
-pub trait Keep: Send + Sync {
-    /// Whether a save keeps `state`, stored under `key` by a source no longer configured,
-    /// given the configured sources that have saved an update in this run.
-    fn keeps(&self, key: &str, state: &Value, started: &BTreeSet<String>) -> bool;
-}
+/// The stored states of sources no longer configured that a type still needs, by key, each
+/// with the key of the configured source that needs it: a save keeps the state until that
+/// source's first update is saved, as a removed thread's is kept until its conversation's top
+/// level has seeded from it.
+pub type Keep = BTreeMap<String, String>;
 
-/// The rule of a type that keeps none of its stored states no longer configured.
-pub struct KeepNone;
-
-impl Keep for KeepNone {
-    fn keeps(&self, _key: &str, _state: &Value, _started: &BTreeSet<String>) -> bool {
-        false
-    }
-}
-
-/// The sources a type built, by key, and its rule for the stored states it still needs.
+/// The sources a type built, by key, and the stored states of sources no longer configured
+/// that it still needs kept.
+#[derive(Default)]
 pub struct Built {
     pub sources: Vec<(String, BoxSource)>,
-
-    /// Which of its stored states no longer configured a save keeps, such as a removed
-    /// thread's until its conversation's top level has seeded from it.
-    pub keep: Box<dyn Keep>,
-}
-
-impl Built {
-    /// `sources`, keeping none of the type's stored states no longer configured.
-    pub fn new(sources: Vec<(String, BoxSource)>) -> Self {
-        Self {
-            sources,
-            keep: Box::new(KeepNone),
-        }
-    }
+    pub keep: Keep,
 }
 
 /// A source type: it reads its sources' configs and its defaults, and builds all of its
@@ -126,20 +105,6 @@ pub trait SourceType: Send + Sync {
         policy: Policy,
         services: &Services,
     ) -> Result<Built, ConfigError>;
-}
-
-/// Each built type's keep rule, applied to a stored state by its `type`. A state of a type
-/// with no source configured isn't kept.
-struct ByType(BTreeMap<&'static str, Box<dyn Keep>>);
-
-impl Keep for ByType {
-    fn keeps(&self, key: &str, state: &Value, started: &BTreeSet<String>) -> bool {
-        state
-            .get("type")
-            .and_then(Value::as_str)
-            .and_then(|kind| self.0.get(kind))
-            .is_some_and(|rule| rule.keeps(key, state, started))
-    }
 }
 
 /// Why a watch set's services or sources couldn't be started.
@@ -353,7 +318,7 @@ impl Registry {
     }
 
     /// Builds the sources of each type in `by_type`, from its stored states in `stored`, in
-    /// `config`'s order, with a keep rule that applies each type's to its own states.
+    /// `config`'s order, keeping the stored states each type still needs.
     fn build(
         &self,
         config: &Config,
@@ -363,7 +328,7 @@ impl Registry {
         services: &Services,
     ) -> Result<Built, ConfigError> {
         let mut sources = Vec::new();
-        let mut rules = BTreeMap::new();
+        let mut keep = Keep::new();
 
         for (source_type, configs) in by_type {
             let kind = source_type.kind();
@@ -377,7 +342,7 @@ impl Registry {
             let built = source_type.build(configs, of_type, policy, services)?;
 
             sources.extend(built.sources);
-            rules.insert(kind, built.keep);
+            keep.extend(built.keep);
         }
 
         let order: Vec<String> = self
@@ -394,10 +359,7 @@ impl Registry {
                 .then_with(|| left.cmp(right))
         });
 
-        Ok(Built {
-            sources,
-            keep: Box::new(ByType(rules)),
-        })
+        Ok(Built { sources, keep })
     }
 
     /// Starts every source `config` watches, from `stored`, for `policy`: first the services
@@ -504,19 +466,10 @@ mod tests {
         quiet_after: Option<Span>,
     }
 
-    /// Keeps every stored state it's asked about.
-    struct KeepAll;
-
-    impl Keep for KeepAll {
-        fn keeps(&self, _key: &str, _state: &Value, _started: &BTreeSet<String>) -> bool {
-            true
-        }
-    }
-
     /// A test type whose sources are named, keyed `<kind>:<name>`, with a `quiet_after` its
     /// defaults can give. They need the clock; one named `broken` can't be built; the type
-    /// keeps every state of its own no longer configured, and logs the stored states it's
-    /// given.
+    /// keeps each state of its own no longer configured for its first source, and logs the
+    /// stored states it's given.
     struct Named {
         kind: &'static str,
         log: Log,
@@ -568,7 +521,7 @@ mod tests {
             let clock: Option<&Clock> = services.get("clock");
             assert!(clock.is_some(), "built without the clock");
 
-            self.log.lock().unwrap().extend(stored.into_keys());
+            self.log.lock().unwrap().extend(stored.keys().cloned());
 
             let mut sources: Vec<(String, BoxSource)> = Vec::new();
 
@@ -582,10 +535,19 @@ mod tests {
                 sources.push((key, Box::new(Idle)));
             }
 
-            Ok(Built {
-                sources,
-                keep: Box::new(KeepAll),
-            })
+            let first = sources.first().map(|(key, _source)| key.clone());
+
+            let keep = stored
+                .into_keys()
+                .filter(|key| {
+                    !sources
+                        .iter()
+                        .any(|(configured, _source)| configured == key)
+                })
+                .filter_map(|key| Some((key, first.clone()?)))
+                .collect();
+
+            Ok(Built { sources, keep })
         }
     }
 
@@ -697,8 +659,6 @@ mod tests {
             .unwrap();
         services.close().await;
 
-        let started = BTreeSet::new();
-        let keeps = |key: &str| built.keep.keeps(key, &stored[key], &started);
         assert_eq!(keys(&built), ["counter:b", "tally:a", "counter:a"]);
         assert_eq!(
             *log.lock().unwrap(),
@@ -710,8 +670,13 @@ mod tests {
                 "closed clock",
             ]
         );
-        assert!(keeps("counter:gone"));
-        assert!(!keeps("file:/var/log/app.jsonl"));
+        assert_eq!(
+            built.keep,
+            Keep::from([
+                ("counter:gone".to_owned(), "counter:b".to_owned()),
+                ("tally:gone".to_owned(), "tally:a".to_owned()),
+            ])
+        );
     }
 
     #[tokio::test]
