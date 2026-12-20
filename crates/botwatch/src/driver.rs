@@ -12,6 +12,7 @@ use tokio::time::Instant;
 
 use crate::delay::Delay;
 use crate::delay::Held;
+use crate::source;
 use crate::source::BoxError;
 use crate::source::Next;
 use crate::source::Source;
@@ -241,10 +242,12 @@ impl<P: Poller> Driver<P> {
     ) -> Result<Option<DriverStep<P>>, SourceError> {
         let step = match polled {
             Err(PollError::Transient(error)) if !self.pacing.once => {
-                self.failures += 1;
-                tracing::warn!("{error}");
+                let message = source::chain(&*error);
 
-                (self.failures == DOWN_AFTER).then(|| Step::Down(error.to_string()))
+                self.failures += 1;
+                tracing::warn!("{message}");
+
+                (self.failures == DOWN_AFTER).then(|| Step::Down(message))
             }
             Err(PollError::Transient(error) | PollError::Fatal(error)) => {
                 return Err(SourceError::Failed(error));
