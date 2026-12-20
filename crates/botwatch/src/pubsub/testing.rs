@@ -180,7 +180,7 @@ impl FakePubSub {
 
     /// Runs `hook` once a pull next delivers messages, just before it answers, where a call
     /// from another thread could land before the puller sees the answer.
-    pub fn on_next_delivery(&self, hook: impl FnOnce() + Send + 'static) {
+    pub fn hook_next_delivery(&self, hook: impl FnOnce() + Send + 'static) {
         *self.on_delivery.lock().unwrap() = Some(Box::new(hook));
     }
 

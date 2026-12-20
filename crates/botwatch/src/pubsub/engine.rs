@@ -491,8 +491,9 @@ impl FeedShared {
     }
 
     /// Sets the lease on `ack_ids` in the background, as a call that a hand-back waits for,
-    /// so that none lands after it.
-    fn set_lease(&self, ack_ids: Vec<String>, failure: &str) {
+    /// so that none lands after it. It takes the feed's state so that it's started under its
+    /// lock.
+    fn set_lease(&self, _locked: &FeedState, ack_ids: Vec<String>, failure: &str) {
         let api = self.api.clone();
         let subscription = self.subscription.clone();
         let failure = format!("{subscription}: {failure}");
@@ -513,7 +514,7 @@ impl FeedShared {
         let leased: Vec<String> = state.leased.iter().cloned().collect();
 
         if !leased.is_empty() {
-            self.set_lease(leased, "cannot renew leases");
+            self.set_lease(&state, leased, "cannot renew leases");
         }
     }
 
@@ -565,7 +566,7 @@ impl FeedShared {
             self.hand_back(ack_ids);
         } else if !ack_ids.is_empty() {
             state.leased.extend(ack_ids.iter().cloned());
-            self.set_lease(ack_ids, "cannot lease messages");
+            self.set_lease(&state, ack_ids, "cannot lease messages");
 
             if self.mode == Mode::Report && state.renewer.is_none() {
                 state.renewer = Some(tokio::spawn(self.clone().renew()).abort_handle());
@@ -667,6 +668,7 @@ impl FeedShared {
             }
 
             let leased: Vec<String> = std::mem::take(&mut state.leased).into_iter().collect();
+
             self.hand_back(leased);
         }
     }
@@ -728,7 +730,15 @@ impl Feed {
 
         let pulling = self.pulling.get_or_insert_with(|| {
             let task = shared.calls.spawn_pull(shared.clone().pull_some(until_any));
-            shared.lock().puller = Some(task.abort_handle());
+            let mut state = shared.lock();
+
+            // A pull on a feed already closed is stopped at once, as closing stops one, so that
+            // closing ends every pull.
+            if state.is_closed {
+                task.abort();
+            } else {
+                state.puller = Some(task.abort_handle());
+            }
 
             task
         });
@@ -1439,7 +1449,7 @@ mod tests {
         };
 
         let _waited = feed.pull(Some(Duration::from_millis(10)), true).await;
-        fake.on_next_delivery({
+        fake.hook_next_delivery({
             let closing = closing.clone();
 
             // As another thread would: the source drops its feed, and the engine starts
@@ -1454,6 +1464,29 @@ mod tests {
         let closed = closing.await;
 
         assert_eq!(closed, [(vec!["ack-1".to_owned()], 0)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pull_stops_at_once_on_a_feed_already_closed() {
+        let fake = FakePubSub::new();
+        fake.publish(b"slowly leased", &[]);
+        fake.gate_leases(false);
+        let (engine, _outages) = Engine::new(fake.clone());
+        let mut feed = feed(&engine, Some(TOPIC));
+
+        // The lease held back keeps the engine's drain waiting while the feed, closed, pulls.
+        let _pulled = feed.pull(None, true).await.unwrap();
+        let closing = tokio::spawn({
+            let engine = engine.clone();
+
+            async move { close(&engine).await }
+        });
+        settle().await;
+        let pulled = feed.pull(Some(Duration::from_secs(1)), true).await;
+        let closed = tokio::time::timeout(DRAIN_TIMEOUT * 2, closing).await;
+
+        assert!(matches!(pulled, Err(PubSubError::Failed(_))), "{pulled:?}");
+        assert!(closed.is_ok());
     }
 
     #[tokio::test(start_paused = true)]
