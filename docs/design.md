@@ -1690,14 +1690,15 @@ delivered like events without ever waking the caller. Its file, git and Pub/Sub
 sources have a delay, so holds are saved, and resumed, across runs that end and
 runs that are killed, and its git history has a merge. Its subscription holds a
 message published before the source started, which is never reported, and
-delivers what's leased again twice along the way. Its IAM source watches one
-member on a bucket whose bindings are granted, revoked, retitled and changed
-for that member and another. Its command sources poll a status file's text,
-with a delay, and a file of jobs as JSON lines, which come and go, one of them
-coming back, and stream a JSON-lines file through `tail`, with a delay, from a
-cursor it resumes inclusively, each step ending on a record it reports. Its
-Slack sources have a doorbell, rung for each post and edit, on the engine the
-Pub/Sub source uses. Where the spec's form rests on a saved state, the activity
-waits for a run to leave it, as no later kill can undo: a top-level post that
-scrolls a message out of the shared page waits until the message is read at its
-last edit, and the push waits until the pull request's head is saved.
+delivers what's leased again twice along the way; its leases lapse between
+runs. Its IAM source watches one member on a bucket whose bindings are granted,
+revoked, retitled and changed for that member and another. Its command sources
+poll a status file's text, with a delay, and a file of jobs as JSON lines,
+which come and go, one of them coming back, and stream a JSON-lines file
+through `tail`, with a delay, from a cursor it resumes inclusively, each step
+ending on a record it reports. Its Slack sources have a doorbell, rung for each
+post and edit, on the engine the Pub/Sub source uses. Where the spec's form
+rests on a saved state, the activity waits for a run to leave it, as no later
+kill can undo: a top-level post that scrolls a message out of the shared page
+waits until the message is read at its last edit, and the push waits until the
+pull request's head is saved.

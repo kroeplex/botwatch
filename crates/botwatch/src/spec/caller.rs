@@ -769,11 +769,10 @@ impl Caller {
 
         let left = spawn(job).await;
 
-        // A run killed hard never hands its leases back, so they lapse, as they would in
-        // Pub/Sub before a caller ran botwatch again.
-        if left.is_killed && kill.is_some_and(|(_after, kill)| kill != Kill::Soft) {
-            self.apis.pubsub.expire_leases();
-        }
+        // Pub/Sub's leases lapse between runs, as they would before a caller ran botwatch
+        // again: a run killed hard never hands its leases back, and a pull still in flight as
+        // a run ends is abandoned, what it leased lapsing with the subscription's deadline.
+        self.apis.pubsub.expire_leases();
 
         let is_tried = left.is_killed || !left.lines.is_empty();
         self.kills += usize::from(kill.is_some() && is_tried);
