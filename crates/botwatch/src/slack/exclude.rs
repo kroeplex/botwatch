@@ -34,8 +34,8 @@ pub enum RuleError {
     #[error("an exclude rule needs at least one field")]
     Empty,
 
-    /// Its `text` isn't a pattern 0.x read. The cause is in the message, since serde shows
-    /// only that.
+    /// Its `text` isn't a pattern a config can give. The cause is in the message, since serde
+    /// shows only that.
     #[error("{}", source::chain(.0))]
     Text(PatternError),
 }
@@ -166,23 +166,15 @@ mod tests {
     }
 
     #[test]
-    fn matches_reads_pythons_lookarounds() {
-        let operators_only = rule(serde_json::json!({
+    fn deserialize_refuses_a_lookaround_saying_so() {
+        let error = rule(serde_json::json!({
             "user": "U0123BOT",
             "text": "^(?!\\[_Operator_ )",
         }))
-        .unwrap();
+        .unwrap_err()
+        .to_string();
 
-        assert!(operators_only.matches(&message("U0123BOT", None, "on it")));
-        assert!(!operators_only.matches(&message("U0123BOT", None, "[_Operator_ o5xzj] on it")));
-    }
-
-    #[test]
-    fn matches_reads_a_class_as_pythons_re_does() {
-        let relayed = rule(serde_json::json!({"text": "^[[]bot]"})).unwrap();
-
-        assert!(relayed.matches(&message("U0456ABC", None, "[bot] on it")));
-        assert!(!relayed.matches(&message("U0456ABC", None, "on it")));
+        assert!(error.contains("lookarounds aren't supported"), "{error}");
     }
 
     #[test]

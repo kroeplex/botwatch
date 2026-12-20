@@ -191,6 +191,35 @@ fn file_include_matches_a_non_string_value_as_its_json_text() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn file_include_refuses_a_lookaround_or_a_backreference_saying_so() {
+    Harness::test(|harness| {
+        let log = harness.write("log.jsonl", &transcript::turns(1..=2));
+
+        for (pattern, feature) in [
+            ("(?!progress).*", "lookarounds"),
+            (r"(\w+)-\1", "backreferences"),
+        ] {
+            let mut source = config::file_from_start(&log);
+            source["include"] = serde_json::json!([{"type": pattern}]);
+            harness.configure(&config::watching(&[source], config::AWAKE));
+
+            let finished = harness.watch(&[]);
+
+            finished.assert_code(2);
+            assert_eq!(finished.records(), []);
+            assert!(
+                finished
+                    .stderr
+                    .contains(&format!("{feature} aren't supported")),
+                "{}",
+                finished.stderr
+            );
+        }
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn file_fields_keep_just_the_paths_given_nested_as_they_were() {
     Harness::test(|harness| {
         let line = serde_json::json!({

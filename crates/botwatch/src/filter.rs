@@ -83,7 +83,7 @@ pub fn scalar_text(value: &Value) -> Option<String> {
     }
 }
 
-/// A regular expression a value must match in full, as Python's `re.fullmatch` reads it.
+/// A regular expression, in the `regex` crate's syntax, that a value must match in full.
 /// One written as a number, boolean or null is taken as its JSON text, such as `false`, and
 /// written back as a string.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -250,11 +250,12 @@ mod tests {
     }
 
     #[test]
-    fn includes_matches_a_lookahead() {
-        let filter = filter(r#"[{"type": "(?!progress).*"}]"#, None);
+    fn deserialize_refuses_a_lookahead_saying_so() {
+        let error = serde_json::from_str::<IncludeRule>(r#"{"type": "(?!progress).*"}"#)
+            .unwrap_err()
+            .to_string();
 
-        assert!(filter.includes(&object(r#"{"type": "assistant"}"#)));
-        assert!(!filter.includes(&object(r#"{"type": "progress"}"#)));
+        assert!(error.contains("lookarounds aren't supported"), "{error}");
     }
 
     #[test]

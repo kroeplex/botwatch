@@ -851,8 +851,8 @@ symlinks, and polling follows a symlinked one.
 - **Include rules** (`filter.rs`, shared with the Pub/Sub and command
   sources). A rule maps field paths to patterns.
   A record matches a rule when every path exists in it and its value matches
-  the pattern in full, as a regular expression; it's reported when it matches
-  any rule, or always without any.
+  the pattern in full, as a regular expression in the `regex` crate's syntax;
+  it's reported when it matches any rule, or always without any.
   - A path is dotted object keys, such as `message.stop_reason`. It doesn't go
     into arrays, and a key that contains `.` can't be addressed.
   - A string value is matched as it is, and a number, boolean or null as its
@@ -1290,7 +1290,7 @@ everything a run does, in `crates/botwatch/src/`:
 | `writer.rs` | The output's writer thread |
 | `delay.rs` | The capped delay's timing, shared by the file, git, Pub/Sub and command sources |
 | `filter.rs` | Include rules and fields, for the file, Pub/Sub and command sources |
-| `pattern.rs` | A config's regular expressions, translated where Rust's syntax reads them differently from Python's `re` |
+| `pattern.rs` | A config's regular expressions, in the `regex` crate's syntax, refusing a lookaround or a backreference by name |
 | `files.rs` | The atomic file write, the lock on a config's directory, and random names |
 | `http.rs` | HTTP calls for the API clients, retried by each service's rules |
 | `gcp.rs` | What the Google Cloud clients share: their authorization, its errors, `MAX_AUTH_FAILURES`, and reading Google's responses and the `Date` header |
