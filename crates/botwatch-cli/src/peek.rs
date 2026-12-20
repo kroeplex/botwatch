@@ -106,6 +106,7 @@ fn without_delays(config: &Config) -> Config {
         .iter()
         .cloned()
         .map(|source| match source {
+            SourceConfig::Slack(_) => source,
             SourceConfig::File(mut source) => {
                 source.delay = Some(Span::default());
 

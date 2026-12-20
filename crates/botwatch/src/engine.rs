@@ -26,6 +26,7 @@ use crate::quiet::Activity;
 use crate::record;
 use crate::record::Record;
 use crate::record::RunEvent;
+use crate::registry::Keep;
 use crate::source;
 use crate::source::BoxSource;
 use crate::source::ErasedStep;
@@ -80,7 +81,7 @@ pub struct Run {
     pub sources: Vec<(String, BoxSource)>,
 
     /// Stored states of sources no longer configured that a source type still needs kept.
-    pub keep: BTreeSet<String>,
+    pub keep: Keep,
 
     /// The run's services, in the order they were started.
     pub services: Vec<Box<dyn Service>>,
@@ -153,7 +154,7 @@ pub(crate) fn failure_id() -> String {
 /// whatever has been written is in the saved buffer until acknowledged.
 struct Ledger {
     watched: Vec<Watched>,
-    keep: BTreeSet<String>,
+    keep: Keep,
     ack: Ack,
     loaded: StateFile,
     store: Option<StateStore>,
@@ -167,6 +168,9 @@ struct Ledger {
 
     /// Each configured source's activity: as loaded, or else from the run's start.
     active: BTreeMap<String, Activity>,
+
+    /// The sources that have saved an update.
+    started: BTreeSet<String>,
 
     /// The `seq` of each buffered event this run replays.
     replayed: BTreeSet<u64>,
@@ -213,6 +217,7 @@ impl Ledger {
             writer,
             latest,
             active,
+            started: BTreeSet::new(),
             replayed: BTreeSet::new(),
             is_woken: false,
         }
@@ -245,6 +250,14 @@ impl Ledger {
         self.state.next_seq.unwrap_or_else(state::clock_seq)
     }
 
+    /// Whether the stored state of `key`, a source no longer configured, is still kept: until
+    /// the source that needs it has saved an update.
+    fn is_kept(&self, key: &str) -> bool {
+        self.keep
+            .get(key)
+            .is_some_and(|needed_by| !self.started.contains(needed_by))
+    }
+
     /// The source states to save: each configured source's latest, and the stored states its
     /// type still needs kept.
     fn kept_sources(&self, latest: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
@@ -252,13 +265,29 @@ impl Ledger {
             .loaded
             .sources
             .iter()
-            .filter(|(key, _state)| self.keep.contains(*key))
+            .filter(|(key, _state)| self.is_kept(key))
             .map(|(key, state)| (key.clone(), state.clone()))
             .collect();
 
         sources.extend(latest.clone());
 
         sources
+    }
+
+    /// The activity to save: each configured source's, and each kept state's, so that a source
+    /// removed and added again starts afresh.
+    fn kept_active(&self, active: &BTreeMap<String, Activity>) -> BTreeMap<String, Activity> {
+        let mut kept: BTreeMap<String, Activity> = self
+            .loaded
+            .active
+            .iter()
+            .filter(|(key, _activity)| self.is_kept(key))
+            .map(|(key, activity)| (key.clone(), *activity))
+            .collect();
+
+        kept.extend(active.clone());
+
+        kept
     }
 
     /// Saves `state`, off the event loop.
@@ -315,7 +344,7 @@ impl Ledger {
 
         let state = StateFile {
             sources: self.kept_sources(&latest),
-            active: active.clone(),
+            active: self.kept_active(&active),
             buffer,
             next_seq: Some(first + records.len() as u64),
             generation: None,
@@ -337,6 +366,8 @@ impl Ledger {
         key: &str,
         update: Update<Value, Value>,
     ) -> Result<Vec<Record>, RunError> {
+        self.started.insert(key.to_owned());
+
         let mut latest = self.latest.clone();
         latest.insert(key.to_owned(), update.state);
 
@@ -431,7 +462,7 @@ impl Ledger {
     async fn finish(&mut self) -> Result<StateFile, RunError> {
         let state = StateFile {
             sources: self.kept_sources(&self.latest),
-            active: self.active.clone(),
+            active: self.kept_active(&self.active),
             buffer: self.final_buffer(),
             next_seq: Some(self.next_seq()),
             generation: None,
@@ -722,7 +753,7 @@ mod tests {
                 quiet_after: None,
             }],
             sources: vec![(KEY.to_owned(), Box::new(source))],
-            keep: BTreeSet::new(),
+            keep: Keep::new(),
             services: Vec::new(),
         };
 
@@ -1159,5 +1190,50 @@ mod tests {
         assert_eq!(saved.sources, finished.sources);
         assert_eq!(saved.buffer.len(), 1);
         assert!(saved.generation.is_some());
+    }
+
+    /// The final save of a run whose one source takes `steps`, from a state holding a removed
+    /// source's state and activity, kept until the source saves an update.
+    async fn run_keeping(steps: Vec<ErasedStep>) -> StateFile {
+        const REMOVED: &str = "file:/home/me/old-session.jsonl";
+
+        let (mut plan, _) = plan(steps, false, Ack::Explicit);
+        plan.keep = Keep::from([(REMOVED.to_owned(), KEY.to_owned())]);
+
+        let state = StateFile {
+            sources: BTreeMap::from([(
+                REMOVED.to_owned(),
+                serde_json::json!({"type": "file", "offset": 5}),
+            )]),
+            active: BTreeMap::from([(REMOVED.to_owned(), Activity::at(Time::now()))]),
+            ..StateFile::default()
+        };
+
+        let outcome = run(
+            plan,
+            state,
+            None,
+            Writer::spawn(Shared::default()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+        let Outcome::Finished(finished) = outcome else {
+            panic!("stopped");
+        };
+
+        finished
+    }
+
+    #[tokio::test]
+    async fn run_keeps_a_needed_state_until_the_source_needing_it_saves() {
+        let unstarted = run_keeping(Vec::new()).await;
+        let started = run_keeping(vec![update(0, vec![])]).await;
+
+        assert_eq!(unstarted.sources.len(), 1);
+        assert_eq!(unstarted.active.len(), 2);
+        assert_eq!(started.sources.keys().collect::<Vec<_>>(), [KEY]);
+        assert_eq!(started.active.keys().collect::<Vec<_>>(), [KEY]);
     }
 }

@@ -19,6 +19,7 @@ pub mod file;
 pub mod git;
 pub mod command;
 pub mod github;
+pub mod slack;
 pub mod config;
 pub mod registry;
 pub mod record;
