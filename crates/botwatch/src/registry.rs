@@ -2,7 +2,6 @@
 //! once, since a type's sources can depend on each other.
 
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use serde_json::Value;
@@ -22,12 +21,18 @@ pub struct Context {
     pub config_directory: PathBuf,
 }
 
+/// The stored states of sources no longer configured that a type still needs, by key, each
+/// with the key of the configured source that needs it: a save keeps the state until that
+/// source's first update is saved, as a removed thread's is kept until its conversation's top
+/// level has seeded from it.
+pub type Keep = BTreeMap<String, String>;
+
 /// The sources a type built, by key, and the stored states of sources no longer configured
 /// that it still needs kept.
 #[derive(Default)]
 pub struct Built {
     pub sources: Vec<(String, BoxSource)>,
-    pub keep: BTreeSet<String>,
+    pub keep: Keep,
 }
 
 /// Why the sources couldn't be built.
@@ -45,8 +50,7 @@ pub enum BuildError {
 /// A source type: it builds its sources from their configs and stored states.
 ///
 /// FIXME: RFC 0026's registry: `build` takes each type's raw config, so the closed
-/// `SourceConfig` enum moves to the CLI; `keep` becomes a rule; and a type declares the
-/// services it `needs`.
+/// `SourceConfig` enum moves to the CLI, and a type declares the services it `needs`.
 pub trait SourceType: Send + Sync {
     /// The config's `type` it builds.
     fn kind(&self) -> &'static str;
