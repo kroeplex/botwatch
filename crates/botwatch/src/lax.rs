@@ -1,6 +1,6 @@
 //! Integers read as 0.x read them, through pydantic's lax mode, so that a file means what it
-//! did there: a whole float, a boolean, or text such as `"26"` or `" 1_000 "` reads as the
-//! integer it names. Use it as `#[serde(deserialize_with = "lax::integer")]`.
+//! did there: a whole float, a boolean, or text such as `"26"`, `" 1_000 "` or `"26.0"` reads
+//! as the integer it names. Use it as `#[serde(deserialize_with = "lax::integer")]`.
 
 use std::fmt;
 
@@ -25,17 +25,23 @@ fn is_digits(digits: &str) -> bool {
             .all(|group| !group.is_empty() && group.chars().all(|digit| digit.is_ascii_digit()))
 }
 
-/// The integer `text` names, as pydantic reads one: around any whitespace, with a sign, or as
-/// a whole float such as `26.0`.
+/// The integer `text` names, as pydantic reads one: around any whitespace, with a sign, and
+/// with single underscores between its digits, and optionally a `.` and zeros after them.
 fn parse(text: &str) -> Option<i128> {
     let text = text.trim();
-    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
 
-    if is_digits(digits) {
-        text.replace('_', "").parse().ok()
-    } else {
-        text.parse().ok().and_then(whole)
-    }
+    let integral = match text.split_once('.') {
+        Some((integral, zeros)) if !zeros.is_empty() && zeros.bytes().all(|zero| zero == b'0') => {
+            integral
+        }
+        _ => text,
+    };
+
+    let digits = integral.strip_prefix(['+', '-']).unwrap_or(integral);
+
+    is_digits(digits)
+        .then(|| integral.replace('_', "").parse().ok())
+        .flatten()
 }
 
 struct Integer;
@@ -103,12 +109,13 @@ mod tests {
             serde_json::json!("+26"),
             serde_json::json!("2_6"),
             serde_json::json!("26.0"),
+            serde_json::json!("2_6.00"),
         ]
         .into_iter()
         .map(|json| pull(json).unwrap())
         .collect();
 
-        assert_eq!(read, vec![26; 7]);
+        assert_eq!(read, vec![26; 8]);
         assert_eq!(pull(serde_json::json!(true)).unwrap(), 1);
     }
 
@@ -119,6 +126,9 @@ mod tests {
             serde_json::json!("0x1a"),
             serde_json::json!("2__6"),
             serde_json::json!("twenty-six"),
+            serde_json::json!("2.6e1"),
+            serde_json::json!("26."),
+            serde_json::json!("26.5"),
             serde_json::json!(-26),
             serde_json::json!(null),
         ] {

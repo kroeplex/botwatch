@@ -10,6 +10,7 @@ use crate::github::events::EventType;
 use crate::github::events::GitHubEvent;
 use crate::pattern::Pattern;
 use crate::settings::InvalidSetting;
+use crate::source;
 
 /// The types of event with no login for a rule's `user` to match.
 const WITHOUT_USER: [EventType; 1] = [EventType::ChecksConcluded];
@@ -28,7 +29,7 @@ impl<'de> Deserialize<'de> for Search {
 
         Pattern::search(&text)
             .map(Self)
-            .map_err(|error| serde::de::Error::custom(format!("{error}: {}", error.source)))
+            .map_err(|error| serde::de::Error::custom(source::chain(&error)))
     }
 }
 

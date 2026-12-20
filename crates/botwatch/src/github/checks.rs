@@ -140,16 +140,13 @@ fn finished_at(
 
 /// The checks' conclusion, or `None` while it isn't known yet: while they are still running
 /// without a failure, or when there are none.
-///
-/// Only each check's newest run counts, as a workflow can run again for the same commit. A
-/// check suite still running means more checks may come, such as jobs that wait for others,
-/// so the checks haven't finished even when every check created so far has.
 pub fn conclude(
     runs: &[CheckRun],
     suites: &[CheckSuite],
     statuses: &[Status],
     now: Time,
 ) -> Option<Verdict> {
+    // Only each check's newest run counts, as a workflow can run again for the same commit.
     let mut by_id: Vec<&CheckRun> = runs.iter().collect();
     by_id.sort_by_key(|run| run.id);
 
@@ -178,6 +175,8 @@ pub fn conclude(
         )
         .collect();
 
+    // A check suite still running means more checks may come, such as jobs that wait for
+    // others, so the checks haven't finished even when every check created so far has.
     let is_running = !pending.is_empty() || suites.iter().any(|suite| is_running(suite, now));
 
     let failed: Vec<String> = failures

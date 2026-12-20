@@ -24,7 +24,7 @@ use serde_json::Value;
 use crate::config::SourceConfig;
 use crate::delay::Delay;
 use crate::delay::Held;
-use crate::driver::Driver;
+use crate::driver::Deferred;
 use crate::driver::Pacing;
 use crate::driver::PollError;
 use crate::driver::Polled;
@@ -51,10 +51,7 @@ use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::source;
 use crate::source::BoxSource;
-use crate::source::Next;
-use crate::source::Source;
 use crate::source::SourceError;
-use crate::source::Step;
 use crate::source::Update;
 use crate::time::Time;
 
@@ -81,10 +78,9 @@ pub struct CheckResult {
     pub conclusion: Option<Conclusion>,
 }
 
-/// How far a GitHub source has got: a time, and the events from then on already reported.
-///
-/// The time trails the newest event reported by up to ten seconds, so an event that becomes
-/// visible late is still listed by the next poll.
+/// How far a GitHub source has got: a time, trailing the newest event reported by up to ten
+/// seconds so that an event that becomes visible late is still listed by the next poll, and
+/// the events from then on already reported.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GitHubState {
@@ -185,11 +181,9 @@ struct Findings {
 }
 
 /// Folds one poll's findings into `state`: the listed events not yet reported, and the found
-/// ones, oldest first, and the state after them.
-///
-/// The state moves on to the newest event reported, but no further than `settled_before`. It
-/// remembers every event reported from there on, the head, and the checks unless `findings`
-/// has none.
+/// ones, oldest first, and the state after them, which moves on to the newest event reported,
+/// but no further than `settled_before`, and remembers every event reported from there on, the
+/// head, and the checks unless `findings` has none.
 fn apply_poll(state: &GitHubState, findings: Findings) -> Update<GitHubState, GitHubEvent> {
     let mut reported: Vec<GitHubEvent> = findings
         .listed
@@ -335,11 +329,9 @@ impl PullRequest {
             .collect()
     }
 
-    /// The comments, submitted reviews and state changes at or after `state.after`. The diff
-    /// comments are listed only when a review there is new.
-    ///
-    /// A review is placed by when it was submitted, not by its ID, which it gets while still
-    /// pending.
+    /// The comments, submitted reviews and state changes at or after `state.after`, a review
+    /// placed by when it was submitted, not by its ID, which it gets while still pending. The
+    /// diff comments are listed only when a review there is new.
     async fn fetch_events(&self, state: &GitHubState) -> Result<Vec<GitHubEvent>, GitHubError> {
         let client = &self.client;
 
@@ -387,6 +379,7 @@ impl PullRequest {
 
         for (review, submitted_at) in submitted {
             let comments = by_review.remove(&review.id).unwrap_or_default();
+
             events.push(self.review_event(review, submitted_at, comments));
         }
 
@@ -546,7 +539,6 @@ impl PullRequest {
 
 /// The GitHub poller: each poll reads the pull request through the API, and drops the
 /// events its exclude rules match, which still advance the state.
-#[derive(Clone)]
 struct GitHubPoller {
     pull: Arc<PullRequest>,
     exclude: Arc<[ExcludeRule]>,
@@ -580,43 +572,30 @@ impl Poller for GitHubPoller {
     }
 }
 
-/// A GitHub source: it finds its starting state through the API as it first starts, and then
-/// drives its poller.
-struct GitHubSource {
-    poller: GitHubPoller,
-    pacing: Pacing,
+/// A source of `pull`, skipping what `exclude` matches, that finds its starting state through
+/// the API as it first starts, from `start` if given, and then drives its poller.
+fn deferred(
+    pull: PullRequest,
+    exclude: Arc<[ExcludeRule]>,
     start: Option<GitHubState>,
-    driver: Option<Driver<GitHubPoller>>,
-}
+    pacing: Pacing,
+) -> Deferred<GitHubPoller> {
+    let pull = Arc::new(pull);
 
-impl Source for GitHubSource {
-    type State = GitHubState;
+    // A stored state can still lack its head or its checks, so the start always runs.
+    let find = {
+        let pull = Arc::clone(&pull);
 
-    type Event = GitHubEvent;
-
-    async fn next(&mut self) -> Next<GitHubState, GitHubEvent> {
-        if self.driver.is_none() {
-            let start = self
-                .poller
-                .pull
-                .start_state(self.start.take())
+        async move {
+            pull.start_state(start)
                 .await
-                .map_err(|error| SourceError::Failed(Box::new(error)))?;
-
-            self.driver = Some(Driver::new(self.poller.clone(), self.pacing, start));
+                .map_err(|error| SourceError::Failed(Box::new(error)))
         }
+    };
 
-        match self.driver.as_mut() {
-            Some(driver) => driver.next().await,
-            None => Ok(Step::Done),
-        }
-    }
+    let poller = move |_start: &GitHubState| GitHubPoller { pull, exclude };
 
-    fn saved(&mut self) {
-        if let Some(driver) = self.driver.as_mut() {
-            driver.saved();
-        }
-    }
+    Deferred::new(None, find, poller, pacing)
 }
 
 /// Settings for every GitHub source.
@@ -740,10 +719,7 @@ impl GitHubConfig {
             number: self.pull,
         };
 
-        let poller = GitHubPoller {
-            pull: Arc::new(pull),
-            exclude: self.exclude.clone().unwrap_or_default().into(),
-        };
+        let exclude: Arc<[ExcludeRule]> = self.exclude.clone().unwrap_or_default().into();
 
         let pacing = Pacing {
             poll_interval: self
@@ -753,14 +729,7 @@ impl GitHubConfig {
             once,
         };
 
-        let source = GitHubSource {
-            poller,
-            pacing,
-            start,
-            driver: None,
-        };
-
-        Ok(source::erase(TYPE, source))
+        Ok(source::erase(TYPE, deferred(pull, exclude, start, pacing)))
     }
 
     /// Where a source is up to, for people, from its stored state, if it's a GitHub state.
@@ -839,6 +808,8 @@ mod tests {
     use crate::github::fake::FakeGitHub;
     use crate::github::fake::HEAD;
     use crate::github::fake::at;
+    use crate::source::Source;
+    use crate::source::Step;
 
     const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -882,38 +853,43 @@ mod tests {
         events.iter().map(|event| event.id.as_str()).collect()
     }
 
+    /// A source of the fake's pull request `number`, from `start`, polling without a pause.
+    fn source_of(
+        fake: &FakeGitHub,
+        number: u64,
+        start: Option<GitHubState>,
+        exclude: &str,
+        once: bool,
+    ) -> Deferred<GitHubPoller> {
+        let pull = PullRequest {
+            client: Arc::new(fake.client()),
+            repo: fake::REPO.to_owned(),
+            number,
+        };
+
+        let exclude: Vec<ExcludeRule> = crate::yaml::from_str(exclude).unwrap();
+
+        let pacing = Pacing {
+            poll_interval: Duration::ZERO,
+            delay: Delay(Duration::ZERO),
+            once,
+        };
+
+        deferred(pull, exclude.into(), start, pacing)
+    }
+
     /// A source of the fake's pull request, from `start`, polling without a pause.
     fn source(
         fake: &FakeGitHub,
         start: Option<GitHubState>,
         exclude: &str,
         once: bool,
-    ) -> GitHubSource {
-        let pull = PullRequest {
-            client: Arc::new(fake.client()),
-            repo: fake::REPO.to_owned(),
-            number: fake::PULL,
-        };
-
-        let exclude: Vec<ExcludeRule> = crate::yaml::from_str(exclude).unwrap();
-
-        GitHubSource {
-            poller: GitHubPoller {
-                pull: Arc::new(pull),
-                exclude: exclude.into(),
-            },
-            pacing: Pacing {
-                poll_interval: Duration::ZERO,
-                delay: Delay(Duration::ZERO),
-                once,
-            },
-            start,
-            driver: None,
-        }
+    ) -> Deferred<GitHubPoller> {
+        source_of(fake, fake::PULL, start, exclude, once)
     }
 
     /// The source's next update, saved as the run saves it.
-    async fn next(source: &mut GitHubSource) -> Update<GitHubState, GitHubEvent> {
+    async fn next(source: &mut Deferred<GitHubPoller>) -> Update<GitHubState, GitHubEvent> {
         let step = tokio::time::timeout(TIMEOUT, source.next())
             .await
             .unwrap()
@@ -1155,9 +1131,12 @@ mod tests {
 
         fake.with(|pull| {
             pull.now = Some(at(5));
-            pull.after_each = Some(Box::new(|pull, path| {
-                if path.ends_with("/issues/26/comments") && pull.served.len() < 10 {
-                    pull.after_each = None;
+
+            let mut is_done = false;
+
+            pull.after_each = Some(Box::new(move |pull, path| {
+                if path.ends_with("/issues/26/comments") && !is_done {
+                    is_done = true;
                     pull.comment(4, "octocat", "after the comments were listed");
                     pull.review(5, "before the reviews were listed");
                 }
@@ -1493,13 +1472,7 @@ mod tests {
     #[tokio::test]
     async fn next_fails_for_a_missing_pull_request() {
         let fake = FakeGitHub::start().await;
-        let mut source = source(&fake, Some(state(at(2), &[])), "[]", false);
-        let missing = PullRequest {
-            client: Arc::new(fake.client()),
-            repo: fake::REPO.to_owned(),
-            number: fake::PULL + 1,
-        };
-        source.poller.pull = Arc::new(missing);
+        let mut source = source_of(&fake, fake::PULL + 1, Some(state(at(2), &[])), "[]", false);
 
         let failed = source.next().await;
 

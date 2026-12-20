@@ -87,7 +87,8 @@ pub fn scalar_text(value: &Value) -> Option<String> {
 /// One written as a number, boolean or null is taken as its JSON text, such as `false`, and
 /// written back as a string.
 /// A plain YAML scalar is resolved by YAML 1.2's rules for now; see the TODO in `config`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
 pub struct Pattern(pattern::Pattern);
 
 /// A pattern that isn't a valid regular expression, or isn't a scalar.
@@ -116,20 +117,6 @@ impl Pattern {
     /// Whether a scalar `value` matches in full; an object or array never does.
     pub fn matches(&self, value: &Value) -> bool {
         scalar_text(value).is_some_and(|text| self.0.is_match(&text))
-    }
-}
-
-impl PartialEq for Pattern {
-    fn eq(&self, other: &Self) -> bool {
-        self.as_str() == other.as_str()
-    }
-}
-
-impl Eq for Pattern {}
-
-impl Serialize for Pattern {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
     }
 }
 

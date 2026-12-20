@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use anyhow::Context;
 use botwatch::config::Config;
@@ -13,6 +14,7 @@ use botwatch::files;
 use botwatch::git;
 use botwatch::settings::LocalPath;
 use botwatch::yaml;
+use regex::Regex;
 use serde_json::Map;
 use serde_json::Value;
 
@@ -20,6 +22,13 @@ use serde_json::Value;
 pub const SOURCE_TYPES: [&str; 7] = [
     "slack", "github", "file", "git", "pubsub", "gcp_iam", "command",
 ];
+
+/// A pull request, as `OWNER/REPO#NUMBER` or its URL, with anything after the number, such as
+/// a tab of its page or a comment's anchor.
+static PULL_REQUEST: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\A(?:https://github\.com/)?([\w.-]+/[\w.-]+)(?:#|/pull/)(\d+)(?:[/?#].*)?\z")
+        .unwrap()
+});
 
 /// The source types this botwatch can add.
 const PORTED_TYPES: [&str; 4] = ["file", "git", "command", "github"];
@@ -182,17 +191,11 @@ fn parse_include(options: &[String]) -> anyhow::Result<Map<String, Value>> {
 }
 
 /// The repository and number of the pull request `target` names, as `OWNER/REPO#NUMBER`,
-/// `OWNER/REPO/pull/NUMBER` or its URL on github.com.
+/// `OWNER/REPO/pull/NUMBER` or its URL on github.com, with anything after the number.
 fn parse_pull_request(target: &str) -> anyhow::Result<(String, u64)> {
-    let named = target.strip_prefix("https://github.com/").unwrap_or(target);
-
-    let parsed = named
-        .split_once('#')
-        .or_else(|| named.rsplit_once("/pull/"))
-        .filter(|(repo, number)| {
-            repo.split('/').count() == 2 && number.chars().all(|digit| digit.is_ascii_digit())
-        })
-        .and_then(|(repo, number)| Some((repo.to_owned(), number.parse().ok()?)));
+    let parsed = PULL_REQUEST
+        .captures(target)
+        .and_then(|captures| Some((captures[1].to_owned(), captures[2].parse().ok()?)));
 
     parsed.with_context(|| format!("not a pull request such as octo-org/octo-repo#26: {target}"))
 }
@@ -256,6 +259,7 @@ fn describe_target(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
         }
     } else if args.kind == "github" {
         let (repo, pull) = parse_pull_request(&args.target)?;
+
         target.insert("repo".to_owned(), Value::String(repo));
         target.insert("pull".to_owned(), Value::from(pull));
     } else if let Some(reference) = &args.reference {
@@ -663,6 +667,8 @@ mod tests {
             "octo-org/octo-repo#26",
             "octo-org/octo-repo/pull/26",
             "https://github.com/octo-org/octo-repo/pull/26",
+            "https://github.com/octo-org/octo-repo/pull/26/files?w=1",
+            "https://github.com/octo-org/octo-repo/pull/26#issuecomment-1",
         ];
 
         for form in forms {

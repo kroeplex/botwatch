@@ -326,10 +326,8 @@ fn read_list<T: DeserializeOwned>(content: &[u8]) -> Result<Vec<T>, serde_json::
 }
 
 /// A client for the GitHub REST API, for one token, which every GitHub source of a run
-/// shares.
-///
-/// Rate limiting, server errors and network errors are retried without limit, and a 401 a
-/// few times, each retry logged as a warning. Any other error response is a
+/// shares. Rate limiting, server errors and network errors are retried without limit, and a
+/// 401 a few times, each retry logged as a warning. Any other error response is a
 /// [`GitHubError::Status`], except a 422 for a pull request's head (see
 /// [`Client::fetch_head`]).
 pub struct Client {
@@ -343,6 +341,7 @@ impl Client {
     /// A client authorized by `token`, calling the API at `base_url`, or else GitHub's.
     pub fn new(token: &str, base_url: Option<&str>) -> Result<Self, GitHubError> {
         let base_url = base_url.unwrap_or(BASE_URL);
+
         Url::parse(base_url).map_err(|_| GitHubError::BadUrl(base_url.to_owned()))?;
 
         Ok(Self {
@@ -419,6 +418,7 @@ impl Client {
             };
 
             let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+
             cache.insert(key, cached);
         }
     }
@@ -490,6 +490,7 @@ impl Client {
             })?;
 
             let is_last = batch.len() < PAGE_SIZE;
+
             items.extend(batch);
 
             if is_last {
@@ -543,16 +544,15 @@ impl Client {
 
     /// The SHA of a pull request's head commit, asked for in a form whose `ETag` changes only
     /// when the head does, so an unchanged head costs a free 304.
-    ///
-    /// GitHub answers 422 there both for a number that names no pull request and, for a few
-    /// seconds after a pull request opens, until it has created the head ref. So a 422 is
-    /// followed by a read of the pull request itself, which fails for a missing one and
-    /// gives a new one's head.
     pub async fn fetch_head(&self, repo: &str, number: u64) -> Result<String, GitHubError> {
         let path = format!("repos/{repo}/commits/refs/pull/{number}/head");
 
         let sha = match self.get_conditionally(&path, &[], None, SHA).await {
             Ok(content) => String::from_utf8_lossy(&content).trim().to_owned(),
+
+            // GitHub answers 422 both for a number that names no pull request and, for a few
+            // seconds after a pull request opens, until it has created the head ref. The pull
+            // request itself fails for a missing one, and gives a new one's head.
             Err(GitHubError::Status { status: 422, .. }) => {
                 let url = self.url(&format!("repos/{repo}/pulls/{number}"), &[])?;
                 let response = self.get(&url, JSON, None).await?;

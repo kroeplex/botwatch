@@ -173,6 +173,7 @@ impl Pull {
 
         let committer = user.map(|login| json!({"login": login}));
         let commit = json!({"commit": {"message": message}, "committer": committer});
+
         self.commits.insert(sha.to_owned(), commit);
     }
 
