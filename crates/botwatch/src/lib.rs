@@ -5,8 +5,10 @@
 
 pub mod time;
 pub mod duration;
+pub mod lax;
 pub mod source;
 pub mod filter;
+pub mod pattern;
 pub mod settings;
 pub mod files;
 pub mod yaml;
@@ -16,6 +18,7 @@ pub mod driver;
 pub mod file;
 pub mod git;
 pub mod command;
+pub mod github;
 pub mod config;
 pub mod registry;
 pub mod record;

@@ -9,6 +9,7 @@ use anyhow::bail;
 use botwatch::config::Config;
 use botwatch::config::Defaults;
 use botwatch::files;
+use botwatch::github::GitHubDefaults;
 use botwatch::yaml;
 use serde_json::Map;
 use serde_json::Value;
@@ -118,6 +119,10 @@ fn with_type_defaults(
             command: Some(serde_json::from_value(settings)?),
             ..defaults.clone()
         },
+        "github" => Defaults {
+            github: Some(serde_json::from_value::<GitHubDefaults>(settings)?),
+            ..defaults.clone()
+        },
         other => bail!("{other} sources aren't supported yet"),
     };
 
@@ -130,6 +135,7 @@ fn written(defaults: &Defaults, kind: &str) -> anyhow::Result<Value> {
         "file" => serde_json::to_value(defaults.file.clone().unwrap_or_default())?,
         "git" => serde_json::to_value(defaults.git.clone().unwrap_or_default())?,
         "command" => serde_json::to_value(defaults.command.clone().unwrap_or_default())?,
+        "github" => serde_json::to_value(defaults.github.clone().unwrap_or_default())?,
         other => bail!("{other} sources aren't supported yet"),
     };
 

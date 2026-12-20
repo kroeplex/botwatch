@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use anyhow::bail;
+use anyhow::ensure;
 use botwatch::command;
 use botwatch::config::Config;
 use botwatch::engine;
@@ -20,6 +21,8 @@ use botwatch::engine::RunError;
 use botwatch::engine::Watched;
 use botwatch::file;
 use botwatch::git;
+use botwatch::github;
+use botwatch::github::GitHubType;
 use botwatch::registry::Context as BuildContext;
 use botwatch::registry::Independent;
 use botwatch::registry::Registry;
@@ -100,14 +103,38 @@ fn acknowledge(state: StateFile, seq: u64) -> StateFile {
     }
 }
 
-/// The source types botwatch runs.
-pub fn registry() -> Registry {
+/// The variable GitHub sources read their token from.
+const GITHUB_TOKEN: &str = "GITHUB_TOKEN";
+
+/// A test setting: the GitHub REST API's base URL, in place of GitHub's.
+const GITHUB_API_URL: &str = "BOTWATCH_GITHUB_API_URL";
+
+/// The environment variable `name`, if it's set and not empty.
+fn read_env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// The source types botwatch runs. It fails when `config` watches a GitHub source and its
+/// token isn't set.
+pub fn registry(config: &Config) -> anyhow::Result<Registry> {
+    let token = read_env(GITHUB_TOKEN);
+
+    let needs_token = config
+        .sources()
+        .iter()
+        .any(|source| source.kind() == github::TYPE);
+
+    ensure!(token.is_some() || !needs_token, "set {GITHUB_TOKEN}");
+
+    let github = GitHubType::new(token.unwrap_or_default(), read_env(GITHUB_API_URL));
+
     let mut registry = Registry::default();
     registry.register(Box::new(Independent(file::TYPE)));
     registry.register(Box::new(Independent(git::TYPE)));
     registry.register(Box::new(Independent(command::TYPE)));
+    registry.register(Box::new(github));
 
-    registry
+    Ok(registry)
 }
 
 /// What the sources are built with: one look each, with `once`, and commands run in the
@@ -125,7 +152,7 @@ pub fn build_context(config_path: &Path, once: bool) -> anyhow::Result<BuildCont
 fn plan(config: &Config, config_path: &Path, state: &StateFile) -> anyhow::Result<Run> {
     let context = build_context(config_path, false)?;
 
-    let built = registry()
+    let built = registry(config)?
         .build(config, &state.sources, &context)
         .context("starting the sources")?;
 

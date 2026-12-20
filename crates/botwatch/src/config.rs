@@ -21,6 +21,9 @@ use crate::file::FileConfig;
 use crate::files;
 use crate::git;
 use crate::git::GitConfig;
+use crate::github;
+use crate::github::GitHubConfig;
+use crate::github::GitHubDefaults;
 use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::settings::LocalDefaults;
@@ -78,7 +81,7 @@ pub struct Defaults {
     pub slack: Option<Value>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub github: Option<Value>,
+    pub github: Option<GitHubDefaults>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<LocalDefaults>,
@@ -108,6 +111,10 @@ pub enum SourceConfig {
 
     /// A command's output.
     Command(CommandConfig),
+
+    /// A pull request's comments, reviews, head, state and checks.
+    #[serde(rename = "github")]
+    GitHub(GitHubConfig),
 }
 
 impl SourceConfig {
@@ -117,6 +124,7 @@ impl SourceConfig {
             Self::File(source) => source.key(),
             Self::Git(source) => source.key(),
             Self::Command(source) => source.key(),
+            Self::GitHub(source) => source.key(),
         }
     }
 
@@ -126,6 +134,7 @@ impl SourceConfig {
             Self::File(_) => file::TYPE,
             Self::Git(_) => git::TYPE,
             Self::Command(_) => command::TYPE,
+            Self::GitHub(_) => github::TYPE,
         }
     }
 
@@ -135,6 +144,7 @@ impl SourceConfig {
             Self::File(source) => source.quiet_after,
             Self::Git(source) => source.quiet_after,
             Self::Command(source) => source.quiet_after,
+            Self::GitHub(source) => source.quiet_after,
         };
 
         quiet_after.map(|Span(duration)| duration)
@@ -146,6 +156,7 @@ impl SourceConfig {
             Self::File(source) => source.check(),
             Self::Git(source) => source.check(),
             Self::Command(source) => source.check(),
+            Self::GitHub(source) => source.check(),
         }
     }
 
@@ -162,11 +173,15 @@ impl SourceConfig {
             Self::Command(source) => {
                 Self::Command(source.resolve(&defaults.command.clone().unwrap_or_default()))
             }
+            Self::GitHub(source) => {
+                Self::GitHub(source.resolve(&defaults.github.clone().unwrap_or_default()))
+            }
         }
     }
 
     /// Its source, from its stored state, or with `once`, for one look. A command runs in
-    /// `config_directory` unless it sets its own.
+    /// `config_directory` unless it sets its own. A GitHub source is built by its type,
+    /// [`github::GitHubType`], which gives it its client.
     pub fn watch(
         &self,
         stored: Option<&Value>,
@@ -177,6 +192,9 @@ impl SourceConfig {
             Self::File(source) => source.watch(stored, once),
             Self::Git(source) => source.watch(stored, once),
             Self::Command(source) => source.watch(stored, once, config_directory),
+            Self::GitHub(_) => Err(SourceError::Failed(
+                "a GitHub source is built by its type, with its client".into(),
+            )),
         }
     }
 
@@ -186,6 +204,7 @@ impl SourceConfig {
             Self::File(_) => FileConfig::describe(stored),
             Self::Git(_) => GitConfig::describe(stored),
             Self::Command(_) => CommandConfig::describe(stored),
+            Self::GitHub(_) => GitHubConfig::describe(stored),
         }
     }
 }
