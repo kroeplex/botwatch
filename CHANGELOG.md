@@ -9,6 +9,12 @@
 
 ## [Unreleased]
 
+## <span id="1-0-0-beta-3" /> [1.0.0-beta.3](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.2...1.0.0-beta.3) - 2026-12-20
+
+### Changes
+
+* Publish botwatch binaries for macOS and Linux with each release ([#99](https://github.com/kroeplex/botwatch/pull/99))
+
 ## <span id="1-0-0-beta-2" /> [1.0.0-beta.2](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.1...1.0.0-beta.2) - 2026-12-20
 
 ### Changes
