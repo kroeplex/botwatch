@@ -2,7 +2,6 @@
 //! own, as a process of its own would be, carrying the state file from run to run,
 //! acknowledging what it read, and killing some runs once they've written something.
 
-use std::collections::BTreeSet;
 use std::io;
 use std::io::Write;
 use std::panic::AssertUnwindSafe;
@@ -12,11 +11,14 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
 use serde_json::Value;
 use tokio::sync::Notify;
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::command::CommandType;
@@ -34,10 +36,8 @@ use crate::pubsub::PubsubType;
 use crate::pubsub::api::PubSubApi;
 use crate::pubsub::engine::EngineType;
 use crate::pubsub::rings;
-use crate::pubsub::rings::DoorbellType;
 use crate::pubsub::testing::FakePubSub;
 use crate::record::Record;
-use crate::registry::Policy;
 use crate::registry::Registry;
 use crate::slack::SlackType;
 use crate::slack::api::SlackApi;
@@ -68,15 +68,9 @@ const OUTPUT_POLL: Duration = Duration::from_millis(1);
 /// The token GitHub sources read with, which the fake ignores.
 const GITHUB_TOKEN: &str = "ghp-0123456789abcdef";
 
-/// How a simulated caller acknowledges: by the run's normal end, under `ack: exit`; or with
-/// `--ack`, nothing, everything it read, or the first half of it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Acking {
-    Exit,
-    Nothing,
-    All,
-    Prefix,
-}
+/// The type of the sources a kill at a handover waits for: Pub/Sub's, whose messages are
+/// acknowledged to Pub/Sub once saved, and which the activity publishes to at every step.
+const HANDOVER_TYPE: &str = "pubsub";
 
 /// How a run is killed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -90,93 +84,30 @@ enum Kill {
     /// As by SIGTERM, through its stop token.
     Soft,
 
-    /// As by SIGKILL, just as a source of the type `kind` hands over an update with events,
-    /// the save of it landing or lost: where a source that acknowledged what it reported
-    /// before the save would lose it, or one that dropped no redelivery would report it twice.
-    AtHandover {
-        kind: &'static str,
-        loses_save: bool,
-    },
+    /// As by SIGKILL, just as a source of the type [`HANDOVER_TYPE`] hands over an update with
+    /// events, the save of it landing or lost: where a source that acknowledged what it
+    /// reported before the save would lose it, or one that dropped no redelivery would report
+    /// it twice.
+    AtHandover { loses_save: bool },
 }
 
-/// The source types a kill at a handover takes in turn, each once losing the save and once
-/// letting it land: Pub/Sub's first, whose messages are acknowledged to Pub/Sub once saved.
-const HANDOVER_TYPES: [&str; 7] = [
-    "pubsub", "command", "slack", "file", "git", "gcp_iam", "github",
-];
-
-/// The `number`th kill: at a handover, hard, hard losing a save, and soft, in turn, each after
-/// each of [`KILL_TIMES`] in turn. A case's first kill is at a handover, while the activity
-/// still has its sources hand updates over.
+/// The `number`th kill. A case's first two are at a handover, the first losing the save and
+/// the second letting it land, both while the activity still publishes; then hard, hard
+/// losing a save, and soft, in turn, each after each of [`KILL_TIMES`] in turn.
 fn nth_kill(number: usize) -> (Duration, Kill) {
-    let round = number / 4;
+    let kinds = [Kill::Hard, Kill::HardLosingSave, Kill::Soft];
 
-    let kill = match number % 4 {
-        0 => Kill::AtHandover {
-            kind: HANDOVER_TYPES[round / 2 % HANDOVER_TYPES.len()],
-            loses_save: round.is_multiple_of(2),
-        },
-        1 => Kill::Hard,
-        2 => Kill::HardLosingSave,
-        _ => Kill::Soft,
+    let (round, kill) = match number.checked_sub(2) {
+        None => (
+            0,
+            Kill::AtHandover {
+                loses_save: number == 0,
+            },
+        ),
+        Some(later) => (later / kinds.len(), kinds[later % kinds.len()]),
     };
 
     (KILL_TIMES[round % KILL_TIMES.len()], kill)
-}
-
-/// One run's output, as the caller read it.
-#[derive(Debug)]
-pub struct Run {
-    /// The buffer the run started with, which it replays first.
-    pub replays: Vec<Buffered>,
-
-    /// Each record written, as the caller read it.
-    pub lines: Vec<Record>,
-
-    pub is_killed: bool,
-
-    /// Whether it ended normally, its last save marking what it replayed as replayed, as one
-    /// killed only after that save did.
-    pub is_ended: bool,
-}
-
-/// The fakes of the APIs the sources read, which every run shares.
-#[derive(Clone)]
-pub struct Apis {
-    pub slack: Arc<FakeSlack>,
-
-    /// The fake GitHub's base URL.
-    pub github_url: String,
-
-    pub pubsub: Arc<FakePubSub>,
-    pub iam: Arc<FakeIam>,
-}
-
-impl Apis {
-    /// The source types a run of the spec's config needs, each on its fake, and the Pub/Sub
-    /// engine on its own.
-    fn registry(&self) -> Registry {
-        let github = GitHubType::new(
-            GITHUB_TOKEN.to_owned(),
-            Some(self.github_url.clone()),
-            Budget::default(),
-        );
-        let slack: Arc<dyn SlackApi> = self.slack.clone();
-        let iam: Arc<dyn IamApi> = self.iam.clone();
-        let pubsub: Arc<dyn PubSubApi> = self.pubsub.clone();
-
-        let mut registry = Registry::default();
-        registry.register(Box::new(SlackType::new(slack)));
-        registry.register(Box::new(github));
-        registry.register(Box::new(FileType));
-        registry.register(Box::new(GitType));
-        registry.register(Box::new(PubsubType));
-        registry.register(Box::new(GcpIamType(iam)));
-        registry.register(Box::new(CommandType));
-        registry.register_service(Box::new(EngineType::new(pubsub)));
-
-        registry
-    }
 }
 
 /// An output that keeps what's written, which the caller reads as it stands.
@@ -215,16 +146,23 @@ impl Output {
 }
 
 /// What a run's sources did, as the caller observes them: the states the run saved for them,
-/// as it tells each its update is saved, and the type of each that handed over an update with
-/// events, with a signal for each.
+/// as it tells each its update is saved, the type of each that handed over an update with
+/// events, with a signal for each, and how many of them the run still holds.
 #[derive(Default)]
 struct Observations {
     saves: Mutex<Vec<Value>>,
     handovers: Mutex<Vec<String>>,
     handed_over: Notify,
+    held: AtomicUsize,
 }
 
 impl Observations {
+    /// Whether the run has let go of every source, as it does once it departs or stops. One
+    /// that has written something has taken them all up.
+    fn is_departed(&self) -> bool {
+        self.held.load(Ordering::SeqCst) == 0
+    }
+
     fn handovers(&self) -> MutexGuard<'_, Vec<String>> {
         self.handovers
             .lock()
@@ -299,8 +237,16 @@ impl ErasedSource for Observed {
     }
 }
 
+impl Drop for Observed {
+    fn drop(&mut self) {
+        self.observations.held.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// `source`, observed, as `observations` notes.
 fn observe(source: BoxSource, observations: &Arc<Observations>) -> BoxSource {
+    observations.held.fetch_add(1, Ordering::SeqCst);
+
     Box::new(Observed {
         source,
         delivered: None,
@@ -365,23 +311,11 @@ async fn run_until_killed(
             is_killed: false,
             lost: None,
         },
-        (
-            None,
-            Kill::Hard
-            | Kill::AtHandover {
-                loses_save: false, ..
-            },
-        ) => Ended {
+        (None, Kill::Hard | Kill::AtHandover { loses_save: false }) => Ended {
             is_killed: true,
             lost: None,
         },
-        (
-            None,
-            Kill::HardLosingSave
-            | Kill::AtHandover {
-                loses_save: true, ..
-            },
-        ) => Ended {
+        (None, Kill::HardLosingSave | Kill::AtHandover { loses_save: true }) => Ended {
             is_killed: true,
             lost: Some(Snapshot::take(state_path)),
         },
@@ -415,6 +349,45 @@ struct Left {
     saves: Vec<Value>,
 }
 
+/// The fakes of the APIs the sources read, which every run shares.
+#[derive(Clone)]
+pub struct Apis {
+    pub slack: Arc<FakeSlack>,
+
+    /// The fake GitHub's base URL.
+    pub github_url: String,
+
+    pub pubsub: Arc<FakePubSub>,
+    pub iam: Arc<FakeIam>,
+}
+
+impl Apis {
+    /// The source types a run of the spec's config needs, each on its fake, and the Pub/Sub
+    /// engine on its own.
+    fn registry(&self) -> Registry {
+        let github = GitHubType::new(
+            GITHUB_TOKEN.to_owned(),
+            Some(self.github_url.clone()),
+            Budget::default(),
+        );
+        let slack: Arc<dyn SlackApi> = self.slack.clone();
+        let iam: Arc<dyn IamApi> = self.iam.clone();
+        let pubsub: Arc<dyn PubSubApi> = self.pubsub.clone();
+
+        let mut registry = Registry::default();
+        registry.register(Box::new(SlackType::new(slack)));
+        registry.register(Box::new(github));
+        registry.register(Box::new(FileType));
+        registry.register(Box::new(GitType));
+        registry.register(Box::new(PubsubType));
+        registry.register(Box::new(GcpIamType(iam)));
+        registry.register(Box::new(CommandType));
+        registry.register_service(Box::new(EngineType::new(pubsub)));
+
+        registry
+    }
+}
+
 /// One run, as its own thread takes it.
 struct Job {
     apis: Apis,
@@ -442,11 +415,8 @@ impl Job {
         let config = registry
             .parse(&self.config, true)
             .expect("the spec's config checks");
-        let doorbell = rings::doorbell(&config).expect("the spec's doorbell reads");
 
-        if let Some(doorbell) = doorbell {
-            registry.register_service(Box::new(DoorbellType::new(doorbell)));
-        }
+        rings::register_doorbell(&mut registry, &config).expect("the spec's doorbell reads");
 
         let (store, state) = StateStore::open(&self.state_path).expect("the state file reads");
 
@@ -458,8 +428,8 @@ impl Job {
         }
     }
 
-    /// Starts the run's services and sources, each source observed as `observations` notes,
-    /// and runs the engine until it departs, or `stop` ends it, writing to `output`.
+    /// Plans the run as `botwatch run` does, each source observed as `observations` notes, and
+    /// runs the engine until it departs, or `stop` ends it, writing to `output`.
     async fn start(
         &self,
         opened: Opened,
@@ -474,35 +444,17 @@ impl Job {
             state,
         } = opened;
 
-        let watched = registry
-            .watched(&config)
-            .expect("the spec's sources are watched");
-
-        let policy = Policy::Run {
-            has_state_file: true,
-        };
-
-        let (services, built) = registry
-            .start(&config, &self.directory, &state.sources, policy, &stop)
+        let planned = engine::plan(&registry, &config, &self.directory, &state, true, &stop)
             .await
             .expect("the spec's sources start");
 
-        let sources = built
-            .sources
-            .into_iter()
-            .map(|(key, source)| (key, observe(source, &observations)))
-            .collect();
-
         let run = engine::Run {
-            policy: engine::Policy {
-                quiet_timeout: config.quiet_timeout(),
-                linger: config.linger(),
-                ack: config.ack(),
-            },
-            watched,
-            sources,
-            keep: built.keep,
-            services,
+            sources: planned
+                .sources
+                .into_iter()
+                .map(|(key, source)| (key, observe(source, &observations)))
+                .collect(),
+            ..planned
         };
 
         engine::run(run, state, Some(store), Writer::spawn(output), stop)
@@ -512,7 +464,8 @@ impl Job {
 
     /// Runs, killing the run as the job says, if it does, `after` it starts, or later, once
     /// it has written something, and for a kill at a handover, once a source of its type hands
-    /// one over; returning the buffer it started with and how it ended.
+    /// one over, but never once it has departed, so that a killed run never made its final
+    /// save; returning the buffer it started with and how it ended.
     async fn watch(
         &self,
         output: &Output,
@@ -534,8 +487,14 @@ impl Job {
                 let killing = async {
                     wait_for_output(after, output).await;
 
-                    if let Kill::AtHandover { kind, .. } = kill {
-                        observations.wait_for_handover(kind).await;
+                    if let Kill::AtHandover { .. } = kill {
+                        observations.wait_for_handover(HANDOVER_TYPE).await;
+                    }
+
+                    // The run is polled only between polls of this, so it can't depart between
+                    // this check and the kill.
+                    if observations.is_departed() {
+                        std::future::pending::<()>().await;
                     }
                 };
 
@@ -615,6 +574,16 @@ async fn spawn(job: Job) -> Left {
     }
 }
 
+/// How a simulated caller acknowledges: by the run's normal end, under `ack: exit`; or with
+/// `--ack`, nothing, everything it read, or the first half of it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Acking {
+    Exit,
+    Nothing,
+    All,
+    Prefix,
+}
+
 /// The `--ack` a caller passes after reading `lines`, as `acking` says: the last `seq` it
 /// handled, or `previous` again if it handled none.
 fn choose_ack(acking: Acking, lines: &[Record], previous: u64) -> u64 {
@@ -627,18 +596,21 @@ fn choose_ack(acking: Acking, lines: &[Record], previous: u64) -> u64 {
     handled.last().map_or(previous, |line| line.seq)
 }
 
-/// Whether a run that started with `replays` ended normally, as `left` says: not killed, or
-/// killed only once its last save marked what it replayed as replayed.
-fn is_ended(left: &Left) -> bool {
-    let replayed: BTreeSet<u64> = left.replays.iter().map(|entry| entry.seq).collect();
+/// One run's output, as the caller read it.
+#[derive(Debug)]
+pub struct Run {
+    /// The buffer the run started with, which it replays first, as botwatch read it.
+    pub replays: Vec<Buffered>,
 
-    !left.is_killed
-        || left
-            .saved
-            .buffer
-            .iter()
-            .filter(|entry| replayed.contains(&entry.seq))
-            .all(|entry| entry.replayed)
+    /// Each record written, as the caller read it.
+    pub lines: Vec<Record>,
+
+    /// Whether it was killed, which it never is once it has departed, so that a run ended
+    /// normally, with its final save, unless it was.
+    pub is_killed: bool,
+
+    /// The `--ack` the caller passed it.
+    pub acked: u64,
 }
 
 /// Runs botwatch as a caller does, carrying the state file from run to run, and acknowledging
@@ -667,6 +639,9 @@ pub struct Caller {
 
     /// Every state a run has saved for a source, in order.
     pub saves: Vec<Value>,
+
+    /// The state file as the last run left it, once a kill that loses a save has put it back.
+    settled: watch::Sender<StateFile>,
 }
 
 impl Caller {
@@ -683,12 +658,14 @@ impl Caller {
             kills: 0,
             acked: 0,
             saves: Vec::new(),
+            settled: watch::Sender::new(StateFile::default()),
         }
     }
 
-    /// Where the state file is.
-    pub fn state_path(&self) -> &Path {
-        &self.state_path
+    /// The state file as each run leaves it, from the one the first starts from on: what no
+    /// later kill can undo.
+    pub fn settled(&self) -> watch::Receiver<StateFile> {
+        self.settled.subscribe()
     }
 
     /// Saves `state` as the state file the first run starts from.
@@ -696,6 +673,7 @@ impl Caller {
         let (mut store, _state) = StateStore::open(&self.state_path).expect("the state file reads");
 
         store.save(state).expect("the state file saves");
+        self.settled.send_replace(state.clone());
     }
 
     /// How the next run is killed, if it is.
@@ -728,16 +706,18 @@ impl Caller {
         let is_tried = left.is_killed || !left.lines.is_empty();
         self.kills += usize::from(kill.is_some() && is_tried);
 
-        self.acked = choose_ack(self.acking, &left.lines, self.acked);
+        let acked = choose_ack(self.acking, &left.lines, self.acked);
         self.is_killing = self.is_killer && !self.is_killing;
+        self.settled.send_replace(left.saved.clone());
 
         self.runs.push(Run {
-            is_ended: is_ended(&left),
             replays: left.replays,
             lines: left.lines,
             is_killed: left.is_killed,
+            acked: self.acked,
         });
 
+        self.acked = acked;
         self.saves.extend(left.saves);
 
         left.saved

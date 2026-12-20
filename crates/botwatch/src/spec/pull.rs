@@ -2,22 +2,21 @@
 //! with one step posting two in the same second, a comment revealed after a newer event, a
 //! push, an issue event, and a review started before them all and submitted last.
 
-use std::path::Path;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
+use std::time::Duration;
 
 use serde_json::Value;
-use serde_json::json;
+use tokio::sync::watch;
 
 use crate::duration::Span;
+use crate::github::fake;
 use crate::github::fake::HEAD;
 use crate::github::fake::PULL;
 use crate::github::fake::Pull;
 use crate::github::fake::REPO;
-use crate::github::fake::at;
 use crate::spec::activity;
 use crate::spec::activity::Gates;
 use crate::spec::activity::POLL;
@@ -28,8 +27,8 @@ use crate::time::Time;
 /// The commit pushed partway.
 const PUSHED_HEAD: &str = "cccccccccccccccccccccccccccccccccccccccc";
 
-/// How far GitHub's clock moves on at each step, in seconds.
-const STEP_SECONDS: u64 = 20;
+/// How far GitHub's clock moves on at each step.
+const CLOCK_STEP: Duration = Duration::from_secs(20);
 
 /// The step that pushes.
 const PUSH_STEP: u64 = 8;
@@ -41,7 +40,7 @@ pub fn key() -> String {
 
 /// The source, from `start_after`, if given.
 pub fn source(start_after: Option<Time>) -> Value {
-    let mut source = json!({
+    let mut source = serde_json::json!({
         "type": "github",
         "repo": REPO,
         "pull": PULL,
@@ -49,7 +48,7 @@ pub fn source(start_after: Option<Time>) -> Value {
     });
 
     if let Some(start_after) = start_after {
-        source["start_after"] = json!(start_after);
+        source["start_after"] = serde_json::json!(start_after);
     }
 
     source
@@ -57,7 +56,7 @@ pub fn source(start_after: Option<Time>) -> Value {
 
 /// The state of a source that has read the pull request as it opened.
 pub fn saved_state() -> Value {
-    json!({"type": "github", "after": at(0), "head": HEAD})
+    serde_json::json!({"type": "github", "after": fake::at(0), "head": HEAD})
 }
 
 fn lock(pull: &Mutex<Pull>) -> MutexGuard<'_, Pull> {
@@ -67,15 +66,19 @@ fn lock(pull: &Mutex<Pull>) -> MutexGuard<'_, Pull> {
 /// Posts step `number`'s comment or review, and whatever else comes at it, returning the IDs
 /// of the events it makes.
 fn post_step(pull: &mut Pull, number: u64) -> Vec<String> {
-    let second = STEP_SECONDS * number;
+    let second = CLOCK_STEP.as_secs() * number;
     let mut ids = Vec::new();
 
     if number == 7 {
-        let late = pull.comment(second - STEP_SECONDS - 5, "octocat", "Revealed late");
+        let late = pull.comment(
+            second - CLOCK_STEP.as_secs() - 5,
+            "octocat",
+            "Revealed late",
+        );
         ids.push(format!("comment-{late}"));
     }
 
-    pull.now = Some(at(second));
+    pull.now = Some(fake::at(second));
 
     if number % 2 == 1 {
         let comment = pull.comment(second, "octocat", "Could this use the shared client?");
@@ -104,24 +107,22 @@ fn post_step(pull: &mut Pull, number: u64) -> Vec<String> {
     ids
 }
 
-/// Whether the state file at `path` holds the pull request's head before the push.
-fn is_head_saved(path: &Path) -> bool {
-    StateFile::load(path).is_ok_and(|state| {
-        state
-            .sources
-            .get(&key())
-            .is_some_and(|stored| stored["head"] == HEAD)
-    })
+/// Whether `state` holds the pull request's head before the push.
+fn is_head_saved(state: &StateFile) -> bool {
+    state
+        .sources
+        .get(&key())
+        .is_some_and(|stored| stored["head"] == HEAD)
 }
 
 /// Posts a comment or a review every step, as GitHub's clock moves on, and the rest of
 /// [`post_step`]'s activity, after starting a review that it submits last, pushing once the
-/// state file at `state_path` holds the head it replaces, waiting at `gates` till then, since
-/// until a state with its head is first saved, a run measures pushes from the head at its
-/// start. Returns the IDs of the events it makes.
+/// state `settled` after the last run holds the head it replaces, waiting at `gates` till
+/// then, since until a state with its head is first saved, a run measures pushes from the head
+/// at its start. Returns the IDs of the events it makes.
 pub async fn post_over_time(
     pull: Arc<Mutex<Pull>>,
-    state_path: PathBuf,
+    settled: watch::Receiver<StateFile>,
     gates: Gates,
 ) -> Vec<String> {
     let early = {
@@ -138,13 +139,18 @@ pub async fn post_over_time(
         activity::step().await;
 
         if number == PUSH_STEP {
-            gates.wait_until(|| is_head_saved(&state_path)).await;
+            gates.wait_until(|| is_head_saved(&settled.borrow())).await;
         }
 
         ids.extend(post_step(&mut lock(&pull), number));
     }
 
-    lock(&pull).submit(early, STEP_SECONDS * STEPS, "COMMENTED", "Submitted last");
+    lock(&pull).submit(
+        early,
+        CLOCK_STEP.as_secs() * STEPS,
+        "COMMENTED",
+        "Submitted last",
+    );
 
     ids
 }

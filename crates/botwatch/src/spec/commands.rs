@@ -11,7 +11,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::Value;
-use serde_json::json;
 
 use crate::command;
 use crate::duration::Span;
@@ -86,8 +85,8 @@ fn write_jobs(path: &Path, numbers: &[u64]) {
         .iter()
         .flat_map(|number| {
             [
-                json!({"id": format!("job-{number}"), "state": "queued"}),
-                json!({"id": format!("skip-{number}"), "state": "done"}),
+                serde_json::json!({"id": format!("job-{number}"), "state": "queued"}),
+                serde_json::json!({"id": format!("skip-{number}"), "state": "done"}),
             ]
         })
         .collect();
@@ -113,8 +112,8 @@ fn append_to_stream(path: &Path, step: u64) -> String {
     let number = count_lines(path) + 1;
 
     let records = [
-        json!({"id": number, "skip": step}),
-        json!({"id": number + 1, "n": step}),
+        serde_json::json!({"id": number, "skip": step}),
+        serde_json::json!({"id": number + 1, "n": step}),
     ];
 
     let mut stream = OpenOptions::new()
@@ -161,7 +160,10 @@ impl Commands {
         write_jobs(&directory.join(JOBS), &jobs(0));
         write_status(&directory.join(STATUS), 0);
 
-        let stream = [json!({"id": 1, "skip": 0}), json!({"id": 2, "n": 0})];
+        let stream = [
+            serde_json::json!({"id": 1, "skip": 0}),
+            serde_json::json!({"id": 2, "n": 0}),
+        ];
         std::fs::write(directory.join(STREAM), to_lines(&stream)).expect("the stream is written");
 
         Self {
@@ -176,7 +178,7 @@ impl Commands {
         let poll = Span(POLL_INTERVAL).to_string();
         let delay = Span(self.delay).to_string();
 
-        let mut status = json!({
+        let mut status = serde_json::json!({
             "type": "command",
             "name": "status",
             "argv": ["cat", STATUS],
@@ -184,7 +186,7 @@ impl Commands {
             "delay": delay,
         });
 
-        let mut jobs = json!({
+        let mut jobs = serde_json::json!({
             "type": "command",
             "name": "jobs",
             "format": "json",
@@ -193,7 +195,7 @@ impl Commands {
             "poll_interval": poll,
         });
 
-        let mut stream = json!({
+        let mut stream = serde_json::json!({
             "type": "command",
             "name": "stream",
             "mode": "stream",
@@ -203,9 +205,9 @@ impl Commands {
         });
 
         if is_started_after {
-            status["start_after"] = json!("step 0");
-            jobs["start_after"] = json!(job_ids(0));
-            stream["start_after"] = json!("2");
+            status["start_after"] = serde_json::json!("step 0");
+            jobs["start_after"] = serde_json::json!(job_ids(0));
+            stream["start_after"] = serde_json::json!("2");
         }
 
         vec![status, jobs, stream]
@@ -216,10 +218,16 @@ impl Commands {
         BTreeMap::from([
             (
                 key("status"),
-                json!({"type": "command", "output": command::output_digest("step 0")}),
+                serde_json::json!({"type": "command", "output": command::output_digest("step 0")}),
             ),
-            (key("jobs"), json!({"type": "command", "ids": job_ids(0)})),
-            (key("stream"), json!({"type": "command", "cursor": "2"})),
+            (
+                key("jobs"),
+                serde_json::json!({"type": "command", "ids": job_ids(0)}),
+            ),
+            (
+                key("stream"),
+                serde_json::json!({"type": "command", "cursor": "2"}),
+            ),
         ])
     }
 
@@ -235,7 +243,7 @@ impl Commands {
         });
 
         let is_jobs_caught_up =
-            stored("jobs").is_some_and(|jobs| jobs["ids"] == json!(job_ids(STEPS)));
+            stored("jobs").is_some_and(|jobs| jobs["ids"] == serde_json::json!(job_ids(STEPS)));
 
         let is_stream_caught_up = stored("stream").is_some_and(|stream| {
             let cursor: Option<usize> = output::field(stream, "cursor").parse().ok();

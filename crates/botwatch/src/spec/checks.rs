@@ -31,6 +31,160 @@ const ANNOUNCED: &str = "slack.thread_active";
 /// A record's source, event type and event id.
 pub type Written = (String, String, String);
 
+/// The ids of `first_seen`'s events of the type `kind` from the source `key`.
+fn ids_of(first_seen: &[Written], key: &str, kind: &str) -> Vec<String> {
+    first_seen
+        .iter()
+        .filter(|(source, event_type, _id)| source == key && event_type == kind)
+        .map(|(_source, _kind, id)| id.clone())
+        .collect()
+}
+
+fn is_quiet(line: &Record) -> bool {
+    output::field(&line.event, "type") == record::SOURCE_QUIET
+}
+
+/// The source and event id of `line`.
+fn identify(line: &Record) -> (String, String) {
+    (
+        line.source.clone(),
+        output::field(&line.event, "id").to_owned(),
+    )
+}
+
+/// Checks that `run` writes the buffer it started with first, in order, as replays, each as
+/// it was first written, waking the caller unless a run that replayed it has ended normally,
+/// noting in `written` each first seen as a replay, as one saved but never read is. A killed
+/// run's output is read as it stood when it was killed.
+fn check_replays(run: &Run, written: &mut BTreeMap<u64, Record>, calmed: &BTreeSet<u64>) {
+    let count = run.replays.len().min(run.lines.len());
+    let replays = &run.lines[..count];
+
+    let seqs: Vec<(u64, bool)> = replays.iter().map(|line| (line.seq, line.replay)).collect();
+    let buffered: Vec<(u64, bool)> = run.replays[..count]
+        .iter()
+        .map(|entry| (entry.seq, true))
+        .collect();
+
+    assert_eq!(seqs, buffered);
+
+    for line in replays {
+        assert_eq!(
+            line.wake,
+            !calmed.contains(&line.seq) && !is_quiet(line),
+            "{line:?}"
+        );
+
+        let first = written.entry(line.seq).or_insert_with(|| line.clone());
+
+        let repeated = Record {
+            replay: true,
+            wake: line.wake,
+            ..first.clone()
+        };
+
+        assert_eq!(line, &repeated);
+    }
+}
+
+/// Checks that `run` started with every event written before it that the caller hadn't
+/// acknowledged, by its own account, `acked` being the last `seq` it had, and with none it
+/// had: what botwatch's own buffer can't vouch for.
+fn check_unacknowledged(run: &Run, written: &BTreeMap<u64, Record>, acked: u64) {
+    let buffered: BTreeSet<u64> = run.replays.iter().map(|entry| entry.seq).collect();
+
+    let unacknowledged: BTreeSet<u64> = written
+        .range(acked + 1..)
+        .filter(|(_seq, line)| !record::is_failure(&line.event))
+        .map(|(seq, _line)| *seq)
+        .collect();
+
+    assert!(
+        unacknowledged.is_subset(&buffered),
+        "{unacknowledged:?} {buffered:?}"
+    );
+    assert!(
+        buffered.iter().all(|seq| *seq > acked),
+        "{acked} {buffered:?}"
+    );
+}
+
+/// Checks that `run` writes, after its replays, only events never written before, under
+/// `seq`s never issued before, each waking the caller but quiet reports, which come last, and
+/// only with a record that wakes it; and adds them to `written`.
+fn check_new(run: &Run, written: &mut BTreeMap<u64, Record>) {
+    let new = &run.lines[run.replays.len().min(run.lines.len())..];
+
+    let reports: Vec<bool> = new.iter().map(is_quiet).collect();
+    let newest = written.keys().next_back().copied().unwrap_or_default();
+
+    let known: BTreeSet<(String, String)> = written.values().map(identify).collect();
+
+    assert!(
+        new.iter()
+            .all(|line| !line.replay && line.wake != is_quiet(line)),
+        "{new:?}"
+    );
+    assert!(reports.windows(2).all(|pair| pair[0] <= pair[1]), "{new:?}");
+    assert!(!reports.contains(&true) || run.lines.iter().any(|line| line.wake));
+    assert!(new.first().is_none_or(|line| line.seq > newest), "{new:?}");
+    assert!(
+        new.windows(2).all(|pair| pair[0].seq < pair[1].seq),
+        "{new:?}"
+    );
+    assert!(
+        new.iter().all(|line| !known.contains(&identify(line))),
+        "{new:?}"
+    );
+
+    written.extend(new.iter().map(|line| (line.seq, line.clone())));
+}
+
+/// Checks that each run writes the buffer it started with first, in order, as replays, and
+/// then only events never written before, under `seq`s never issued before. Every event the
+/// caller hasn't acknowledged is written again, and no other: under `--ack`, each after the
+/// last it passed, and under `ack: exit`, each written since a run last ended normally. Once
+/// a run that replayed an event has ended normally, it no longer wakes the caller. Reports of
+/// quiet sources never wake it, and come last, in a run that has written a record that does.
+fn check_delivery(runs: &[Run], acking: Acking) {
+    let mut written: BTreeMap<u64, Record> = BTreeMap::new();
+    let mut calmed: BTreeSet<u64> = BTreeSet::new();
+    let mut exited: u64 = 0;
+
+    for run in runs {
+        let acked = if acking == Acking::Exit {
+            exited
+        } else {
+            run.acked
+        };
+
+        check_unacknowledged(run, &written, acked);
+        check_replays(run, &mut written, &calmed);
+        check_new(run, &mut written);
+
+        if !run.is_killed {
+            exited = written.keys().next_back().copied().unwrap_or_default();
+            calmed.extend(run.replays.iter().map(|entry| entry.seq));
+        }
+    }
+
+    let replayed: usize = runs.iter().map(|run| run.replays.len()).sum();
+    let is_any_killed = runs.iter().any(|run| run.is_killed);
+
+    // The unacknowledged are written again.
+    if matches!(acking, Acking::Nothing | Acking::Prefix) {
+        assert!(
+            replayed > runs.len(),
+            "{replayed} replays in {} runs",
+            runs.len()
+        );
+    }
+
+    if matches!(acking, Acking::All | Acking::Exit) && !is_any_killed {
+        assert_eq!(replayed, 0);
+    }
+}
+
 /// What the spec watched: every run's output, as the caller read it, and what the activity
 /// made, to compare it with.
 pub struct Watched {
@@ -116,128 +270,6 @@ impl Watched {
                 (field("thread_ts"), field("since"), field("latest_reply"))
             })
             .collect()
-    }
-}
-
-/// The ids of `first_seen`'s events of the type `kind` from the source `key`.
-fn ids_of(first_seen: &[Written], key: &str, kind: &str) -> Vec<String> {
-    first_seen
-        .iter()
-        .filter(|(source, event_type, _id)| source == key && event_type == kind)
-        .map(|(_source, _kind, id)| id.clone())
-        .collect()
-}
-
-fn is_quiet(line: &Record) -> bool {
-    output::field(&line.event, "type") == record::SOURCE_QUIET
-}
-
-/// The source and event id of `line`.
-fn identify(line: &Record) -> (String, String) {
-    (
-        line.source.clone(),
-        output::field(&line.event, "id").to_owned(),
-    )
-}
-
-/// Checks that `run` writes the buffer it started with first, in order, as replays, each as
-/// it was first written, waking the caller unless a run that replayed it has ended normally,
-/// noting in `written` each first seen as a replay, as one saved but never read is. A killed
-/// run's output is read as it stood when it was killed.
-fn check_replays(run: &Run, written: &mut BTreeMap<u64, Record>, calmed: &BTreeSet<u64>) {
-    let count = run.replays.len().min(run.lines.len());
-    let replays = &run.lines[..count];
-
-    let seqs: Vec<(u64, bool)> = replays.iter().map(|line| (line.seq, line.replay)).collect();
-    let buffered: Vec<(u64, bool)> = run.replays[..count]
-        .iter()
-        .map(|entry| (entry.seq, true))
-        .collect();
-
-    assert_eq!(seqs, buffered);
-
-    for line in replays {
-        assert_eq!(
-            line.wake,
-            !calmed.contains(&line.seq) && !is_quiet(line),
-            "{line:?}"
-        );
-
-        let first = written.entry(line.seq).or_insert_with(|| line.clone());
-
-        let repeated = Record {
-            replay: true,
-            wake: line.wake,
-            ..first.clone()
-        };
-
-        assert_eq!(line, &repeated);
-    }
-}
-
-/// Checks that `run` writes, after its replays, only events never written before, under
-/// `seq`s never issued before, each waking the caller but quiet reports, which come last, and
-/// only with a record that wakes it; and adds them to `written`.
-fn check_new(run: &Run, written: &mut BTreeMap<u64, Record>) {
-    let new = &run.lines[run.replays.len().min(run.lines.len())..];
-
-    let reports: Vec<bool> = new.iter().map(is_quiet).collect();
-    let newest = written.keys().next_back().copied().unwrap_or_default();
-
-    let known: BTreeSet<(String, String)> = written.values().map(identify).collect();
-
-    assert!(
-        new.iter()
-            .all(|line| !line.replay && line.wake != is_quiet(line)),
-        "{new:?}"
-    );
-    assert!(reports.windows(2).all(|pair| pair[0] <= pair[1]), "{new:?}");
-    assert!(!reports.contains(&true) || run.lines.iter().any(|line| line.wake));
-    assert!(new.first().is_none_or(|line| line.seq > newest), "{new:?}");
-    assert!(
-        new.windows(2).all(|pair| pair[0].seq < pair[1].seq),
-        "{new:?}"
-    );
-    assert!(
-        new.iter().all(|line| !known.contains(&identify(line))),
-        "{new:?}"
-    );
-
-    written.extend(new.iter().map(|line| (line.seq, line.clone())));
-}
-
-/// Checks that each run writes the buffer it started with first, in order, as replays, and
-/// then only events never written before, under `seq`s never issued before. Only an
-/// unacknowledged event is written again, and once a run that replayed it has ended normally,
-/// it no longer wakes the caller. Reports of quiet sources never wake it, and come last, in a
-/// run that has written a record that does.
-fn check_delivery(runs: &[Run], acking: Acking) {
-    let mut written: BTreeMap<u64, Record> = BTreeMap::new();
-    let mut calmed: BTreeSet<u64> = BTreeSet::new();
-
-    for run in runs {
-        check_replays(run, &mut written, &calmed);
-        check_new(run, &mut written);
-
-        if run.is_ended && acking != Acking::Exit {
-            calmed.extend(run.replays.iter().map(|entry| entry.seq));
-        }
-    }
-
-    let replayed: usize = runs.iter().map(|run| run.replays.len()).sum();
-    let is_any_killed = runs.iter().any(|run| run.is_killed);
-
-    // The unacknowledged are written again.
-    if matches!(acking, Acking::Nothing | Acking::Prefix) {
-        assert!(
-            replayed > runs.len(),
-            "{replayed} replays in {} runs",
-            runs.len()
-        );
-    }
-
-    if matches!(acking, Acking::All | Acking::Exit) && !is_any_killed {
-        assert_eq!(replayed, 0);
     }
 }
 

@@ -36,6 +36,7 @@ use crate::pubsub::engine::Feed;
 use crate::pubsub::engine::FeedSpec;
 use crate::pubsub::engine::Mode;
 use crate::pubsub::engine::Outage;
+use crate::registry::Registry;
 use crate::service::Needs;
 use crate::service::Service;
 use crate::service::ServiceType;
@@ -720,6 +721,16 @@ impl ServiceType for DoorbellType {
             })
         })
     }
+}
+
+/// Registers the doorbell `config` sets, if any, as one of `registry`'s services, as a run
+/// rings it.
+pub fn register_doorbell(registry: &mut Registry, config: &Config) -> Result<(), ConfigError> {
+    if let Some(doorbell) = doorbell(config)? {
+        registry.register_service(Box::new(DoorbellType::new(doorbell)));
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]

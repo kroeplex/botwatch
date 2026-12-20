@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use serde_json::Value;
-use serde_json::json;
 
 use crate::duration::Span;
 use crate::gcp_iam::api::IamApi;
@@ -238,9 +237,9 @@ fn starting_bindings(members: &[&str]) -> Value {
     let bindings: Vec<Value> = starting_roles()
         .iter()
         .flat_map(|role| {
-            members
-                .iter()
-                .map(move |member| json!({"role": role, "member": member, "condition": null}))
+            members.iter().map(move |member| {
+                serde_json::json!({"role": role, "member": member, "condition": null})
+            })
         })
         .collect();
 
@@ -255,7 +254,7 @@ pub fn key() -> String {
 /// The source, watching one member's bindings on the bucket, from `start_after` if it's
 /// given: the bindings the bucket starts with, another member's among them, which it ignores.
 pub fn source(is_started_after: bool) -> Value {
-    let mut source = json!({
+    let mut source = serde_json::json!({
         "type": "gcp_iam",
         "resource": BUCKET,
         "member": MEMBER,
@@ -271,7 +270,7 @@ pub fn source(is_started_after: bool) -> Value {
 
 /// The state of a source that knows the watched member's starting bindings.
 pub fn saved_state() -> Value {
-    json!({"type": "gcp_iam", "bindings": starting_bindings(&[MEMBER]), "changes": 0})
+    serde_json::json!({"type": "gcp_iam", "bindings": starting_bindings(&[MEMBER]), "changes": 0})
 }
 
 /// `binding`'s triple, from a state's binding or an event.

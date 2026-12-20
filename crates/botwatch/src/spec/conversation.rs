@@ -2,12 +2,10 @@
 //! discovers threads, posted to and edited over time, with the doorbell rung for each post and
 //! edit, as a publisher rings it.
 
-use std::path::Path;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::Value;
-use serde_json::json;
+use tokio::sync::watch;
 
 use crate::duration::Span;
 use crate::pubsub::testing::FakePubSub;
@@ -102,11 +100,11 @@ fn scrolled_out_by(number: u64) -> Option<u64> {
         .filter(|scrolled| *scrolled > 0)
 }
 
-/// Waits at `gates` until the state file at `path` shows top-level message `number` read at
-/// its last edit: the spec holds a message's edits to being reported while it's in the
-/// shared page, so the activity scrolls it out only once a poll has read it there.
-async fn wait_for_read(gates: &Gates, path: &Path, number: u64) {
-    let is_read = || StateFile::load(path).is_ok_and(|state| has_read_last_edit(&state, number));
+/// Waits at `gates` until the state `settled` after the last run shows top-level message
+/// `number` read at its last edit: the spec holds a message's edits to being reported while
+/// it's in the shared page, so the activity scrolls it out only once a poll has read it there.
+async fn wait_for_read(gates: &Gates, settled: &watch::Receiver<StateFile>, number: u64) {
+    let is_read = || has_read_last_edit(&settled.borrow(), number);
 
     gates.wait_until(is_read).await;
 }
@@ -114,7 +112,7 @@ async fn wait_for_read(gates: &Gates, path: &Path, number: u64) {
 /// A source watching edits to the conversation's top level, discovering threads, or with
 /// `thread_ts`, that thread; from `start_after`, if given.
 fn source(thread_ts: Option<&str>, start_after: Option<&str>) -> Value {
-    let mut source = json!({
+    let mut source = serde_json::json!({
         "type": "slack",
         "conversation": CONVERSATION,
         "poll_interval": Span(POLL).to_string(),
@@ -122,12 +120,12 @@ fn source(thread_ts: Option<&str>, start_after: Option<&str>) -> Value {
     });
 
     match thread_ts {
-        Some(thread_ts) => source["thread_ts"] = json!(thread_ts),
-        None => source["discover_threads"] = json!(true),
+        Some(thread_ts) => source["thread_ts"] = serde_json::json!(thread_ts),
+        None => source["discover_threads"] = serde_json::json!(true),
     }
 
     if let Some(start_after) = start_after {
-        source["start_after"] = json!(start_after);
+        source["start_after"] = serde_json::json!(start_after);
     }
 
     source
@@ -145,13 +143,13 @@ pub fn thread(start_after: Option<&str>) -> Value {
 
 /// The state of a source that has read up to the thread's first message.
 pub fn saved_state() -> Value {
-    json!({"type": "slack", "after": PARENT})
+    serde_json::json!({"type": "slack", "after": PARENT})
 }
 
 /// The doorbell, its safety net as short as the Slack sources' own poll interval, so that a
 /// ring changes only when they poll.
 pub fn doorbell() -> Value {
-    json!({
+    serde_json::json!({
         "poll_interval": Span(POLL).to_string(),
         "pubsub": {"topic": RING_TOPIC, "subscription": RINGS},
     })
@@ -210,13 +208,13 @@ fn post_step(slack: &FakeSlack, pubsub: &FakePubSub, number: u64) -> Vec<String>
 
 /// Posts a message every step, alternating between the thread and the top level, and edits
 /// each at each of the next two steps, ringing the doorbell for each, as a publisher would.
-/// It posts a top-level message only once the state file at `state_path` shows the one it
-/// scrolls out of the shared page read at its last edit, waiting at `gates` till then.
+/// It posts a top-level message only once the state `settled` after the last run shows the
+/// one it scrolls out of the shared page read at its last edit, waiting at `gates` till then.
 /// Returns the rings' message IDs.
 pub async fn post_over_time(
     slack: Arc<FakeSlack>,
     pubsub: Arc<FakePubSub>,
-    state_path: PathBuf,
+    settled: watch::Receiver<StateFile>,
     gates: Gates,
 ) -> Vec<String> {
     let mut rings = Vec::new();
@@ -225,7 +223,7 @@ pub async fn post_over_time(
         activity::step().await;
 
         if let Some(scrolled) = scrolled_out_by(number).filter(|_| thread_of(number).is_none()) {
-            wait_for_read(&gates, &state_path, scrolled).await;
+            wait_for_read(&gates, &settled, scrolled).await;
         }
 
         rings.extend(post_step(&slack, &pubsub, number));

@@ -1514,7 +1514,7 @@ everything a run does, in `crates/botwatch/src/`:
 | `driver.rs` | The source driver, which turns a `Poller` into a source: pacing, prompts to poll at once, the capped delay, one-pass mode, `botwatch.source_down` after `DOWN_AFTER` failed polls in a row or at an API's outage, and where a fresh source starts, tried again through an outage |
 | `registry.rs` | Source types, registered by their config's `type`: each reads its sources' settings and defaults, declares the services they need, and builds them |
 | `service.rs` | Services, the per-run resources sources share, such as the Pub/Sub engine: started before any source, after the services they need, and closed after every source |
-| `engine.rs` | The engine, under a run's policy: the replay, the select, saving each update before writing it, through its ledger, the departure, quiet reports and the final save |
+| `engine.rs` | The engine, under a run's policy, and the plan of a run, its sources started with their services: the replay, the select, saving each update before writing it, through its ledger, the departure, quiet reports and the final save |
 | `peek.rs` | The peek policy, its `PeekRecord`, and `botwatch.source_unchecked` |
 | `config.rs` | The config: its sources, the run's two clocks and `ack`, kept as written, so that a config a command edits is written back as it was |
 | `settings.rs` | What source configs share: local paths, the local types' defaults, and the checks serde can't express |
@@ -1541,7 +1541,8 @@ everything a run does, in `crates/botwatch/src/`:
 | `command.rs` | The command source, in poll and stream mode, each command run in a process group of its own |
 
 `github/fake.rs`, `pubsub/testing.rs` and `slack/testing.rs` are in-memory
-fakes of those APIs, for the library's tests.
+fakes of those APIs, for the library's tests. `spec.rs` and `spec/` hold the
+design specs' property tests, with a fake of the IAM API of their own.
 
 The binary, `botwatch-cli`, is the `botwatch` command, in
 `crates/botwatch-cli/src/`:
@@ -1654,9 +1655,12 @@ Checked by `crates/botwatch/src/spec.rs`, which runs the engine in-process
 again and again, as a caller does, from a saved state in some cases and from
 each source's `start_after` in the others. Its cases acknowledge none, all, or
 a prefix of each run's output, or acknowledge by `ack: exit`, and some kill
-every other run once it has written something: as SIGKILL does, a save in
-flight landing or lost, at times just as a source hands an update over; or as
-SIGTERM does, through the stop token. Its thread and pull request have a
+every other run once it has written something and before it departs: as
+SIGKILL does, a save in flight landing or lost, at times just as a Pub/Sub
+source hands an update over; or as SIGTERM does, through the stop token. The
+kills follow a fixed rotation, so that a failure reproduces. Each run's
+replays are checked against what the caller acknowledged, by its own account.
+Its thread and pull request have a
 `quiet_after`, so quiet reports ride along, and it checks they are delivered
 like events without ever waking the caller. Its file, git and Pub/Sub sources
 have a delay, so holds are saved, and resumed, across runs that end and runs
@@ -1670,6 +1674,6 @@ coming back, and stream a JSON-lines file through `tail`, with a delay, from a
 cursor it resumes inclusively, each step ending on a record it reports. Its
 Slack sources have a doorbell, rung for each post and edit, on the engine the
 Pub/Sub source uses. Where the spec's form rests on a saved state, the activity
-waits for the save: a top-level post that scrolls a message out of the shared
-page waits until the message is read at its last edit, and the push waits
-until a state with the pull request's head is saved.
+waits for a run to leave it, as no later kill can undo: a top-level post that
+scrolls a message out of the shared page waits until the message is read at
+its last edit, and the push waits until the pull request's head is saved.

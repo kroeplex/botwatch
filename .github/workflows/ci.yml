@@ -37,6 +37,16 @@ jobs:
       - name: Run the conformance suite against the botwatch binary
         run: BOTWATCH_BIN=target/debug/botwatch cargo test -p botwatch-conformance -- --include-ignored
 
+  spec:
+    name: design specs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run the design specs' property tests
+        run: "cargo test -p botwatch --lib spec:: -- --ignored"
+
   render_issues:
     name: render_issues
     runs-on: ubuntu-24.04

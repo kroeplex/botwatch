@@ -2,6 +2,9 @@
 //! in-process, as a caller runs it, on fakes of the APIs it reads and real files, repositories
 //! and commands, while every source type sees activity, over every way the runs end and every
 //! way the caller acknowledges their output.
+//!
+//! The cases take minutes, so they're ignored unless asked for, as `scripts/ci` and CI ask:
+//! `cargo test -p botwatch --lib spec:: -- --ignored`.
 
 mod activity;
 mod output;
@@ -14,18 +17,17 @@ mod caller;
 mod checks;
 
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
-use serde_json::json;
 use tokio::sync::Mutex;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::duration::Span;
+use crate::github::fake;
 use crate::github::fake::FakeGitHub;
-use crate::github::fake::at;
 use crate::slack::testing;
 use crate::slack::testing::FakeSlack;
 use crate::slack::testing::USER;
@@ -100,7 +102,7 @@ impl Settings {
         let mut sources = vec![
             conversation::top(slack_start),
             conversation::thread(slack_start),
-            pull::source(is_started_after.then(|| at(0))),
+            pull::source(is_started_after.then(|| fake::at(0))),
         ];
 
         sources.extend(local.sources(is_started_after));
@@ -136,7 +138,7 @@ impl Settings {
 
         let quiet_after = Span(QUIET_AFTER).to_string();
 
-        json!({
+        serde_json::json!({
             "quiet_timeout": Span(quiet_timeout).to_string(),
             "linger": Span(self.case.linger).to_string(),
             "ack": ack,
@@ -161,25 +163,21 @@ struct Made {
 
 /// The activity at every source, started: messages, edits and rings, comments and reviews,
 /// records, commits, Pub/Sub messages, IAM changes and command output, a step at a time; the
-/// posts and the push waiting at `gates` on the state file at `state_path`, as theirs say.
+/// posts and the push waiting at `gates` on the state `settled` after each run, as theirs say.
 fn start_activity(
     slack: &Arc<FakeSlack>,
     github: &FakeGitHub,
     local: &Local,
-    state_path: &Path,
+    settled: &watch::Receiver<StateFile>,
     gates: &Gates,
 ) -> JoinHandle<Made> {
     let posting = conversation::post_over_time(
         Arc::clone(slack),
         Arc::clone(&local.pubsub),
-        state_path.to_path_buf(),
+        settled.clone(),
         gates.clone(),
     );
-    let reviewing = pull::post_over_time(
-        Arc::clone(&github.pull),
-        state_path.to_path_buf(),
-        gates.clone(),
-    );
+    let reviewing = pull::post_over_time(Arc::clone(&github.pull), settled.clone(), gates.clone());
     let appending = local::append_over_time(local.path.clone());
     let committing = local.commit_over_time();
     let publishing = local::publish_over_time(Arc::clone(&local.pubsub));
@@ -372,7 +370,7 @@ async fn watch_in_runs(start: Start, case: Case) -> Watched {
     caller.save(&state);
 
     let gates = Gates::default();
-    let activity = start_activity(&slack, &github, &local, caller.state_path(), &gates);
+    let activity = start_activity(&slack, &github, &local, &caller.settled(), &gates);
 
     run_through(&activity, &gates, &mut caller, &settings).await;
 
@@ -453,82 +451,114 @@ const fn killing(case: Case) -> Case {
     }
 }
 
+/// From a saved state, acknowledging everything read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "takes minutes: cargo test -p botwatch --lib spec:: -- --ignored"]
 async fn run_emits_the_same_however_runs_end_from_saved_state_acking_all() {
     check_where_runs_end(Start::SavedState, ACKING_ALL).await;
 }
 
+/// From a saved state, acknowledging by each run's normal end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "takes minutes: cargo test -p botwatch --lib spec:: -- --ignored"]
 async fn run_emits_the_same_however_runs_end_from_saved_state_acking_by_exit() {
     check_where_runs_end(Start::SavedState, ACKING_BY_EXIT).await;
 }
 
+/// From a saved state, acknowledging half of each run's output.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "takes minutes: cargo test -p botwatch --lib spec:: -- --ignored"]
 async fn run_emits_the_same_however_runs_end_from_saved_state_acking_a_prefix() {
     check_where_runs_end(Start::SavedState, ACKING_A_PREFIX).await;
 }
 
+/// From a saved state, acknowledging nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "takes minutes: cargo test -p botwatch --lib spec:: -- --ignored"]
 async fn run_emits_the_same_however_runs_end_from_saved_state_acking_nothing() {
     check_where_runs_end(Start::SavedState, ACKING_NOTHING).await;
 }
 
+/// From a saved state, every other run killed, acknowledging everything read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "takes minutes: cargo test -p botwatch --lib spec:: -- --ignored"]
 async fn run_emits_the_same_however_runs_end_from_saved_state_killed_acking_all() {
     check_where_runs_end(Start::SavedState, killing(ACKING_ALL)).await;
 }
 
+/// From a saved state, every other run killed, acknowledging by each run's normal end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "takes minutes: cargo test -p botwatch --lib spec:: -- --ignored"]
 async fn run_emits_the_same_however_runs_end_from_saved_state_killed_acking_by_exit() {
     check_where_runs_end(Start::SavedState, killing(ACKING_BY_EXIT)).await;
 }
 
+/// From a saved state, every other run killed, acknowledging half of each run's output.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "takes minutes: cargo test -p botwatch --lib spec:: -- --ignored"]
 async fn run_emits_the_same_however_runs_end_from_saved_state_killed_acking_a_prefix() {
     check_where_runs_end(Start::SavedState, killing(ACKING_A_PREFIX)).await;
 }
 
+/// From a saved state, every other run killed, acknowledging nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "takes minutes: cargo test -p botwatch --lib spec:: -- --ignored"]
 async fn run_emits_the_same_however_runs_end_from_saved_state_killed_acking_nothing() {
     check_where_runs_end(Start::SavedState, killing(ACKING_NOTHING)).await;
 }
 
+/// From `start_after`, acknowledging everything read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "takes minutes: cargo test -p botwatch --lib spec:: -- --ignored"]
 async fn run_emits_the_same_however_runs_end_from_start_after_acking_all() {
     check_where_runs_end(Start::StartAfter, ACKING_ALL).await;
 }
 
+/// From `start_after`, acknowledging by each run's normal end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "takes minutes: cargo test -p botwatch --lib spec:: -- --ignored"]
 async fn run_emits_the_same_however_runs_end_from_start_after_acking_by_exit() {
     check_where_runs_end(Start::StartAfter, ACKING_BY_EXIT).await;
 }
 
+/// From `start_after`, acknowledging half of each run's output.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "takes minutes: cargo test -p botwatch --lib spec:: -- --ignored"]
 async fn run_emits_the_same_however_runs_end_from_start_after_acking_a_prefix() {
     check_where_runs_end(Start::StartAfter, ACKING_A_PREFIX).await;
 }
 
+/// From `start_after`, acknowledging nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "takes minutes: cargo test -p botwatch --lib spec:: -- --ignored"]
 async fn run_emits_the_same_however_runs_end_from_start_after_acking_nothing() {
     check_where_runs_end(Start::StartAfter, ACKING_NOTHING).await;
 }
 
+/// From `start_after`, every other run killed, acknowledging everything read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "takes minutes: cargo test -p botwatch --lib spec:: -- --ignored"]
 async fn run_emits_the_same_however_runs_end_from_start_after_killed_acking_all() {
     check_where_runs_end(Start::StartAfter, killing(ACKING_ALL)).await;
 }
 
+/// From `start_after`, every other run killed, acknowledging by each run's normal end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "takes minutes: cargo test -p botwatch --lib spec:: -- --ignored"]
 async fn run_emits_the_same_however_runs_end_from_start_after_killed_acking_by_exit() {
     check_where_runs_end(Start::StartAfter, killing(ACKING_BY_EXIT)).await;
 }
 
+/// From `start_after`, every other run killed, acknowledging half of each run's output.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "takes minutes: cargo test -p botwatch --lib spec:: -- --ignored"]
 async fn run_emits_the_same_however_runs_end_from_start_after_killed_acking_a_prefix() {
     check_where_runs_end(Start::StartAfter, killing(ACKING_A_PREFIX)).await;
 }
 
+/// From `start_after`, every other run killed, acknowledging nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "takes minutes: cargo test -p botwatch --lib spec:: -- --ignored"]
 async fn run_emits_the_same_however_runs_end_from_start_after_killed_acking_nothing() {
     check_where_runs_end(Start::StartAfter, killing(ACKING_NOTHING)).await;
 }

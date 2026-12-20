@@ -14,7 +14,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
-use serde_json::json;
 
 use crate::duration::Span;
 use crate::pubsub::testing::FakePubSub;
@@ -211,7 +210,10 @@ impl Local {
     /// Every world, in `directory`, as the sources start.
     pub fn new(directory: &Path) -> Self {
         let path = directory.join("log.jsonl");
-        append(&path, &[json!({"n": 0}), json!({"skip": 0})]);
+        append(
+            &path,
+            &[serde_json::json!({"n": 0}), serde_json::json!({"skip": 0})],
+        );
 
         let repository = Repository::create(directory.join("repo"));
         let before = repository.commit("Start the project", &[]);
@@ -271,7 +273,7 @@ impl Local {
     pub fn sources(&self, is_started_after: bool) -> Vec<Value> {
         let delay = Span(DELAY).to_string();
 
-        let mut file = json!({
+        let mut file = serde_json::json!({
             "type": "file",
             "path": self.path,
             "include": [{"n": r"\d+"}],
@@ -280,7 +282,7 @@ impl Local {
             "delay": delay,
         });
 
-        let mut git = json!({
+        let mut git = serde_json::json!({
             "type": "git",
             "repo": self.repository.path,
             "ref": MAIN,
@@ -288,7 +290,7 @@ impl Local {
             "delay": delay,
         });
 
-        let mut pubsub = json!({
+        let mut pubsub = serde_json::json!({
             "type": "pubsub",
             "subscription": SUBSCRIPTION,
             "topic": TOPIC,
@@ -298,9 +300,9 @@ impl Local {
         });
 
         if is_started_after {
-            file["start_after"] = json!(self.file_size());
-            git["start_after"] = json!(self.base);
-            pubsub["start_after"] = json!(self.started);
+            file["start_after"] = serde_json::json!(self.file_size());
+            git["start_after"] = serde_json::json!(self.base);
+            pubsub["start_after"] = serde_json::json!(self.started);
         }
 
         let mut sources = vec![file, git, pubsub, iam::source(is_started_after)];
@@ -316,17 +318,20 @@ impl Local {
         let mut states = BTreeMap::from([
             (
                 self.file_key(),
-                json!({
+                serde_json::json!({
                     "type": "file",
                     "offset": metadata.len(),
                     "device": metadata.dev(),
                     "inode": metadata.ino(),
                 }),
             ),
-            (self.git_key(), json!({"type": "git", "cursor": self.base})),
+            (
+                self.git_key(),
+                serde_json::json!({"type": "git", "cursor": self.base}),
+            ),
             (
                 Self::pubsub_key(),
-                json!({"type": "pubsub", "started": self.started}),
+                serde_json::json!({"type": "pubsub", "started": self.started}),
             ),
             (iam::key(), iam::saved_state()),
         ]);
@@ -388,7 +393,13 @@ pub async fn append_over_time(path: PathBuf) -> Vec<String> {
     for number in 1..=STEPS {
         activity::step().await;
 
-        let offsets = append(&path, &[json!({"n": number}), json!({"skip": number})]);
+        let offsets = append(
+            &path,
+            &[
+                serde_json::json!({"n": number}),
+                serde_json::json!({"skip": number}),
+            ],
+        );
         ids.push(format!("0:{}", offsets[0]));
     }
 
@@ -404,8 +415,11 @@ pub async fn publish_over_time(pubsub: Arc<FakePubSub>) -> Vec<String> {
     for number in 1..=STEPS {
         activity::step().await;
 
-        ids.push(pubsub.publish(json!({"n": number}).to_string().as_bytes(), &[]));
-        pubsub.publish(json!({"skip": number}).to_string().as_bytes(), &[]);
+        ids.push(pubsub.publish(serde_json::json!({"n": number}).to_string().as_bytes(), &[]));
+        pubsub.publish(
+            serde_json::json!({"skip": number}).to_string().as_bytes(),
+            &[],
+        );
 
         if [4, 9].contains(&number) {
             pubsub.expire_leases();
