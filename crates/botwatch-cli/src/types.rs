@@ -9,6 +9,7 @@ use anyhow::ensure;
 use botwatch::command;
 use botwatch::command::CommandConfig;
 use botwatch::command::CommandType;
+use botwatch::command::supervisor::SupervisorType;
 use botwatch::config::Config;
 use botwatch::config::ConfigError;
 use botwatch::config::SourceConfig;
@@ -83,9 +84,9 @@ fn read_budget() -> anyhow::Result<Budget> {
     Ok(budget)
 }
 
-/// The source types botwatch runs, each with the token it reads, if set, and the Pub/Sub
-/// engine its Pub/Sub sources need, as a service. The doorbell's service is a run's to
-/// register, once its config sets one.
+/// The source types botwatch runs, each with the token it reads, if set, and as services the
+/// Pub/Sub engine its Pub/Sub sources need and the process supervisor its command sources
+/// need. The doorbell's service is a run's to register, once its config sets one.
 pub fn registry() -> anyhow::Result<Registry> {
     let budget = read_budget()?;
 
@@ -112,6 +113,7 @@ pub fn registry() -> anyhow::Result<Registry> {
     registry.register(Box::new(GcpIamType(apis.iam)));
     registry.register(Box::new(CommandType));
     registry.register_service(Box::new(EngineType::new(apis.pubsub)));
+    registry.register_service(Box::new(SupervisorType));
 
     Ok(registry)
 }

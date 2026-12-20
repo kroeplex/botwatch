@@ -269,13 +269,20 @@ struct Settings {
 }
 
 /// What a serde_json error means for a payload that's JSON botwatch can't write back out,
-/// if that's why it failed, rather than it not being JSON at all.
+/// if that's why it failed, rather than it not being JSON at all. serde_json reports a
+/// leading surrogate escape with no trailing one after it as an unexpected end of a hex
+/// escape, and a trailing one alone as a lone leading surrogate.
 fn unreportable(error: &serde_json::Error) -> Option<String> {
     let message = error.to_string();
 
+    let is_lone_surrogate = message.starts_with("lone leading surrogate")
+        || message.starts_with("unexpected end of hex escape");
+
     let reason = if message.starts_with("recursion limit exceeded") {
         Some("nested too deeply".to_owned())
-    } else if message.starts_with("number out of range") || message.contains("surrogate") {
+    } else if is_lone_surrogate {
+        Some("a lone surrogate escape".to_owned())
+    } else if message.starts_with("number out of range") {
         Some(message)
     } else {
         None
@@ -1026,6 +1033,24 @@ mod tests {
                 .unwrap()
                 .starts_with("cannot be reported: number out of range")
         );
+    }
+
+    #[test]
+    fn decode_refuses_a_lone_surrogate_escape_but_reads_a_pair() {
+        let lone = [r#""\ud800""#, r#""\ud800x""#, r#""\udc00""#];
+
+        let decoded: Vec<(Value, Option<String>)> = lone
+            .iter()
+            .map(|payload| decode(payload.as_bytes(), DEFAULT_MAX_MESSAGE))
+            .collect();
+        let pair = decode(r#""\ud83d\ude00""#.as_bytes(), DEFAULT_MAX_MESSAGE);
+
+        let refused = (
+            Value::Null,
+            Some("cannot be reported: a lone surrogate escape".to_owned()),
+        );
+        assert_eq!(decoded, [refused.clone(), refused.clone(), refused]);
+        assert_eq!(pair, (Value::String("\u{1f600}".to_owned()), None));
     }
 
     #[tokio::test(start_paused = true)]
