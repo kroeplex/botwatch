@@ -20,6 +20,7 @@ use botwatch::engine::Run;
 use botwatch::engine::RunError;
 use botwatch::engine::Watched;
 use botwatch::file;
+use botwatch::git;
 use botwatch::github;
 use botwatch::github::GitHubType;
 use botwatch::registry::Context as BuildContext;
@@ -129,6 +130,7 @@ pub fn registry(config: &Config) -> anyhow::Result<Registry> {
 
     let mut registry = Registry::default();
     registry.register(Box::new(Independent(file::TYPE)));
+    registry.register(Box::new(Independent(git::TYPE)));
     registry.register(Box::new(Independent(command::TYPE)));
     registry.register(Box::new(github));
 

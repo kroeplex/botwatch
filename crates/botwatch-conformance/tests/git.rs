@@ -138,6 +138,7 @@ fn git_reports_a_forced_move_before_the_new_commits() {
         let reported = commit(&repo, "Add the parser");
         let mut watched = source(&repo, MAIN);
         watched["start_after"] = serde_json::json!(reported);
+
         report(harness, &watched, config::ASLEEP);
         git(&repo, &["reset", "--quiet", "--hard", &base]);
         let rewritten = commit(&repo, "Add the parser, rewritten");
@@ -165,6 +166,7 @@ fn git_reports_a_rewind_as_a_forced_move_alone() {
         let reported = commit(&repo, "Add the parser");
         let mut watched = source(&repo, MAIN);
         watched["start_after"] = serde_json::json!(reported);
+
         report(harness, &watched, config::ASLEEP);
         git(&repo, &["reset", "--quiet", "--hard", &base]);
 
@@ -184,6 +186,7 @@ fn git_reports_a_rewind_as_a_forced_move_alone() {
 fn git_waits_for_a_ref_that_appears_later_starting_at_its_first_commit() {
     Harness::test(|harness| {
         let repo = create_repository(harness, "repo");
+
         commit(&repo, "Start the project");
         let watched = source(&repo, "refs/heads/release");
 
