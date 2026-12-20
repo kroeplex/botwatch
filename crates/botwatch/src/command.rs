@@ -560,6 +560,7 @@ impl CommandConfig {
             poll_interval: self
                 .poll_interval
                 .map_or(DEFAULT_POLL_INTERVAL, |interval| interval.0),
+            active: None,
             delay: Delay(self.delay.map_or(Duration::ZERO, |delay| delay.0)),
             once,
         };
@@ -868,7 +869,11 @@ fn find_text(saved: &CommandState, output: &str, time: Time) -> Polled<CommandSt
         ..saved.clone()
     };
 
-    Polled { state, events }
+    Polled {
+        state,
+        events,
+        active_at: None,
+    }
 }
 
 /// What a `json` poll found against `saved`: each matching record whose id wasn't the saved
@@ -914,7 +919,11 @@ fn find_json(
         ..saved.clone()
     };
 
-    Polled { state, events }
+    Polled {
+        state,
+        events,
+        active_at: None,
+    }
 }
 
 /// Sends `signal` to the process group `group`, ignoring one that has already gone.
