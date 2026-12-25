@@ -379,8 +379,8 @@ In a test, it went much like this:
 In another terminal, look at `watch.yaml` after the second step and after the
 last. The thread and the pull request appear, and then they're gone.
 
-Press Ctrl-C to stop. `state.yaml` keeps your place, so the next `./loop.sh` starts
-with whatever you missed.
+Press Ctrl-C to stop. `state.yaml` keeps your place, so the next `./loop.sh` still hears
+of whatever you missed.
 
 ## If it doesn't answer
 
@@ -393,6 +393,9 @@ with whatever you missed.
   name in `pr.sh` and `loop.sh`.
 - **Nothing happens at all.** Check that the bot is in the channel, and that you
   wrote at the top level or in a thread it's watching.
+- **The agent failed.** Its error is in the terminal. It gets the message again after five
+  minutes. If it fails twice, that's when something new comes in, or up to two hours
+  later. To have it sooner, post anything in the channel.
 - **It woke, but nothing reached Slack.** Read its closing note. `Slack said:` and
   an error code comes from `say.sh`.
 

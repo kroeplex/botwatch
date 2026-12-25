@@ -295,8 +295,8 @@ the scripts it answers with, what it's allowed to do, and one conversation that 
 
 - **If the agent fails,** its events aren't acknowledged, so it gets them again five
   minutes later, marked as replays, with anything newer. If it fails once more, they come
-  back with the next news, or when a run ends. So do the events of a loop that was
-  stopped, once you start it again.
+  back with the next news, or when a run ends, which can take the whole `quiet_timeout`:
+  two hours, as set above. The same goes for a loop that you stop and start again.
 - **If botwatch fails, the loop stops** with the same [exit
   status](runs.md#how-a-run-can-end): 2 for something to fix, or 143 when a newer run
   has taken over.

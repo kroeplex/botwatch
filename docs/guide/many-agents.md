@@ -99,7 +99,9 @@ has what, such as an agent per repository or per Slack channel.
 For a busy Slack channel, let one agent watch the channel, with
 [`discover_threads`](watch-set.md#let-threads-come-and-go), and hand each thread to
 another. It should pass on the event's `since` too. The other agent adds the thread
-with that as its `--start-after`, or it misses what was said before it got there.
+with that as its `--start-after`, or it misses what was said before it got there. The
+first agent goes on hearing of new replies there, so have it note which threads it has
+handed over, and ignore those.
 
 This lists the sources that more than one agent watches:
 

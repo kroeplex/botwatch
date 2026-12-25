@@ -216,7 +216,9 @@ it, just above `done`:
   [ -n "$all" ] || events='{"seq":0,"heartbeat":true}'
 ```
 
-A run that had nothing to print then wakes the agent with that.
+A run that had nothing to print then wakes the agent with that. If you use a `filter`,
+though, each event it drops starts the `quiet_timeout` again, so in a busy channel the
+heartbeat comes too late to help.
 
 ## Stop watching what's gone quiet
 

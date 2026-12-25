@@ -182,8 +182,9 @@ Then narrow down who can make it act.
   )'
   ```
 
-  It also lets through botwatch's own reports, and a pull request being merged or closed.
-  Copy each ID and login from the `user` of a real event, since capitals count here.
+  It also lets through botwatch's own reports, and any change in a pull request's state,
+  such as a merge. Copy each ID and login from the `user` of a real event, since capitals
+  count here.
 
   The agent never sees anything else. But while a source is broken, every run reports
   that, so a stranger's message can wake the agent with the report.
