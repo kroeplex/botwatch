@@ -101,9 +101,12 @@ Copy the link to any message in the conversation. It holds two IDs:
 https://example.slack.com/archives/C0123456789/p1785600000000200
 ```
 
-The conversation is `C0123456789`. A DM's ID starts with `D`. The message's `ts` is `1785600000.000200`: the
-digits after the `p`, with a dot put back six from the end. To watch a thread,
-copy the link to its first message.
+The conversation is `C0123456789`. A DM's ID starts with `D`. The message's `ts` is
+`1785600000.000200`: the digits after the `p`, with a dot put back six from the end. To
+watch a thread, copy the link to its first message.
+
+A person's ID, such as `U0456ABC`, is in the menu of their Slack profile, as **Copy
+member ID**.
 
 Quote a `ts` in YAML. Without quotes it's a number, and the config fails:
 
