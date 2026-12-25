@@ -104,10 +104,11 @@ nothing is watching it.
 ## Make your own inbox
 
 Anything that can add a line of JSON to a file can wake your agent. Watch a file of
-your own, which needn't exist yet:
+your own, which needn't exist yet. With `--start-after 0`, it's read from the
+beginning, so nothing sent before the first run is missed:
 
 ```console
-$ botwatch add --config watch.yaml file inbox.jsonl
+$ botwatch add --config watch.yaml file inbox.jsonl --start-after 0
 added file:/home/me/agent/inbox.jsonl
 ```
 

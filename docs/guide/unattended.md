@@ -95,9 +95,8 @@ nobody acknowledged them: when the agent starts waiting again, its run replaces 
 stray one and prints them. But until then, nobody hears of them, and `peek` sees a
 healthy wait. So have the same check make sure that the agent itself is running.
 
-In a session, the [quiet timeout](runs.md#the-quiet-timeout-is-a-heartbeat) also
-wakes the agent when nothing has happened. Give it something to do then, such as
-checking on the jobs it has started.
+**Tokens that expire** need a loop too. A run keeps the ones it started with, so load
+them afresh for each run, and keep the `quiet_timeout` shorter than their life.
 
 ## When the conversation gets long
 
@@ -150,6 +149,9 @@ Then narrow down who can make it act.
 - **Name people by ID.** Tell the agent whose requests count, by the event's
   `user`: a Slack user ID or a GitHub login. An app can post to Slack under any
   `username`, and a message can claim to be from anybody.
+- **Give agents accounts of their own.** An ID says which account wrote something,
+  not who. If an agent also posts from your account, then your ID no longer proves
+  that a request came from you.
 - **Better, filter before the agent reads.** An instruction can be argued with,
   and a filter can't. botwatch's `exclude` rules drop the people you name, rather
   than everyone else, so let `jq` do it. In [the shell
@@ -159,19 +161,21 @@ Then narrow down who can make it act.
   ```bash
   trusted="$(jq -c 'select(
       (.event.type | startswith("botwatch."))
-      or (.event.type | IN("slack.message_posted", "github.comment_posted",
-          "github.review_submitted"))
+      or (.event.type | IN("slack.message_posted", "slack.message_edited",
+          "github.comment_posted", "github.review_submitted",
+          "github.state_changed"))
         and (.event.user | IN("U0456ABC", "monalisa"))
     )' <<<"$records")" || continue
   [ -z "$trusted" ] || wake_agent <<<"$trusted" || continue
   ```
 
-  That passes on what those two people write, and botwatch's own reports. The rest
-  is acknowledged without the agent ever seeing it.
+  That passes on what those two people do, and botwatch's own reports. The rest is
+  acknowledged without the agent ever seeing it.
 - **Before you let more kinds of event through,** ask who chose the words in them.
   On a public repository, a stranger can write an issue's title, a commit message and
   the name of a check. The `user` of a push is no proof either: it's the commit's
-  committer, which is whoever the commit says.
+  committer, which is whoever the commit says. And the `user` and `text` of a
+  `slack.thread_active` are from whoever started the thread, not whoever just replied.
 - **Remember what trusted people pass on.** A colleague's "can you look at this
   issue?" is a fair request. The issue is still a stranger's text.
 
@@ -191,7 +195,7 @@ how much that can cost.
   only the [Slack scopes](../config.md#slack) and [GitHub
   access](../config.md#github) it reads with. A Slack app has one bot token for all
   its scopes, so keeping `chat:write` out of botwatch's means a second app.
-- **Accounts of its own,** rather than yours. Your own `gh` or `gcloud` sign-in
+- **Sign-ins of its own,** rather than yours. Your own `gh` or `gcloud` sign-in
   reaches everything that you can.
 - **A separate, narrow token for the agent's answers**, such as one that can
   comment on one repository. `gh` prefers `GH_TOKEN` to the `GITHUB_TOKEN` that
@@ -216,6 +220,7 @@ anything.
   change it.
 - **If the agent manages its own watch set,** allow only the kinds of source it
   needs, as [Connect your agent](agent-loop.md#claude-code) does, and add
-  `"deny": ["Edit(/watch.yaml)"]` to the same file. An agent that can do this can
+  `"deny": ["Edit(/watch.yaml)", "Edit(/*.sh)"]` to the same file. The scripts matter
+  because they load the tokens. An agent that can do this can
   also be talked out of hearing you, with `remove` or `--exclude`. Where that matters,
   keep the watch set to yourself.

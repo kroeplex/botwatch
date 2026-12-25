@@ -10,7 +10,7 @@ finds most problems in a minute or two.
 - **Too noisy:** [it wakes on its own messages](#it-wakes-on-its-own-messages),
   [it wakes with no news](#it-wakes-but-theres-no-news),
   [the same event keeps coming back](#the-same-event-keeps-coming-back)
-- **It stopped:** [exit status 2](#exit-status-2),
+- **It stopped, or exits immediately:** [exit status 2](#exit-status-2),
   [exit status 143](#exit-status-143-and-no-message)
 - **It printed an error:** [`botwatch.source_failed`](#botwatchsource_failed),
   [`botwatch.source_down`](#botwatchsource_down),
@@ -69,8 +69,9 @@ $ botwatch --config check.yaml
 
 While it waits, post a message or comment somewhere it watches. If the event is
 printed here but never reaches your agent, the trouble is in
-[your loop](agent-loop.md). Take any Pub/Sub source out of the copy first, since
-that can't run without `--state`.
+[your loop](agent-loop.md). Take any Pub/Sub source and the `doorbell` out of the
+copy first. The source can't run without `--state`, and the doorbell would take some
+of your agent's rings.
 
 ## Nothing ever wakes it
 
@@ -109,8 +110,14 @@ The ID to use is the `bot_id` of the message that woke it. For GitHub, use its l
 command replaces any default `exclude` rules you had, so repeat those with an
 `--exclude` each.
 
-If your agent shares its account with you or with another agent, see
-[Many agents at once](many-agents.md).
+Two cases need more than that:
+
+- **A reply in a thread it doesn't watch** still wakes it if the channel has
+  `discover_threads`, whose reports ignore `exclude`. Have it
+  [add the thread](watch-set.md#let-threads-come-and-go) before it answers there.
+- **It shares its account,** with [you](sources/slack.md#dont-wake-yourself) or with
+  [another agent](many-agents.md#agents-that-post-through-one-bot-account). Then it
+  has to mark its messages.
 
 ## It wakes, but there's no news
 
@@ -119,10 +126,10 @@ If your agent shares its account with you or with another agent, see
 without waking the agent.
 
 **Every line has `"wake":false`.** The run lasted its whole `quiet_timeout`. What it
-printed is an event you haven't acknowledged, or a failure. Of those, only
-`botwatch.source_failed` needs someone, since that source stays silent until it's
-fixed. [The shell loop](agent-loop.md#a-shell-script-around-any-agent) shows how to
-wake the agent for that and skip the rest.
+printed is an event you haven't acknowledged, or a source that can't be read. The
+second needs someone, since that source stays silent until it's fixed. [The shell
+loop](agent-loop.md#a-shell-script-around-any-agent) wakes the agent for that, and
+not for the first.
 
 **It's news, but not worth a wake.** See
 [Keeping wakes few and useful](fewer-wakes.md).
@@ -146,14 +153,16 @@ came from another state file, or isn't a `seq`.
 
 ## A reply in a Slack thread never arrived
 
-A source on a Slack channel reports its top level only. Watch the thread itself:
+A source on a Slack channel reports its top level only. Watch the thread itself, from
+its first message, and start a new run:
 
 ```console
-$ botwatch add --config watch.yaml slack C0123456789 --thread 1785600000.000200
+$ botwatch add --config watch.yaml slack C0123456789 \
+    --thread 1785600000.000200 --start-after 1785600000.000200
 added slack:C0123456789/1785600000.000200
 ```
 
-Or set `discover_threads: true` on the channel, and botwatch
+That prints the replies you've missed as well. Or set `discover_threads: true` on the channel, and botwatch
 [tells you when a thread comes alive](watch-set.md#let-threads-come-and-go).
 
 **You have that, and a reply in an old thread was still missed?** Discovery covers
@@ -232,8 +241,9 @@ them, or give each agent [its own state file](many-agents.md).
 
 ## `botwatch.source_failed`
 
-One source can't be watched. The rest carry on, and the next run tries it again.
-The `error` says why:
+One source can't be watched. The rest carry on, and the next run tries it again. Once
+it's fixed, a source that worked before picks up where it left off, with whatever
+happened in between. The `error` says why:
 
 - `conversations.history: not_in_channel`\
   Invite the app to the Slack channel.
@@ -282,6 +292,9 @@ For a command, your own command has failed three times in a row:
 
 ## It missed something
 
+- **Could it read the source?** While one fails, the others carry on, so it's easy to
+  overlook. [`peek`](#a-three-command-checkup) exits 4 and says which. Nothing is
+  lost: once it's fixed, the next run prints what you missed.
 - **Was it printed?** If the source's `after` time in `show` is later than the
   event, botwatch has already dealt with it. It was printed, or a rule dropped
   it. [Saved output](fewer-wakes.md#see-what-woke-you) settles which.
@@ -325,9 +338,9 @@ file or command printed something that isn't a JSON object, or that has no id.
 
 Slack asked for fewer calls. botwatch waits as long as it's told to, so nothing is
 lost, but events come late. Slack counts calls across everything that uses the
-same app, so many agents can add up. Raise
-[`poll_interval`](../config.md#slack), watch fewer conversations, or set up a
-[doorbell](sources/slack.md#the-doorbell).
+same app, so many agents can add up. [Slack's rate
+limit](sources/slack.md#how-often-it-polls-and-slacks-rate-limit) says what to try,
+starting with `active_poll_interval`, the pace in a busy conversation.
 
 ## A command source never fires, or fires every time
 

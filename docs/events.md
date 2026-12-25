@@ -285,7 +285,7 @@ event covers however many commits came with it.
 | --- | --- | --- |
 | `id` | string | `head-<n>-<after>`, where `n` counts the pushes this source has seen. |
 | `time` | string | When botwatch saw it. |
-| `user` | string or null | The committer of the new head commit, which is usually whoever pushed. `web-flow` for a commit made on github.com. `null` if GitHub can't match it to an account. |
+| `user` | string or null | The committer of the new head commit, as the commit itself claims. That's usually whoever pushed, but it's no proof. `web-flow` for a commit made on github.com. `null` if GitHub can't match it to an account. |
 | `before`, `after` | string | The head's SHA before and after. |
 | `message` | string | The new head commit's message. |
 | `url` | string | The changes between the two. |

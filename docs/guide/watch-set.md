@@ -147,13 +147,14 @@ no such announcement: remove one when it's
 
 ## When a change takes effect
 
-A run reads its config once, as it starts. An agent that changes its watch set
-while it's awake has nothing more to do, since its next run sees the change.
+A run reads its config once, as it starts. So the order that wastes nothing is:
+read the output, change the watch set, start the next wait, and then act.
 
-If a run is already waiting, start another with the same `--config` and `--state`.
-The newest run replaces the older one, which exits with status 143, and
-[nothing is lost](delivery.md#one-run-at-a-time). Without that, the change waits
-until the run ends, which can take the whole `quiet_timeout`.
+For a change that comes up later, while a run is waiting, start another with the
+same `--config` and `--state`. The newest run replaces the older one, which exits
+with status 143, and [nothing is lost](delivery.md#one-run-at-a-time). That exit
+costs the agent a turn, so make all the changes first. Without a new run, a change
+waits until the old one ends, which can take the whole `quiet_timeout`.
 
 Removing a source doesn't take back what it already reported. Those events are
 printed again until you [acknowledge](delivery.md#acknowledge-what-youve-handled)

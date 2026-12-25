@@ -1,5 +1,5 @@
 //! The README and the user guide: each config they show is one that botwatch accepts, so a
-//! reader can copy it.
+//! reader can copy it. Any other YAML has to be named here, so that a typo can't hide a config.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -7,16 +7,8 @@ use std::path::PathBuf;
 use botwatch_conformance::harness::CONFIG;
 use botwatch_conformance::harness::Harness;
 
-/// The keys that a config's first line can start with. A block that starts with anything else
-/// is some other YAML, or a part of a source.
-const TOP_LEVEL: [&str; 6] = [
-    "quiet_timeout:",
-    "linger:",
-    "ack:",
-    "defaults:",
-    "doorbell:",
-    "sources:",
-];
+/// How a block of some other YAML starts: these are Slack app manifests.
+const NOT_CONFIGS: [&str; 2] = ["display_information:", "app_home:"];
 
 /// The Markdown files under `directory`, except the design documents in `issues`, whose
 /// configs are sketches.
@@ -58,20 +50,20 @@ fn yaml_blocks(markdown: &str) -> Vec<String> {
     blocks
 }
 
-/// The whole config that `block` shows, or `None` if it isn't one. A list of sources stands
-/// for a config of just those.
+/// The whole config that `block` shows, or `None` if it's some other YAML. A list of sources
+/// stands for a config of just those.
 fn as_config(block: &str) -> Option<String> {
     let first = block
         .lines()
         .find(|line| !line.is_empty() && !line.starts_with('#'))
         .unwrap_or_default();
 
-    if TOP_LEVEL.iter().any(|key| first.starts_with(key)) {
-        Some(block.to_owned())
-    } else if first.starts_with("- type:") {
+    if NOT_CONFIGS.iter().any(|key| first.starts_with(key)) {
+        None
+    } else if first.starts_with("- ") {
         Some(format!("sources:\n{block}"))
     } else {
-        None
+        Some(block.to_owned())
     }
 }
 

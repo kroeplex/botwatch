@@ -62,9 +62,12 @@ not its posts about production, nor a colleague's question about staging.
 error:
 
 ```yaml
-include:
-  - {type: assistant, message.stop_reason: end_turn}
-  - {type: error}
+sources:
+  - type: file
+    path: /home/me/agent/session.jsonl
+    include:
+      - {type: assistant, message.stop_reason: end_turn}
+      - {type: error}
 ```
 
 Patterns are regular expressions, and the two kinds of rule match differently:
@@ -79,8 +82,8 @@ the messages that mention you.
 
 ### Try a rule on the past
 
-Put the rule in a scratch config, with a `start_after` from before the events
-you want to test it on, and run it without `--state`. It prints everything the
+Put one source and its rule in a scratch config, with a `start_after` from before
+the events you want to test it on, and run it without `--state`. It prints everything the
 rule lets through, and saves nothing.
 
 ```yaml
@@ -117,7 +120,10 @@ transcript can hold a whole test log. `fields` cuts each record down to the path
 you name:
 
 ```yaml
-fields: [uuid, type, message.stop_reason]
+sources:
+  - type: file
+    path: /home/me/agent/session.jsonl
+    fields: [uuid, type, message.stop_reason]
 ```
 
 ```console
@@ -176,21 +182,13 @@ every source's events.
 
 ## Let the loop handle quiet runs
 
-A run that reaches its `quiet_timeout` prints nothing. If that wakes your agent,
-it spends a turn learning that nothing happened. A small script can run botwatch
-again instead:
+A run that reaches its `quiet_timeout` with nothing to report prints nothing. If
+that wakes your agent, it spends a turn learning that nothing happened. The loops in
+[Connect your agent](agent-loop.md) start another run instead, and wake the agent
+only when there's something to read.
 
-```bash
-ack=${1:-0}
-while true; do
-  out=$(botwatch --config watch.yaml --state state.yaml --ack "$ack") || exit
-  [ -z "$out" ] || break
-done
-printf '%s\n' "$out"
-```
-
-If your agent is woken when a background command exits, have it run this script
-in place of botwatch. [Connect your agent](agent-loop.md) has complete loops.
+One thing still comes back at every timeout: a source that can't be read, until it's
+fixed or removed. A `quiet_timeout` of a few hours keeps that cheap.
 
 **When not to.** Let quiet runs through if the agent has things of its own to
 check on now and then, or to keep its prompt cache warm.
@@ -205,16 +203,19 @@ next real one cheap.
 How long the cache lasts depends on your account and settings. Claude Code
 [uses an hour](https://code.claude.com/docs/en/prompt-caching#which-ttl-each-request-gets)
 on a Claude subscription, and five minutes with an API key unless you ask for more.
-At [Anthropic's prices](https://platform.claude.com/docs/en/about-claude/pricing#prompt-caching),
-the read you'd save costs as much as 20 or more quiet wakes with an hour's cache,
-and 12 or more with a five-minute one.
 
-| Your cache | What to do |
+A quiet wake takes about three requests: the agent reads the output, starts the next
+wait, and stops. At [Anthropic's
+prices](https://platform.claude.com/docs/en/about-claude/pricing#prompt-caching), the
+read you'd save pays for at least six such wakes with an hour's cache, and about four
+with a five-minute one. That decides it:
+
+| Your cache lasts | Keep it warm |
 | --- | --- |
-| Lasts an hour, and something happens most days | Set `quiet_timeout: 55m`, and let the agent take its quiet wakes. The spare five minutes cover the agent's own turn. |
-| Lasts an hour, and days go by in silence | Let the agent take its quiet wakes for some hours after the last event, then let the loop handle them. |
-| Lasts five minutes | Let the loop handle every quiet run. Keeping the cache warm would take a wake every four minutes, which pays only if something happens about once an hour. |
-| None | Let the loop handle every quiet run. |
+| An hour | While the next event is likely to come within about six hours, such as during a working day. Set `quiet_timeout: 55m`, and let the agent take its quiet wakes. |
+| Five minutes | Hardly ever. It pays only if something happens every quarter of an hour. |
+
+The rest of the time, let the loop handle quiet runs.
 
 ## Stop watching what's gone quiet
 

@@ -105,12 +105,14 @@ If the agent works as you, that rule would hide your comments and your merge as
 well. Have it mark what it writes instead, and exclude the mark:
 
 ```yaml
-exclude:
-  - {user: octocat, text: '^\[agent\]'}
-  - {type: github.head_changed, text: 'Co-Authored-By: octo-agent'}
+defaults:
+  github:
+    exclude:
+      - {user: octocat, text: '^\[agent\]'}
+      - {type: github.head_changed, text: 'Co-Authored-By: octo-agent'}
 ```
 
-The first rule skips comments and reviews that start with `[agent]`. The second
+The first rule skips comments and reviews whose `body` starts with `[agent]`. The second
 skips pushes whose newest commit has that line in its message. An event is skipped
 if it matches any rule, and it matches a rule only if every field in it does. To
 skip all pushes, use `type` alone.
@@ -120,10 +122,12 @@ skip all pushes, use `type` alone.
 Exclude each bot by its login, and the checks by their type:
 
 ```yaml
-exclude:
-  - {user: 'dependabot[bot]'}
-  - {user: 'codecov[bot]'}
-  - {type: github.checks_concluded}
+defaults:
+  github:
+    exclude:
+      - {user: 'dependabot[bot]'}
+      - {user: 'codecov[bot]'}
+      - {type: github.checks_concluded}
 ```
 
 The quotes are needed, because of the square brackets. A `user` is matched whole
@@ -131,17 +135,9 @@ and isn't a pattern, so no one rule covers every bot. Copy the login from the
 `user` of an event the bot caused. Some bots comment under one login and review
 under another.
 
-**Only these people** isn't something you can write: rules can only say who to
-skip. Have the agent, or the script that wakes it, check `user` instead:
-
-```bash
-jq -c 'select(.event.user | IN("monalisa", "hubot", null))' events.jsonl
-```
-
-`null` keeps what has no user, such as checks and botwatch's own warnings.
-[Acknowledge](../delivery.md#acknowledge-what-youve-handled) the last `seq`
-botwatch printed, not the last one that passed the filter, or the rest are printed
-again.
+**Only these people** isn't something you can write, since rules can only say what
+to skip. Let the script that wakes your agent
+[filter what it reads](../unattended.md#events-are-input-not-instructions) instead.
 
 ## Watch a pull request your agent just opened
 

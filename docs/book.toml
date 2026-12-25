@@ -32,3 +32,8 @@ limit-results = 20
 use-boolean-and = true
 boost-title = 3
 boost-hierarchy = 2
+
+# These are for people changing botwatch or writing a publisher. They crowd out the guide.
+[output.html.search.chapter]
+"design.md" = { enable = false }
+"doorbell.md" = { enable = false }

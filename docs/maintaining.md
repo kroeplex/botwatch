@@ -21,18 +21,20 @@ $ scripts/docs           # build the site and check every link
    | A command, a flag or an environment variable | [`cli.md`](cli.md) |
    | How it works inside | [`design.md`](design.md) |
 
-2. **Look for the guide pages that lean on it:** `grep -rn quiet_timeout
-   docs/guide`. The guide explains when and why to use something, and links to
-   the reference for the rest, so most changes don't reach it.
+2. **Look for what leans on it,** by name and by the old value: `grep -rnE
+   'poll_interval|\b3[05] ?s' README.md docs`. Diagrams hold values too. The guide
+   explains when and why to use something, and links to the reference for the rest, so
+   most changes don't reach it.
 
 If a change makes a guide page wrong and you can't rewrite it well right now,
 delete what's wrong. A short page is better than a misleading one.
 
 ## What's checked for you
 
-- **Links and anchors**, in the Markdown and on the site, by `scripts/docs`.
-- **Every config.** The conformance suite loads each `yaml` block that starts
-  with a top-level key or a `- type:`, and fails if botwatch refuses it.
+- **Links between these pages, and their anchors**, in the Markdown and on the site,
+  by `scripts/docs`. It doesn't follow links to other sites.
+- **Every config.** The conformance suite loads each `yaml` block, and fails if
+  botwatch refuses it. So show a key inside its source, or under `defaults`.
 
 Console sessions aren't checked. Run the commands, and paste what they print.
 

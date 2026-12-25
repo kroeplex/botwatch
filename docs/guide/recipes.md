@@ -64,8 +64,8 @@ botwatch add --config watch.yaml command main-ci --format json -- \
 ```
 
 The attempt is in the `id` so that a re-run counts as new, and `--limit 100`
-keeps a slow run on the list until it finishes. To hear only about failures, add
-`--include 'conclusion=failure|timed_out'`.
+keeps a slow run on the list until it finishes. To hear only about failures, put
+`--include 'conclusion=failure|timed_out'` before the `--`.
 
 ### An issue or pull request is opened
 
@@ -158,7 +158,8 @@ botwatch add --config watch.yaml command site-health --start-after up -- \
 ```
 
 It prints a word either way and always exits 0, since here the failure is the
-news. The retries keep one dropped request from waking anyone.
+news. The retries keep one dropped request from waking anyone. It can't tell the site's
+trouble from your own network's.
 
 ### A feed has a new post
 
@@ -257,22 +258,9 @@ botwatch add --config watch.yaml command app-errors --mode stream \
 The first run reports the newest error already there, which gives the stream its
 place. From then on it misses nothing, even between runs.
 
-For a log in a file, on any system:
-
-```bash
-botwatch add --config watch.yaml command app-errors --mode stream \
-    --include 'id=.*ERROR.*' -- \
-    sh -c 'tail -n 0 -F /var/log/app.log |
-        jq -Rc --unbuffered "{id: .}"'
-```
-
-```json
-{"record":{"id":"12:00:02 ERROR \"checkout\" timed out"}}
-```
-
-`-F` keeps following when the log is rotated, but lines written between two runs
-are missed. [`follow.sh`](sources/command.md#follow-a-stream) picks up where it
-left off. If the log is already JSON lines, use a [file source](sources/file.md).
+For a log in a file, on any system, use
+[`follow.sh`](sources/command.md#follow-a-stream), which also remembers its place. If
+the log is already JSON lines, use a [file source](sources/file.md).
 
 ### A file arrives or changes
 
@@ -288,7 +276,8 @@ botwatch add --config watch.yaml command inbox --format json \
 ```
 
 The `id` is a checksum, a size and a path, so a file is new whenever its contents
-are. The `delay` gives a file that's still being written time to finish.
+are. The `delay` gives a file that's still being written time to finish. One that takes
+longer is reported again when it's done.
 
 ### A disk fills up, or a queue backs up
 

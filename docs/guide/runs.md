@@ -37,17 +37,18 @@ such as a log, leave the linger alone and give that source a
 A run that ends quietly printed nothing, so there's nothing for the agent to
 read. The timeout is there for two reasons:
 
-- **It keeps a prompt cache warm.** If your model provider caches a prompt for an
-  hour, waking every 55 minutes costs a cheap cached turn, and saves an
-  expensive uncached one when something does happen.
+- **It can keep a prompt cache warm.** If your model provider caches a prompt for an
+  hour, waking every 55 minutes costs a cheap cached turn, and saves an expensive
+  uncached one if something happens [soon
+  enough](fewer-wakes.md#match-quiet_timeout-to-your-prompt-cache).
 - **It gives the agent a moment to look up.** It can check on what botwatch
   can't see, such as a job it started an hour ago.
 
 If you need neither, have your loop run botwatch again without waking the agent,
-as [the shell loop](agent-loop.md) does. The default is 20 minutes. There's no
-harm in several hours, though a run reads its config only as it starts, so a
-[change to the watch set](watch-set.md) waits for the next run unless you
-restart it.
+as the loops in [Connect your agent](agent-loop.md) do. The default is 20 minutes.
+There's no harm in a few hours, but not in days: a run reports a source that has
+failed only as it ends, and it goes on using the config and the tokens it started
+with.
 
 ## How soon you hear about something
 

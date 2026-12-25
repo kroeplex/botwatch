@@ -154,9 +154,9 @@ $ botwatch --config watch.yaml --state state.yaml |
 A message is skipped if it matches any rule, and it matches a rule if it matches
 every [field](../../config.md#slack) in it. Edits are skipped by the same rules.
 
-If your agent posts from **your** account, as some Slack connectors do, that rule
-would skip your own messages too. Have it start each message with a mark, and
-exclude the two together:
+If your agent posts from **your** account, as some Slack connectors do, its messages
+carry your `user` and may have no `bot_id`, so no field tells them from yours. Have it
+start each message with a mark, and exclude the two together:
 
 ```yaml
 defaults:
@@ -242,9 +242,9 @@ Two things to know:
 ![While a conversation is quiet, botwatch looks every 30 seconds. After a message, it looks every 10 seconds until 10 minutes have passed without another, then every 30 seconds again.](../../images/slack-pacing.svg)
 
 Any message or reply speeds a conversation up, even one you exclude. All of a
-run's sources on one conversation share each look, so ten of its threads usually
-cost no more than one. The exception is an old thread, one that started before the
-channel's newest 200 messages: it costs as much as a conversation of its own.
+run's sources on one conversation share each look, so ten quiet threads cost no more
+than one. [Two kinds of thread cost more](../../config.md#slack): one with a reply from
+the last 15 minutes, and one that started before the channel's newest 200 messages.
 
 Slack allows an app about 50 calls a minute to read history in one workspace. That
 allowance covers every process that uses the app's token:

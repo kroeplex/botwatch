@@ -44,7 +44,7 @@ and a process that exits.
 - **[Connect your agent](guide/agent-loop.md)**
   Claude Code, a shell script, or a harness of your own.
 - **[Tutorial: a Slack and PR helper](guide/tutorial.md)**
-  Build the first two agents above, as one, from start to finish.
+  Build an agent that answers in Slack and follows pull requests for people.
 
 </div>
 

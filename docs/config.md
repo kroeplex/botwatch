@@ -33,7 +33,7 @@ Check a file, and see the settings each source ends up with, using
 A config is YAML 1.2, which JSON is part of. It must hold a mapping: an empty file
 fails to load, and `{}` loads as a config with no sources. A key that isn't on this
 page fails the config, and so does a duplicate key in YAML. An optional key set to
-`null` counts as left out.
+`null` counts as left out, except for a command's `env` and a type under `defaults`.
 
 A run reads the config once, as it starts, so an edit takes effect with the next
 run.
@@ -94,7 +94,7 @@ sources:
 [`add`](cli.md#add), [`defaults`](cli.md#defaults) and
 [`remove`](cli.md#remove) write the whole file back, keeping only its settings.
 Comments, formatting and anchors are lost, and merge keys are written out in
-full. JSON stays JSON. If you want to keep your comments, edit the file by hand.
+full. A file whose name ends in `.json` stays JSON. If you want to keep your comments, edit the file by hand.
 
 ## Top level
 
@@ -175,9 +175,12 @@ For `file`, `pubsub`, and `command` streams and json polls. A list of rules.
 Without it, every record is reported.
 
 ```yaml
-include:
-  - {type: assistant, message.stop_reason: end_turn}
-  - {type: error}
+sources:
+  - type: file
+    path: /home/me/agent/session.jsonl
+    include:
+      - {type: assistant, message.stop_reason: end_turn}
+      - {type: error}
 ```
 
 - A record is reported if it matches **any** rule. To match a rule, it must match
@@ -195,7 +198,10 @@ to these fields, nested as they were, and a missing one is left out. Without it,
 records are reported whole.
 
 ```yaml
-fields: [uuid, message.stop_reason]
+sources:
+  - type: file
+    path: /home/me/agent/session.jsonl
+    fields: [uuid, message.stop_reason]
 ```
 
 ### `exclude`
@@ -203,9 +209,12 @@ fields: [uuid, message.stop_reason]
 For `slack` and `github`. A list of rules for events to skip.
 
 ```yaml
-exclude:
-  - {bot_id: B0123BOT, text: '^\[op 1\]'}
-  - {user: U0456ABC}
+sources:
+  - type: slack
+    conversation: C0123456789
+    exclude:
+      - {bot_id: B0123BOT, text: '^\[op 1\]'}
+      - {user: U0456ABC}
 ```
 
 An event is skipped if it matches **any** rule. To match a rule, it must match

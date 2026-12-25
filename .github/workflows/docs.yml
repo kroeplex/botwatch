@@ -3,6 +3,9 @@ on:
   push
 permissions:
   contents: read
+concurrency: # so that an older push can't publish over a newer one
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
 
   build:
