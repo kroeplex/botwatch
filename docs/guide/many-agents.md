@@ -217,8 +217,9 @@ nothing is waiting, and a typo would hide a stuck agent for good.
   running botwatch either, and would look stuck.
 - **Every 5 to 10 minutes is often enough.** Each peek reads every source afresh,
   which for a pull request is about seven calls on the agent's own token.
-- **Run it as the agent's user,** with the same tokens set. It also runs the
-  agent's [command sources](sources/command.md).
+- **Run it as the agent's user,** with that agent's tokens loaded first, as [`wait.sh`
+  loads them](agent-loop.md#write-the-wait). It also runs the agent's [command
+  sources](sources/command.md).
 
 ## Move a watch set to another agent or computer
 
