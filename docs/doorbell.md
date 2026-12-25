@@ -7,7 +7,7 @@ message for each view of a conversation that a new or edited message is in,
 saying where it happened, not what. This is the contract for that publisher:
 the Pub/Sub message, and which Events API events ring. botwatch itself only
 listens; [the doorbell](design.md#the-doorbell) describes how its sources use
-a ring, and RFCs [0018](issues/0018.md) and [0019](issues/0019.md) give the
+a ring, and RFCs [0018](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0018.md) and [0019](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0019.md) give the
 reasoning.
 
 Polling stays the source of truth, so a ring that's lost costs only latency,

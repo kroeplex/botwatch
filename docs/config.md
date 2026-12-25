@@ -1,0 +1,636 @@
+# Configuration
+
+Every key of the file you pass as `--config`: its type, its default and what it
+does.
+
+Source types: [`slack`](#slack), [`github`](#github), [`file`](#file),
+[`git`](#git), [`pubsub`](#pubsub), [`gcp_iam`](#gcp_iam),
+[`command`](#command).
+
+```yaml
+quiet_timeout: 55m
+defaults:
+  slack:
+    exclude: [{bot_id: B0123BOT}]
+sources:
+  - type: slack
+    conversation: C0123456789
+    thread_ts: '1785600000.000200'
+  - type: github
+    repo: octo-org/octo-repo
+    pull: 26
+  - type: file
+    path: /home/me/agent/session.jsonl
+    include: [{type: assistant}]
+    delay: 60s
+```
+
+Check a file, and see the settings each source ends up with, using
+[`botwatch show`](cli.md#show).
+
+## The file
+
+A config is YAML 1.2, which JSON is part of. It must hold a mapping: an empty file
+fails to load, and `{}` loads as a config with no sources. A key that isn't on this
+page fails the config, and so does a duplicate key in YAML. An optional key set to
+`null` counts as left out.
+
+A run reads the config once, as it starts, so an edit takes effect with the next
+run.
+
+### Types
+
+Nothing is converted from one type to another:
+
+| You write | YAML 1.2 reads | So |
+| --- | --- | --- |
+| `yes`, `no`, `on`, `off` | a string | `discover_threads: yes` fails. Write `true`. |
+| `0777`, `1_000` | a string | `max_line: 1_000` fails. Write `1000`. |
+| `'26'` | a string | `pull: '26'` fails. Write `26`. |
+| `1785600000.000200` | a number | `thread_ts` and Slack's `start_after` need quotes. |
+
+### Durations
+
+A number and one unit: `500ms`, `5s`, `55m`, `1.5h` or `3d`. Units don't combine
+(`1h30m` fails), and a bare number fails. When a command writes a duration back,
+it uses hours at most, so `3d` becomes `72h`.
+
+### Times
+
+RFC 3339, with any offset: `2026-08-01T16:00:00Z` or
+`2026-08-01T09:00:00-07:00`.
+
+### Patterns
+
+Regular expressions in the
+[`regex` crate's syntax](https://docs.rs/regex/latest/regex/#syntax), which has
+no lookarounds or backreferences. Flags go inline, such as `(?i)`.
+
+- In [`exclude`](#exclude), a pattern can match **anywhere** in the text.
+  `text: deploy` matches `redeployed`. Anchor it with `^` and `$`.
+- In [`include`](#include), a pattern must match the **whole** value.
+  `type: assist` doesn't match `assistant`. Write `assist.*`.
+
+### Anchors and merge keys
+
+Anchors and `<<` merge keys work, so sources can share settings. A mapping's own
+keys win over merged ones, and in `<<: [*a, *b]` the first wins. An unknown key
+fails the config, so there's nowhere to keep a template: put the anchor on the
+first source that uses it.
+
+```yaml
+sources:
+  - &thread
+    type: slack
+    conversation: C0123456789
+    thread_ts: '1785600000.000200'
+    active_window: 5m
+  - <<: *thread
+    thread_ts: '1785610000.000100'
+```
+
+### When a command rewrites the file
+
+[`add`](cli.md#add), [`defaults`](cli.md#defaults) and
+[`remove`](cli.md#remove) write the whole file back, keeping only its settings.
+Comments, formatting and anchors are lost, and merge keys are written out in
+full. JSON stays JSON. If you want to keep your comments, edit the file by hand.
+
+## Top level
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `quiet_timeout` | duration | `20m` | How long a run waits for something to happen before it exits with nothing. More than zero. |
+| `linger` | duration | `5s` | How much longer a run collects after the first event. `0s` exits at once. |
+| `ack` | `explicit` or `exit` | `explicit` | What acknowledges output, so that it isn't written again: the next run's [`--ack`](cli.md#run), or this run ending normally. |
+| `defaults` | mapping | none | Settings for every source of a type. See [`defaults`](#defaults). |
+| `doorbell` | mapping | none | Wakes Slack sources within seconds. See [`doorbell`](#doorbell). |
+| `sources` | list | none | What to watch: one mapping per source, each with a `type`. With none, a run waits out its `quiet_timeout`. |
+
+Each source has a **key**, made from what it watches, such as
+`github:octo-org/octo-repo#26`. It names the source in output, in the state file
+and on the command line. Two sources with the same key fail the config.
+
+## Shared settings
+
+These mean the same in every source type that takes them.
+
+### `start_after`
+
+Where a source starts while the state file holds nothing for it. Once a run has
+saved its position, `start_after` is ignored.
+
+| Type | Takes | Without it, starts |
+| --- | --- | --- |
+| `slack` | The `ts` of the last message you've read, in quotes. | After the newest message there. |
+| `github` | The time you've read up to. Events in that second are reported again. Pushes are reported from the first run on, whatever the time. | From now. |
+| `file` | A byte offset. One inside a line moves to the next line. | At the end of the file, or at the beginning of one that doesn't exist yet. |
+| `git` | The full SHA of the last commit you've read. | At the ref's current commit. |
+| `pubsub` | A time. Reports messages published from then on that the subscription still holds. | From now. Earlier messages are acknowledged and dropped. |
+| `gcp_iam` | A list of the bindings you know of, each `{role, member, condition}`, where `condition` is `{title, expression}` or `null`. `[]` reports every binding there. | With the policy as it finds it. |
+| `command`, text poll | The output you know of. `''` reports the first output. | With the output as it finds it. |
+| `command`, json poll | A list of the ids you know of. `[]` reports every record. | With the records as it finds them. |
+| `command`, stream | The first cursor. | Wherever the command starts. |
+
+### `poll_interval`
+
+How long after one poll ends the next begins. More than zero.
+
+| Type | Default |
+| --- | --- |
+| `slack` | `30s`, or [`active_poll_interval`](#slack) while the conversation is active |
+| `github` | `1m` |
+| `file` | `1s` |
+| `git` | `5s` |
+| `gcp_iam` | `1m` |
+| `command`, polls | `1m` |
+
+`pubsub` sources and `command` streams don't poll, and don't take it.
+
+### `delay`
+
+For `file`, `git`, `pubsub` and `command`. A duration, `0s` by default.
+
+Batches a busy source into fewer wakes. The source holds what it finds, and
+reports it all `delay` after the first event. Later events never push that back.
+The deadline is saved in the state file, so it holds even if another source ends
+the run first.
+
+A `pubsub` source holding 100 messages reports them without waiting any longer.
+
+### `quiet_after`
+
+For every type. A duration, more than zero. Unset, a quiet source is never
+reported.
+
+Reports a source that has gone this long without events, as
+[`botwatch.source_quiet`](events.md#botwatchsource_quiet), and again after each
+further `quiet_after`. A report never wakes the agent: it comes with the next run
+that something else ends, and reports missed in between arrive as one. Events that
+`exclude` skips don't count as activity.
+
+### `include`
+
+For `file`, `pubsub`, and `command` streams and json polls. A list of rules.
+Without it, every record is reported.
+
+```yaml
+include:
+  - {type: assistant, message.stop_reason: end_turn}
+  - {type: error}
+```
+
+- A record is reported if it matches **any** rule. To match a rule, it must match
+  **every** field in it.
+- A field is a dotted path into the record. Paths don't go into arrays, and can't
+  reach a key that has a dot in its name.
+- A value is a [pattern](#patterns) for the whole field. Numbers, booleans and
+  nulls are matched as JSON writes them, so `isSidechain: false` works. An object
+  or an array never matches.
+
+### `fields`
+
+For the same types as `include`. A list of dotted paths. Each record is cut down
+to these fields, nested as they were, and a missing one is left out. Without it,
+records are reported whole.
+
+```yaml
+fields: [uuid, message.stop_reason]
+```
+
+### `exclude`
+
+For `slack` and `github`. A list of rules for events to skip.
+
+```yaml
+exclude:
+  - {bot_id: B0123BOT, text: '^\[op 1\]'}
+  - {user: U0456ABC}
+```
+
+An event is skipped if it matches **any** rule. To match a rule, it must match
+**every** field in it. The fields depend on the type: see [Slack](#slack) and
+[GitHub](#github). Rules in [`defaults`](#defaults) apply too.
+
+## slack
+
+Watches the top level of one Slack conversation (a public or private channel, a
+DM or a group DM), or one thread in it. Reports
+[new messages, edits and live threads](events.md#slack-events).
+
+```yaml
+sources:
+  - type: slack
+    conversation: C0123456789
+```
+
+**Key:** `slack:C0123456789`, or `slack:C0123456789/1785600000.000200` for a
+thread.
+
+**Needs:** `SLACK_TOKEN`, with the scope for each kind of conversation you watch:
+`channels:history`, `groups:history`, `im:history` or `mpim:history`. A bot token
+reads only the conversations the bot is in.
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `conversation` | string | required | The conversation's ID. |
+| `thread_ts` | string | none | Watch only the thread whose first message has this `ts`. |
+| `start_after` | string | newest message | See [`start_after`](#start_after). |
+| `poll_interval` | duration | `30s` | How often to poll while the conversation is quiet. |
+| `active_poll_interval` | duration | `10s` | How often to poll while it's active, if that's sooner. |
+| `active_window` | duration | `10m` | How long a message keeps it active. `0s` never speeds up. |
+| `edit_window` | duration | `15m` | How long after a message is posted its edits are reported. `0s` reports none. |
+| `discover_threads` | boolean | `false` | Report replies in threads that no source watches, as [`slack.thread_active`](events.md#slackthread_active). Not for a thread source. |
+| `exclude` | list | none | Messages and edits to skip, by the fields below. See [`exclude`](#exclude). |
+| `quiet_after` | duration | never | See [`quiet_after`](#quiet_after). |
+
+**Finding the IDs.** Both are in a message's link:
+`…/archives/C0123456789/p1785600000000200` is conversation `C0123456789` and `ts`
+`1785600000.000200`, with the dot put back six digits from the end.
+
+**Threads.** A source on the top level doesn't report replies, except those also
+sent to the channel. Give each thread you care about its own source, or set
+`discover_threads` to hear which ones are live. Threads whose first message is
+older than the conversation's newest 200 are discovered only with a
+[doorbell](#doorbell).
+
+An `exclude` rule can set:
+
+| Field | Matches |
+| --- | --- |
+| `user` | The author's user ID, exactly. |
+| `bot_id` | The ID of the app that posted it, exactly. |
+| `username` | The display name the app posted under, exactly. |
+| `text` | A [pattern](#patterns), found anywhere in the message's raw text, where `&`, `<` and `>` are `&amp;`, `&lt;` and `&gt;`. |
+
+Rules don't apply to `slack.thread_active`. A skipped message still makes its
+conversation active.
+
+**Rate limits.** Slack allows an app about 50 calls a minute to each method,
+across every process that uses it. Each conversation costs a run about 2 calls a
+minute while quiet and 6 while active, however many of its threads you watch. Two
+kinds of thread cost more:
+
+- One whose first message is older than the conversation's newest 200 costs as much
+  as a conversation of its own, by its own activity.
+- One with a reply recent enough to be edited costs a call every `poll_interval`
+  until `edit_window` has passed.
+
+To cut calls, raise `poll_interval`, shorten `active_window`, or add a
+[doorbell](#doorbell).
+
+## github
+
+Watches one pull request. Reports its
+[comments, reviews, pushes, state changes and checks](events.md#github-events).
+
+```yaml
+sources:
+  - type: github
+    repo: octo-org/octo-repo
+    pull: 26
+```
+
+**Key:** `github:octo-org/octo-repo#26`
+
+**Needs:** `GITHUB_TOKEN`, able to read the repository's contents, pull requests,
+checks and commit statuses. For a private repository, use a classic personal
+access token with the `repo` scope, or a GitHub App's token. Don't use a
+fine-grained personal access token: GitHub doesn't let one read checks, and the
+source fails without them.
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `repo` | string | required | `OWNER/NAME`. |
+| `pull` | integer | required | The pull request's number. |
+| `start_after` | time | now | See [`start_after`](#start_after). |
+| `poll_interval` | duration | `1m` | See [`poll_interval`](#poll_interval). |
+| `exclude` | list | none | Events to skip, by the fields below. See [`exclude`](#exclude). |
+| `quiet_after` | duration | never | See [`quiet_after`](#quiet_after). |
+
+A poll that finds nothing new doesn't count against GitHub's rate limit.
+
+An `exclude` rule can set:
+
+| Field | Matches |
+| --- | --- |
+| `type` | The event's type, such as `github.head_changed` for a push. |
+| `user` | The login of whoever did it, in any case. For a push, the new head commit's committer. |
+| `text` | A [pattern](#patterns), found anywhere in a comment's or review's body, or in a new head commit's message. A review with no body matches when all of its comments do. |
+
+A `github.checks_concluded` event has neither user nor text, and a
+`github.state_changed` event has no text. A rule that names one of those types
+with a field it lacks fails the config.
+
+## file
+
+Watches a [JSON-lines](https://jsonlines.org/) file, one JSON object per line,
+such as an agent's transcript. Reports
+[each record appended](events.md#file-events).
+
+```yaml
+sources:
+  - type: file
+    path: /home/me/agent/session.jsonl
+```
+
+**Key:** `file:/home/me/agent/session.jsonl`
+
+**Needs:** read access to the file.
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `path` | string | required | An absolute path. `~` isn't expanded. A symlink is followed. The file needn't exist yet. |
+| `include` | list | every record | See [`include`](#include). |
+| `fields` | list | whole records | See [`fields`](#fields). |
+| `max_line` | integer | `1048576` | The longest line read, in bytes. |
+| `start_after` | integer | end of file | See [`start_after`](#start_after). |
+| `poll_interval` | duration | `1s` | See [`poll_interval`](#poll_interval). |
+| `delay` | duration | `0s` | See [`delay`](#delay). |
+| `quiet_after` | duration | never | See [`quiet_after`](#quiet_after). |
+
+A line longer than `max_line`, or that isn't a valid JSON object, is skipped with a
+warning on stderr. So is one with half of a surrogate pair, such as `"\udc00"`. A line is read once it ends in a newline. A path that isn't a
+regular file fails the source.
+
+Everything appended since the last report arrives at once, however much that is.
+On a busy file, keep `include` or `fields` narrow.
+
+A file that's truncated or replaced is read again from its beginning, after a
+[`file.rewound`](events.md#filerewound).
+
+## git
+
+Watches one ref of a local git repository. Reports
+[each commit that lands on it](events.md#git-events).
+
+```yaml
+sources:
+  - type: git
+    repo: /home/me/src/project
+    ref: refs/heads/main
+```
+
+**Key:** `git:/home/me/src/project#refs/heads/main`
+
+**Needs:** `git` on the `PATH`, and read access to the repository. botwatch never
+fetches, so a remote branch moves when something else fetches it.
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `repo` | string | required | The absolute path of a working tree or git directory. |
+| `ref` | string | required | A full ref name, such as `refs/heads/main` or `refs/remotes/origin/main`. It needn't exist yet. |
+| `start_after` | string | current commit | See [`start_after`](#start_after). |
+| `poll_interval` | duration | `5s` | See [`poll_interval`](#poll_interval). |
+| `delay` | duration | `0s` | See [`delay`](#delay). |
+| `quiet_after` | duration | never | See [`quiet_after`](#quiet_after). |
+
+Of more than 100 new commits, only the newest 100 are reported, after a
+[`git.commits_skipped`](events.md#gitcommits_skipped).
+
+## pubsub
+
+Watches a Google Cloud Pub/Sub subscription. Reports
+[each message](events.md#pubsub-events).
+
+```yaml
+sources:
+  - type: pubsub
+    subscription: projects/my-project/subscriptions/my-agent-alerts
+```
+
+**Key:** `pubsub:projects/my-project/subscriptions/my-agent-alerts`
+
+**Needs:** a run with `--state`,
+[Google credentials](cli.md#google-credentials), and these permissions:
+
+| Permission | On | Granted by |
+| --- | --- | --- |
+| `pubsub.subscriptions.get` | the subscription | Pub/Sub Viewer |
+| `pubsub.subscriptions.consume` | the subscription | Pub/Sub Subscriber |
+| `pubsub.subscriptions.create`, with `topic` | the subscription's project | Pub/Sub Editor |
+| `pubsub.topics.attachSubscription`, with `topic` | the topic | Pub/Sub Subscriber |
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `subscription` | string | required | Its full name, `projects/PROJECT/subscriptions/NAME`. |
+| `topic` | string | none | A topic's full name, `projects/PROJECT/topics/NAME`. A missing subscription is created on it, and an existing one must be attached to it. |
+| `include` | list | every message | See [`include`](#include). Paths start `attributes.` or `data.`. |
+| `fields` | list | whole messages | See [`fields`](#fields). Likewise. |
+| `max_message` | integer | `1048576` | The largest payload read, in bytes. |
+| `start_after` | time | now | See [`start_after`](#start_after). |
+| `delay` | duration | `0s` | See [`delay`](#delay). |
+| `quiet_after` | duration | never | See [`quiet_after`](#quiet_after). |
+
+> [!WARNING]
+> A `pubsub` source consumes its subscription. Give each agent a subscription of
+> its own, or they split its messages. A message that no `include` rule matches
+> is acknowledged and gone.
+
+A payload that's larger than `max_message`, isn't UTF-8, or can't be read as JSON
+that botwatch can hold is reported with an `error`, whatever `include` says.
+
+Without `topic`, a missing subscription fails the source. The one that `topic`
+creates has no filter, a 60-second acknowledgement deadline and 7 days'
+retention, and it expires after 31 days without use.
+
+## gcp_iam
+
+Watches the IAM policy of a Google Cloud project or storage bucket. Reports
+[each binding that appears or disappears](events.md#google-cloud-iam-events).
+
+```yaml
+sources:
+  - type: gcp_iam
+    resource: buckets/my-bucket
+    member: user:alice@example.com
+```
+
+**Key:** `gcp_iam:buckets/my-bucket`, or
+`gcp_iam:buckets/my-bucket#user:alice@example.com` with a `member`.
+
+**Needs:** [Google credentials](cli.md#google-credentials), and
+`resourcemanager.projects.getIamPolicy` on a project or
+`storage.buckets.getIamPolicy` on a bucket. The Security Reviewer role has both.
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `resource` | string | required | `projects/PROJECT_ID` or `buckets/BUCKET`. |
+| `member` | string | everyone | Watch only this principal's bindings. Write it exactly as the policy does, such as `user:alice@example.com`, `group:…`, `serviceAccount:…` or `allUsers`. |
+| `start_after` | list | current policy | See [`start_after`](#start_after). |
+| `poll_interval` | duration | `1m` | See [`poll_interval`](#poll_interval). |
+| `quiet_after` | duration | never | See [`quiet_after`](#quiet_after). |
+
+It reads the resource's own policy. Access through a group, or inherited from a
+folder or organization, isn't in it.
+
+Google answers a project that doesn't exist with the same "permission denied" as
+one you can't read. Either fails the source.
+
+## command
+
+Runs a command of yours, and reports [what it prints](events.md#command-events).
+
+```yaml
+sources:
+  - type: command
+    name: deploy-status
+    argv: [cat, /home/me/deploy/status.txt]
+```
+
+**Key:** `command:deploy-status`
+
+**Needs:** whatever the command needs. It runs as you, with botwatch's
+environment, tokens included.
+
+> [!WARNING]
+> Anyone who can edit the config can run any program as you. Protect it as you
+> would a script you run. [`botwatch peek`](cli.md#peek) runs the commands too, so
+> watch only commands that change nothing.
+
+There are three ways to watch one:
+
+| `mode` and `format` | The command | Reports |
+| --- | --- | --- |
+| `poll`, `text` (the default) | Runs every `poll_interval`. | The whole output, whenever it changes. |
+| `poll`, `json` | Runs every `poll_interval`, and prints JSON lines. | Each record whose id wasn't in the last poll's output. |
+| `stream` | Keeps running, and prints JSON lines. | Each record as it's printed. |
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `name` | string | required | Letters, digits, `.`, `_` and `-`, starting with a letter or digit. |
+| `argv` | list of strings | required | The program and its arguments, run without a shell. `[sh, -c, '…']` uses one. |
+| `mode` | `poll` or `stream` | `poll` | See above. |
+| `format` | `text` or `json` | `text` | Polls only. See above. |
+| `cwd` | string | the config's directory | The absolute path of the directory it runs in. |
+| `env` | mapping of strings | none | Variables added to botwatch's environment. Quote numbers. |
+| `poll_interval` | duration | `1m` | Polls only. See [`poll_interval`](#poll_interval). |
+| `timeout` | duration | `30s` | Polls only. How long the command may run before the poll fails. |
+| `max_output` | integer | `65536` | Polls only. The most it may print, in bytes, before the poll fails. |
+| `max_line` | integer | `1048576` | Streams only. The longest line read, in bytes. A longer one is skipped with a warning. |
+| `id_field` | string | `id` | Streams and json polls. The dotted path of a record's id: a non-empty string or an integer. |
+| `include` | list | every record | Streams and json polls. See [`include`](#include). |
+| `fields` | list | whole records | Streams and json polls. See [`fields`](#fields). |
+| `start_after` | depends on the mode | what it finds | See [`start_after`](#start_after). |
+| `delay` | duration | `0s` | See [`delay`](#delay). |
+| `quiet_after` | duration | never | See [`quiet_after`](#quiet_after). |
+
+A key set for a mode that doesn't take it fails the config. A line that isn't a
+JSON object with an id is skipped with a warning.
+
+Changing `argv`, `mode`, `format`, `cwd` or `id_field` makes the source start
+afresh.
+
+**Streams.** botwatch remembers the last record's id, and sets `BOTWATCH_CURSOR`
+to it when it starts the command, so the command can carry on from there. If the
+first line printed is that same record, it's dropped. A command that exits is
+started again after 1 second, then 2, doubling up to a minute. In a
+[peek](cli.md#peek), `BOTWATCH_ONCE=1` asks the command to print what it has and
+exit.
+
+```yaml
+sources:
+  - type: command
+    name: orders
+    mode: stream
+    argv:
+      - sh
+      - -c
+      - exec ./follow-orders --since "${BOTWATCH_CURSOR:-now}" ${BOTWATCH_ONCE:+--no-follow}
+    cwd: /home/me/shop
+    id_field: order.id
+    include: [{order.state: 'failed|refunded'}]
+```
+
+**Failures.** A poll fails if the command exits with a status other than 0, runs
+past `timeout` or prints more than `max_output`. A stream fails if it exits with
+a status other than 0 within a minute. botwatch logs a failure and tries again,
+and reports the third in a row as
+[`botwatch.source_down`](events.md#botwatchsource_down). A command that can't be
+started at all fails the source. If a command's exit status carries meaning, have
+it print the status and exit 0.
+
+**Input and output.** The command's stdin is empty. Its stderr goes to
+botwatch's, with the source's key in front of each line.
+
+**When the run ends,** the command and everything it started in its process group
+get SIGTERM, then SIGKILL after 3 seconds.
+
+## defaults
+
+Settings for every source of a type, under the type's name.
+
+```yaml
+defaults:
+  slack:
+    exclude: [{bot_id: B0123BOT}]
+    quiet_after: 3d
+  github:
+    poll_interval: 2m
+```
+
+| Type | Keys |
+| --- | --- |
+| `slack` | `poll_interval`, `active_poll_interval`, `active_window`, `edit_window`, `discover_threads` (top levels only), `quiet_after` (threads only), `exclude` |
+| `github` | `poll_interval`, `quiet_after`, `exclude` |
+| `file` | `poll_interval`, `delay`, `quiet_after` |
+| `git` | `poll_interval`, `delay`, `quiet_after` |
+| `pubsub` | `delay`, `max_message`, `quiet_after` |
+| `gcp_iam` | `poll_interval`, `quiet_after` |
+| `command` | `poll_interval` (polls only), `timeout` (polls only), `delay`, `quiet_after` |
+
+- A source's own setting wins over the default.
+- `exclude` adds up instead: the default rules come first, then the source's own.
+- Slack's `quiet_after` leaves top levels alone. To hear that a whole Slack
+  conversation has gone quiet, set it on that source.
+- There's no default for `include`. A record is reported if any rule matches, so a
+  shared rule would let more through, not less.
+- `pubsub` defaults don't apply to the [doorbell](#doorbell).
+
+## doorbell
+
+Tells Slack sources when to poll, so that they notice a message within seconds and
+otherwise poll rarely. A
+doorbell is a small notice on a Pub/Sub topic saying that a conversation has
+changed. Whoever runs the Slack app publishes them, as
+[the doorbell contract](doorbell.md) describes, and the app must be in every
+conversation you watch.
+
+```yaml
+doorbell:
+  pubsub:
+    topic: projects/app-project/topics/slack-doorbells
+    subscription: projects/my-project/subscriptions/botwatch-me
+```
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `poll_interval` | duration | `5m` | How often Slack sources poll while the doorbell is up, in case it misses something. More than zero. |
+| `pubsub.topic` | string | required | The full name of the topic the doorbells are published to. |
+| `pubsub.subscription` | string | required | The full name of a subscription of your own on that topic. The first run creates it. |
+
+**Needs:** [Google credentials](cli.md#google-credentials), and these
+permissions:
+
+| Permission | On |
+| --- | --- |
+| `pubsub.subscriptions.get` and `pubsub.subscriptions.consume` | the subscription's project |
+| `pubsub.subscriptions.create`, unless the subscription exists | the subscription's project |
+| Pub/Sub Subscriber, unless the subscription exists | the topic |
+
+**The subscription** that botwatch creates has no filter, a 60-second
+acknowledgement deadline and 3 days' retention, and it expires after 4 days
+without use. botwatch never changes one that exists. Give each agent its own:
+agents that share one split its doorbells. It can't also be a `pubsub` source.
+
+**How soon.** A doorbell makes its source poll at once, but no sooner than
+[`active_poll_interval`](#slack) after its last poll. So by default a message is
+noticed within about 10 seconds.
+
+**When it's down,** Slack sources go back to their own poll intervals, so messages
+arrive later, and the run reports
+[`botwatch.doorbell_failed`](events.md#botwatchdoorbell_failed). Only replies in
+[old threads that no source watches](#slack) go unannounced.
+
+A doorbell isn't a source: it has no key and no saved position, and it doesn't
+need `--state`.
