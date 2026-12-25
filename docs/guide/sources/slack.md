@@ -47,9 +47,6 @@ botwatch reads Slack through a Slack app that you make for your workspace.
      name: botwatch
      description: Reads new messages, so that an agent knows when to wake.
    features:
-     app_home:
-       messages_tab_enabled: true
-       messages_tab_read_only_enabled: false
      bot_user:
        display_name: botwatch
    oauth_config:
@@ -57,9 +54,6 @@ botwatch reads Slack through a Slack app that you make for your workspace.
        bot:
          - channels:history
          - groups:history
-         - im:history
-         - mpim:history
-         - chat:write
    ```
 
 3. Under **OAuth & Permissions**, choose **Install to Workspace**, then
@@ -74,19 +68,24 @@ botwatch reads Slack through a Slack app that you make for your workspace.
 5. In each channel you want to watch, type `/invite @botwatch`. The bot can't
    read a conversation it isn't in.
 
-Each scope opens one kind of conversation. Drop the ones you don't need:
+Each scope allows one thing. Drop or add them as you need, and reinstall the app
+after you add one:
 
-| Scope | Lets botwatch read |
+| Scope | Allows |
 | --- | --- |
-| `channels:history` | Public channels |
-| `groups:history` | Private channels |
-| `im:history` | DMs with the bot |
-| `mpim:history` | Group DMs the bot is in |
+| `channels:history` | Reading public channels the bot is in |
+| `groups:history` | Reading private channels the bot is in |
+| `mpim:history` | Reading group DMs the bot is in |
+| `im:history` | Reading DMs with the bot |
+| `chat:write` | Posting. botwatch never does, but your agent can use the same app to answer |
 
-botwatch never uses `chat:write`. It's there so that your agent can post as the
-bot, and because Slack requires it before people can DM the bot. If you want
-neither, remove it along with `app_home`. After adding a scope later, reinstall the
-app.
+For people to DM the bot, Slack also wants `chat:write`, and this under `features`:
+
+```yaml
+app_home:
+  messages_tab_enabled: true
+  messages_tab_read_only_enabled: false
+```
 
 A **user token** (`xoxp-`, from scopes listed under `user` instead of `bot`) reads
 everything its owner can, private DMs included. Prefer a bot token unless you need

@@ -40,7 +40,8 @@ source](#build-it-from-source).
    sha256sum --check --ignore-missing SHA256SUMS
    ```
 
-   Either prints the file's name and `OK`. That rules out a damaged download.
+   Either prints the file's name and `OK`. That rules out a damaged download. Releases
+   aren't signed, so it doesn't prove who made it.
 
 3. **Put it on your `PATH`.** Any directory on it will do. This uses
    `~/.local/bin`:

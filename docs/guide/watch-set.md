@@ -138,7 +138,8 @@ removed slack:C0123456789/1785600000.000200
 **5. Someone replies after all,** and it starts again from step 1. `since` is then
 the last message the agent was shown, so nothing in between is missed.
 
-Because a reply brings a thread back, removing one is safe, with
+While the channel is watched with `discover_threads`, a reply brings a thread back,
+so removing one is safe, with
 [a limit for very old
 threads](sources/slack.md#replies-in-threads-you-dont-watch). Pull requests have
 no such announcement: remove one when it's
@@ -160,27 +161,8 @@ them.
 
 ## Instructions for your agent
 
-Paste this beside [the instructions for the loop](agent-loop.md), with your own
-paths:
+The [instructions for Claude Code](agent-loop.md#claude-code) include all of this,
+under "To change what you watch". Another agent can use the same words.
 
-```markdown
-## What you watch
-
-`watch.yaml` lists what wakes you. Keep it current with `botwatch add` and
-`botwatch remove`. Don't edit the file.
-
-- When you join a Slack thread, watch it:
-  `botwatch add --config watch.yaml slack <conversation> --thread <thread_ts> --start-after <ts>`
-  `<ts>` is the newest message you have read there, never your own reply. If you
-  started the thread, it's the thread's own ts.
-- When you open a pull request, watch it:
-  `botwatch add --config watch.yaml github <owner/repo#number> --start-after <time it was created>`
-- On `slack.thread_active`, decide whether the thread concerns you. If it does,
-  add it, with the event's `since` as `--start-after`.
-- On `botwatch.source_quiet`, remove that thread, unless you're still waiting for
-  something there: `botwatch remove --config watch.yaml <source>`
-- When a pull request is merged or closed, remove it, but not because it's quiet.
-- A change takes effect when a run starts. If one is already waiting, start a new
-  one. The old one exits with status 143, which you can ignore.
-- To see what you watch: `botwatch show --config watch.yaml --state state.yaml --json`
-```
+To let the agent see what it watches, and how far it has read, give it
+`botwatch show --config watch.yaml --state state.yaml --json`.

@@ -50,7 +50,7 @@ On a Mac, a launchd service for the loop is one file,
 starts again whenever you log in. `KeepAlive` restarts the loop when it stops, at
 most once a minute, so a mistake in the config costs a log line a minute until
 you fix it. A service doesn't see your shell's variables, so have `loop.sh` read
-its tokens from a file only you can read. Stop the service before you run the
+its tokens from a file only you can read, outside the agent's folder. Stop the service before you run the
 loop by hand, or each will [end the other's
 wait](agent-loop.md#keep-exactly-one-wait-running).
 
@@ -152,19 +152,26 @@ Then narrow down who can make it act.
   `username`, and a message can claim to be from anybody.
 - **Better, filter before the agent reads.** An instruction can be argued with,
   and a filter can't. botwatch's `exclude` rules drop the people you name, rather
-  than everyone else, so in the shell loop, let `jq` do it:
+  than everyone else, so let `jq` do it. In [the shell
+  loop](agent-loop.md#a-shell-script-around-any-agent), replace the line that wakes
+  the agent:
 
   ```bash
-  wake_agent() {
-    local trusted
-    trusted="$(jq -c 'select(.event | (has("user") | not) or (.user | IN("U0456ABC", "monalisa")))')"
-    [ -z "$trusted" ] ||
-      claude -p "$(cat on-wake.md)" --allowedTools "Bash(gh pr comment *)" <<<"$trusted"
-  }
+  trusted="$(jq -c 'select(
+      (.event.type | startswith("botwatch."))
+      or (.event.type | IN("slack.message_posted", "github.comment_posted",
+          "github.review_submitted"))
+        and (.event.user | IN("U0456ABC", "monalisa"))
+    )' <<<"$records")" || continue
+  [ -z "$trusted" ] || wake_agent <<<"$trusted" || continue
   ```
 
-  That keeps what those two people did, and events with no author, such as checks
-  finishing. The rest is acknowledged without the agent ever seeing it.
+  That passes on what those two people write, and botwatch's own reports. The rest
+  is acknowledged without the agent ever seeing it.
+- **Before you let more kinds of event through,** ask who chose the words in them.
+  On a public repository, a stranger can write an issue's title, a commit message and
+  the name of a check. The `user` of a push is no proof either: it's the commit's
+  committer, which is whoever the commit says.
 - **Remember what trusted people pass on.** A colleague's "can you look at this
   issue?" is a fair request. The issue is still a stranger's text.
 
@@ -173,10 +180,19 @@ Then narrow down who can make it act.
 Assume that one day a message will talk your agent into something, and decide now
 how much that can cost.
 
+- **No tokens within its reach.** An agent can be talked into printing its
+  environment, or a file in its folder. Keep the tokens in a file elsewhere, and load
+  them only for botwatch and the scripts it answers with, as [the tutorial
+  does](tutorial.md#6-write-the-loop).
+- **Scripts instead of commands.** Allow a script with one purpose, rather than
+  `gh pr comment *` or `curl *`. Command-line tools have options that read files and
+  the environment, and reach places you didn't have in mind.
 - **Read-only tokens for botwatch.** It never writes to Slack or GitHub, so it needs
   only the [Slack scopes](../config.md#slack) and [GitHub
   access](../config.md#github) it reads with. A Slack app has one bot token for all
   its scopes, so keeping `chat:write` out of botwatch's means a second app.
+- **Accounts of its own,** rather than yours. Your own `gh` or `gcloud` sign-in
+  reaches everything that you can.
 - **A separate, narrow token for the agent's answers**, such as one that can
   comment on one repository. `gh` prefers `GH_TOKEN` to the `GITHUB_TOKEN` that
   botwatch uses, so the two can sit side by side.
@@ -193,22 +209,13 @@ A [command source](sources/command.md) runs any program you name, as you, with
 botwatch's tokens in its environment. So whoever can change `watch.yaml` can run
 anything.
 
-- **Make both files yours alone:** `chmod 600 watch.yaml state.yaml`. The state
-  file holds the text of events you haven't acknowledged.
+- **Make its directory yours alone:** `chmod 700` it. botwatch creates files that
+  anyone on the computer can read, and the state file holds the text of events you
+  haven't acknowledged. The agent's own transcripts keep what it has read, too.
 - **Keep the config out of a repository** where someone else's branch could
   change it.
-- **If the agent manages its own watch set,** allow the kinds of source it needs.
-  `Bash(botwatch *)` would allow commands too.
-
-  ```json
-  {
-    "permissions": {
-      "allow": [
-        "Bash(botwatch add --config watch.yaml slack *)",
-        "Bash(botwatch add --config watch.yaml github *)",
-        "Bash(botwatch remove --config watch.yaml *)"
-      ],
-      "deny": ["Edit(/watch.yaml)"]
-    }
-  }
-  ```
+- **If the agent manages its own watch set,** allow only the kinds of source it
+  needs, as [Connect your agent](agent-loop.md#claude-code) does, and add
+  `"deny": ["Edit(/watch.yaml)"]` to the same file. An agent that can do this can
+  also be talked out of hearing you, with `remove` or `--exclude`. Where that matters,
+  keep the watch set to yourself.

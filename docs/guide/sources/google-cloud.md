@@ -16,9 +16,11 @@ libraries look for. On your own computer, create them once:
 $ gcloud auth application-default login
 ```
 
-This is separate from `gcloud auth login`, which signs in only `gcloud` itself. On
-a Google Cloud machine, botwatch uses the attached service account and you have
-nothing to set up. The reference lists
+This is separate from `gcloud auth login`, which signs in only `gcloud` itself. It
+leaves a credential on the computer that can do whatever you can in Google Cloud, so
+it's for trying things out. For an agent you leave running, use a service account
+that has only the permissions botwatch needs. On a Google Cloud machine, botwatch
+uses the attached one, and you have nothing to set up. The reference lists
 [where it looks](../../cli.md#google-credentials), and which permissions
 [`pubsub`](../../config.md#pubsub) and [`gcp_iam`](../../config.md#gcp_iam) need.
 

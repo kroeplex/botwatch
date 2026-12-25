@@ -13,12 +13,13 @@ tokens. Allow 20 to 30 minutes.
 
 ![A timeline with four rows: Slack, the pull request, botwatch and the agent. Someone asks in Slack, and the agent wakes, answers and goes back to sleep. It wakes three more times: when the checks pass, when someone asks a follow-up, and when the pull request is merged. The channel is watched throughout, and the thread and the pull request only from the request until the merge.](../images/tutorial.svg)
 
-botwatch only listens, so four small files do the rest:
+botwatch only listens, so five small files do the rest:
 
 | File | What it does |
 | --- | --- |
 | `watch.yaml` | Says what to watch. You start it, and the agent edits it. |
 | `say.sh` | Posts a reply in a Slack thread. |
+| `pr.sh` | Looks up where a pull request stands. |
 | `instructions.md` | Tells the agent its job. |
 | `run.sh` | Waits, wakes the agent, and waits again. |
 
@@ -33,7 +34,7 @@ Use a new Slack channel, such as `#helper-test`. The agent wakes for every messa
 at the channel's top level, so a busy channel costs a turn each time.
 
 ```console
-$ mkdir helper && cd helper
+$ mkdir -m 700 helper && cd helper
 ```
 
 ## 1. Make the Slack app
@@ -64,18 +65,29 @@ $ mkdir helper && cd helper
 
 [Slack](sources/slack.md#get-a-token) has more on tokens and scopes.
 
-## 2. Set the tokens, and find three IDs
+## 2. Save the tokens, and find three IDs
 
-botwatch and both scripts read the tokens from the environment. Set them in the
-terminal you'll use for the rest of this page:
+The agent will read messages from other people, so it should never hold a token that
+one of them could talk it into posting. Keep the tokens in a file outside its
+folder, which only botwatch and two scripts load:
 
 ```bash
+mkdir -p -m 700 ~/.config/helper
+cat > ~/.config/helper/tokens <<'EOF'
 export SLACK_TOKEN=xoxb-…
 export GITHUB_TOKEN=$(gh auth token)
+EOF
 ```
 
-The second line borrows the token `gh` already has. For a helper you leave running,
-[give it one of its own](sources/github.md#get-a-token).
+Put your own Slack token in the file. The other line borrows the token `gh` already
+has. For a helper you leave running, [give it one of its
+own](sources/github.md#get-a-token), which reaches only the repositories it needs.
+
+For the next two steps, load them in this terminal too:
+
+```bash
+. ~/.config/helper/tokens
+```
 
 Now ask Slack for the bot's own two IDs:
 
@@ -136,6 +148,7 @@ Save this as `say.sh`:
 # Usage: ./say.sh CHANNEL THREAD_TS < text
 # Posts a reply in a Slack thread, as the bot.
 set -euo pipefail
+. ~/.config/helper/tokens
 
 jq -n --arg channel "$1" --arg thread "$2" --rawfile text /dev/stdin \
   '{channel: $channel, thread_ts: $thread, text: $text}' |
@@ -154,9 +167,22 @@ $ echo 'Hello from the helper.' | ./say.sh C0123456789 1798167726.388440
 posted
 ```
 
-The reply shows up in a thread, from **helper**. If you'd rather use a Slack MCP
-server, that works too: load it and allow its posting tool in `run.sh`, in place
-of this script.
+The reply shows up in a thread, from **helper**.
+
+The agent also needs to look up a pull request. Save this as `pr.sh`, with your own
+organization or user name in place of `octo-org`, and make it executable too:
+
+```bash
+#!/usr/bin/env bash
+# Usage: ./pr.sh URL
+# Prints where one of our pull requests stands.
+set -euo pipefail
+. ~/.config/helper/tokens
+
+ours='^https://github\.com/octo-org/[A-Za-z0-9._-]+/pull/[0-9]+$'
+[[ "$1" =~ $ours ]] || { echo "Not one of ours: $1"; exit 1; }
+gh pr view "$1" --json title,state,reviewDecision,statusCheckRollup
+```
 
 ## 5. Tell the agent its job
 
@@ -191,7 +217,7 @@ Do nothing about other messages. THREAD is the message's `thread_ts`, or its
 
 2. See where it stands:
 
-       gh pr view URL --json title,state,reviewDecision,statusCheckRollup
+       ./pr.sh URL
 
 3. Reply in the thread: what you're watching for, and where it stands.
 
@@ -225,12 +251,19 @@ details.
 
 ## 6. Write the loop
 
-Save this as `run.sh`, and run `chmod +x run.sh`:
+Save this as `run.sh`, with your own name for `octo-org` again, and run
+`chmod +x run.sh`:
 
 ```bash
 #!/usr/bin/env bash
 # Waits for events, wakes the agent with them, and waits again.
 cd "$(dirname "$0")" || exit
+unset SLACK_TOKEN GITHUB_TOKEN  # the agent must not have them
+
+wait_for_events() (
+  . ~/.config/helper/tokens
+  botwatch --config watch.yaml --state state.yaml --ack "$1"
+)
 
 wake() {
   claude -p --continue \
@@ -238,14 +271,14 @@ wake() {
     --setting-sources project --strict-mcp-config --tools Bash \
     --permission-mode dontAsk --allowedTools \
     "Bash(./say.sh *)" \
-    "Bash(gh pr view *)" \
+    "Bash(./pr.sh *)" \
     "Bash(botwatch add --config watch.yaml slack *)" \
-    "Bash(botwatch add --config watch.yaml github *)" \
+    "Bash(botwatch add --config watch.yaml github https://github.com/octo-org/*)" \
     "Bash(botwatch remove --config watch.yaml *)"
 }
 
 ack=0
-while events=$(botwatch --config watch.yaml --state state.yaml --ack "$ack"); do
+while events=$(wait_for_events "$ack"); do
   if [ -n "$events" ] && wake <<<"$events"; then
     ack=$(tail -n 1 <<<"$events" | jq .seq)
   fi
@@ -256,8 +289,11 @@ done
   remembers who asked for what. It picks up the latest conversation in this
   folder, so don't start another Claude Code session here.
 - **`--allowedTools`** is what the agent may do, whatever a message talks it into.
-  Claude Code refuses the rest, such as `gh pr merge`, `curl`, or posting your
-  token. The `add` rules name `slack` and `github` because a
+  Besides reading files in this folder, Claude Code refuses the rest, such as
+  `gh pr merge` or `curl`.
+- **Each permission is narrow.** `gh pr view *` would be too wide: gh's `--jq` can
+  print the environment, and any repository the token reaches would do. `pr.sh`
+  settles both. The `add` rules name `slack` and `github` because a
   [command source](sources/command.md) could run any program.
 - **`--ack`** tells botwatch what the agent has dealt with. If a wake fails, the
   events aren't acknowledged, and the next run hands them over again.
@@ -310,6 +346,8 @@ with whatever you missed.
 
 - **`run.sh` stopped.** botwatch printed the reason above the prompt, such as a
   missing token.
+- **It says a pull request isn't one of ours.** Put your own organization or user
+  name in `pr.sh` and `run.sh`.
 - **Nothing happens at all.** Check that the bot is in the channel, and that you
   wrote at the top level or in a thread it's watching.
 - **It woke, but nothing reached Slack.** Read its closing note. `Slack said:` and
