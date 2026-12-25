@@ -9,6 +9,7 @@ a minute, or keeps one running, and reports what's new.
 | **On GitHub** | |
 | [CI finishes on a branch](#ci-finishes-on-a-branch) | `gh` |
 | [An issue or pull request is opened](#an-issue-or-pull-request-is-opened) | `gh` |
+| [A pull request is merged, and nothing before that](#a-pull-request-is-merged-and-nothing-before-that) | `gh` |
 | [A release is published](#a-release-is-published) | `gh` |
 | [You're given access to a repository](#youre-given-access-to-a-repository) | `gh` |
 | **Deploys and websites** | |
@@ -81,6 +82,22 @@ botwatch add --config watch.yaml command new-issues --format json -- \
 
 GitHub lists pull requests as issues too, newest first. `state=all` matters: in a
 list of open ones, closing one pulls an older one in, and it would look new.
+
+### A pull request is merged, and nothing before that
+
+For one your work depends on, whose discussion doesn't concern you:
+
+```bash
+botwatch add --config watch.yaml command pr-26-state \
+    --poll-interval 10m --start-after OPEN -- \
+    gh pr view 26 --repo octo-org/octo-repo --json state --jq .state
+```
+
+```json
+{"output":"MERGED"}
+```
+
+It prints `CLOSED` if the pull request is closed without merging.
 
 ### A release is published
 

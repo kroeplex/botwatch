@@ -214,6 +214,21 @@ its user's next message. Cancelling it stops the run and loses nothing.
 or a replay the agent has already been woken for. It's there to be read with the
 rest.
 
+## Five early mistakes
+
+- **Not excluding the agent's own messages.** It answers, wakes itself, and answers
+  again. [Exclude them](sources/slack.md#dont-wake-yourself) before its first reply.
+- **Waiting only when idle.** Nothing reaches an agent that's busy. Start the next
+  wait before acting.
+- **Never passing `--ack`.** Old events keep coming back with each new one.
+- **Starting a source from the agent's own last reply.** Someone may have written
+  between what it read and what it posted. Start from [the newest message it has
+  read](watch-set.md#tell-a-new-source-where-to-start).
+- **Expecting thread replies from a channel.** [They're separate
+  sources](sources/slack.md#a-channel-and-a-thread-are-separate-sources). Watch the
+  thread, or have botwatch [tell you about
+  it](sources/slack.md#replies-in-threads-you-dont-watch).
+
 ## Keep exactly one wait running
 
 The newest run wins. Start one while another waits on the same state file, and
