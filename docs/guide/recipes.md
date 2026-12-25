@@ -24,6 +24,7 @@ so often, or keeps one running, and reports what's new.
 | [A file arrives or changes](#a-file-arrives-or-changes) | `find`, `jq` |
 | [A disk fills up, or a queue backs up](#a-disk-fills-up-or-a-queue-backs-up) | `python3`, `redis-cli` |
 | **From other tools** | |
+| [A row lands in a database](#a-row-lands-in-a-database) | `psql` |
 | [An alert fires](#an-alert-fires) | `curl`, `jq` |
 | [It's nine in the morning](#its-nine-in-the-morning) | `date` |
 
@@ -65,7 +66,8 @@ botwatch add --config watch.yaml command main-ci --format json -- \
 ```
 
 The attempt is in the `id` so that a re-run counts as new, and `--limit 100`
-keeps a slow run on the list until it finishes. To hear only about failures, put
+keeps a slow run on the list until it finishes. `--event push` leaves out scheduled
+runs, and those of pull requests from a branch of the same name. To hear only about failures, put
 `--include 'conclusion=failure|timed_out'` before the `--`.
 
 ### An issue or pull request is opened
@@ -307,6 +309,22 @@ botwatch add --config watch.yaml command jobs-queue --start-after ok -- \
 ```
 
 ## From other tools
+
+### A row lands in a database
+
+```bash
+botwatch add --config watch.yaml command failed-orders --format json -- \
+    psql -XAt service=shop -c "select json_build_object('id', id, 'total', total)
+      from orders where status = 'failed' order by id desc limit 100"
+```
+
+```json
+{"record":{"id":4021,"total":59.9}}
+```
+
+Keep the password out of the config: `service=shop` names an entry in `psql`'s own
+[service file](https://www.postgresql.org/docs/current/libpq-pgservice.html). Any
+database whose client prints JSON works the same way.
 
 ### An alert fires
 

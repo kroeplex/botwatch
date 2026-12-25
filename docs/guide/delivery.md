@@ -11,7 +11,7 @@ It keeps two things in its **state file**:
 - **A tray of events.** Everything it has printed that your agent hasn't
   acknowledged.
 
-![Three runs in a row. The first prints an event, which goes into the tray, and the agent crashes before acting on it. The second run prints it again, and the agent acts. The third run starts with --ack, which takes the event out of the tray.](../images/delivery.svg)
+![Three runs in a row. The first prints an event, which goes into the tray, and the agent crashes before acting on it. The second run prints it again, and the agent acts. The third run starts with \--ack, which takes the event out of the tray.](../images/delivery.svg)
 
 `botwatch show` tells you what's in both. Here, botwatch has read a Slack
 channel up to 16:02:03, and the message it found there is still in the tray:
@@ -82,9 +82,6 @@ end the wait:
 - The third run printed the old message at once, then went on waiting until a new
   one arrived. From here on, the old one only rides along. With no new message,
   that run would have lasted the whole `quiet_timeout`.
-
-So a run can print something and still have no news.
-[`wait.sh`](agent-loop.md#write-the-wait) checks for that.
 
 One wake suits an agent that has lost its memory, to a restart or a compacted
 context. It gets to look at what it may have missed, and isn't woken for it over

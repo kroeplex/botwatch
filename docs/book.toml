@@ -29,7 +29,7 @@ enable = false
 
 [output.html.search]
 limit-results = 20
-use-boolean-and = true
+use-boolean-and = false
 boost-title = 3
 boost-hierarchy = 2
 

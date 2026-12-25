@@ -1,6 +1,7 @@
 //! The README and the user guide: each config they show is one that botwatch accepts, so a
-//! reader can copy it, and the command line's reference lists the flags botwatch has. Any YAML
-//! that isn't a config has to be named here, so that a typo can't hide a config.
+//! reader can copy it, the command line's reference lists the flags botwatch has, and a script
+//! shown on two pages is the same on both. Any YAML that isn't a config has to be named here, so
+//! that a typo can't hide a config.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -38,13 +39,13 @@ fn markdown_files(directory: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The contents of each fenced `yaml` block in `markdown`, unindented.
-fn yaml_blocks(markdown: &str) -> Vec<String> {
+/// The contents of each fenced block of `language` in `markdown`, unindented.
+fn blocks(markdown: &str, language: &str) -> Vec<String> {
     let mut blocks = Vec::new();
     let mut lines = markdown.lines();
 
     while let Some(line) = lines.next() {
-        if line.trim_start() == "```yaml" {
+        if line.trim_start().strip_prefix("```") == Some(language) {
             let indent = line.len() - line.trim_start().len();
 
             blocks.push(
@@ -89,7 +90,7 @@ fn docs_show_configs_that_load() {
             .flat_map(|file| {
                 let markdown = std::fs::read_to_string(file).expect("reading a doc");
 
-                yaml_blocks(&markdown)
+                blocks(&markdown, "yaml")
                     .iter()
                     .filter_map(|block| as_config(block))
                     .filter_map(|config| {
@@ -140,4 +141,19 @@ fn cli_reference_lists_every_flag() {
             "flags in only one of docs/cli.md and --help",
         );
     });
+}
+
+#[test]
+fn both_pages_show_the_same_wait_script() {
+    let script = |page: &str| {
+        let markdown =
+            std::fs::read_to_string(root().join("docs/guide").join(page)).expect("reading a page");
+
+        blocks(&markdown, "bash")
+            .into_iter()
+            .find(|block| block.contains("# Usage: ./wait.sh"))
+            .expect("the page shows wait.sh")
+    };
+
+    assert_eq!(script("tutorial.md"), script("agent-loop.md"));
 }

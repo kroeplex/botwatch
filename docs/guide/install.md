@@ -115,7 +115,8 @@ the old version, and the next run uses the new one.
 ## Coming from 0.x
 
 0.x is the Python version, on the repository's `main` branch. Your state file moves to
-1.0 by itself, on the first run. Your config may need a few edits. `show` names what
+1.0 by itself, on the first run. Each source keeps its place, and what wasn't
+acknowledged is kept too. Your config may need a few edits. `show` names what
 1.0 refuses, one problem at a time, without starting a run:
 
 ```console

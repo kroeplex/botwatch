@@ -61,7 +61,8 @@ cache](fewer-wakes.md#match-quiet_timeout-to-your-prompt-cache) helps you choose
 | **CI that starts an agent**, such as a GitHub Action | Each event can be handled from scratch, by an agent that needs no memory of the last one. |
 | **A hosted agent in Slack or GitHub** | It already does the job you have in mind, and you don't need your own tools, context or machine behind it. |
 | **A Slack bot framework, or a webhook server** | You need an answer within a second, or you're building a service for many users. With Slack's Socket Mode you don't even need a public endpoint. You'd write the queue, the catching up after downtime and the bridge to your agent yourself. |
-| **An MCP server for Slack or GitHub** | You want the agent to read and post. Most can't wake it, so the two go well together. |
+| **Claude Code's [`/steward`](https://code.claude.com/docs/en/ship-command#start-a-watch-with-%2Fsteward)** | One pull request is all you want followed, until it's merged. |
+| **An MCP server for Slack or GitHub** | You want the agent to read and post. Few can wake it, as [Claude Code's channels](https://code.claude.com/docs/en/channels) do, so the two go well together. |
 | **`sleep` and a script that checks** | There's one thing to check, once. For more, you'd be writing the bookmarks, retries, rate limits and crash recovery that botwatch already has. |
 
 ## Try it

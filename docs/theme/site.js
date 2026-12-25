@@ -45,9 +45,10 @@ document.addEventListener("click", (event) => {
     });
 }, true);
 
-// In a narrow table, let a long name break after a dot, a slash or an underscore.
-for (const code of document.querySelectorAll("td code")) {
-    code.innerHTML = code.innerHTML.replace(/[._/](?=\w)(?![^<]*>)/g, "$&<wbr>");
+// Keep a short name or flag on one line. In a table, let any name break between its parts.
+for (const code of document.querySelectorAll(":not(pre) > code")) {
+    if (code.closest("td")) code.innerHTML = code.innerHTML.replace(/([._/](?=\w)|[a-z](?=[A-Z]))(?![^<]*>)/g, "$&<wbr>");
+    else if (code.textContent.length < 20) code.style.whiteSpace = "nowrap";
 }
 
 // Name the pages that the arrows at the end of a page lead to.
@@ -60,15 +61,38 @@ for (const arrow of document.querySelectorAll(".mobile-nav-chapters")) {
     }
 }
 
-// On a phone, the menu covers most of the page. Escape or a tap beside it closes it.
+// Let the keyboard skip the menu, open it, and enlarge a diagram with Enter as with Space.
+document.body.insertAdjacentHTML("afterbegin", '<a class="skip" href="#mdbook-content">Skip to the page</a>');
 const menuButton = document.getElementById("mdbook-sidebar-toggle");
+const menuIsOpen = () => document.getElementById("mdbook-sidebar-toggle-anchor").checked;
+menuButton.role = "button";
+menuButton.tabIndex = 0;
+for (const checkbox of document.querySelectorAll(".checkbox-img")) checkbox.ariaLabel = "Enlarge the diagram";
+document.addEventListener("keydown", (event) => {
+    const { key, target } = event;
+    if (target === menuButton ? key === "Enter" || key === " " : key === "Enter" && target.matches(".checkbox-img")) {
+        event.preventDefault();
+        target.click();
+        if (target === menuButton && menuIsOpen()) document.querySelector("#mdbook-sidebar a.active")?.focus();
+    }
+    // mdBook turns the page on an arrow, even under an enlarged diagram.
+    if (key.startsWith("Arrow") && document.querySelector(".checkbox-img:checked")) event.stopPropagation();
+}, true);
+
+// Offer the two themes that site.css has colours for.
+for (const name of ["rust", "coal", "ayu"]) document.getElementById(`mdbook-theme-${name}`).parentElement.remove();
+document.getElementById("mdbook-theme-navy").textContent = "Dark";
+
+// On a phone, the menu covers most of the page. Escape or a tap beside it closes it.
 function closeMenu(event) {
-    const isOpen = document.getElementById("mdbook-sidebar-toggle-anchor").checked;
-    if (!isOpen || !matchMedia("(max-width: 620px)").matches || menuButton.contains(event.target)) return;
+    if (!menuIsOpen() || !matchMedia("(max-width: 620px)").matches) return;
     event.preventDefault();
     menuButton.click();
+    menuButton.focus();
 }
-document.querySelector(".page").addEventListener("click", closeMenu, true);
+document.querySelector(".page").addEventListener("click", (event) => {
+    if (!menuButton.contains(event.target)) closeMenu(event);
+}, true);
 document.addEventListener("keydown", (event) => { if (event.key === "Escape") closeMenu(event); });
 
 // The search index holds `botwatch.source_down` as one word, and finds a word only by how it

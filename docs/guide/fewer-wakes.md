@@ -7,7 +7,7 @@ since that tells you which of the rest you need.
 ## See what woke you
 
 Have [`wait.sh`](agent-loop.md#write-the-wait) keep a copy of what it prints. Change its
-last line to:
+last line to these two:
 
 ```bash
 mkdir -p wakes
@@ -17,7 +17,7 @@ printf '%s\n' "$events" | tee "wakes/$(date +%s).jsonl"
 A day later, count how many wakes each source and type of event had a part in:
 
 ```console
-$ jq -r 'select(.wake) | "\(input_filename)\t\(.source)\t\(.event.type)"' \
+$ jq -r '"\(input_filename)\t\(.source)\t\(.event.type)"' \
     wakes/*.jsonl | sort -u | cut -f 2- | sort | uniq -c | sort -rn
       8 slack:C0123456789	slack.message_posted
       2 github:octo-org/octo-repo#26	github.comment_posted
@@ -113,20 +113,19 @@ subscription.
 ### Filter what rules can't
 
 `jq` can test anything in an event. This wakes the agent for a channel message only if
-it mentions the agent, and still for every reply in the threads it watches. In
-[`wait.sh`](agent-loop.md#write-the-wait), add it after the line that runs botwatch:
+it mentions the agent or a keyword, and still for everything in the threads it watches.
+Give it to [`wait.sh`](agent-loop.md#write-the-wait) as its `filter`:
 
 ```bash
-all=$events
-events=$(jq -c 'select(
-    .event.type != "slack.message_posted"
-    or .event.thread_ts
-    or (.event.text | contains("<@U0123BOT>"))
-  )' <<<"$all") || exit
-[ -n "$events" ] || set -- "$(tail -n 1 <<<"$all" | jq .seq)"
+filter='select(
+  (.event.type | startswith("slack.message_") | not)
+  or (.source | contains("/"))
+  or (.event.text | test("<@U0123BOT>|checkout"; "i"))
+)'
 ```
 
-The last line acknowledges a run that had nothing for the agent.
+A thread's source has a `/` in its key, and a channel's doesn't. To use two filters,
+join them with `|`.
 
 ## Read less per wake
 
@@ -215,8 +214,8 @@ with a five-minute one. That decides it:
 | Five minutes | Hardly ever. It pays only if something happens every quarter of an hour. |
 
 The rest of the time, let quiet runs pass without waking the agent, as
-[`wait.sh`](agent-loop.md#write-the-wait) does. To keep the cache warm, take its loop
-out, so that it prints whatever each run did.
+[`wait.sh`](agent-loop.md#write-the-wait) does. To keep the cache warm, take out its
+`while` and `done`, so that it ends with every run.
 
 ## Stop watching what's gone quiet
 

@@ -173,8 +173,8 @@ A `closed` one can be reopened. Keep watching if you'd want to know.
 
 botwatch polls each pull request once a minute, and asks GitHub only for what has
 changed. GitHub doesn't count the answer "nothing" against your hourly rate limit,
-so an idle pull request is close to free. Each run's first poll does count, as a
-handful of requests. If you do reach the limit, botwatch waits it out and then
+so an idle pull request is close to free. Each run's first poll does count, as about
+seven requests. If you do reach the limit, botwatch waits it out and then
 catches up.
 
 ## What it doesn't cover

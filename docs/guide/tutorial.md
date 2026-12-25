@@ -276,12 +276,15 @@ which says more about it. Save it as `wait.sh`:
 # Waits for something new, and prints it.
 # SEQ is the seq of the last line dealt with, or 0.
 cd "$(dirname "$0")" || exit
-nothing_new='all(.replay and (.wake | not))'
+filter='.'  # which events the agent gets to see
 
-while true; do
-  . ~/.config/my-agent/tokens
-  events=$(botwatch --config watch.yaml --state state.yaml --ack "${1:-0}") || exit
-  jq -es "$nothing_new" <<<"$events" >/dev/null || break
+ack=${1:-0}
+events=
+while [ -z "$events" ]; do
+  all=$(. ~/.config/my-agent/tokens
+    botwatch --config watch.yaml --state state.yaml --ack "$ack") || exit
+  events=$(jq -c "$filter" <<<"$all") || exit
+  ack=$(jq -s 'last.seq // 0' <<<"$all")
 done
 printf '%s\n' "$events"
 ```
@@ -298,7 +301,7 @@ trap exit INT  # stop at Ctrl-C, whatever the agent does with it
 
 wake_agent() {
   claude -p --continue \
-    --append-system-prompt-file instructions.md \
+    --append-system-prompt-file instructions.md --system-prompt-snapshot off \
     --setting-sources project --strict-mcp-config --tools Bash \
     --permission-mode dontAsk --allowedTools \
     "Bash(./say.sh *)" \
@@ -312,7 +315,7 @@ ack=0
 while true; do
   events=$(./wait.sh "$ack") || exit
   until wake_agent <<<"$events"; do sleep 300; done
-  ack=$(tail -n 1 <<<"$events" | jq .seq)
+  ack=$(jq -s last.seq <<<"$events")
 done
 ```
 
@@ -329,6 +332,8 @@ done
 - **What's left to go wrong:** a message can still talk the agent into dropping a
   source, following another channel that the bot is in, or posting nonsense. Any other
   secret in this terminal's environment is within its reach too.
+- **`--system-prompt-snapshot off`** makes Claude Code read `instructions.md` afresh at
+  each wake, rather than keep the first version it saw.
 - **`until`** gives the agent another try every five minutes if it fails.
 - **`ack`** tells botwatch how far the agent has got. If you stop the script before
   then, the events come back when you start it again.
@@ -395,8 +400,8 @@ with whatever you missed.
 
 ## What to change next
 
-- **Give it another job.** Edit `instructions.md`, and allow the commands it needs
-  in `loop.sh`. The next wake uses both.
+- **Give it another job.** Edit `instructions.md`, which the next wake uses. Allow the
+  commands it needs in `loop.sh`, and restart that.
 - **Let people call it into any thread.** It hears replies only in threads it
   watches. [Thread discovery](watch-set.md#let-threads-come-and-go) reports the
   others.

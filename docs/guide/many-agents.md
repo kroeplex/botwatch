@@ -162,8 +162,8 @@ top again:
 
 ```console
 $ botwatch add --config watch.yaml command from-laptop \
-    --format json --id-field n --include to=reviewer --start-after '[]' -- \
-    tail -n 200 /home/me/shared/laptop.jsonl
+    --format json --id-field n --include to=reviewer --start-after '[]' \
+    --max-output 1048576 -- tail -n 200 /home/me/shared/laptop.jsonl
 added command:from-laptop
 ```
 
@@ -183,7 +183,7 @@ for dir in "$@"; do
   elif botwatch show "${files[@]}" --json | jq -e .oldest_buffered.replayed >/dev/null; then
     echo "$dir: was given something twice, and hasn't acknowledged it"
   else
-    botwatch peek "${files[@]}" --idle 10m >/dev/null 2>&1
+    botwatch peek "${files[@]}" --idle 10m >/dev/null
     case $? in
       0) echo "$dir: stopped, with something waiting for it" ;;
       1) echo "$dir: stopped, but nothing is waiting for it" ;;
@@ -220,7 +220,7 @@ nothing is waiting, and a typo would hide a stuck agent for good.
 - **Run it as the agent's user,** with the same tokens set. It also runs the
   agent's [command sources](sources/command.md).
 
-## Hand a watch set to another agent
+## Move a watch set to another agent or computer
 
 The config and the state file hold everything about the watching. They don't hold
 unfinished work. An agent that [acknowledges as it
@@ -244,5 +244,6 @@ Events that the old agent hadn't acknowledged come first, with `"replay": true`.
 have acted on some of them, so have the new agent check before it acts. Whatever
 happened during the move comes next.
 
-**On another computer,** file, git and command sources read that computer's own files.
-A copied file counts as a new one, and is read again from the top.
+**On another computer,** correct the paths in the config, a command's `cwd` included. A
+source whose path has changed is a new source, and starts from now. At the same path, a
+copied file is read again from the top.

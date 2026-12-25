@@ -181,7 +181,8 @@ Several agents on one account need [a mark each](../many-agents.md).
 
 If someone fixes a message before botwatch has read it, your agent gets the fixed
 text and never knows. If they fix it afterwards, a `slack.message_edited` event
-arrives with the same `ts` and the whole new text.
+arrives with the same `ts` and the whole new text, if the message is [less than 15
+minutes old](../../config.md#slack) and was posted since the source started.
 
 Tell your agent to treat an edit as a correction to a message it already has, not
 as a new request. If the edit changes what was asked, it should adjust, and say so
@@ -245,6 +246,7 @@ Any message or reply speeds a conversation up, even one you exclude. All of a
 run's sources on one conversation share each look, so ten quiet threads cost no more
 than one. [Two kinds of thread cost more](../../config.md#slack): one with a reply from
 the last 15 minutes, and one that started before the channel's newest 200 messages.
+In a busy channel, that soon includes most threads.
 
 Slack allows an app about 50 calls a minute to read history in one workspace. That
 allowance covers every process that uses the app's token:
@@ -253,6 +255,7 @@ allowance covers every process that uses the app's token:
 | --- | --- |
 | A quiet conversation, with its threads | 2 |
 | An active conversation, with its threads | 6 |
+| Each quiet thread older than the channel's newest 200 messages | 2 more |
 | The same active conversation, from five agents | 30 |
 
 Going over isn't a failure. Slack says how long to wait, botwatch waits, and

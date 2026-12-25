@@ -119,7 +119,9 @@ jq -nc --arg from builder --arg task "Review the migration in db/0042.sql" \
     '{$from, $task}' >> /home/me/agent/inbox.jsonl
 ```
 
-Your agent wakes with this as the event's `record`:
+Your agent wakes about six seconds later, or within one with [`linger:
+0s`](../runs.md#the-linger-turns-a-burst-into-one-wake), with this as the event's
+`record`:
 
 ```json
 {"from": "builder", "task": "Review the migration in db/0042.sql"}

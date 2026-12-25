@@ -155,32 +155,35 @@ Then narrow down who can make it act.
   that a request came from you.
 - **Better, filter before the agent reads.** An instruction can be argued with,
   and a filter can't. botwatch's `exclude` rules drop the people you name, rather
-  than everyone else, so let `jq` do it. In
-  [`wait.sh`](agent-loop.md#write-the-wait), add this after the line that runs
-  botwatch:
+  than everyone else, so use `jq`. Give [`wait.sh`](agent-loop.md#write-the-wait) a
+  `filter` that lists who may do what:
 
   ```bash
-  all=$events
-  events=$(jq -c 'select(
-      (.event.type | startswith("botwatch."))
-      or (.event.type | IN("slack.message_posted", "slack.message_edited",
-          "github.comment_posted", "github.review_submitted",
-          "github.state_changed"))
-        and (.event.user | IN("U0456ABC", "monalisa"))
-    )' <<<"$all") || exit
-  [ -n "$events" ] || set -- "$(tail -n 1 <<<"$all" | jq .seq)"
+  filter='select(
+    (.event.type | startswith("botwatch."))
+    or ("\(.event.type) \(.event.user)" | IN(
+      "slack.message_posted U0456ABC",
+      "slack.message_edited U0456ABC",
+      "github.comment_posted monalisa",
+      "github.review_submitted monalisa",
+      "github.state_changed monalisa"
+    ))
+  )'
   ```
 
-  That passes on what those two people do, and botwatch's own reports. The agent never
-  sees the rest, nor wakes for it, and the last line acknowledges it. Two of those you may miss:
-    - `slack.thread_active`, so a request in a thread you don't watch goes unheard.
-    - `github.checks_concluded`, which has no `user`. If your agent needs the checks, add
-      a line for them, but only where you trust everyone who can push to the pull
-      request: they can rename its checks.
-- **Before you let more kinds of event through,** ask who chose the words in them.
-  On a public repository, a stranger can write an issue's title and a commit message. The `user` of a push is no proof either: it's the commit's
-  committer, which is whoever the commit says. And the `user` and `text` of a
-  `slack.thread_active` are from whoever started the thread, not whoever just replied.
+  The agent never sees anything else. While a source is broken, though, every run
+  reports that, so whatever ends a run then wakes the agent with the report.
+- **Then add what you miss,** and only that:
+    - **Your other agents.** List each one's Slack user ID, as for a person. For an
+      inbox, add a line such as `or .source == "file:/home/me/agents/inbox.jsonl"`.
+    - **`github.checks_concluded`,** which has no `user`, so it's listed as
+      `"github.checks_concluded null"`. Whoever can push to the pull request can rename
+      its checks.
+    - **`slack.thread_active`** names whoever started the thread, not whoever just
+      replied. The `user` of a `github.head_changed` is the commit's committer, which is
+      whoever the commit says. So neither proves who did it.
+- **Ask who chose the words** in whatever you let through. On a public repository, a
+  stranger can write an issue's title, a commit message and a file's name.
 - **Remember what trusted people pass on.** A colleague's "can you look at this
   issue?" is a fair request. The issue is still a stranger's text.
 
@@ -226,7 +229,7 @@ anything.
   change it.
 - **Keep the agent from editing it,** and from editing the scripts that load the
   tokens: `"deny": ["Edit(/watch.yaml)", "Edit(/*.sh)"]`, in the project's
-  `.claude/settings.json`.
+  `.claude/settings.local.json`.
 - **If the agent manages its own watch set,** allow only the kinds of source it
   needs, as [Connect your agent](agent-loop.md#claude-code) does. Such an agent can
   still be talked out of hearing you, with `remove` or `--exclude`. Where that

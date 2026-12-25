@@ -1,4 +1,4 @@
-/* The site's look, over mdBook's own styles. Two themes: mdBook's `light`, and its `navy` as the dark one.
+/* The site's look, over mdBook's own styles. Two themes: mdBook's `light`, and its `navy` as the dark one, which is for screens only.
    The colours match the diagrams' in ../images. */
 
 :root {
@@ -10,7 +10,8 @@
     --menu-bar-height: 52px;
 }
 
-html.light {
+html:root {
+    --color-scheme: light; /* which the diagrams follow too */
     --bg: #ffffff;
     --fg: #22303c;
     --heading: #0f1c27;
@@ -53,54 +54,53 @@ html.light {
     --hl-literal: #7a3aa8;
 }
 
-html.navy {
-    --bg: #111920;
-    --fg: #c9d3dc;
-    --heading: #eef3f7;
-    --muted: #93a3b2;
-    --accent: #f0b04e;
-    --panel: #18222b;
-    --rule: #27343f;
-    --links: #6fd3c6;
-    --sidebar-bg: #0c1318;
-    --sidebar-fg: #a9b7c4;
-    --sidebar-active: #6fd3c6;
-    --sidebar-spacer: #27343f;
-    --scrollbar: #3d4e5c;
-    --icons: #8697a6;
-    --icons-hover: #eef3f7;
-    --inline-code-color: #dfe7ee;
-    --code-bg: #1c2832;
-    --theme-popup-bg: #18222b;
-    --theme-popup-border: #344451;
-    --theme-hover: #22303b;
-    --quote-bg: #18222b;
-    --quote-border: #344451;
-    --table-border-color: #27343f;
-    --table-header-bg: transparent;
-    --table-alternate-bg: transparent;
-    --searchbar-border-color: #344451;
-    --searchbar-bg: #18222b;
-    --searchbar-fg: #eef3f7;
-    --searchresults-li-bg: #22303b;
-    --search-mark-bg: #8a5a12;
-    --blockquote-note-color: #6fd3c6;
-    --blockquote-tip-color: #6fd3c6;
-    --blockquote-warning-color: #f0b04e;
-    --sidebar-header-border-color: #6fd3c6;
-    --rule-strong: #3d4e5c;
-    --watch-soft: #1f4a48;
-    --wake-soft: #6b4d1f;
-    --bad: #a85a50;
-    --hl-comment: #8494a3;
-    --hl-key: #6fd3c6;
-    --hl-string: #f2be73;
-    --hl-literal: #c9a6ee;
+@media screen {
+    html.navy {
+        --color-scheme: dark;
+        --bg: #111920;
+        --fg: #c9d3dc;
+        --heading: #eef3f7;
+        --muted: #93a3b2;
+        --accent: #f0b04e;
+        --panel: #18222b;
+        --rule: #27343f;
+        --links: #6fd3c6;
+        --sidebar-bg: #0c1318;
+        --sidebar-fg: #a9b7c4;
+        --sidebar-active: #6fd3c6;
+        --sidebar-spacer: #27343f;
+        --scrollbar: #3d4e5c;
+        --icons: #8697a6;
+        --icons-hover: #eef3f7;
+        --inline-code-color: #dfe7ee;
+        --code-bg: #1c2832;
+        --theme-popup-bg: #18222b;
+        --theme-popup-border: #344451;
+        --theme-hover: #22303b;
+        --quote-bg: #18222b;
+        --quote-border: #344451;
+        --table-border-color: #27343f;
+        --table-header-bg: transparent;
+        --table-alternate-bg: transparent;
+        --searchbar-border-color: #344451;
+        --searchbar-bg: #18222b;
+        --searchbar-fg: #eef3f7;
+        --searchresults-li-bg: #22303b;
+        --search-mark-bg: #f0b04e;
+        --blockquote-note-color: #6fd3c6;
+        --blockquote-tip-color: #6fd3c6;
+        --blockquote-warning-color: #f0b04e;
+        --sidebar-header-border-color: #6fd3c6;
+        --rule-strong: #3d4e5c;
+        --watch-soft: #1f4a48;
+        --wake-soft: #6b4d1f;
+        --bad: #a85a50;
+        --hl-comment: #8494a3;
+        --hl-key: #6fd3c6;
+        --hl-string: #f2be73;
+        --hl-literal: #c9a6ee;
+    }
 }
-
-/* Diagrams choose light or dark by the colour scheme of the page around them. */
-html.light, html.light img { color-scheme: light; }
-html.navy, html.navy img { color-scheme: dark; }
 
 /* Type */
 
@@ -128,15 +128,19 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
 .content hr { border: 0; border-top: 1px solid var(--rule); margin-block: 3em; }
 .content strong { color: var(--heading); font-weight: 650; }
 
+/* The start page: its tagline, and the links under it */
+
+#botwatch + p { font-size: 2.3rem; line-height: 1.35; margin-block: 0 0.6em; text-wrap: balance; }
+#botwatch + p + p { font-size: 1.5rem; margin-block: 0; }
+
 /* Code */
 
 .content :not(pre) > code {
     background: var(--code-bg);
     border-radius: 4px;
     padding: 0.12em 0.36em;
-    display: inline-block; /* so that a flag isn't broken after its dashes */
-    line-height: 1.35;
-    max-width: 100%;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
     overflow: visible; /* mdBook hides it in links, which lifts the text off its line */
     overflow-wrap: break-word;
 }
@@ -156,8 +160,9 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
 .hljs-number, .hljs-literal, .hljs-keyword, .hljs-type { color: var(--hl-literal) !important; }
 .hljs-bullet, .hljs-meta, .hljs-variable, .hljs-params, .hljs-name, .hljs-title { color: inherit !important; }
 .hljs-tag, .hljs-tag .hljs-name { color: var(--hl-key) !important; }
+.content mark * { color: black !important; } /* a search highlight */
 .language-console .prompt { color: var(--accent); user-select: none; }
-.language-console .output { color: var(--muted); }
+.language-console .output { color: var(--muted); overflow-wrap: anywhere; white-space: pre-wrap; }
 
 /* Tables */
 
@@ -193,11 +198,12 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
 
 .content .checkbox-label { cursor: zoom-in; display: block; margin-block: 2.2em; }
 .content .checkbox-label > img { display: block; margin-inline: auto; width: min(100%, 620px); }
-.content .checkbox-label .img-wrapper img { width: min(94vw, 110vh); }
+.content .checkbox-img:checked ~ .img-wrapper > img { background: none; padding: 0; width: min(94vw, 110vh); }
 
 /* Interactive figures, built by widgets.js */
 
 [data-widget] { background: var(--panel); border-radius: 12px; margin-block: 2.2em; padding: 1.1em 1.4em 1.2em; font-size: 0.9em; }
+[data-widget]:empty { display: none; } /* without JavaScript */
 [data-widget] .widget-title { color: var(--heading); font-weight: 650; margin: 0 0 0.8em; }
 [data-widget] .timeline { cursor: pointer; display: block; width: 100%; touch-action: manipulation; }
 [data-widget] .timeline text { fill: var(--muted); font: 11px var(--sans); }
@@ -205,7 +211,7 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
 [data-widget] .axis { stroke: var(--rule-strong); }
 [data-widget] .event { fill: var(--accent); }
 [data-widget] .waiting { fill: var(--watch-soft); }
-[data-widget] .lingering { fill: var(--wake-soft); }
+[data-widget] .lingering { fill: var(--wake-soft); stroke: var(--accent); stroke-dasharray: 3 2; }
 [data-widget] .working { fill: var(--accent); }
 [data-widget] .controls { display: grid; gap: 0.7em 1.6em; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); margin-block: 1em; }
 [data-widget] .controls label span { display: flex; justify-content: space-between; color: var(--muted); }
@@ -225,6 +231,7 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
 .cards > ul > li > p { margin: 0; line-height: 1.5; }
 .cards > ul > li:hover { border-color: var(--links); }
 .cards > ul > li strong { display: block; font-size: 1.08em; margin-bottom: 0.2em; }
+.cards br { display: none; } /* it's for GitHub, where a title isn't a block */
 @media (min-width: 620px) { .cards > ul:has(> li:nth-child(4):last-child) { grid-template-columns: 1fr 1fr; } }
 .content main .cards a:not(.header) { text-decoration: none; }
 .content main .cards strong a::after { content: ""; position: absolute; inset: 0; }
@@ -239,18 +246,18 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
 .menu-title { font-size: 1.6rem; font-weight: 650; color: var(--heading); text-align: start; padding-inline-start: 0.6em; }
 #mdbook-menu-bar { background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(8px); }
 #mdbook-searchbar { border-radius: 8px; padding: 9px 12px; }
-#mdbook-theme-rust, #mdbook-theme-coal, #mdbook-theme-ayu { display: none; }
 .theme-popup .theme { font-size: 1.4rem; }
-#mdbook-theme-navy { font-size: 0; }
-#mdbook-theme-navy::after { content: "Dark"; font-size: 1.4rem; }
+.skip:not(:focus) { clip-path: inset(50%); }
+.skip { background: var(--bg); color: var(--links); left: 0; padding: 0.8em 1.2em; position: fixed; top: 0; z-index: 1002; }
 
 /* The way to the previous and next page, by name, at the foot of every page */
 
 .nav-wide-wrapper { display: none; }
-.nav-wrapper { border-top: 1px solid var(--rule); display: flex; gap: 2em; justify-content: space-between; margin-inline: auto; max-width: var(--content-max-width); padding-top: 1.4em; }
+.nav-wrapper:has(a) { border-top: 1px solid var(--rule); }
+.nav-wrapper { display: flex; margin-inline: auto; max-width: var(--content-max-width); padding-top: 1.4em; }
 .mobile-nav-chapters { align-items: center; background: none; display: flex; font-size: 1em; gap: 0.7em; text-align: start; width: auto; }
 .mobile-nav-chapters:is(:link, :visited, :hover) { color: var(--links); }
-.mobile-nav-chapters.next { flex-direction: row-reverse; margin-inline-start: auto; text-align: end; }
+.mobile-nav-chapters.next { flex-direction: row-reverse; margin-inline-start: auto; padding-inline-start: 2em; text-align: end; }
 
 @media (max-width: 620px) {
     .content { font-size: 1.6rem; }
@@ -258,7 +265,10 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
     .content h2 { font-size: 2.05rem; }
     .content pre > code { font-size: 1.25rem; padding: 0.9em 1em; }
 
-    /* An enlarged diagram is wider than the screen, and scrolls. */
+    /* A diagram takes the screen's full width. Enlarged, it's wider than that, and scrolls. */
+    .content { margin-inline: calc(0px - var(--page-padding)); padding-inline: 20px; }
+    .content .checkbox-label { margin-inline: calc(50% - 50vw); max-width: none; }
+    .content .checkbox-label::after { color: var(--muted); content: "Tap to enlarge"; display: block; font-size: 1.2rem; text-align: center; }
     .content .checkbox-img:checked ~ .img-wrapper { justify-content: start; overflow: auto; }
     .content .checkbox-img:checked ~ .img-wrapper > img { flex: none; margin-block: auto; max-height: none; max-width: none; width: 680px; }
 
@@ -269,5 +279,11 @@ body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; 
     .content table:has(th:nth-child(4)) thead { display: none; }
     .content table:has(th:nth-child(4)) tr { border-bottom: 1px solid var(--rule); display: flex; flex-wrap: wrap; gap: 0 12px; padding: 0.6em 0; }
     .content table:has(th:nth-child(4)) td { border: 0; padding: 0; }
-    .content table:has(th:nth-child(4)) td:last-child { flex-basis: 100%; }
+    .content table:has(th:nth-child(4)) td:last-child { flex-basis: 100%; min-width: 0; }
+}
+
+@media print {
+    #mdbook-sidebar, #mdbook-menu-bar, .nav-wrapper, pre > .buttons { display: none; }
+    #mdbook-page-wrapper.page-wrapper { margin: 0 !important; transform: none !important; }
+    .content pre > code { white-space: pre-wrap; }
 }

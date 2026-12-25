@@ -109,8 +109,7 @@ announces it. This is the `event`, cut down to the fields that matter here:
 ```
 
 **2. The agent adds the thread,** with `since` as its `--start-after`, and starts
-a new run. That run prints the reply itself. If a thread was announced twice, use the
-earlier `since`.
+a new run. That run prints the reply itself.
 
 ```console
 $ botwatch add --config watch.yaml slack C0123456789 \
@@ -140,6 +139,24 @@ removed slack:C0123456789/1785600000.000200
 
 **5. Someone replies after all,** and it starts again from step 1. `since` is then
 the last message the agent was shown, so nothing in between is missed.
+
+**To set this up,** turn both on, and tell your agent what to do:
+
+```console
+$ botwatch add --config watch.yaml slack C0123456789 --discover-threads
+updated slack:C0123456789
+$ botwatch defaults --config watch.yaml slack --quiet-after 3d
+updated defaults for slack
+```
+
+```markdown
+- `slack.thread_active`: someone wrote in a thread you don't watch. The `user`
+  and `text` are from its first message, not the new one. Unless it can't
+  concern you, add the thread, and start it after the event's `since`. If a
+  thread is announced twice, use the earlier `since`.
+- `botwatch.source_quiet`: remove that thread, unless you're waiting for an
+  answer.
+```
 
 While the channel is watched with `discover_threads`, a reply brings a thread back,
 so removing one is safe, with

@@ -208,6 +208,9 @@ Each message starts with `botwatch:`, and those about the config with
   Likewise.
 - `cannot write a state file in /home/me/agent`\
   The directory is missing, or botwatch can't write to it.
+- `bad state file state.yaml: …`\
+  It's damaged, unreadable, or from a newer botwatch. Restore a copy if you have one. If
+  you delete it, every source starts from now, and what wasn't acknowledged is lost.
 - `state.yaml has changed since this run last read or wrote it: …`\
   Something edited, restored or synced the file during a run. Leave it to
   botwatch.
@@ -267,7 +270,8 @@ happened in between. The `error` says why:
 - `…: fatal: not a git repository …`\
   Point `repo` at the top of a working tree, or at its git directory.
 - `cannot start gitt: No such file or directory`\
-  The program isn't on botwatch's `PATH`, or is misspelled. Try its full path.
+  The program isn't on botwatch's `PATH`, or is misspelled. Try its full path. Or the
+  source's `cwd` doesn't exist.
 - `… does not exist, and no topic is given to create it on`\
   Create the Pub/Sub subscription, or set its [`topic`](../config.md#pubsub).
 - `buckets/my-bucket: HTTP 403: …`\
@@ -302,8 +306,10 @@ For a command, your own command has failed three times in a row:
   it. [Saved output](fewer-wakes.md#see-what-woke-you) settles which.
 - **Does every run have the same `--state`?** Without it, each run starts from
   now, and misses what happened while the agent was working.
-- **Was the source new?** It starts from the first run that could read it. Use
-  [`start_after`](watch-set.md#tell-a-new-source-where-to-start) to begin earlier.
+- **Was the source new?** It starts from the first run that could read it, or from its
+  [`start_after`](watch-set.md#tell-a-new-source-where-to-start). Once it has been read,
+  changing that does nothing. To see what came before, use [a scratch
+  config](fewer-wakes.md#try-a-rule-on-the-past).
 - **Can the source show it at all?** Some things
   [slip past](delivery.md#lost-events-what-can-still-slip-past), such as an edit
   made more than 15 minutes after a Slack message.

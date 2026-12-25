@@ -2,6 +2,9 @@
 
 **Let your AI agent sleep until something actually happens.**
 
+[Install it](guide/install.md) · [Your first wait](guide/first-wait.md) · [Is it for
+you?](guide/why.md#is-it-for-you)
+
 ![Over the same hour, an agent that polls wakes twelve times and finds something once. An agent that waits with botwatch wakes once, within a minute of the message.](images/polling-or-waiting.svg)
 
 Ask a coding agent to wait for a review, a CI run or a reply on Slack, and it has to
@@ -41,13 +44,13 @@ server, macOS or Linux, for as long as that's awake. It sends no telemetry, and
 
 <div class="cards">
 
-- **[Why wait instead of poll](guide/why.md)**
+- **[Why wait instead of poll](guide/why.md)**\
   What polling costs an agent, and whether botwatch suits yours.
-- **[Your first wait](guide/first-wait.md)**
+- **[Your first wait](guide/first-wait.md)**\
   See it catch something, in ten minutes and with no accounts.
-- **[Connect your agent](guide/agent-loop.md)**
+- **[Connect your agent](guide/agent-loop.md)**\
   Claude Code, a shell script, or a harness of your own.
-- **[Tutorial: a Slack and PR helper](guide/tutorial.md)**
+- **[Tutorial: a Slack and PR helper](guide/tutorial.md)**\
   Build an agent that answers in Slack and follows pull requests for people.
 
 </div>
@@ -56,17 +59,17 @@ server, macOS or Linux, for as long as that's awake. It sends no telemetry, and
 
 <div class="cards">
 
-- **[Slack](guide/sources/slack.md)**
+- **[Slack](guide/sources/slack.md)**\
   Messages, replies and edits, in channels, threads and DMs.
-- **[GitHub pull requests](guide/sources/github.md)**
+- **[GitHub pull requests](guide/sources/github.md)**\
   Comments, reviews, pushes, checks and merges.
-- **[Files and transcripts](guide/sources/file.md)**
+- **[Files and transcripts](guide/sources/file.md)**\
   Another agent's transcript, or an inbox anything can write to.
-- **[Git refs](guide/sources/git.md)**
+- **[Git refs](guide/sources/git.md)**\
   Commits landing on a branch of a local repository.
-- **[Any command](guide/sources/command.md)**
+- **[Any command](guide/sources/command.md)**\
   CI on a branch, a deploy, a log: whatever a command can check or follow.
-- **[Google Cloud](guide/sources/google-cloud.md)**
+- **[Google Cloud](guide/sources/google-cloud.md)**\
   Alerts and other Pub/Sub messages, and access being granted.
 
 </div>

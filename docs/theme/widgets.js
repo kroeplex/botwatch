@@ -12,12 +12,14 @@ function el(name, attributes = {}, ...children) {
 }
 
 function slider(label, { min, max, step, value, format }, onChange) {
-    const output = el("output", {}, format(value));
+    const output = el("output");
     const input = el("input", { type: "range", min, max, step, value, "aria-label": label.trim() });
-    input.addEventListener("input", () => {
+    const show = () => {
         output.textContent = format(Number(input.value));
-        onChange();
-    });
+        input.setAttribute("aria-valuetext", output.textContent);
+    };
+    input.addEventListener("input", () => { show(); onChange(); });
+    show();
     return {
         node: el("label", {}, el("span", {}, label, output), input),
         get value() { return Number(input.value); },
