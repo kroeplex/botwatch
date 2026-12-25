@@ -53,7 +53,7 @@ $ botwatch add --config watch.yaml github octo-org/octo-repo#26
 ```
 
 To an agent such as Claude Code, that's a background command whose exit is the
-wake-up call. [Connect your agent](docs/guide/agent-loop.md) has the loop to copy.
+wake-up call. [Connect your agent](docs/guide/agent-loop.md) has the script to copy.
 
 ## What it is, and isn't
 

@@ -106,7 +106,7 @@ compact it: older turns are replaced with a summary. Two things can get lost.
 - **The last `seq`.** The agent uses `--ack 0`, and botwatch prints again
   whatever was never acknowledged, marked `"replay": true`. The agent checks
   whether it already acted. So a lost number costs a second look, never an event.
-- **How to wait.** Keep those instructions in the project's `CLAUDE.md`, which
+- **How to wait.** Keep those instructions in the project's `CLAUDE.local.md`, which
   Claude Code [reads again after
   compacting](https://code.claude.com/docs/en/context-window#what-survives-compaction).
   Instructions you gave in the conversation can be summarized away.

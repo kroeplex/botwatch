@@ -13,7 +13,7 @@ function el(name, attributes = {}, ...children) {
 
 function slider(label, { min, max, step, value, format }, onChange) {
     const output = el("output", {}, format(value));
-    const input = el("input", { type: "range", min, max, step, value });
+    const input = el("input", { type: "range", min, max, step, value, "aria-label": label.trim() });
     input.addEventListener("input", () => {
         output.textContent = format(Number(input.value));
         onChange();
@@ -49,7 +49,13 @@ function mountRuns(root) {
     const seconds = (value) => `${value}s`;
     let events = [22, 25, 29, 38, 84];
 
-    const picture = el("svg", { viewBox: "0 -6 480 124", class: "timeline", "aria-hidden": "true" });
+    const times = el("input", { type: "text", inputmode: "numeric" });
+    times.addEventListener("input", () => {
+        const typed = (times.value.match(/\d+/g) ?? []).map(Number).filter((time) => time < until);
+        events = [...new Set(typed)].sort((a, b) => a - b);
+        draw();
+    });
+    const picture = el("svg", { viewBox: "0 -6 480 150", class: "timeline", "aria-hidden": "true" });
     const summary = el("ol", { "aria-live": "polite" });
     const quietTimeout = slider("quiet_timeout ", { min: 10, max: 60, step: 5, value: 40, format: seconds }, draw);
     const linger = slider("linger ", { min: 0, max: 20, step: 1, value: 5, format: seconds }, draw);
@@ -65,19 +71,31 @@ function mountRuns(root) {
                 shapes.push(el("rect", { x: x(from), y, width: Math.max(x(to) - x(from) - 1, 1), height, rx: 3, class: kind }));
             }
         };
-        const label = (text, y) => shapes.push(el("text", { x: left, y }, text));
-        label("events: click to add or remove", 14);
-        shapes.push(el("path", { d: `M${left} 30H${right}`, class: "axis" }));
-        label("botwatch", 56);
-        label("agent", 96);
-        for (const run of runs) {
-            bar(run.start, run.first ?? run.end, 62, 16, "waiting");
-            if (run.first === null) continue;
-            bar(run.first, run.end, 62, 16, "lingering");
-            bar(run.end, run.end + work.value, 101, 12, "working");
+        const label = (text, at, y, anchor = "start") => shapes.push(el("text", { x: at, y, "text-anchor": anchor }, text));
+        const key = (kind, text, at, y) => {
+            shapes.push(el("rect", { x: at, y: y - 10, width: 11, height: 11, rx: 3, class: kind }));
+            label(text, at + 16, y);
+        };
+        label("events: click to add or remove", left, 12);
+        shapes.push(el("path", { d: `M${left} 28H${right}`, class: "axis" }));
+        for (const time of [0, 30, 60, 90, 120]) {
+            shapes.push(el("path", { d: `M${x(time)} 28v5`, class: "axis" }));
+            label(seconds(time), x(time), 49, { 0: "start", 120: "end" }[time] ?? "middle");
         }
-        for (const time of events) shapes.push(el("circle", { cx: x(time), cy: 30, r: 5, class: "event" }));
+        label("botwatch", left, 74);
+        key("waiting", "waiting", 128, 74);
+        key("lingering", "lingering", 226, 74);
+        label("agent", left, 119);
+        key("working", "working", 128, 119);
+        for (const run of runs) {
+            bar(run.start, run.first ?? run.end, 80, 16, "waiting");
+            if (run.first === null) continue;
+            bar(run.first, run.end, 80, 16, "lingering");
+            bar(run.end, run.end + work.value, 125, 12, "working");
+        }
+        for (const time of events) shapes.push(el("circle", { cx: x(time), cy: 28, r: 5, class: "event" }));
         picture.replaceChildren(...shapes);
+        if (document.activeElement !== times) times.value = events.join(" ");
 
         summary.replaceChildren(...runs.map(({ start, end, printed }) => {
             const count = printed.length;
@@ -95,22 +113,18 @@ function mountRuns(root) {
         const at = ((event.clientX - box.left) / box.width) * 480;
         const time = Math.round(((at - left) / (right - left)) * until);
         if (time < 0 || time >= until) return;
-        const near = events.find((other) => Math.abs(other - time) <= 2);
+        const reach = (12 / box.width) * until; // 12 pixels, so that a finger can hit a dot
+        const near = events.find((other) => Math.abs(other - time) <= reach);
         events = near === undefined ? [...events, time] : events.filter((other) => other !== near);
         events.sort((a, b) => a - b);
-        draw();
-    });
-    const random = el("button", { type: "button" }, "Surprise me");
-    random.addEventListener("click", () => {
-        events = Array.from({ length: 3 + Math.floor(Math.random() * 6) }, () => Math.floor(Math.random() * (until - 4)) + 2);
-        events = [...new Set(events)].sort((a, b) => a - b);
         draw();
     });
 
     root.append(
         el("p", { class: "widget-title" }, "Try it: two minutes of a loop"),
         picture,
-        el("div", { class: "controls" }, quietTimeout.node, linger.node, work.node, random),
+        el("div", { class: "controls" }, quietTimeout.node, linger.node, work.node,
+            el("label", {}, el("span", {}, "events, in seconds"), times)),
         summary,
     );
     draw();
@@ -120,7 +134,7 @@ function mountCost(root) {
     const count = (value) => value.toLocaleString("en", { notation: "compact", maximumSignificantDigits: 3 });
     const context = slider("tokens in context ", { min: 10000, max: 500000, step: 10000, value: 100000, format: count }, draw);
     const interval = slider("polls every ", { min: 1, max: 60, step: 1, value: 5, format: (value) => `${value} min` }, draw);
-    const events = slider("wakes with something to do ", { min: 0, max: 100, step: 1, value: 20, format: (value) => `${value} a day` }, draw);
+    const events = slider("useful wakes ", { min: 0, max: 100, step: 1, value: 20, format: (value) => `${value} a day` }, draw);
     const rows = el("div", { class: "bars" });
 
     function draw() {
