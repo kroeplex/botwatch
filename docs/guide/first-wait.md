@@ -24,7 +24,7 @@ thing to watch: here, a file called `inbox.jsonl`. The file doesn't exist yet,
 and it doesn't have to.
 
 `quiet_timeout` is how long to wait before giving up when nothing happens. The
-default is 20 minutes, which suits an agent. One minute is short enough for you
+default is 20 minutes. One minute is short enough for you
 to sit through, and you will.
 
 ## Wait
@@ -84,8 +84,7 @@ line of the file has to be a JSON object.
 
 ## Read what it printed
 
-That line is a **record**, and every line of output is one. Three parts matter to
-begin with:
+Every line of output has the same shape. Three parts matter to begin with:
 
 - **`event`** is what happened. Its `type` says a line was appended to a file,
   `record` is the line you wrote, and `time` is in UTC.
@@ -155,7 +154,8 @@ you can borrow its token:
 
 ```console
 $ export GITHUB_TOKEN="$(gh auth token)"
-$ botwatch add --config watch.yaml github https://github.com/octo-org/octo-repo/pull/26
+$ botwatch add --config watch.yaml github \
+    https://github.com/octo-org/octo-repo/pull/26
 added github:octo-org/octo-repo#26
 ```
 
@@ -167,9 +167,9 @@ $ botwatch add --config watch.yaml slack C0123456789 --thread 1785600000.000200
 added slack:C0123456789/1785600000.000200
 ```
 
-Before you run it, change `quiet_timeout` in `watch.yaml` to `20m`. botwatch
-looks at a pull request once a minute, and at a quiet Slack thread every 30
-seconds, so a one-minute wait could end before it sees anything.
+Before you run it, change `quiet_timeout` in `watch.yaml` to `20m`. botwatch looks
+at these less often than at a file, so a one-minute wait could end before it sees
+anything.
 
 ## Next: connect your agent
 

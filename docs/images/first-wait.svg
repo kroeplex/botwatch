@@ -1,6 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 250" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 250" role="img" aria-labelledby="title">
   <title id="title">Two terminals during your first wait</title>
-  <desc id="desc">In the first terminal, botwatch waits. In the second, you append a line to the file. Within a second botwatch prints the event, collects for five more seconds, and exits, so the prompt comes back.</desc>
   <style>
     :root { --bg: #f5f7f9; --panel: #ffffff; --ink: #1c2935; --muted: #586878; --line: #c3ced8; --watch: #0b6b62; --watch-soft: #cfe9e5; --wake: #b45309; --wake-soft: #fbe3bd; --idle: #dde4ea; --bad: #b3372a; --bad-soft: #f8d9d4; }
     @media (prefers-color-scheme: dark) {
@@ -8,8 +7,8 @@
     }
     text { font: 14px system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
     .title { font-size: 15px; font-weight: 650; }
-    .note { font-size: 13px; fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
-    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 13px; }
+    .note { fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
+    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
     .watch { fill: var(--watch); }
     .wake { fill: var(--wake); }
     .bad { fill: var(--bad); }
@@ -33,8 +32,8 @@
   <path d="M28 150H452" stroke="var(--line)"/>
 
   <text class="title" x="28" y="182">Second terminal: you</text>
-  <path d="M180 206C192 190 198 160 199.500 124" fill="none" stroke="var(--wake)" stroke-width="1.500"/>
+  <path d="M222 206C210 190 202 160 200.500 124" fill="none" stroke="var(--wake)" stroke-width="1.500"/>
   <path d="M195 126L200 114L205 126Z" fill="var(--wake)"/>
-  <circle cx="180" cy="212" r="6" fill="var(--wake)"/>
-  <text x="196" y="217">append a line to <tspan class="code">inbox.jsonl</tspan></text>
+  <circle cx="225" cy="212" r="6" fill="var(--wake)"/>
+  <text x="241" y="217">append a line to <tspan class="code">inbox.jsonl</tspan></text>
 </svg>

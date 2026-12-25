@@ -165,7 +165,7 @@ reported.
 
 Reports a source that has gone this long without events, as
 [`botwatch.source_quiet`](events.md#botwatchsource_quiet), and again after each
-further `quiet_after`. A report never wakes the agent: it comes with the next run
+further `quiet_after`. A report never ends the wait: it comes with the next run
 that something else ends, and reports missed in between arrive as one. Events that
 `exclude` skips don't count as activity.
 
@@ -317,7 +317,8 @@ source fails without them.
 | `exclude` | list | none | Events to skip, by the fields below. See [`exclude`](#exclude). |
 | `quiet_after` | duration | never | See [`quiet_after`](#quiet_after). |
 
-A poll that finds nothing new doesn't count against GitHub's rate limit.
+A poll that finds nothing new doesn't count against GitHub's hourly rate limit. It's
+still about eight requests, so don't poll every second.
 
 An `exclude` rule can set:
 
@@ -359,8 +360,7 @@ sources:
 | `quiet_after` | duration | never | See [`quiet_after`](#quiet_after). |
 
 A line longer than `max_line`, or that isn't a valid JSON object, is skipped with a
-warning on stderr. So is one with half of a surrogate pair, such as `"\udc00"`. A
-line is read once it ends in a newline. A path that isn't a regular file fails the
+warning on stderr. A line is read once it ends in a newline. A path that isn't a regular file fails the
 source.
 
 Everything appended since the last report arrives at once, however much that is.

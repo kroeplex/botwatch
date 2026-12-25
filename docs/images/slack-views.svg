@@ -1,6 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 288" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 288" role="img" aria-labelledby="title">
   <title id="title">What each Slack source hears</title>
-  <desc id="desc">A channel with two top-level messages, which the channel's source hears. The replies to the first are heard by a source for that thread. The reply to the second has no source, so nothing hears it.</desc>
   <style>
     :root { --bg: #f5f7f9; --panel: #ffffff; --ink: #1c2935; --muted: #586878; --line: #c3ced8; --watch: #0b6b62; --watch-soft: #cfe9e5; --wake: #b45309; --wake-soft: #fbe3bd; --idle: #dde4ea; --bad: #b3372a; --bad-soft: #f8d9d4; }
     @media (prefers-color-scheme: dark) {
@@ -8,8 +7,8 @@
     }
     text { font: 14px system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
     .title { font-size: 15px; font-weight: 650; }
-    .note { font-size: 13px; fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
-    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 13px; }
+    .note { fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
+    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
     .watch { fill: var(--watch); }
     .wake { fill: var(--wake); }
     .bad { fill: var(--bad); }
@@ -38,10 +37,10 @@
   <text x="78" y="254">I will</text>
 
   <!-- What hears each. -->
-  <text class="watch" x="296" y="76">the channel's source</text>
+  <text class="watch" x="296" y="76">the channel’s source</text>
   <path d="M288 104v64" stroke="var(--watch)" stroke-width="2"/>
   <text class="watch" x="298" y="132">a source for</text>
   <text class="watch" x="298" y="150">this thread</text>
-  <text class="watch" x="296" y="210">the channel's source</text>
+  <text class="watch" x="296" y="210">the channel’s source</text>
   <text class="note" x="296" y="254">no source: not heard</text>
 </svg>

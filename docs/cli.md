@@ -2,7 +2,8 @@
 
 ```console
 $ botwatch [run] --config CONFIG [--state STATE] [--ack SEQ]
-$ botwatch peek --config CONFIG --state STATE [--idle DURATION] [--timeout DURATION]
+$ botwatch peek --config CONFIG --state STATE \
+    [--idle DURATION] [--timeout DURATION]
 $ botwatch add --config CONFIG TYPE TARGET [OPTION]... [-- COMMAND [ARG]...]
 $ botwatch defaults --config CONFIG TYPE [--reset] [OPTION]...
 $ botwatch remove --config CONFIG KEY...
@@ -74,7 +75,8 @@ only slow doesn't hold up the watching.
 ## peek
 
 ```console
-$ botwatch peek --config CONFIG --state STATE [--idle DURATION] [--timeout DURATION]
+$ botwatch peek --config CONFIG --state STATE \
+    [--idle DURATION] [--timeout DURATION]
 ```
 
 Looks once at every source and prints what a run would report, changing nothing
@@ -194,7 +196,8 @@ IDs](config.md#slack) says how to read it from one. The options set the keys of 
 ### add github
 
 ```console
-$ botwatch add --config watch.yaml github https://github.com/octo-org/octo-repo/pull/26 --exclude '{user: octo-bot}'
+$ botwatch add --config watch.yaml github octo-org/octo-repo#26 \
+    --exclude '{user: octo-bot}'
 added github:octo-org/octo-repo#26
 ```
 
@@ -254,7 +257,8 @@ added pubsub:projects/my-project/subscriptions/my-agent-alerts
 ### add gcp_iam
 
 ```console
-$ botwatch add --config watch.yaml gcp_iam buckets/my-bucket --member user:alice@example.com --start-after '[]'
+$ botwatch add --config watch.yaml gcp_iam buckets/my-bucket \
+    --member user:alice@example.com --start-after '[]'
 added gcp_iam:buckets/my-bucket#user:alice@example.com
 ```
 
@@ -271,7 +275,8 @@ added gcp_iam:buckets/my-bucket#user:alice@example.com
 ### add command
 
 ```console
-$ botwatch add --config watch.yaml command deploy-status --poll-interval 5m -- cat /home/me/deploy/status.txt
+$ botwatch add --config watch.yaml command deploy-status --poll-interval 5m -- \
+    cat /home/me/deploy/status.txt
 added command:deploy-status
 $ botwatch add --config watch.yaml command ci-runs --format json --id-field databaseId \
     --include conclusion=failure -- \
@@ -304,7 +309,8 @@ For a json poll, `--start-after` takes a JSON list of ids, such as `'["7301"]'` 
 ## defaults
 
 ```console
-$ botwatch defaults --config watch.yaml slack --exclude '{bot_id: B0123BOT}' --quiet-after 3d
+$ botwatch defaults --config watch.yaml slack \
+    --exclude '{bot_id: B0123BOT}' --quiet-after 3d
 updated defaults for slack
 ```
 
@@ -413,7 +419,7 @@ Each source has:
 | --- | --- |
 | `CONFIG` | [What to watch](config.md). Only `add`, `defaults` and `remove` write it. |
 | `STATE` | Where each source got to, and the events not yet acknowledged, in YAML. Only a run writes it. |
-| `STATE.lock` | Marks the state file as in use, and by which process. Leave it there: it's meant to stay when nothing is running. |
+| `STATE.lock` | Marks the state file as in use, and by which process. Leave it there: it's meant to stay when nothing is running, and it's empty then. |
 | `STATE.0x` | A copy of a state file from botwatch 0.x, kept when a 1.0 run converts it. |
 
 - **Give each agent its own state file.** Two runs can't share one.

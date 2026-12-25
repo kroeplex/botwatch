@@ -1,6 +1,8 @@
 //! The README and the user guide: each config they show is one that botwatch accepts, so a
-//! reader can copy it. Any other YAML has to be named here, so that a typo can't hide a config.
+//! reader can copy it, and the command line's reference lists the flags botwatch has. Any YAML
+//! that isn't a config has to be named here, so that a typo can't hide a config.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -9,6 +11,14 @@ use botwatch_conformance::harness::Harness;
 
 /// How a block of some other YAML starts: these are Slack app manifests.
 const NOT_CONFIGS: [&str; 2] = ["display_information:", "app_home:"];
+
+/// The top of the repository.
+fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("the crate is two directories into the workspace")
+}
 
 /// The Markdown files under `directory`, except the design documents in `issues`, whose
 /// configs are sketches.
@@ -71,12 +81,8 @@ fn as_config(block: &str) -> Option<String> {
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn docs_show_configs_that_load() {
     Harness::test(|harness| {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .expect("the crate is two directories into the workspace");
-        let mut files = markdown_files(&root.join("docs"));
-        files.push(root.join("README.md"));
+        let mut files = markdown_files(&root().join("docs"));
+        files.push(root().join("README.md"));
 
         let refused: Vec<String> = files
             .iter()
@@ -98,5 +104,40 @@ fn docs_show_configs_that_load() {
             .collect();
 
         assert!(refused.is_empty(), "{}", refused.join("\n"));
+    });
+}
+
+/// The long flags that `text` names, such as `--state`, except the two that every program has.
+fn flags(text: &str) -> BTreeSet<&str> {
+    text.split(|c: char| !(c.is_ascii_lowercase() || c == '-'))
+        .filter(|word| word.len() > 2 && word.starts_with("--"))
+        .filter(|word| !["--help", "--version"].contains(word))
+        .collect()
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn cli_reference_lists_every_flag() {
+    Harness::test(|harness| {
+        let reference = std::fs::read_to_string(root().join("docs/cli.md")).expect("reading a doc");
+        let help: String = ["run", "peek", "add", "remove", "show", "defaults"]
+            .iter()
+            .map(|command| harness.run(&[command, "--help"]).stdout)
+            .collect();
+        let tables: Vec<&str> = reference
+            .lines()
+            .filter(|line| line.starts_with("| `"))
+            .collect();
+        let tables = tables.join("\n");
+        let accepted = flags(&help);
+        let documented = flags(&tables);
+
+        assert_eq!(
+            documented
+                .symmetric_difference(&accepted)
+                .collect::<Vec<_>>(),
+            Vec::<&&str>::new(),
+            "flags in only one of docs/cli.md and --help",
+        );
     });
 }

@@ -114,32 +114,18 @@ the old version, and the next run uses the new one.
 
 ## Coming from 0.x
 
-0.x is the Python version, on the repository's `main` branch. Your state file
-moves to 1.0 by itself. Your config may need a few edits.
-
-**Check your config first.** `show` reads it without starting a run, and names
-what it refuses:
+0.x is the Python version, on the repository's `main` branch. Your state file moves to
+1.0 by itself, on the first run. Your config may need a few edits. `show` names what
+1.0 refuses, one problem at a time, without starting a run:
 
 ```console
 $ botwatch show --config watch.yaml
 botwatch: bad config watch.yaml: invalid type: string "yes", expected a boolean
 ```
 
-It stops at the first problem, so repeat it until it lists your sources. These
-are the edits you're most likely to need:
-
-- `yes`, `no`, `on` and `off` are plain text. Write `true` or `false`.
-- Patterns can't look ahead or behind, so an `exclude` rule with `(?!…)` needs
-  rewriting.
-- A `pubsub` source with `rings` becomes the top-level `doorbell` key.
-
 The [deployment notes for
-1.0](https://github.com/kroeplex/botwatch/blob/v1/CHANGELOG.md#1-0-0-beta-1)
-have the rest, with an example of each.
-
-**Then run it.** The first run converts the state file, with every source's
-place and everything you haven't acknowledged. It keeps the old one beside it as
-`state.yaml.0x`.
+1.0](https://github.com/kroeplex/botwatch/blob/v1/CHANGELOG.md#1-0-0-beta-1) have an
+example of each edit, and say how to go back.
 
 > [!WARNING]
 > Don't run 0.x and 1.0 on the same state file. Each new run stops the one
@@ -147,9 +133,7 @@ place and everything you haven't acknowledged. It keeps the old one beside it as
 > has converted it. Move everything that uses a state file at the same time.
 
 To try 1.0 before you switch, give it copies of both files, and a Pub/Sub
-subscription of its own if you use one. To go back to 0.x, stop botwatch and
-rename `state.yaml.0x` to `state.yaml`. It carries on from where 0.x left off,
-so you'll see some events again.
+subscription of its own if you use one.
 
 ## Remove it
 

@@ -1,6 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 204" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 204" role="img" aria-labelledby="title">
   <title id="title">How often botwatch polls a Slack conversation</title>
-  <desc id="desc">While a conversation is quiet, botwatch looks every 30 seconds. After a message it looks every 10 seconds, until 10 minutes have passed without another, and then every 30 seconds again.</desc>
   <style>
     :root { --bg: #f5f7f9; --panel: #ffffff; --ink: #1c2935; --muted: #586878; --line: #c3ced8; --watch: #0b6b62; --watch-soft: #cfe9e5; --wake: #b45309; --wake-soft: #fbe3bd; --idle: #dde4ea; --bad: #b3372a; --bad-soft: #f8d9d4; }
     @media (prefers-color-scheme: dark) {
@@ -8,8 +7,8 @@
     }
     text { font: 14px system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
     .title { font-size: 15px; font-weight: 650; }
-    .note { font-size: 13px; fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
-    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 13px; }
+    .note { fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
+    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
     .watch { fill: var(--watch); }
     .wake { fill: var(--wake); }
     .bad { fill: var(--bad); }
@@ -39,7 +38,7 @@
   <path d="M132 112V134" stroke="var(--wake)" stroke-width="1.500"/>
   <text class="mid wake" x="96" y="152">a message</text>
 
-  <path d="M140 128v6H318v-6" fill="none" stroke="var(--muted)"/>
-  <text class="mid" x="238" y="152">10 minutes</text>
+  <path d="M132 128v6H318v-6" fill="none" stroke="var(--muted)"/>
+  <text class="mid" x="225" y="152">10 minutes</text>
   <text class="note" x="28" y="182">Another message starts the 10 minutes again.</text>
 </svg>

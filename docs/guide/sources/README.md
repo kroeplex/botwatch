@@ -19,7 +19,7 @@ sources:
 | CI fails on a pull request | [GitHub](github.md) | A GitHub token |
 | CI fails on `main` | [A command](command.md), from the [recipes](../recipes.md) | Whatever the command needs |
 | A deploy lands | [A command](command.md), from the [recipes](../recipes.md) | Whatever the command needs |
-| An alert fires in Datadog or PagerDuty | [Slack](slack.md), if alerts are posted there. If not, [another way in](#a-system-botwatch-has-no-source-for) | A Slack token |
+| An alert fires in Datadog or PagerDuty | [Slack](slack.md), if alerts are posted there. If not, [a recipe](../recipes.md#an-alert-fires) | A Slack token |
 | Another agent finishes | [A file](file.md): the agent's transcript | Read access to it |
 | A script of mine has something to say | [A file](file.md) that the script appends to | Nothing |
 | A commit lands on a branch | [Git](git.md) | A clone on this machine |
@@ -27,9 +27,9 @@ sources:
 | Someone gets or loses access to a Google Cloud project or bucket | [Google Cloud IAM](google-cloud.md) | Google credentials |
 | Anything else that a command can check | [A command](command.md) | Whatever the command needs |
 
-Files, commits and Pub/Sub messages are noticed within seconds, Slack messages
-within about half a minute, and GitHub and commands within about a minute.
-[Timing](../runs.md#how-soon-you-hear-about-something) has the details.
+Files, commits and Pub/Sub messages are noticed within seconds, and the rest within
+about a minute. [Timing](../runs.md#how-soon-you-hear-about-something) has the
+details.
 
 ## When two would do
 
@@ -40,21 +40,8 @@ nothing new doesn't count against GitHub's rate limit. For anything wider, such 
 
 **The Git source or a command?** The Git source prints each commit that lands, but
 it reads a clone on this machine and never fetches. It fits when something else
-keeps the clone up to date, or when agents commit to it directly. To ask the server
-instead, with no clone at all, poll it:
-
-```yaml
-sources:
-  - type: command
-    name: octo-main
-    argv:
-      - git
-      - ls-remote
-      - https://github.com/octo-org/octo-repo
-      - refs/heads/main
-```
-
-That tells your agent that `main` moved, and to which commit, but not what's in it.
+keeps the clone up to date, or when agents commit to it directly. Otherwise, [a command
+can ask the server](git.md#watch-a-branch-on-github-or-any-remote).
 
 **A file or a command that streams?** If you control the program, have it append to
 a file. Whatever it writes while no run is waiting is there for the next one. A

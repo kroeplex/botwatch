@@ -44,11 +44,14 @@ read. The timeout is there for two reasons:
 - **It gives the agent a moment to look up.** It can check on what botwatch
   can't see, such as a job it started an hour ago.
 
-If you need neither, have your loop run botwatch again without waking the agent,
-as the loops in [Connect your agent](agent-loop.md) do. The default is 20 minutes.
-There's no harm in a few hours, but not in days: a run reports a source that has
-failed only as it ends, and it goes on using the config and the tokens it started
-with.
+If you need neither, run botwatch again without waking the agent, as
+[`wait.sh`](agent-loop.md#write-the-wait) does. The default is 20 minutes. A few hours
+is fine, but don't set days: you learn of a failed source only when the run ends, and
+a run keeps the config and the tokens it started with.
+
+**To look once and carry on,** set `quiet_timeout: 10s`. The run prints everything
+that's new and exits. [`botwatch peek`](../cli.md#peek) is quicker, but stops at the
+first thing it finds.
 
 ## How soon you hear about something
 
@@ -64,6 +67,7 @@ the linger. With the defaults:
 | File | 1s | 6 seconds |
 | Git ref | 5s | 10 seconds |
 | Command, polled | 1m | a minute, plus the command's own time |
+| Google Cloud IAM | 1m | a minute |
 | Command, streamed, and Pub/Sub | as it arrives | the linger |
 
 Each source's `poll_interval` is [yours to change](../config.md#poll_interval).
@@ -90,7 +94,4 @@ around botwatch therefore never spins, however wrong things go.
 | 2 | A bad config, a missing token, or a state file it can't use. The reason is on stderr | Fix it. Running it again unchanged fails the same way |
 | 130, 143 | Something stopped it: Ctrl-C, a `kill`, or a newer run on the same state file | Nothing is lost. If a newer run took over, leave that one waiting |
 
-Both clocks stop while the computer is asleep. A laptop closed for the night
-halfway through a 55-minute wait has the other half left in the morning, and
-hears about whatever happened overnight at its first poll. See
-[Running unattended](unattended.md) for machines that sleep.
+Both clocks stop [while the computer is asleep](unattended.md#laptops-that-sleep).

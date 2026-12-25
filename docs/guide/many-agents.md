@@ -55,23 +55,9 @@ this much:
 | the bot account | `Nightly report: all green.` | skips it |
 | a person | `[helper] was right about #26` | hears it, since the rules name the account |
 
-If those tools start their messages with `[` as well, sign as `[op helper]` and
-skip whatever doesn't start with `[op `. Patterns
-[have no lookaheads](../config.md#patterns), so the rule spells the start out, one
-character at a time:
-
-```yaml
-defaults:
-  slack:
-    exclude:
-      - {bot_id: B0123BOT, text: '^\[op helper\]'}
-      - {bot_id: B0123BOT, text: '^(?:$|[^\[]|\[(?:$|[^o]|o(?:$|[^p]|p(?:$|[^ ]))))'}
-```
-
-Rules see the raw text. If an agent puts its name in bold or in a quote, the text
-starts with `*[helper]*` or `&gt; [helper]`, and the second rule hides it from every
-other agent without a trace. Print a real message with botwatch before you write a
-rule for it.
+Rules see the raw text, so a name in bold starts with `*[helper]*`, and the second rule
+would hide it from every other agent without a trace. Print a real message with
+botwatch before you write a rule for it.
 
 The same rules work under `github`, with the account's login as `user`. There, the
 second one also skips the account's pushes, unless the commit message is signed, and
@@ -110,18 +96,18 @@ has taken a look.
 Two agents that hear the same question will both answer it. Decide in advance who
 has what, such as an agent per repository or per Slack channel.
 
-For a busy Slack channel, let one agent watch the channel and hand each thread to
-another, which [adds that thread](watch-set.md) to its own config. Only the first
-should use [`discover_threads`](watch-set.md#let-threads-come-and-go). It wakes
-an agent for a reply in any thread it isn't watching, whoever wrote it, since
-`exclude` rules don't apply to these announcements.
+For a busy Slack channel, let one agent watch the channel, with
+[`discover_threads`](watch-set.md#let-threads-come-and-go), and hand each thread to
+another. It should pass on the event's `since` too. The other agent adds the thread
+with that as its `--start-after`, or it misses what was said before it got there.
 
-A thread it has handed over goes on being announced to it. To stop that, have it
-watch the thread as well, and skip everything there:
+A thread that's been handed over is still announced to the first agent. To stop that,
+have it watch the thread as well, but skip everything there, and never report it as
+quiet:
 
 ```console
 $ botwatch add --config watch.yaml slack C0123456789 \
-    --thread 1785600000.000200 --exclude "{text: '^'}"
+    --thread 1785600000.000200 --exclude "{text: '^'}" --quiet-after 3650d
 added slack:C0123456789/1785600000.000200
 ```
 
@@ -142,67 +128,44 @@ pull request. Then say in both agents' instructions who answers what.
 
 ## Share Slack's rate limit
 
-Slack counts calls per app, so agents that use one token share its limit: about 50
-calls a minute to each method. Each agent spends about 2 a minute on a quiet Slack
-channel and 6 on an active one. Eight agents in the same active channel use nearly
-all of it.
-
-botwatch waits when Slack tells it to, and loses nothing. What you'd notice is
-agents that hear about things late. To spend less:
+Slack counts calls per app, so agents that use one token share [its
+limit](sources/slack.md#how-often-it-polls-and-slacks-rate-limit). Eight agents in one
+active channel use nearly all of it. botwatch waits when Slack tells it to, and loses
+nothing, but your agents hear about things late. To spend less:
 
 - Give each Slack channel one owner. An agent's threads in a channel share its
   calls, but two agents share nothing.
 - Raise `poll_interval` and `active_poll_interval` where a minute's wait is fine.
 - Set up [a doorbell](sources/slack.md#the-doorbell), with a subscription for each
-  agent. Sources then poll every 5 minutes, and still hear within seconds.
+  agent.
 
 ## Watch another agent, or hand it work
 
-A [file source](sources/file.md) wakes an agent when a line of JSON is added to a
-file. That connects agents on one computer without Slack:
-
-- **Follow a transcript.** Coding agents log each session to a file. A supervisor
-  that watches it can wake when the other agent finishes a turn, or hits an error.
-- **Keep an inbox.** The reviewer watches a file that others append to. Reading it
-  from the start, with `--start-after 0`, means that nothing sent before the first
-  run is missed:
-
-```console
-$ botwatch add --config watch.yaml file /home/me/agents/reviewer/inbox.jsonl \
-    --start-after 0
-added file:/home/me/agents/reviewer/inbox.jsonl
-```
-
-```bash
-jq -cn --arg from helper --arg text 'Please review octo-org/octo-repo#26.' \
-  '{from: $from, text: $text}' >> /home/me/agents/reviewer/inbox.jsonl
-```
-
-The reviewer wakes about 6 seconds later, without a call to any API.
-
-With several agents, one shared inbox is enough. Have each message say who it's
-`to`, and each agent keep only its own:
+Files connect agents on one computer without Slack. One agent can [follow another's
+transcript](sources/file.md), or wake to an
+[inbox](sources/file.md#make-your-own-inbox) that the others append to. One inbox is
+enough for all of them, if each message says who it's `to`:
 
 ```console
 $ botwatch add --config watch.yaml file /home/me/agents/inbox.jsonl \
-    --include to=reviewer
+    --include to=reviewer --start-after 0
 added file:/home/me/agents/inbox.jsonl
 ```
 
-### Across machines
+A message `to` a name that nobody uses vanishes without a word, so have the script that
+sends it check the name.
 
-The same inbox can reach agents on other computers. Give each machine a log of its
-own, let only that machine write to it, and copy the logs everywhere with whatever you
-have, such as a git repository that each machine pulls. Every agent watches every
-log, keeping what's `to` it. Two habits keep this simple:
+**Across computers,** give each computer a log that only it writes, number the messages
+in it, and copy the logs around with whatever you have, such as a shared git repository.
+Watch each copy with a command, because a file source would read a replaced file from the
+top again:
 
-- **One writer per file.** Then no copy can conflict with another.
-- **Number the messages,** in the message itself, and never start the count again. A
-  position in a file means nothing in another copy of it. A number does, so an agent
-  can see what it has already handled.
-
-If only some messages should wake anyone, have the sender move a git ref for those,
-and watch the ref with a [git source](sources/git.md). The rest can be read later.
+```console
+$ botwatch add --config watch.yaml command from-laptop \
+    --format json --id-field n --include to=reviewer --start-after '[]' -- \
+    tail -n 200 /home/me/shared/laptop.jsonl
+added command:from-laptop
+```
 
 ## Is that agent stuck?
 
@@ -210,49 +173,44 @@ An agent that has crashed can't tell you so. `botwatch peek` checks from outside
 looks once at everything the agent watches, and its exit status says whether
 something is waiting that nobody has read. The agent's next run still gets it all.
 
-| Exit status | With `--idle 10m`, it means | What to do |
-| --- | --- | --- |
-| 3 | A run is waiting, or one ended in the last 10 minutes | Nothing |
-| 1 | No run for 10 minutes, and nothing to read | Nothing yet |
-| 0 | No run for 10 minutes, and something to read | Nudge the agent, or restart it |
-| 4 | It couldn't look at every source | Read what it printed |
-| 2 | The peek itself failed | Read stderr |
-
 ```bash
 #!/usr/bin/env bash
 # check-agents.sh DIRECTORY...
 for dir in "$@"; do
+  files=(--config "$dir/watch.yaml" --state "$dir/state.yaml")
   if [ ! -f "$dir/state.yaml" ]; then
     echo "$dir: no state file. Is the path right? Has it ever run?"
-    continue
+  elif botwatch show "${files[@]}" --json | jq -e .oldest_buffered.replayed >/dev/null; then
+    echo "$dir: was given something twice, and hasn't acknowledged it"
+  else
+    botwatch peek "${files[@]}" --idle 10m >/dev/null 2>&1
+    case $? in
+      0) echo "$dir: stopped, with something waiting for it" ;;
+      1) echo "$dir: stopped, but nothing is waiting for it" ;;
+      3) ;; # waiting, or busy with its last wake
+      *) echo "$dir: couldn't check" ;;
+    esac
   fi
-  botwatch peek --config "$dir/watch.yaml" --state "$dir/state.yaml" \
-    --idle 10m >/dev/null 2>&1
-  case $? in
-    0) echo "$dir: stuck, with something waiting for it" ;;
-    1) echo "$dir: stopped, but nothing is waiting for it" ;;
-    3) ;; # waiting, or busy with its last wake
-    *) echo "$dir: couldn't check" ;;
-  esac
 done
 ```
 
 ```console
 $ ./check-agents.sh agents/*/
 agents/ghost/: no state file. Is the path right? Has it ever run?
-agents/helper/: stuck, with something waiting for it
+agents/helper/: stopped, with something waiting for it
 agents/reviewer/: stopped, but nothing is waiting for it
 ```
 
-> [!WARNING]
-> Keep the check for the state file. If there's no file at that path, `peek` exits 1
-> without a word, as it does when there's nothing to read. A typo would hide a stuck
-> agent for good.
+Keep the check for the state file. If there's no file at that path, `peek` says that
+nothing is waiting, and a typo would hide a stuck agent for good.
+[`peek`](../cli.md#peek-exit-statuses) has all its exit statuses.
 
-- **`peek` finds unread events, not every kind of stuck.** An agent that [starts its
-  next wait before it acts](agent-loop.md#claude-code) can be sitting at a question
-  with that wait still running, and gets a 3. To catch that, check the agent itself,
-  such as a transcript that has stopped growing halfway through a task.
+- **A wait that's running isn't proof of health.** The agent may be sitting at a
+  question meanwhile, if it [starts its next wait before it
+  acts](agent-loop.md#claude-code). To catch that, check the agent itself, such as a
+  transcript that has stopped growing halfway through a task. Nor does it mean that
+  every source can be read. The agent hears of a broken one when the run ends, and
+  stderr says so at once.
 - **Report each stuck agent once,** not at every check, and look less often at one
   that has stopped with nothing waiting.
 - **Make `--idle` longer than the agent's longest turn.** An agent at work isn't
@@ -270,7 +228,7 @@ reads](agent-loop.md#claude-code) has events in its conversation that no new run
 print, so have it write down what it's still doing.
 
 1. Stop the old agent, and any run it left waiting. That run's process ID is in
-   `state.yaml.lock`.
+   `state.yaml.lock`. Check that it's still botwatch before you stop it.
 2. Copy both files:
 
    ```console
@@ -278,26 +236,13 @@ print, so have it write down what it's still doing.
    ```
 
 3. In the new config, change the name in the rule that skips the agent's own
-   messages.
+   messages. A Pub/Sub subscription gives each message to one reader, so if both agents
+   will run, [give the new one its own](sources/google-cloud.md).
 4. Start the new agent's loop on its own copies, without `--ack`.
 
-The new agent carries on where the old one stopped. Events that the old one hadn't
-acknowledged come first, with `"replay": true`. It may have acted on some of them,
-so have the new agent check before it acts. Whatever happened during the move comes
-next.
+Events that the old agent hadn't acknowledged come first, with `"replay": true`. It may
+have acted on some of them, so have the new agent check before it acts. Whatever
+happened during the move comes next.
 
-Some things to know:
-
-- **Both copies work.** If the old agent runs again, both hear everything. To
-  split the work instead, `botwatch remove` from each config what the other keeps.
-- **A Pub/Sub subscription gives each message to one reader.** The new agent can
-  take over the old one's subscription. If both keep running, they'd split its
-  messages, so give the new one [its own](sources/google-cloud.md). That goes for a
-  doorbell's subscription too.
-- **A command source still runs in the old directory** if it was made by `botwatch
-  add`, which writes that down as `cwd`. Once you change it, the source starts afresh,
-  and doesn't report what changed during the move.
-- **On another machine,** Slack, GitHub and Pub/Sub sources carry on as described.
-  File and git sources read that machine's own files. A copied file counts as a new
-  one, so botwatch prints a `file.rewound` and then the whole file again. Remove a
-  file source before the move, and add it on the new machine.
+**On another computer,** file, git and command sources read that computer's own files.
+A copied file counts as a new one, and is read again from the top.

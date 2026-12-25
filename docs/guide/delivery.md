@@ -83,8 +83,8 @@ end the wait:
   one arrived. From here on, the old one only rides along. With no new message,
   that run would have lasted the whole `quiet_timeout`.
 
-So a run can print something and still have no news. Look for a line with
-`"wake":true`.
+So a run can print something and still have no news.
+[`wait.sh`](agent-loop.md#write-the-wait) checks for that.
 
 One wake suits an agent that has lost its memory, to a restart or a compacted
 context. It gets to look at what it may have missed, and isn't woken for it over
@@ -105,9 +105,9 @@ botwatch can't tell an agent that crashed before acting from one that crashed
 right after. So when `replay` is true, have the agent check whether it already
 did the work before it posts a reply or starts a deploy a second time.
 
-## If a run was killed, or the laptop slept
+## If a run was killed
 
-**Killed:** nothing is lost, because each event is saved before it's printed.
+Nothing is lost, because each event is saved before it's printed.
 This run got a `kill -9` right after printing. Another message arrived while
 nothing was running, and the next run printed both:
 
@@ -118,24 +118,21 @@ $ botwatch --config watch.yaml --state state.yaml \
 {"seq":1785600200042,"replay":false,"wake":true,"text":"Never mind, it passed."}
 ```
 
-**Slept:** the run pauses with the machine and carries on afterwards. Its next
-poll picks up what happened in the meantime. See
-[Running unattended](unattended.md).
-
 ## Lost events: what can still slip past
 
-A bookmark helps only while the source can still show what came after it. Each
-kind has something it can't show later:
+There's no time limit: an agent that's been off for two weeks catches up. But a
+bookmark helps only while the source can still show what came after it, and each kind
+has something it can't show later:
 
 | Source | What you can miss |
 | --- | --- |
-| [Slack](sources/slack.md) | A message deleted before botwatch read it. An edit made more than 15 minutes after the message, unless you raise [`edit_window`](../config.md#slack). |
+| [Slack](sources/slack.md) | A message deleted before botwatch read it. An edit made more than 15 minutes after the message, unless you raise [`edit_window`](../config.md#slack). A reply in a thread you don't watch, if the thread began before the channel's newest 200 messages. |
 | [GitHub](sources/github.md) | Pushes from before the source's first run. Several pushes between two polls arrive as one. |
 | [File](sources/file.md) | Lines that were truncated or rotated away before botwatch read them. |
 | [Git](sources/git.md) | All but the newest 100, when more commits land at once. botwatch tells you how many it left out. |
 | [Command, polled](sources/command.md) and [IAM](sources/google-cloud.md) | A change that was undone before the next poll. |
 | [Command, streamed](sources/command.md) | Whatever your command can't print again when it's restarted. |
-| [Pub/Sub](sources/google-cloud.md) | Messages older than the subscription keeps. |
+| [Pub/Sub](sources/google-cloud.md) | Messages older than the subscription keeps: 7 days, if botwatch created it. |
 
 What botwatch promises is **at least once**. The same event can come twice, so if
 acting twice would hurt, remember the pairs of `source` and `event.id` you've
@@ -152,31 +149,9 @@ With this in the config, a run that ends normally clears its own tray, and you
 never pass `--ack`. It suits a script that puts the output somewhere safe at once,
 such as a queue, and an agent that can afford to miss something.
 
-What you give up is the crash above. If the agent dies after the run has exited
-and before it acts, the event is gone. A run that was killed clears nothing, so
+The cost is that if the agent dies after the run has exited and before it acts, the
+event is gone. A run that was killed clears nothing, so
 its events still come back.
-
-## Where a new source starts
-
-A new source starts from now, meaning the first run that watches it. That leaves
-a gap: your agent reads a thread, adds it, starts a run, and never hears about a
-reply that arrived in between.
-
-`start_after` closes the gap. Give it the last message the agent has read:
-
-```console
-$ botwatch add --config watch.yaml slack C0123456789 \
-    --thread 1785600000.000200 --start-after 1785600060.000100
-added slack:C0123456789/1785600000.000200
-```
-
-The first run then prints every reply after that one.
-[Managing the watch set](watch-set.md#tell-a-new-source-where-to-start) says which
-position to give, and the
-[reference](../config.md#start_after) what each source takes.
-
-Once a source has a bookmark, `start_after` is ignored. It counts again if you
-delete the state file, and then you'll see old events a second time.
 
 ## One run at a time
 

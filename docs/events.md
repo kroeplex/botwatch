@@ -22,7 +22,7 @@ carries one **event**.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `seq` | integer | The record's number. It increases through the output and is never reused within a state file. Pass the last one you handled to the next run's [`--ack`](cli.md#run). |
+| `seq` | integer | The record's number. It only goes up, and can't be reset. Pass the last one you handled to the next run's [`--ack`](cli.md#run). |
 | `replay` | boolean | Whether an earlier run wrote this event already, and it hasn't been acknowledged. A replay keeps its `seq` and its event's `id`. |
 | `wake` | boolean | Whether this record can end the wait. See [What wakes the agent](#what-wakes-the-agent). |
 | `source` | string | The [key](config.md#top-level) of the source it came from, or `botwatch:doorbell`. |
@@ -639,7 +639,7 @@ The command printed a new record. Only from a json poll or a stream.
 
 ## botwatch events
 
-These are about the watching itself. None of them wakes the agent.
+These are about the watching itself. None of them ends the wait.
 
 ### botwatch.source_failed
 
@@ -665,9 +665,8 @@ botwatch doesn't spin.
 
 ### botwatch.source_down
 
-A source can't be read for now, and botwatch keeps trying. It's reported once per
-outage, and nothing says when the outage ends, except the source's events
-arriving again. Nothing is missed: the source carries on from where it was.
+A source can't be read for now, and botwatch keeps trying. Each run reports an outage
+once, and nothing says when it ends, except the source's events arriving again. Nothing is missed: the source carries on from where it was.
 
 ```json
 {

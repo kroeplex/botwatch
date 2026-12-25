@@ -58,16 +58,26 @@ sources:
     ref: refs/remotes/origin/main
 ```
 
-The fetch prints nothing, so it never wakes the agent. The commits it brings in do.
+The fetch prints nothing, so only the commits it brings in wake the agent.
 It moves only `origin/main` and its like, and leaves your files and your own
 branches alone. `GIT_TERMINAL_PROMPT` makes git fail rather than wait for a
 password. After three failures in a row, botwatch prints
 [`botwatch.source_down`](../../events.md#botwatchsource_down), so a broken fetch
 doesn't look like a quiet branch.
 
-Without a clone, a command source can run `git ls-remote <url> refs/heads/main`
-instead. It tells the agent that the branch moved and to which commit, but not what
-the commits are.
+Without a clone, ask the server. This tells the agent that the branch moved and to
+which commit, but not what the commits are:
+
+```yaml
+sources:
+  - type: command
+    name: octo-main
+    argv:
+      - git
+      - ls-remote
+      - https://github.com/octo-org/octo-repo
+      - refs/heads/main
+```
 
 ## Rebases, force-pushes and resets
 

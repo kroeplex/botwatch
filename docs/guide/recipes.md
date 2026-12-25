@@ -25,6 +25,7 @@ a minute, or keeps one running, and reports what's new.
 | [A disk fills up, or a queue backs up](#a-disk-fills-up-or-a-queue-backs-up) | `python3`, `redis-cli` |
 | **From other tools** | |
 | [An alert fires](#an-alert-fires) | `curl`, `jq` |
+| [It's nine in the morning](#its-nine-in-the-morning) | `date` |
 
 Three things hold for all of them:
 
@@ -349,3 +350,19 @@ A tool that can only call a webhook needs something listening. Have the listener
 append each call to a file as a line of JSON, and watch that with a
 [file source](sources/file.md). Google Cloud's alerts can go to Pub/Sub, which has
 [a source of its own](sources/google-cloud.md).
+
+### It's nine in the morning
+
+A daily job can share the wait with everything else:
+
+```bash
+botwatch add --config watch.yaml command morning --format json -- \
+    sh -c '[ "$(date +%H)" -lt 9 ] || date "+{\"id\":\"%F\"}"'
+```
+
+```json
+{"record":{"id":"2026-08-03"}}
+```
+
+From nine on, the command prints the day's date, which is new once a day. If the
+computer was off at nine, the agent hears of it when it's back.

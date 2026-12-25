@@ -238,8 +238,7 @@ isn't tried again until the next run.
 
 ## Guard the config
 
-Whoever can edit the config can run any program as you, with every token in
-botwatch's environment. Protect it as you would a script you run, and don't let
-an agent add commands that a stranger's message suggested.
-[Running unattended](../unattended.md) has more. Every setting is in the
-[reference](../../config.md#command).
+Whoever can edit the config can run any program as you. [Guard it like a
+script](../unattended.md#guard-the-config-like-a-script).
+
+Every setting is in the [reference](../../config.md#command).

@@ -633,12 +633,8 @@ the buffer holds, and its oldest.
 which the type reads as its own `Defaults`, refusing any it doesn't take. Its
 `SourceSettings::resolve` applies them to a source as it runs: for Slack and
 GitHub, the default exclude rules ahead of the source's own, and each other
-default, such as the poll interval, unless the source sets its own. File and
-git defaults take only `poll_interval`, `delay` and `quiet_after`; `gcp_iam`
-defaults, `poll_interval` and `quiet_after`; command defaults,
-`poll_interval`, `timeout`, `delay` and `quiet_after`, the first two for
-polls only; and Pub/Sub defaults only `delay`, `max_message` and
-`quiet_after`. None take `include` rules: they're OR'd, so a default rule
+default, such as the poll interval, unless the source sets its own. [The reference](config.md#defaults) lists
+which settings each type's defaults take. None take `include` rules: they're OR'd, so a default rule
 would widen each source rather than narrow it. Slack's `discover_threads`
 applies to top levels only, and its `quiet_after` to threads only, so a
 discovering top level, which brings a removed thread back, is never reported

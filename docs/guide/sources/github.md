@@ -15,6 +15,8 @@ botwatch reads GitHub with the token in `GITHUB_TOKEN`. If you're signed in to
 $ export GITHUB_TOKEN=$(gh auth token)
 ```
 
+For an agent, [keep it in a file instead](../agent-loop.md#write-the-wait).
+
 That token can do most of what you can. For an agent you leave running, make it
 one of its own:
 
@@ -64,8 +66,8 @@ once all have finished, `success`, or `cancelled` if one was cancelled. An early
 failure names what's still running:
 
 ```console
-$ botwatch --config watch.yaml --state state.yaml |
-    jq '.event | {type, conclusion, failed, pending}'
+$ botwatch --config watch.yaml --state state.yaml \
+    | jq '.event | {type, conclusion, failed, pending}'
 {
   "type": "github.checks_concluded",
   "conclusion": "failure",
@@ -85,6 +87,9 @@ turns it green. Two things follow, and both catch agents out:
   When `pending` isn't empty, look at the rest before pushing a fix.
 - If a re-run fails again, nothing is printed either. An agent that re-runs a flaky
   job should wait for it with `gh pr checks 26 --watch`, not with botwatch.
+
+No rule can skip the passes. To hear only of failures, [filter with
+`jq`](../fewer-wakes.md#filter-what-rules-cant), on `.event.conclusion != "success"`.
 
 A push starts over with the new commit. Go by the result's `head` to tell which
 commit it's for, since it can be printed before the push itself.
@@ -108,13 +113,12 @@ well. Have it mark what it writes instead, and exclude the mark:
 defaults:
   github:
     exclude:
-      - {user: octocat, text: '^\[agent\]'}
-      - {type: github.head_changed, text: 'Co-Authored-By: octo-agent'}
+      - {text: '^\[agent\]'}
+      - {type: github.head_changed, text: 'Co-Authored-By: Claude'}
 ```
 
 The first rule skips comments and reviews whose `body` starts with `[agent]`. The second
-skips pushes whose newest commit has that line in its message. An event is skipped
-if it matches any rule, and it matches a rule only if every field in it does. To
+skips pushes whose newest commit has that line in its message. To
 skip all pushes, use `type` alone.
 
 ## Hear only from humans
@@ -174,6 +178,8 @@ handful of requests. If you do reach the limit, botwatch waits it out and then
 catches up.
 
 ## What it doesn't cover
+
+botwatch talks to github.com only, and not to a GitHub Enterprise Server.
 
 One source watches one pull request. For anything else on GitHub, have a
 [command source](command.md) ask `gh` once a minute:

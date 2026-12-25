@@ -19,8 +19,8 @@ finds most problems in a minute or two.
 - **Something else:**
   [a command never fires, or always does](#a-command-source-never-fires-or-fires-every-time),
   [the doorbell](#the-doorbell-is-down-or-silent),
-  [the laptop slept](#the-laptop-slept),
-  [coming from 0.x](#coming-from-0x)
+  [the laptop slept](unattended.md#laptops-that-sleep),
+  [an 0.x config is refused](install.md#coming-from-0x)
 
 ## A three-command checkup
 
@@ -54,9 +54,9 @@ status is the answer:
 
 | Status | What it tells you |
 | --- | --- |
-| 0 | Something is waiting for your agent, and no run is there to deliver it. Look at your loop. |
+| 0 | Something is waiting for your agent, and no run is there to deliver it. Look at your loop. `peek` stopped there, so it may not have tried every source. |
 | 1 | It read every source, and there's nothing new. You also get this if `--state` names the wrong file. |
-| 3 | A run is waiting right now, so that part works. Stop it if you want to peek. |
+| 3 | A run is waiting right now. That doesn't tell you whether it can read every source, so stop it and peek again. |
 | 4 | It couldn't read a source. [The error](#botwatchsource_failed) says why. |
 
 **3. Does a new event arrive?** Make a copy of the config with a short timeout,
@@ -82,7 +82,7 @@ Check these in order:
 2. **Is it running the config you think?** A run reads its config once, as it
    starts. After a change, [start a new run](watch-set.md#when-a-change-takes-effect).
 3. **Has the source failed?** That's printed as `botwatch.source_failed`, which
-   doesn't wake the agent. A Slack bot that isn't in the channel is
+   doesn't end the wait. A Slack bot that isn't in the channel is
    [the usual reason](#botwatchsource_failed).
 4. **Is it watching the right thing?** Compare the keys in `show` with
    [the ID in a message's link](../config.md#slack). A file or git ref that
@@ -94,7 +94,7 @@ Check these in order:
 7. **Does a rule drop it?** `show --json` lists each source's `exclude` rules,
    defaults included. [Try them on the past.](fewer-wakes.md#try-a-rule-on-the-past)
 8. **Did it happen before the first run?** A new source starts from now. Give it
-   a [`start_after`](delivery.md#where-a-new-source-starts).
+   a [`start_after`](watch-set.md#tell-a-new-source-where-to-start).
 
 ## It wakes on its own messages
 
@@ -122,14 +122,13 @@ Two cases need more than that:
 ## It wakes, but there's no news
 
 **It printed nothing.** The run reached its `quiet_timeout`. Raise it, or
-[let the loop handle quiet runs](fewer-wakes.md#let-the-loop-handle-quiet-runs)
-without waking the agent.
+start another run [without waking the agent](agent-loop.md#write-the-wait).
 
 **Every line has `"wake":false`.** The run lasted its whole `quiet_timeout`. What it
 printed is an event you haven't acknowledged, or a source that can't be read. The
-second needs someone, since that source stays silent until it's fixed. [The shell
-loop](agent-loop.md#a-shell-script-around-any-agent) wakes the agent for that, and
-not for the first.
+second needs someone, since that source stays silent until it's fixed.
+[`wait.sh`](agent-loop.md#write-the-wait) wakes the agent for that, and not for the
+first.
 
 **It's news, but not worth a wake.** See
 [Keeping wakes few and useful](fewer-wakes.md).
@@ -162,8 +161,8 @@ $ botwatch add --config watch.yaml slack C0123456789 \
 added slack:C0123456789/1785600000.000200
 ```
 
-That prints the replies you've missed as well. Or set `discover_threads: true` on the channel, and botwatch
-[tells you when a thread comes alive](watch-set.md#let-threads-come-and-go).
+That prints the replies you've missed as well. Or set `discover_threads: true` on the
+channel, and botwatch [tells you when a thread comes alive](watch-set.md#let-threads-come-and-go).
 
 **You have that, and a reply in an old thread was still missed?** Discovery covers
 threads that start in the channel's newest 200 messages, unless you have a
@@ -201,7 +200,8 @@ Each message starts with `botwatch:`, and those about the config with
 - `did not find expected '-' indicator at line 3 column 4, …`\
   The YAML is indented wrongly there.
 - `sources watched twice: slack:C0123456789`\
-  Merge the two entries.
+  Merge the two entries. If they need different rules, use [a config and state file
+  for each](many-agents.md).
 - `--ack needs --state, …`\
   Pass `--state` on every run.
 - `a Pub/Sub source needs --state: …`\
@@ -276,8 +276,9 @@ happened in between. The `error` says why:
 ## `botwatch.source_down`
 
 The source can't be read for the moment. botwatch keeps trying, and catches up
-once it can, so there's usually nothing to do. It says so once, and doesn't say
-when it's over.
+once it can, so there's usually nothing to do. It says so once in each run, and
+doesn't say when it's over. If it lasts, look at the service's status page, and at your
+own network: without one, the error is `error sending request for url`.
 
 For Slack or GitHub, the service is failing, as in `HTTP 503, after 5 retries`.
 For a command, your own command has failed three times in a row:
@@ -293,24 +294,25 @@ For a command, your own command has failed three times in a row:
 ## It missed something
 
 - **Could it read the source?** While one fails, the others carry on, so it's easy to
-  overlook. [`peek`](#a-three-command-checkup) exits 4 and says which. Nothing is
-  lost: once it's fixed, the next run prints what you missed.
+  overlook. [`peek`](#a-three-command-checkup) says which. Once
+  it's fixed, the next run prints what you missed, unless it never managed to read that
+  source before.
 - **Was it printed?** If the source's `after` time in `show` is later than the
   event, botwatch has already dealt with it. It was printed, or a rule dropped
   it. [Saved output](fewer-wakes.md#see-what-woke-you) settles which.
 - **Does every run have the same `--state`?** Without it, each run starts from
   now, and misses what happened while the agent was working.
-- **Was the source new?** It starts from its first run. Use
-  [`start_after`](delivery.md#where-a-new-source-starts) to begin earlier.
+- **Was the source new?** It starts from the first run that could read it. Use
+  [`start_after`](watch-set.md#tell-a-new-source-where-to-start) to begin earlier.
 - **Can the source show it at all?** Some things
   [slip past](delivery.md#lost-events-what-can-still-slip-past), such as an edit
   made more than 15 minutes after a Slack message.
 
 ## Events come late
 
-botwatch polls, so a Slack message can take 35 seconds to arrive and a GitHub
-comment a little over a minute. [Timing](runs.md#how-soon-you-hear-about-something)
-lists every source, and `poll_interval` changes it. For Slack, a
+botwatch polls, so a message or a comment can take a minute or so to arrive.
+[Timing](runs.md#how-soon-you-hear-about-something) says how long for each source,
+and `poll_interval` changes it. For Slack, a
 [doorbell](sources/slack.md#the-doorbell) cuts it to seconds.
 
 If it's later than that, look for a `delay` on the source, for
@@ -379,15 +381,3 @@ that botwatch found no [Google credentials](../cli.md#google-credentials).
 The doorbell is connected, but nobody rang it. Either its publisher has stopped,
 or the Slack app isn't in that conversation, or another agent uses the same
 subscription and took the ring.
-
-## The laptop slept
-
-The run slept too, and carries on where it was. Its next poll picks up what
-happened meanwhile. A `quiet_timeout` counts only the time awake, so the run ends
-that much later. See [Running unattended](unattended.md).
-
-## Coming from 0.x
-
-If a config that worked in 0.x now exits with status 2,
-[Install and upgrade](install.md#coming-from-0x) lists what to change. Your state
-file converts itself.

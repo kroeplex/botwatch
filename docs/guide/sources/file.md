@@ -136,6 +136,10 @@ jq -nc --argjson status $? '{job: "tests", $status}' \
 A webhook receiver, a cron job or an editor shortcut can do the same. You choose the
 fields, and there's nothing to clear out: botwatch remembers what it has read.
 
+Keep each line short, under 4 KB or so, and send a path to anything longer. Long lines
+from two writers at once can end up mixed together, and botwatch skips a line it can't
+read.
+
 > [!WARNING]
 > Whoever can write to the inbox can tell your agent what to do. Keep it writable
 > only by you, and have anything that takes messages from outside, such as a webhook

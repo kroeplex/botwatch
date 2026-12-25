@@ -1,6 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 262" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 262" role="img" aria-labelledby="title">
   <title id="title">Polling compared with waiting</title>
-  <desc id="desc">Over the same hour, an agent that polls wakes twelve times and finds something once. An agent that waits with botwatch wakes once, within a minute of the message.</desc>
   <style>
     :root { --bg: #f5f7f9; --panel: #ffffff; --ink: #1c2935; --muted: #586878; --line: #c3ced8; --watch: #0b6b62; --watch-soft: #cfe9e5; --wake: #b45309; --wake-soft: #fbe3bd; --idle: #dde4ea; --bad: #b3372a; --bad-soft: #f8d9d4; }
     @media (prefers-color-scheme: dark) {
@@ -8,8 +7,8 @@
     }
     text { font: 14px system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
     .title { font-size: 15px; font-weight: 650; }
-    .note { font-size: 13px; fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
-    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 13px; }
+    .note { fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
+    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
     .watch { fill: var(--watch); }
     .wake { fill: var(--wake); }
     .bad { fill: var(--bad); }
@@ -45,5 +44,5 @@
   <path d="M28 206H452" stroke="var(--watch)" stroke-width="2"/>
   <path d="M28.0 203v6 M36.6 203v6 M45.2 203v6 M53.8 203v6 M62.4 203v6 M71.0 203v6 M79.6 203v6 M88.2 203v6 M96.8 203v6 M105.4 203v6 M114.0 203v6 M122.6 203v6 M131.2 203v6 M139.8 203v6 M148.4 203v6 M157.0 203v6 M165.6 203v6 M174.2 203v6 M182.8 203v6 M191.4 203v6 M200.0 203v6 M208.6 203v6 M217.2 203v6 M225.8 203v6 M234.4 203v6 M243.0 203v6 M251.6 203v6 M260.2 203v6 M268.8 203v6 M277.4 203v6 M286.0 203v6 M294.6 203v6 M337.6 203v6 M346.2 203v6 M354.8 203v6 M363.4 203v6 M372.0 203v6 M380.6 203v6 M389.2 203v6 M397.8 203v6 M406.4 203v6 M415.0 203v6 M423.6 203v6 M432.2 203v6 M440.8 203v6 M449.4 203v6" stroke="var(--watch)" stroke-width="1.200" stroke-opacity="0.600"/>
   <rect x="299" y="191" width="28" height="30" rx="3" fill="var(--wake)"/>
-  <text class="note" x="28" y="242">1 wake, within a minute of the message. Waiting costs no tokens.</text>
+  <text class="note" x="28" y="242">1 wake, within a minute. Waiting costs no tokens.</text>
 </svg>

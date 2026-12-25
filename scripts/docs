@@ -24,11 +24,14 @@ _check_links() {
   ## shows it, and in the built site.
   ##
   ## Links to other sites aren't checked, so this can't fail for a reason outside the
-  ## repository. Nor is `404.html`: its links start at the site's root, which a server
+  ## repository. Links to this repository's files on GitHub are, against the files here.
+  ## Nor is `404.html` checked: its links start at the site's root, which a server
   ## decides.
   ##
   base::show_banner 'Checking the links ...'
-  lychee --offline --include-fragments --no-progress -- README.md 'docs/**/*.md'
+  lychee --offline --include-fragments --no-progress \
+    --remap "https://github.com/kroeplex/botwatch/blob/(?:HEAD|v1)/(.*) file://${PWD}/\$1" \
+    -- README.md 'docs/**/*.md'
   lychee --offline --include-fragments --no-progress --exclude-path '/404\.html$' \
     -- 'target/site/**/*.html'
 }

@@ -44,7 +44,7 @@ five minutes late.
 
 The same agent waiting with botwatch wakes those 20 times, plus 26 times for a
 [heartbeat](runs.md#the-quiet-timeout-is-a-heartbeat) every 55 minutes, if you
-want one: 4.6 million tokens.
+want one: 4.6 million tokens, counting one read per wake.
 
 <div data-widget="cost"></div>
 

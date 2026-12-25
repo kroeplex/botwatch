@@ -6,12 +6,12 @@ since that tells you which of the rest you need.
 
 ## See what woke you
 
-Have [your loop](agent-loop.md) save each run's output in a file of its own:
+Have [`wait.sh`](agent-loop.md#write-the-wait) keep a copy of what it prints. Change its
+last line to:
 
 ```bash
 mkdir -p wakes
-botwatch --config watch.yaml --state state.yaml --ack "$ack" \
-  > "wakes/$(date +%s).jsonl"
+printf '%s\n' "$events" | tee "wakes/$(date +%s).jsonl"
 ```
 
 A day later, count how many wakes each source and type of event had a part in:
@@ -29,9 +29,6 @@ $ jq -r 'select(.wake) | "\(input_filename)\t\(.source)\t\(.event.type)"' \
 To see who was behind them, put `.event.username // .event.user` in place of
 `.event.type`. Here, that shows a deploy bot behind six of the eight Slack
 wakes.
-
-An empty file is a run that ended quietly. `find wakes -type f -empty | wc -l`
-counts those.
 
 Take the top line and ask what the agent did about it. If the answer is nothing,
 skip those events. If it's something that could have waited, batch them.
@@ -77,8 +74,8 @@ Patterns are regular expressions, and the two kinds of rule match differently:
 - An `include` pattern must match the **whole** value. `type: assist` doesn't
   match `assistant`.
 
-Patterns have no lookaheads, so a rule can't say "everything except", such as only
-the messages that mention you.
+Patterns have no lookaheads, so there's no simple rule for "everything except".
+[`jq` can do that](#filter-what-rules-cant).
 
 ### Try a rule on the past
 
@@ -112,6 +109,24 @@ For a pull request, `start_after` is a time. For a file, `0` is its beginning.
 looks like a quiet day. Skip bots and event types rather than people. Take most
 care with Pub/Sub, where a message that no rule matches is acknowledged, and
 gone.
+
+### Filter what rules can't
+
+`jq` can test anything in an event. This wakes the agent for a channel message only if
+it mentions the agent, and still for every reply in the threads it watches. In
+[`wait.sh`](agent-loop.md#write-the-wait), add it after the line that runs botwatch:
+
+```bash
+all=$events
+events=$(jq -c 'select(
+    .event.type != "slack.message_posted"
+    or .event.thread_ts
+    or (.event.text | contains("<@U0123BOT>"))
+  )' <<<"$all") || exit
+[ -n "$events" ] || set -- "$(tail -n 1 <<<"$all" | jq .seq)"
+```
+
+The last line acknowledges a run that had nothing for the agent.
 
 ## Read less per wake
 
@@ -158,10 +173,7 @@ sources:
 ```
 
 To see the difference, add a line a second to a file for a minute. With the
-default linger, that's 13 wakes. With `delay: 60s` as well, it's one.
-
-Neither is a debounce, a timer that every new event restarts. On a source that
-never pauses, a debounce never fires.
+default linger, that's about a dozen wakes. With `delay: 60s` as well, it's one.
 
 A busy feed usually wants all three: `include` to keep what matters, `fields` to
 trim it, and `delay` to batch it.
@@ -179,19 +191,6 @@ sources:
 it off anything that needs a prompt answer. Slack and GitHub sources don't take
 one. For them, raise the linger to 20 or 30 seconds, knowing that it holds up
 every source's events.
-
-## Let the loop handle quiet runs
-
-A run that reaches its `quiet_timeout` with nothing to report prints nothing. If
-that wakes your agent, it spends a turn learning that nothing happened. The loops in
-[Connect your agent](agent-loop.md) start another run instead, and wake the agent
-only when there's something to read.
-
-One thing still comes back at every timeout: a source that can't be read, until it's
-fixed or removed. A `quiet_timeout` of a few hours keeps that cheap.
-
-**When not to.** Let quiet runs through if the agent has things of its own to
-check on now and then, or to keep its prompt cache warm.
 
 ## Match `quiet_timeout` to your prompt cache
 
@@ -215,7 +214,9 @@ with a five-minute one. That decides it:
 | An hour | While the next event is likely to come within about six hours, such as during a working day. Set `quiet_timeout: 55m`, and let the agent take its quiet wakes. |
 | Five minutes | Hardly ever. It pays only if something happens every quarter of an hour. |
 
-The rest of the time, let the loop handle quiet runs.
+The rest of the time, let quiet runs pass without waking the agent, as
+[`wait.sh`](agent-loop.md#write-the-wait) does. To keep the cache warm, take its loop
+out, so that it prints whatever each run did.
 
 ## Stop watching what's gone quiet
 
@@ -228,7 +229,7 @@ defaults:
   slack: {quiet_after: 3d}
 ```
 
-The report never wakes the agent. It comes along with the next wake, and the
+The report never ends the wait. It comes along with the next wake, and the
 agent decides whether to run `botwatch remove`.
 [Managing the watch set](watch-set.md) has the whole cycle.
 

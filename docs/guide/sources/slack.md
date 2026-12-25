@@ -65,6 +65,8 @@ botwatch reads Slack through a Slack app that you make for your workspace.
    export SLACK_TOKEN=xoxb-…
    ```
 
+   For an agent, [keep it in a file instead](../agent-loop.md#write-the-wait).
+
 5. In each channel you want to watch, type `/invite @botwatch`. The bot can't
    read a conversation it isn't in.
 
@@ -99,7 +101,7 @@ Copy the link to any message in the conversation. It holds two IDs:
 https://example.slack.com/archives/C0123456789/p1785600000000200
 ```
 
-The conversation is `C0123456789`. The message's `ts` is `1785600000.000200`: the
+The conversation is `C0123456789`. A DM's ID starts with `D`. The message's `ts` is `1785600000.000200`: the
 digits after the `p`, with a dot put back six from the end. To watch a thread,
 copy the link to its first message.
 
@@ -140,13 +142,20 @@ $ botwatch defaults --config watch.yaml slack --exclude '{bot_id: B0123BOT}'
 updated defaults for slack
 ```
 
-Every message an app posts carries its `bot_id`. The `user` can be missing, such as
-when a post has a name of its own. To find the ID, have your agent post something
-while a run waits. Here an agent posts, and then a deploy script:
+Slack tells you the ID that goes with the token your agent posts with:
 
 ```console
-$ botwatch --config watch.yaml --state state.yaml |
-    jq -c '.event | {user, bot_id, username, text}'
+$ curl -s -H "Authorization: Bearer $SLACK_TOKEN" \
+    https://slack.com/api/auth.test | jq -r .bot_id
+B0123BOT
+```
+
+Every message an app posts carries its `bot_id`. The `user` can be missing, such as
+when a post has a name of its own. Here an agent posts, and then a deploy script:
+
+```console
+$ botwatch --config watch.yaml --state state.yaml \
+    | jq -c '.event | {user, bot_id, username, text}'
 {"user":"U0123BOT","bot_id":"B0123BOT","username":null,"text":"On it."}
 {"user":null,"bot_id":"B0DEPLOY1","username":"deploy-bot","text":"Deployed 2.4.1"}
 ```
@@ -279,7 +288,7 @@ messages arrive later. If it happens often, try these in order:
 
 ## The doorbell
 
-Without a doorbell, botwatch goes and looks every 10 to 30 seconds. With one,
+Without a doorbell, botwatch keeps going to look. With one,
 someone rings when a message arrives, and botwatch looks then. The ring says only
 where the message is. botwatch still reads the message from Slack.
 
@@ -317,7 +326,7 @@ A broken doorbell makes messages late, not lost. The one exception is a reply in
 old thread you don't watch, which only a ring reveals.
 
 - **If botwatch can't reach Pub/Sub**, it prints `botwatch.doorbell_failed`, which
-  doesn't wake your agent, and goes back to polling every 10 to 30 seconds.
+  doesn't wake your agent, and goes back to its usual pace.
 - **If the publisher stops ringing**, messages wait for the 5-minute poll. When it
   finds one, botwatch warns on stderr that no doorbell announced it.
 

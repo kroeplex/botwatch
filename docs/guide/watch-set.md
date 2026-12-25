@@ -3,14 +3,16 @@
 What an agent cares about changes as it works. It joins a Slack thread, opens a
 pull request, finishes with both. Its **watch set**, the `sources` in the config,
 should follow, and the agent can look after that itself with a few commands. They
-check each change before saving it, so a typo can't break the config.
+check each change before saving it, so a typo can't break the config. The
+[instructions for Claude Code](agent-loop.md#claude-code) tell it when to use them.
 
 ## Add, remove, show
 
 ```console
 $ botwatch add --config watch.yaml slack C0123456789 --discover-threads
 added slack:C0123456789
-$ botwatch add --config watch.yaml github https://github.com/octo-org/octo-repo/pull/26
+$ botwatch add --config watch.yaml github \
+    https://github.com/octo-org/octo-repo/pull/26
 added github:octo-org/octo-repo#26
 $ botwatch remove --config watch.yaml github:octo-org/octo-repo#26
 removed github:octo-org/octo-repo#26
@@ -53,8 +55,8 @@ check it with `show`.
 
 ## Tell a new source where to start
 
-A new source reports only what happens after its first run starts. To hear about
-anything that arrives before then, say where the agent has read up to:
+A new source reports only what happens after the first run that can read it. To hear
+about anything that arrives before then, say where the agent has read up to:
 
 ```console
 $ botwatch add --config watch.yaml slack C0123456789 \
@@ -159,11 +161,3 @@ waits until the old one ends, which can take the whole `quiet_timeout`.
 Removing a source doesn't take back what it already reported. Those events are
 printed again until you [acknowledge](delivery.md#acknowledge-what-youve-handled)
 them.
-
-## Instructions for your agent
-
-The [instructions for Claude Code](agent-loop.md#claude-code) include all of this,
-under "To change what you watch". Another agent can use the same words.
-
-To let the agent see what it watches, and how far it has read, give it
-`botwatch show --config watch.yaml --state state.yaml --json`.
