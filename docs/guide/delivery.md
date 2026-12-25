@@ -126,7 +126,7 @@ has something it can't show later:
 
 | Source | What you can miss |
 | --- | --- |
-| [Slack](sources/slack.md) | A message deleted before botwatch read it. An edit made more than 15 minutes after the message, unless you raise [`edit_window`](../config.md#slack). A reply in a thread you don't watch, if the thread began before the channel's newest 200 messages. |
+| [Slack](sources/slack.md) | A message deleted before botwatch read it. An edit made more than 15 minutes after the message, unless you raise [`edit_window`](../config.md#slack). A reply in a thread you don't watch, unless [`discover_threads`](watch-set.md#let-threads-come-and-go) is on, and even then if the thread began before the channel's newest 200 messages. |
 | [GitHub](sources/github.md) | Pushes from before the source's first run. Several pushes between two polls arrive as one. |
 | [File](sources/file.md) | Lines that were truncated or rotated away before botwatch read them. |
 | [Git](sources/git.md) | All but the newest 100, when more commits land at once. botwatch tells you how many it left out. |

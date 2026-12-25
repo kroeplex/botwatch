@@ -225,17 +225,8 @@ $ botwatch --config watch.yaml --state state.yaml | jq .event
 
 The `user` and `text` are from the thread's **first** message, so that your agent
 can judge whether it cares. To hear the replies, it adds the thread, starting from
-`since`:
-
-```console
-$ botwatch add --config watch.yaml slack C0123456789 \
-    --thread 1785600000.000200 --start-after 1785600000.000200
-added slack:C0123456789/1785600000.000200
-```
-
-The next run prints the reply that set this off, and any after it.
-[Managing the watch set](../watch-set.md) follows a thread from here until it goes
-quiet and is dropped again.
+`since`. [Let threads come and go](../watch-set.md#let-threads-come-and-go) follows one
+from here until it goes quiet and is dropped again.
 
 Two things to know:
 

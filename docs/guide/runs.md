@@ -37,10 +37,8 @@ such as a log, leave the linger alone and give that source a
 A run that ends quietly printed nothing, so there's nothing for the agent to
 read. The timeout is there for two reasons:
 
-- **It can keep a prompt cache warm.** If your model provider caches a prompt for an
-  hour, waking every 55 minutes costs a cheap cached turn, and saves an expensive
-  uncached one if something happens [soon
-  enough](fewer-wakes.md#match-quiet_timeout-to-your-prompt-cache).
+- **It can keep a prompt cache warm,** which [sometimes pays for the
+  wake](fewer-wakes.md#match-quiet_timeout-to-your-prompt-cache).
 - **It gives the agent a moment to look up.** It can check on what botwatch
   can't see, such as a job it started an hour ago.
 
@@ -62,7 +60,7 @@ the linger. With the defaults:
 | --- | --- | --- |
 | Slack, in a conversation active in the last 10 minutes | 10s | 15 seconds |
 | Slack, in a quiet conversation | 30s | 35 seconds |
-| Slack, with a [doorbell](sources/slack.md#the-doorbell) | as it's posted, 10s apart at most | 5 to 15 seconds |
+| Slack, with a [doorbell](sources/slack.md#the-doorbell) | as it's posted, at most every 10s | 5 to 15 seconds |
 | GitHub pull request | 1m | a minute |
 | File | 1s | 6 seconds |
 | Git ref | 5s | 10 seconds |
@@ -80,7 +78,6 @@ Some things are worth printing, but not worth waking for:
   prints `botwatch.source_failed`, and the other sources go on being watched.
 - **An outage**, such as GitHub not answering. It prints `botwatch.source_down`,
   and the source recovers by itself.
-- **Something you excluded.** It isn't printed at all.
 
 If every source breaks, the run still lasts the whole quiet timeout. A loop
 around botwatch therefore never spins, however wrong things go.

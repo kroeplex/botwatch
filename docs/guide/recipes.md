@@ -1,8 +1,8 @@
 # Recipes: CI, deploys, alerts
 
 Copy a command, change the names, and your agent's next run wakes for it. Each
-recipe adds a [command source](sources/command.md): botwatch runs a command once
-a minute, or keeps one running, and reports what's new.
+recipe adds a [command source](sources/command.md): botwatch runs a command every
+so often, or keeps one running, and reports what's new.
 
 | Tell me when… | Checks with |
 | --- | --- |

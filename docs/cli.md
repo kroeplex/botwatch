@@ -58,7 +58,7 @@ does, it exits after [`quiet_timeout`](config.md#top-level). See
 between runs is missed. A [`pubsub`](config.md#pubsub) source refuses to run
 without it.
 
-**`--ack` never fails a run.** `0` acknowledges nothing, and an old `SEQ` has no
+**A wrong `SEQ` never fails a run.** `0` acknowledges nothing, and an old `SEQ` has no
 further effect. One that was never issued acknowledges nothing, with a warning.
 With [`ack: exit`](config.md#top-level), you don't need it.
 
@@ -368,7 +368,7 @@ tell whether a token works.
 ```console
 $ botwatch show --config watch.yaml --state state.yaml
 quiet_timeout 20m, linger 5s, ack explicit
-defaults for slack: {"exclude": [{"bot_id": "B0123BOT"}], "quiet_after": "3d"}
+defaults for slack: {"exclude": [{"bot_id": "B0123BOT"}], "quiet_after": "72h"}
   slack:C0123456789                    every 30s, 10s while active, edits within 15m, discovers threads  after 2026-08-01 16:02:03 UTC, 1 thread recorded, quiet since 2026-08-01 16:02:13 UTC
   slack:C0123456789/1785600000.000200  every 30s, 10s while active, edits within 15m, reported quiet after 72h  after 2026-08-01 16:00:00 UTC, quiet since 2026-08-01 16:02:01 UTC
 1 event awaiting acknowledgement, the oldest seq 1785600121040: slack.message_posted from slack:C0123456789 at 2026-08-01 16:02:03 UTC
@@ -401,7 +401,7 @@ After the settings comes where the source is up to:
 | `doorbell` | The doorbell's settings, or `null`. |
 | `sources` | One object per source, below. |
 | `unconfigured_state` | The keys of sources that are in the state file but not in the config. |
-| `buffered` | How many events are waiting to be acknowledged. |
+| `buffered` | How many events are waiting to be acknowledged: [the tray](guide/delivery.md). |
 | `oldest_buffered` | The oldest of them, with its `seq`, `source` and `event`, and `replayed` once it has had its one [wake as a replay](events.md#what-wakes-the-agent). `null` if there are none. |
 
 Each source has:

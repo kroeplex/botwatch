@@ -24,15 +24,15 @@ and botwatch's own tests read every ring they hold.
   `message.groups`, `message.im` and `message.mpim`, over the Events API or
   Socket Mode. Work out each event's rings from the event object, an
   `event_callback`'s `event` over either transport, and publish each ring as a
-  Pub/Sub message of its own to the topic that callers subscribe to.
+  Pub/Sub message of its own to the topic that botwatch users subscribe to.
 - **Over the Events API**, verify Slack's request signature, answer its
   `url_verification` challenge, and answer each event within Slack's 3
   seconds, with a 2xx only once its publishes have succeeded, so that Slack's
   retries cover a failed publish. A ring is idempotent, so a repeat is
   harmless.
-- **Membership.** The app has to be a member of every conversation a caller
-  watches, since a conversation it isn't in never rings. Callers read Slack
-  with tokens of their own, which can belong to another app.
+- **Membership.** The app has to be a member of every conversation that
+  someone watches, since a conversation it isn't in never rings. Each botwatch
+  reads Slack with a token of its own, which can belong to another app.
 - **Visibility.** Every subscription receives every ring the topic carries,
   and so learns when and where activity happens in every conversation the app
   is in, private ones included. A publisher serving several audiences can give

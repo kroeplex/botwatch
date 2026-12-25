@@ -34,7 +34,8 @@ $ botwatch --config watch.yaml --state state.yaml
 ```
 
 Nothing is printed, and the prompt doesn't come back. That's what waiting looks
-like. `--state` names a file where botwatch remembers how far it has read, which
+like. This is a **run**: one execution of `botwatch`, from here until it exits.
+`--state` names a file where botwatch remembers how far it has read, which
 it creates for you.
 
 If the minute runs out while you're reading this, the prompt comes back. Run the

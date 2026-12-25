@@ -109,7 +109,8 @@ announces it. This is the `event`, cut down to the fields that matter here:
 ```
 
 **2. The agent adds the thread,** with `since` as its `--start-after`, and starts
-a new run. That run prints the reply itself.
+a new run. That run prints the reply itself. If a thread was announced twice, use the
+earlier `since`.
 
 ```console
 $ botwatch add --config watch.yaml slack C0123456789 \

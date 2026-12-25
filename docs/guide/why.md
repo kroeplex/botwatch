@@ -31,10 +31,6 @@ something to read.
 - exactly-once delivery. botwatch never loses an event it has seen, but it can
   [show you one twice](delivery.md).
 
-**It only listens.** botwatch can't post, comment or merge: your agent answers with
-[its own tools](agent-loop.md). It connects only to the services you tell it to
-watch, and sends no telemetry.
-
 ## What polling costs
 
 Take an agent with 100,000 tokens of context, polling every five minutes. That's
@@ -54,8 +50,7 @@ is how you get both.
 **In money, it depends on your prompt cache,** which makes a re-read cheaper if it
 comes soon enough after the last one. If yours lasts an hour, waiting saves about
 as large a share of the cost as of the tokens. If it lasts five minutes, an agent
-that polls more often than that keeps it warm, and can even cost less than one that
-waits. [Match `quiet_timeout` to your prompt
+that polls often enough to keep it warm can even cost less than one that waits. [Match `quiet_timeout` to your prompt
 cache](fewer-wakes.md#match-quiet_timeout-to-your-prompt-cache) helps you choose.
 
 ## What else you could use

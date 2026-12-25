@@ -107,8 +107,8 @@ For a pull request, `start_after` is a time. For a file, `0` is its beginning.
 
 **When not to.** Nothing tells you what a rule dropped, so one that's too wide
 looks like a quiet day. Skip bots and event types rather than people. Take most
-care with Pub/Sub, where a message that no rule matches is acknowledged, and
-gone.
+care with Pub/Sub, where a message that no rule matches is removed from the
+subscription.
 
 ### Filter what rules can't
 
@@ -155,7 +155,7 @@ cut, you've added a step. Keep that field too.
 
 ## Batch a busy source: `linger` or `delay`?
 
-![Three timers over the same 31 events. A 5-second linger wakes the agent 10 times. A 30-second delay wakes it twice. A debounce restarts at every event, so it never wakes the agent at all.](../images/linger-delay.svg)
+![Two timers over the same 31 events. A 5-second linger wakes the agent 10 times. A 30-second delay wakes it twice.](../images/linger-delay.svg)
 
 **`linger` belongs to the run.** It gathers a short burst from every source, then
 ends the wait. On a source that never pauses, each run ends a few seconds after
@@ -196,22 +196,22 @@ every source's events.
 
 Many model providers cache the start of a prompt, and charge far less to read it
 again than to read it afresh. The cache expires after a while, and each use starts
-the time again. So a quiet wake that comes in time costs a little, and keeps the
-next real one cheap.
+the time again. So a [heartbeat](runs.md#the-quiet-timeout-is-a-heartbeat) that comes
+in time costs a little, and keeps the next real wake cheap.
 
 How long the cache lasts depends on your account and settings. Claude Code
 [uses an hour](https://code.claude.com/docs/en/prompt-caching#which-ttl-each-request-gets)
 on a Claude subscription, and five minutes with an API key unless you ask for more.
 
-A quiet wake takes about three requests: the agent reads the output, starts the next
+A heartbeat takes about three requests: the agent reads the output, starts the next
 wait, and stops. At [Anthropic's
 prices](https://platform.claude.com/docs/en/about-claude/pricing#prompt-caching), the
-read you'd save pays for at least six such wakes with an hour's cache, and about four
+read you'd save pays for at least six of them with an hour's cache, and about four
 with a five-minute one. That decides it:
 
 | Your cache lasts | Keep it warm |
 | --- | --- |
-| An hour | While the next event is likely to come within about six hours, such as during a working day. Set `quiet_timeout: 55m`, and let the agent take its quiet wakes. |
+| An hour | While the next event is likely to come within about six hours, such as during a working day. Set `quiet_timeout: 55m`, and let the agent take its heartbeats. |
 | Five minutes | Hardly ever. It pays only if something happens every quarter of an hour. |
 
 The rest of the time, let quiet runs pass without waking the agent, as

@@ -80,7 +80,8 @@ all of it reads here on GitHub too:
 
 | | |
 | --- | --- |
-| New here | [Why wait instead of poll](docs/guide/why.md) · [Your first wait](docs/guide/first-wait.md) · [Tutorial: a Slack and PR helper](docs/guide/tutorial.md) |
+| New here | [Why wait instead of poll](docs/guide/why.md) · [Install](docs/guide/install.md) · [Your first wait](docs/guide/first-wait.md) · [Connect your agent](docs/guide/agent-loop.md) · [Tutorial: a Slack and PR helper](docs/guide/tutorial.md) |
+| How it works | [Timing](docs/guide/runs.md) · [State, acks and replays](docs/guide/delivery.md) · [Managing the watch set](docs/guide/watch-set.md) |
 | What it watches | [Slack](docs/guide/sources/slack.md) · [GitHub pull requests](docs/guide/sources/github.md) · [Files](docs/guide/sources/file.md) · [Git refs](docs/guide/sources/git.md) · [Any command](docs/guide/sources/command.md) · [Google Cloud](docs/guide/sources/google-cloud.md) |
 | Using it well | [Recipes](docs/guide/recipes.md) · [Keeping wakes few and useful](docs/guide/fewer-wakes.md) · [Many agents at once](docs/guide/many-agents.md) · [Running unattended](docs/guide/unattended.md) · [Troubleshooting](docs/guide/troubleshooting.md) |
 | Reference | [Configuration](docs/config.md) · [Events](docs/events.md) · [Command line](docs/cli.md) |

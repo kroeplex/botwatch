@@ -25,7 +25,7 @@ botwatch only listens, so a few small files do the rest:
 | `pr.sh` | Looks up where a pull request stands. |
 | `instructions.md` | Tells the agent its job. |
 | `wait.sh` | Waits until there's something new. |
-| `run.sh` | Wakes the agent with it, and waits again. |
+| `loop.sh` | Wakes the agent with it, and waits again. |
 
 ## Before you start
 
@@ -286,8 +286,8 @@ done
 printf '%s\n' "$events"
 ```
 
-And this one wakes the agent. Save it as `run.sh`, with your own name for `octo-org`
-again, and run `chmod +x wait.sh run.sh`:
+And this one wakes the agent. Save it as `loop.sh`, with your own name for `octo-org`
+again, and run `chmod +x wait.sh loop.sh`:
 
 ```bash
 #!/usr/bin/env bash
@@ -340,7 +340,7 @@ sooner.
 ## 7. Try it
 
 ```console
-$ ./run.sh
+$ ./loop.sh
 ```
 
 It prints nothing while it waits. After each wake, you see the agent's closing
@@ -374,18 +374,18 @@ In a test, it went much like this:
 In another terminal, look at `watch.yaml` after the second step and after the
 last. The thread and the pull request appear, and then they're gone.
 
-Press Ctrl-C to stop. `state.yaml` keeps your place, so the next `./run.sh` starts
+Press Ctrl-C to stop. `state.yaml` keeps your place, so the next `./loop.sh` starts
 with whatever you missed.
 
 ## If it doesn't answer
 
-- **`run.sh` stopped.** botwatch printed the reason above the prompt, such as a
+- **`loop.sh` stopped.** botwatch printed the reason above the prompt, such as a
   missing token.
 - **There's an `ERROR source` line.** It says what botwatch can't read, and why:
   `invalid_auth` is a wrong token, and `not_in_channel` means that the bot needs an
   invitation.
 - **It says a pull request isn't one of ours.** Put your own organization or user
-  name in `pr.sh` and `run.sh`.
+  name in `pr.sh` and `loop.sh`.
 - **Nothing happens at all.** Check that the bot is in the channel, and that you
   wrote at the top level or in a thread it's watching.
 - **It woke, but nothing reached Slack.** Read its closing note. `Slack said:` and
@@ -396,7 +396,7 @@ with whatever you missed.
 ## What to change next
 
 - **Give it another job.** Edit `instructions.md`, and allow the commands it needs
-  in `run.sh`. The next wake uses both.
+  in `loop.sh`. The next wake uses both.
 - **Let people call it into any thread.** It hears replies only in threads it
   watches. [Thread discovery](watch-set.md#let-threads-come-and-go) reports the
   others.

@@ -19,7 +19,7 @@ sources:
 | CI fails on a pull request | [GitHub](github.md) | A GitHub token |
 | CI fails on `main` | [A command](command.md), from the [recipes](../recipes.md) | Whatever the command needs |
 | A deploy lands | [A command](command.md), from the [recipes](../recipes.md) | Whatever the command needs |
-| An alert fires in Datadog or PagerDuty | [Slack](slack.md), if alerts are posted there. If not, [a recipe](../recipes.md#an-alert-fires) | A Slack token |
+| An alert fires in Datadog or PagerDuty | [Slack](slack.md), if alerts are posted there. If not, [a recipe](../recipes.md#an-alert-fires) | A Slack token, or the service's own |
 | Another agent finishes | [A file](file.md): the agent's transcript | Read access to it |
 | A script of mine has something to say | [A file](file.md) that the script appends to | Nothing |
 | A commit lands on a branch | [Git](git.md) | A clone on this machine |

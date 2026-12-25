@@ -126,7 +126,7 @@ saved its position, `start_after` is ignored.
 | `github` | The time you've read up to. Events in that second are reported again. Pushes are reported from the first run on, whatever the time. | From now. |
 | `file` | A byte offset. One inside a line moves to the next line. | At the end of the file, or at the beginning of one that doesn't exist yet. |
 | `git` | The full SHA of the last commit you've read. | At the ref's current commit. |
-| `pubsub` | A time. Reports messages published from then on that the subscription still holds. | From now. Earlier messages are acknowledged and dropped. |
+| `pubsub` | A time. Reports messages published from then on that the subscription still holds. | From now. Earlier messages are removed from it unread. |
 | `gcp_iam` | A list of the bindings you know of, each `{role, member, condition}`, where `condition` is `{title, expression}` or `null`. `[]` reports every binding there. | With the policy as it finds it. |
 | `command`, text poll | The output you know of. `''` reports the first output. | With the output as it finds it. |
 | `command`, json poll | A list of the ids you know of. `[]` reports every record. | With the records as it finds them. |
@@ -213,7 +213,7 @@ sources:
   - type: slack
     conversation: C0123456789
     exclude:
-      - {bot_id: B0123BOT, text: '^\[op 1\]'}
+      - {bot_id: B0123BOT, text: '^\[helper\]'}
       - {user: U0456ABC}
 ```
 
@@ -253,9 +253,7 @@ reads only the conversations the bot is in.
 | `exclude` | list | none | Messages and edits to skip, by the fields below. See [`exclude`](#exclude). |
 | `quiet_after` | duration | never | See [`quiet_after`](#quiet_after). |
 
-**Finding the IDs.** Both are in a message's link:
-`…/archives/C0123456789/p1785600000000200` is conversation `C0123456789` and `ts`
-`1785600000.000200`, with the dot put back six digits from the end.
+**Finding the IDs.** [Both are in a message's link](guide/sources/slack.md#find-the-ids).
 
 **Threads.** A source on the top level doesn't report replies, except those also
 sent to the channel. Give each thread you care about its own source, or set
@@ -435,7 +433,7 @@ sources:
 > [!WARNING]
 > A `pubsub` source consumes its subscription. Give each agent a subscription of
 > its own, or they split its messages. A message that no `include` rule matches
-> is acknowledged and gone.
+> is removed from it, and gone.
 
 A payload that's larger than `max_message`, isn't UTF-8, or can't be read as JSON
 that botwatch can hold is reported with an `error`, whatever `include` says.
@@ -600,11 +598,9 @@ defaults:
 ## doorbell
 
 Tells Slack sources when to poll, so that they notice a message within seconds and
-otherwise poll rarely. A
-doorbell is a small notice on a Pub/Sub topic saying that a conversation has
-changed. Whoever runs the Slack app publishes them, as
-[the doorbell contract](doorbell.md) describes, and the app must be in every
-conversation you watch.
+otherwise poll rarely. Each ring is a small notice on a Pub/Sub topic, saying that a
+conversation has changed. Whoever runs the Slack app publishes them, as [the doorbell
+contract](doorbell.md) describes, and the app must be in every conversation you watch.
 
 ```yaml
 doorbell:
@@ -616,7 +612,7 @@ doorbell:
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `poll_interval` | duration | `5m` | How often Slack sources poll while the doorbell is up, in case it misses something. More than zero. |
-| `pubsub.topic` | string | required | The full name of the topic the doorbells are published to. |
+| `pubsub.topic` | string | required | The full name of the topic the rings are published to. |
 | `pubsub.subscription` | string | required | The full name of a subscription of your own on that topic. The first run creates it. |
 
 **Needs:** [Google credentials](cli.md#google-credentials), and these
@@ -631,9 +627,9 @@ permissions:
 **The subscription** that botwatch creates has no filter, a 60-second
 acknowledgement deadline and 3 days' retention, and it expires after 4 days
 without use. botwatch never changes one that exists. Give each agent its own:
-agents that share one split its doorbells. It can't also be a `pubsub` source.
+agents that share one split its rings. It can't also be a `pubsub` source.
 
-**How soon.** A doorbell makes its source poll at once, but no sooner than
+**How soon.** A ring makes its source poll at once, but no sooner than
 [`active_poll_interval`](#slack) after its last poll. So by default a message is
 noticed within about 10 seconds.
 

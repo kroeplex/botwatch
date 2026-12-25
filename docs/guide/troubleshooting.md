@@ -276,8 +276,8 @@ happened in between. The `error` says why:
 ## `botwatch.source_down`
 
 The source can't be read for the moment. botwatch keeps trying, and catches up
-once it can, so there's usually nothing to do. It says so once in each run, and
-doesn't say when it's over. If it lasts, look at the service's status page, and at your
+once it can, so there's usually nothing to do. Each run reports an outage once, and
+nothing reports its end. If it lasts, look at the service's status page, and at your
 own network: without one, the error is `error sending request for url`.
 
 For Slack or GitHub, the service is failing, as in `HTTP 503, after 5 retries`.
@@ -341,8 +341,7 @@ file or command printed something that isn't a JSON object, or that has no id.
 Slack asked for fewer calls. botwatch waits as long as it's told to, so nothing is
 lost, but events come late. Slack counts calls across everything that uses the
 same app, so many agents can add up. [Slack's rate
-limit](sources/slack.md#how-often-it-polls-and-slacks-rate-limit) says what to try,
-starting with `active_poll_interval`, the pace in a busy conversation.
+limit](sources/slack.md#how-often-it-polls-and-slacks-rate-limit) says what to try.
 
 ## A command source never fires, or fires every time
 

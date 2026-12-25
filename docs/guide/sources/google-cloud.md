@@ -138,8 +138,8 @@ Your own programs can publish too. JSON payloads are the most use, since
 
 ## Start from now, or earlier
 
-A new source starts from now. Anything already in the subscription is acknowledged
-and dropped, so a backlog doesn't flood the agent's first wake.
+A new source starts from now. Anything already in the subscription is removed from
+it unread, so a backlog doesn't flood the agent's first wake.
 
 To read the backlog as well, say from when:
 
