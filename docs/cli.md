@@ -168,7 +168,7 @@ Commands that change the config don't keep its comments. See
   match. For more than one rule, edit the config.
 - **`--field`** can be repeated, once for each field to keep.
 - **`--exclude`** can be repeated, once for each rule. A rule is a YAML mapping,
-  such as `'{user: U0123BOT}'`.
+  such as `'{bot_id: B0123BOT}'`.
 
 ### add slack
 
@@ -304,7 +304,7 @@ For a json poll, `--start-after` takes a JSON list of ids, such as `'["7301"]'` 
 ## defaults
 
 ```console
-$ botwatch defaults --config watch.yaml slack --exclude '{user: U0123BOT}' --quiet-after 3d
+$ botwatch defaults --config watch.yaml slack --exclude '{bot_id: B0123BOT}' --quiet-after 3d
 updated defaults for slack
 ```
 
@@ -362,7 +362,7 @@ tell whether a token works.
 ```console
 $ botwatch show --config watch.yaml --state state.yaml
 quiet_timeout 20m, linger 5s, ack explicit
-defaults for slack: {"exclude": [{"user": "U0123BOT"}], "quiet_after": "3d"}
+defaults for slack: {"exclude": [{"bot_id": "B0123BOT"}], "quiet_after": "3d"}
   slack:C0123456789                    every 30s, 10s while active, edits within 15m, discovers threads  after 2026-08-01 16:02:03 UTC, 1 thread recorded, quiet since 2026-08-01 16:02:13 UTC
   slack:C0123456789/1785600000.000200  every 30s, 10s while active, edits within 15m, reported quiet after 72h  after 2026-08-01 16:00:00 UTC, quiet since 2026-08-01 16:02:01 UTC
 1 event awaiting acknowledgement, the oldest seq 1785600121040: slack.message_posted from slack:C0123456789 at 2026-08-01 16:02:03 UTC

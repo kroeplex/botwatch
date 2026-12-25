@@ -78,5 +78,5 @@ and a process that exits.
 
 botwatch is open source under the
 [Apache License 2.0](https://github.com/kroeplex/botwatch/blob/HEAD/LICENSE),
-and comes from [Kroeplex](https://github.com/kroeplex). This guide describes
-version 1.0, which is in beta.
+and comes from [Kroeplex](https://github.com/kroeplex). This guide describes the
+1.0 beta.

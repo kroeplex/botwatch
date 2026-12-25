@@ -4,12 +4,16 @@
 
 ![Over the same hour, an agent that polls wakes twelve times and finds something once. An agent that waits with botwatch wakes once, within a minute of the message.](docs/images/polling-or-waiting.svg)
 
-An agent that polls for work wakes every few minutes, reads its whole context
-again, finds nothing and goes back to sleep. botwatch does the waiting instead.
-It's a small command-line tool that watches Slack threads, pull requests, files,
+An AI agent that polls for work, such as a Claude Code session, wakes every few
+minutes, reads its whole context again, finds nothing and goes back to sleep.
+botwatch does the waiting instead. It's a small command-line tool that watches Slack threads, pull requests, files,
 or the output of any command, all at once, and blocks without using a token. When
 something happens, it prints the new events as JSON lines and exits, and your
 agent wakes with something to read.
+
+People use it for an agent that lives in a Slack channel and answers when it's
+mentioned, one that sees its pull requests through review and CI to the merge, one
+that looks into alerts, or several that work together.
 
 **[Read the user guide →](https://kroeplex.github.io/botwatch/)**
 
@@ -18,7 +22,7 @@ agent wakes with something to read.
 Install the binary for macOS on Apple silicon, or Linux on x86-64 or ARM64, from
 the [latest release](https://github.com/kroeplex/botwatch/releases), as
 [Install and upgrade](docs/guide/install.md) shows. Then watch a file, with no
-tokens or accounts to set up:
+accounts to set up:
 
 ```console
 $ botwatch add --config watch.yaml file inbox.jsonl
@@ -37,8 +41,8 @@ A few seconds later, botwatch prints the event and exits:
 {"seq":1785600200041,"replay":false,"wake":true,"source":"file:/home/me/inbox.jsonl","event":{"type":"file.record_appended","id":"0:0","time":"2026-08-01T16:03:15.041Z","offset":0,"record":{"from":"ci","text":"the checkout test failed"}}}
 ```
 
-A Slack thread or a pull request works the same way, given a token that can read
-it:
+A Slack thread or a pull request works the same way, given an access token that can
+read it:
 
 ```console
 $ botwatch add --config watch.yaml slack C0123456789 --thread 1785600000.000200
@@ -51,16 +55,16 @@ wake-up call. [Connect your agent](docs/guide/agent-loop.md) has the loop to cop
 ## What it is, and isn't
 
 - **It only listens.** It can't post, comment or merge. Your agent answers with
-  its own tools.
+  its own tools. It connects only to what you tell it to watch, and sends no
+  telemetry.
 - **There's nothing to host:** no server, public endpoint or message broker. It's
   a config file, a state file and a process that exits.
 - **One wait covers everything,** and a burst of events is one wake.
-- **It never loses an event it has seen.** Events are printed again until your
-  agent acknowledges them, so a crash costs nothing, and an event can arrive
-  twice.
+- **It never loses an event it has seen.** Each one is saved, and printed again
+  until your agent acknowledges it, so one can arrive twice.
 - **It isn't** a high-throughput event pipeline, or a hosted service. It works
-  while the machine it's on does, and notices things in seconds rather than
-  milliseconds.
+  while the machine it's on does, and hears of most things within seconds to a
+  minute.
 
 ## Documentation
 
@@ -77,9 +81,10 @@ all of it reads here on GitHub too:
 
 ## Status
 
-Version 1.0, a single Rust binary, is in beta, and the
-[changelog](CHANGELOG.md) lists what each release changes. botwatch comes from
-[Kroeplex](https://github.com/kroeplex), whose own agents wait on it all day.
+Version 1.0 is a rewrite in Rust, first released as a beta in December 2026. The
+[changelog](CHANGELOG.md) lists what each release changes, and what to do when you
+upgrade. botwatch comes from [Kroeplex](https://github.com/kroeplex), whose own
+agents wait on it all day.
 
 ## License
 

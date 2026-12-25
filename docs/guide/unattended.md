@@ -173,9 +173,10 @@ Then narrow down who can make it act.
 Assume that one day a message will talk your agent into something, and decide now
 how much that can cost.
 
-- **Read-only tokens for botwatch.** It never writes to Slack or GitHub, so give
-  it only the [Slack scopes](../config.md#slack) and [GitHub
-  access](../config.md#github) it reads with.
+- **Read-only tokens for botwatch.** It never writes to Slack or GitHub, so it needs
+  only the [Slack scopes](../config.md#slack) and [GitHub
+  access](../config.md#github) it reads with. A Slack app has one bot token for all
+  its scopes, so keeping `chat:write` out of botwatch's means a second app.
 - **A separate, narrow token for the agent's answers**, such as one that can
   comment on one repository. `gh` prefers `GH_TOKEN` to the `GITHUB_TOKEN` that
   botwatch uses, so the two can sit side by side.

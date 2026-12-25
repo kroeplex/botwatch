@@ -2,7 +2,8 @@
 
 In about ten minutes, you'll see botwatch wait, make something happen, and watch
 it wake up. Then you'll see how it keeps events from getting lost. You need
-[botwatch installed](install.md) and two terminals, but no tokens or accounts.
+[botwatch installed](install.md) and two terminals, but no accounts or access
+tokens.
 
 botwatch is made to be run by an AI agent. Here you play the agent in the first
 terminal, and the outside world in the second.

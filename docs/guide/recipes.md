@@ -32,8 +32,8 @@ Three things hold for all of them:
   Ctrl-C.
 - **The first poll is silent.** It only notes how things stand. A recipe with a
   `--start-after` speaks up at once if the answer is anything else. To see an
-  event straight away from another, give it `--start-after ''`, or `'[]'` if it
-  has `--format json`.
+  event straight away from another poll, give it `--start-after ''`, or `'[]'` if
+  it has `--format json`.
 - **It runs as you.** `gh`, `kubectl` and `docker` use the login they have in
   your terminal, and a `GITHUB_TOKEN` in botwatch's environment overrides `gh`'s
   own.

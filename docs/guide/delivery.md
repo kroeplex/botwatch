@@ -96,6 +96,11 @@ it, so do acknowledge.
 Start its loop again, without `--ack`. The first run prints what was still in the
 tray, then whatever happened while the agent was down.
 
+If it acknowledges events before it acts on them, as the [Claude Code
+loop](agent-loop.md#claude-code) does, the tray may be empty. Those events are in
+the saved conversation, so go back to it with `claude --continue`, and have the
+agent finish what it was doing.
+
 botwatch can't tell an agent that crashed before acting from one that crashed
 right after. So when `replay` is true, have the agent check whether it already
 did the work before it posts a reply or starts a deploy a second time.

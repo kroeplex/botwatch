@@ -198,19 +198,22 @@ check on now and then, or to keep its prompt cache warm.
 ## Match `quiet_timeout` to your prompt cache
 
 Many model providers cache the start of a prompt, and charge far less to read it
-again than to read it afresh. At Anthropic, a cached read costs a tenth of the
-usual price or less. The cache expires
-[after 5 minutes, or an hour if you ask for that](https://platform.claude.com/docs/en/build-with-claude/prompt-caching),
-and each use starts the time again.
+again than to read it afresh. The cache expires after a while, and each use starts
+the time again. So a quiet wake that comes in time costs a little, and keeps the
+next real one cheap.
 
-So a quiet wake costs a little, and keeps the next real one cheap. At a tenth of
-the price, ten quiet wakes cost about as much as the one uncached read they save.
+How long the cache lasts depends on your account and settings. Claude Code
+[uses an hour](https://code.claude.com/docs/en/prompt-caching#which-ttl-each-request-gets)
+on a Claude subscription, and five minutes with an API key unless you ask for more.
+At [Anthropic's prices](https://platform.claude.com/docs/en/about-claude/pricing#prompt-caching),
+the read you'd save costs as much as 20 or more quiet wakes with an hour's cache,
+and 12 or more with a five-minute one.
 
 | Your cache | What to do |
 | --- | --- |
-| Lasts an hour, and something happens most hours | Set `quiet_timeout: 55m`, and let the agent take its quiet wakes. The spare five minutes cover the agent's own turn. |
-| Lasts an hour, and events come in spells | Let the agent take its quiet wakes for a few hours after the last event, then let the loop handle them. One uncached read after a silent night costs less. |
-| Lasts five minutes | Don't try to keep it warm. Ten wakes would cover less than an hour. |
+| Lasts an hour, and something happens most days | Set `quiet_timeout: 55m`, and let the agent take its quiet wakes. The spare five minutes cover the agent's own turn. |
+| Lasts an hour, and days go by in silence | Let the agent take its quiet wakes for some hours after the last event, then let the loop handle them. |
+| Lasts five minutes | Let the loop handle every quiet run. Keeping the cache warm would take a wake every four minutes, which pays only if something happens about once an hour. |
 | None | Let the loop handle every quiet run. |
 
 ## Stop watching what's gone quiet

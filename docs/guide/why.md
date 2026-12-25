@@ -18,8 +18,8 @@ something to read.
 
 - should answer people in Slack, see pull requests through, or react to CI,
   alerts, logs or other agents;
-- keeps its context between events, as a Claude Code session or a long-running
-  harness does;
+- keeps its context between events, as a Claude Code session does, or starts afresh
+  for each one from a script;
 - runs somewhere that can keep a process waiting: a laptop, a server, a
   container.
 
@@ -31,9 +31,9 @@ something to read.
 - exactly-once delivery. botwatch never loses an event it has seen, but it can
   [show you one twice](delivery.md).
 
-It also **never writes** to anything it watches. It can't post, comment or merge,
-so it adds nothing to what your agent is able to break. Your agent answers with
-[its own tools](agent-loop.md).
+**It only listens.** botwatch can't post, comment or merge: your agent answers with
+[its own tools](agent-loop.md). It connects only to the services you tell it to
+watch, and sends no telemetry.
 
 ## What polling costs
 
@@ -42,15 +42,21 @@ Take an agent with 100,000 tokens of context, polling every five minutes. That's
 something to do, the other 268 were wasted, and each of the 20 still came up to
 five minutes late.
 
-The same agent waiting with botwatch wakes those 20 times, plus about once an
-hour if you want a [heartbeat](runs.md#the-quiet-timeout-is-a-heartbeat): 4.6
-million tokens.
+The same agent waiting with botwatch wakes those 20 times, plus 26 times for a
+[heartbeat](runs.md#the-quiet-timeout-is-a-heartbeat) every 55 minutes, if you
+want one: 4.6 million tokens.
 
 <div data-widget="cost"></div>
 
-A provider's prompt cache makes each re-read cheaper, but it discounts both sides
-alike. Polling less often saves tokens too, and makes your agent slower to
-answer. Waiting is how you get both.
+Polling less often saves tokens too, and makes your agent slower to answer. Waiting
+is how you get both.
+
+**In money, it depends on your prompt cache,** which makes a re-read cheaper if it
+comes soon enough after the last one. If yours lasts an hour, waiting saves about
+as large a share of the cost as of the tokens. If it lasts five minutes, an agent
+that polls more often than that keeps it warm, and can even cost less than one that
+waits. [Match `quiet_timeout` to your prompt
+cache](fewer-wakes.md#match-quiet_timeout-to-your-prompt-cache) helps you choose.
 
 ## What else you could use
 
@@ -59,8 +65,8 @@ answer. Waiting is how you get both.
 | **A timer**, such as cron or a scheduled prompt | The work itself is periodic, such as a morning summary. |
 | **CI that starts an agent**, such as a GitHub Action | Each event can be handled from scratch, by an agent that needs no memory of the last one. |
 | **A hosted agent in Slack or GitHub** | It already does the job you have in mind, and you don't need your own tools, context or machine behind it. |
-| **A webhook server or a Slack bot framework** | You're building a service: always on, with many users, and worth running a public endpoint for. |
-| **An MCP server for Slack or GitHub** | You want the agent to read and post. It won't wake the agent, so the two go well together. |
+| **A Slack bot framework, or a webhook server** | You need an answer within a second, or you're building a service for many users. With Slack's Socket Mode you don't even need a public endpoint. You'd write the queue, the catching up after downtime and the bridge to your agent yourself. |
+| **An MCP server for Slack or GitHub** | You want the agent to read and post. Most can't wake it, so the two go well together. |
 | **`sleep` and a script that checks** | There's one thing to check, once. For more, you'd be writing the bookmarks, retries, rate limits and crash recovery that botwatch already has. |
 
 ## Try it

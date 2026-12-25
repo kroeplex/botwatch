@@ -85,6 +85,7 @@ it from source.
 
 ## Build it from source
 
+botwatch isn't on crates.io, so `cargo install` needs the repository's address.
 You need [Rust](https://rustup.rs) 1.96 or later, and a C compiler. With `tag`
 set to a release, as in the first line above:
 

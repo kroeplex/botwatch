@@ -70,6 +70,11 @@ GitHub.
 Set the tokens your sources need, such as `SLACK_TOKEN`, in the shell you start
 `claude` from. Then ask Claude to start waiting.
 
+**Set the quiet timeout.** Each quiet run costs a turn, so put `quiet_timeout: 55m`
+at the top of `watch.yaml`, instead of the default 20 minutes. News still wakes the
+agent at once, and a turn every 55 minutes [keeps an hour-long prompt cache
+warm](fewer-wakes.md#match-quiet_timeout-to-your-prompt-cache).
+
 **Allow the command.** Otherwise Claude may stop to ask you each time. In
 `.claude/settings.json`:
 

@@ -130,7 +130,7 @@ function mountCost(root) {
         const most = Math.max(polling, waiting);
         rows.replaceChildren(...[
             ["Polling", polling, "bad", ""],
-            ["Waiting", waiting, "good", ` (${heartbeats} of them hourly heartbeats)`],
+            ["Waiting", waiting, "good", ` (${heartbeats} of them heartbeats, 55 minutes apart)`],
         ].map(([name, wakes, kind, note]) => el("div", {},
             el("span", {}, `${name}: ${count(wakes * context.value)} tokens a day, over ${wakes} wakes${note}`),
             el("div", { class: `bar ${kind}`, style: `width: ${Math.max((wakes / most) * 100, 0.5)}%` }),
@@ -138,7 +138,7 @@ function mountCost(root) {
     }
 
     root.append(
-        el("p", { class: "widget-title" }, "Try your own numbers"),
+        el("p", { class: "widget-title" }, "Try your own numbers, before any cache discount"),
         el("div", { class: "controls" }, context.node, interval.node, events.node),
         rows,
     );
