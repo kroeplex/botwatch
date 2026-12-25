@@ -1,6 +1,6 @@
 [book]
 title = "botwatch"
-description = "Let your AI agent sleep until something actually happens."
+description = "A command-line tool that wakes your AI agent when a pull request is reviewed, CI fails, or a Slack message arrives."
 language = "en"
 src = "."
 

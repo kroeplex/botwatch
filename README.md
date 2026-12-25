@@ -4,16 +4,19 @@
 
 ![Over the same hour, an agent that polls wakes twelve times and finds something once. An agent that waits with botwatch wakes once, within a minute of the message.](docs/images/polling-or-waiting.svg)
 
-An AI agent that polls for work, such as a Claude Code session, wakes every few
-minutes, reads its whole context again, finds nothing and goes back to sleep.
-botwatch does the waiting instead. It's a small command-line tool that watches Slack
-threads, pull requests, files, or the output of any command, all at once, and blocks
-without using a token. When something happens, it prints the new events as JSON lines
-and exits, and your agent wakes with something to read.
+Ask a coding agent to wait for a review, a CI run or a reply on Slack, and it has to
+keep checking. It wakes every few minutes, reads its whole context again, finds
+nothing and goes back to sleep.
 
-People use it for an agent that lives in a Slack channel and answers when it's
-mentioned, one that sees its pull requests through review and CI to the merge, one
-that looks into alerts, or several that work together.
+botwatch does the waiting instead. It's a small command-line tool for an agent you
+already run, such as Claude Code. It watches Slack threads, pull requests, files, or
+the output of any command, all at once, and spends no model tokens while it waits.
+When something happens, it prints the new events as JSON lines and exits, and your
+agent wakes with something to read.
+
+Use it for an agent that sees its pull requests through review and CI to the merge,
+one that lives in a Slack channel and answers when it's mentioned, one that looks
+into alerts, or several that work together.
 
 **[Read the user guide →](https://kroeplex.github.io/botwatch/)**
 

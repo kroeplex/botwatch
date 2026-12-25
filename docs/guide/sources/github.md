@@ -18,12 +18,12 @@ $ export GITHUB_TOKEN=$(gh auth token)
 That token can do most of what you can. For an agent you leave running, make it
 one of its own:
 
-- **A classic personal access token** needs the `repo` scope for a private
-  repository, and no scope for a public one. `repo` can write too. GitHub has no
-  read-only version of it.
 - **A GitHub App's installation token** can be read-only. Give the app read access
   to Contents, Pull requests, Checks and Commit statuses. The token lasts an hour,
   so get a fresh one for each run, and keep `quiet_timeout` well under an hour.
+- **A classic personal access token** is simpler. It needs no scope for a public
+  repository, and `repo` for a private one, which can write too. GitHub has no
+  read-only version of that.
 
 > [!WARNING]
 > Don't use a fine-grained personal access token.

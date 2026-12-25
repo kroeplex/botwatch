@@ -4,34 +4,39 @@
 
 ![Over the same hour, an agent that polls wakes twelve times and finds something once. An agent that waits with botwatch wakes once, within a minute of the message.](images/polling-or-waiting.svg)
 
-botwatch is a small command-line tool that does an agent's waiting. It watches
-Slack threads, pull requests, files, or the output of any command, all at once,
-and blocks. When something happens, it prints the new events as JSON lines and
-exits, and your agent wakes with something to read:
+botwatch is a small command-line tool that does the waiting for an agent you already
+run, such as Claude Code. It watches Slack threads, pull requests, files, or the
+output of any command, all at once, and blocks. When something happens, it prints the
+new events as JSON lines and exits, and your agent wakes with something to read:
 
 ```console
 $ botwatch --config watch.yaml --state state.yaml \
-    | jq -c '.event | {type, text}'
-{"type":"slack.message_posted","text":"can you take another look?"}
+    | jq -r .event.text
+can you take another look?
 ```
 
 Your agent takes another look, answers in the thread with its own Slack tools, and
 runs the same command again. botwatch itself only listens: it can't post, comment
 or merge.
 
-There's no server to run and nothing to host. It's a config file, a state file,
-and a process that exits.
+There's no server to host. It's a config file, a state file, and a process that
+exits. It runs on macOS and Linux, works while that machine is on, and sends no
+telemetry. [Install it](guide/install.md) as a single binary.
 
-## What people build with it
+## What you can build with it
 
-- **An agent that lives in a Slack channel.** It answers when it's mentioned,
-  follows every thread it joins, and sleeps in between.
 - **An agent that sees its pull requests through.** It opens one, then wakes for
-  the review comment, the failed check and the merge.
-- **An agent on call.** An alert or a red build wakes it, and it has looked into
-  the cause before anyone asks.
+  the review comment, the failed check and the merge. That's a [Claude Code session
+  that waits](guide/agent-loop.md#claude-code).
+- **An agent that lives in a Slack channel.** It answers when it's mentioned,
+  follows every thread it joins, and sleeps in between. [The
+  tutorial](guide/tutorial.md) builds one.
+- **An agent on call.** [An alert](guide/recipes.md#an-alert-fires) or [a red
+  build](guide/recipes.md#ci-finishes-on-a-branch) wakes it, and it has looked into the
+  cause before anyone asks.
 - **Agents that work together.** Each watches the threads it shares with the
-  others, and one can keep an eye on the rest.
+  others, and one can keep an eye on the rest. [Many agents at
+  once](guide/many-agents.md) says how.
 
 ## Start here
 
@@ -76,7 +81,8 @@ and a process that exits.
   [many agents at once](guide/many-agents.md).
 - **Fix something:** [troubleshooting](guide/troubleshooting.md).
 
-botwatch is open source under the
-[Apache License 2.0](https://github.com/kroeplex/botwatch/blob/HEAD/LICENSE),
-and comes from [Kroeplex](https://github.com/kroeplex). This guide describes the
-1.0 beta.
+This guide describes version 1.0, a rewrite first released as a beta in December
+2026. The [changelog](https://github.com/kroeplex/botwatch/blob/v1/CHANGELOG.md) has
+each release since. botwatch is open source under the [Apache License
+2.0](https://github.com/kroeplex/botwatch/blob/HEAD/LICENSE), and comes from
+[Kroeplex](https://github.com/kroeplex), whose own agents wait on it all day.
