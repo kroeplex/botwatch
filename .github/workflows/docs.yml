@@ -1,0 +1,54 @@
+name: Docs
+on:
+  push
+permissions:
+  contents: read
+concurrency: # so that an older push can't publish over a newer one
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+
+  build:
+    name: docs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: mdbook@0.5.4,lychee@0.24.2
+      - name: Build the site and check its links
+        run: scripts/docs
+      - uses: actions/upload-artifact@v6
+        with:
+          name: site
+          path: target/site
+          include-hidden-files: true # `.nojekyll`
+          if-no-files-found: error
+
+  # The site is plain files on the `gh-pages` branch, a single commit replaced each time. GitHub
+  # Pages serves that branch, and any other static host could.
+  publish:
+    name: publish docs
+    if: github.ref == 'refs/heads/v1' || github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: publish-docs
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: site
+          path: site
+      - name: Push the site to gh-pages
+        working-directory: site
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git init --quiet --initial-branch gh-pages
+          git add --all
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit --quiet --message "Site built from ${GITHUB_SHA}"
+          git push --force \
+            "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages

@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="620" height="338" viewBox="0 0 480 262" role="img" aria-labelledby="title">
+  <title id="title">Polling compared with waiting</title>
+  <style>
+    :root { --bg: #f5f7f9; --panel: #ffffff; --ink: #1c2935; --muted: #586878; --line: #c3ced8; --watch: #0b6b62; --watch-soft: #cfe9e5; --wake: #b45309; --wake-text: #92400e; --wake-soft: #fbe3bd; --idle: #dde4ea; --bad: #b3372a; --bad-soft: #f8d9d4; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #18222b; --panel: #111920; --ink: #e3eaf0; --muted: #9aabba; --line: #3d4e5c; --watch: #6fd3c6; --watch-soft: #1f4a48; --wake: #f0b04e; --wake-text: #f0b04e; --wake-soft: #59401a; --idle: #2a3843; --bad: #f08d80; --bad-soft: #55302c; }
+    }
+    text { font: 14px system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
+    .title { font-size: 15px; font-weight: 650; }
+    .note { fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
+    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+    .watch { fill: var(--watch); }
+    .wake { fill: var(--wake-text); }
+    .bad { fill: var(--bad); }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+  </style>
+  <rect width="480" height="262" rx="12" fill="var(--bg)"/>
+
+  <!-- The moment something happens, through both lanes. -->
+  <path d="M297 42V232" stroke="var(--wake)" stroke-width="1.500" stroke-dasharray="3 4"/>
+  <circle cx="297" cy="34" r="6" fill="var(--wake)"/>
+  <text class="wake end" x="284" y="39">a message arrives</text>
+
+  <text class="title" x="28" y="78">An agent that polls</text>
+  <path d="M28 122H452" stroke="var(--line)"/>
+  <g fill="var(--bad-soft)" stroke="var(--bad)" stroke-opacity="0.550">
+    <rect x="28.0" y="92" width="16" height="30" rx="3"/>
+    <rect x="63.4" y="92" width="16" height="30" rx="3"/>
+    <rect x="98.8" y="92" width="16" height="30" rx="3"/>
+    <rect x="134.2" y="92" width="16" height="30" rx="3"/>
+    <rect x="169.6" y="92" width="16" height="30" rx="3"/>
+    <rect x="205.0" y="92" width="16" height="30" rx="3"/>
+    <rect x="240.4" y="92" width="16" height="30" rx="3"/>
+    <rect x="275.8" y="92" width="16" height="30" rx="3"/>
+    <rect x="346.6" y="92" width="16" height="30" rx="3"/>
+    <rect x="382.0" y="92" width="16" height="30" rx="3"/>
+    <rect x="417.4" y="92" width="16" height="30" rx="3"/>
+  </g>
+  <rect x="311.2" y="92" width="16" height="30" rx="3" fill="var(--wake)"/>
+  <text class="note" x="28" y="142">12 wakes an hour, each a full re-read</text>
+
+  <text class="title" x="28" y="184">An agent that waits with botwatch</text>
+  <path d="M28 206H452" stroke="var(--watch)" stroke-width="2"/>
+  <path d="M28.0 203v6 M36.6 203v6 M45.2 203v6 M53.8 203v6 M62.4 203v6 M71.0 203v6 M79.6 203v6 M88.2 203v6 M96.8 203v6 M105.4 203v6 M114.0 203v6 M122.6 203v6 M131.2 203v6 M139.8 203v6 M148.4 203v6 M157.0 203v6 M165.6 203v6 M174.2 203v6 M182.8 203v6 M191.4 203v6 M200.0 203v6 M208.6 203v6 M217.2 203v6 M225.8 203v6 M234.4 203v6 M243.0 203v6 M251.6 203v6 M260.2 203v6 M268.8 203v6 M277.4 203v6 M286.0 203v6 M294.6 203v6 M337.6 203v6 M346.2 203v6 M354.8 203v6 M363.4 203v6 M372.0 203v6 M380.6 203v6 M389.2 203v6 M397.8 203v6 M406.4 203v6 M415.0 203v6 M423.6 203v6 M432.2 203v6 M440.8 203v6 M449.4 203v6" stroke="var(--watch)" stroke-width="1.200" stroke-opacity="0.600"/>
+  <rect x="299" y="191" width="28" height="30" rx="3" fill="var(--wake)"/>
+  <text class="note" x="28" y="242">1 wake, within a minute. Waiting costs no tokens.</text>
+</svg>

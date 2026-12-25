@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="620" height="610" viewBox="0 0 480 472" role="img" aria-labelledby="title">
+  <title id="title">What stands between a stranger’s words and your accounts</title>
+  <style>
+    :root { --bg: #f5f7f9; --panel: #ffffff; --ink: #1c2935; --muted: #586878; --line: #c3ced8; --watch: #0b6b62; --watch-soft: #cfe9e5; --wake: #b45309; --wake-text: #92400e; --wake-soft: #fbe3bd; --idle: #dde4ea; --bad: #b3372a; --bad-soft: #f8d9d4; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #18222b; --panel: #111920; --ink: #e3eaf0; --muted: #9aabba; --line: #3d4e5c; --watch: #6fd3c6; --watch-soft: #1f4a48; --wake: #f0b04e; --wake-text: #f0b04e; --wake-soft: #59401a; --idle: #2a3843; --bad: #f08d80; --bad-soft: #55302c; }
+    }
+    text { font: 14px system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
+    .title { font-size: 15px; font-weight: 650; }
+    .note { fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
+    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+    .watch { fill: var(--watch); }
+    .wake { fill: var(--wake-text); }
+    .bad { fill: var(--bad); }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+  </style>
+  <rect width="480" height="472" rx="12" fill="var(--bg)"/>
+
+  <text class="title" x="28" y="36">Who can write what your agent reads</text>
+  <rect x="28" y="50" width="136" height="54" rx="8" fill="var(--panel)" stroke="var(--line)"/>
+  <text class="title mid" x="96" y="72">Slack</text>
+  <text class="mid" x="96" y="91">members, guests</text>
+  <rect x="172" y="50" width="136" height="54" rx="8" fill="var(--panel)" stroke="var(--line)"/>
+  <text class="title mid" x="240" y="72">Public PRs</text>
+  <text class="mid" x="240" y="91">anyone at all</text>
+  <rect x="316" y="50" width="136" height="54" rx="8" fill="var(--panel)" stroke="var(--line)"/>
+  <text class="title mid" x="384" y="72">Logs</text>
+  <text class="mid" x="384" y="91">anyone quoted</text>
+
+  <path d="M96 104V114H384V104M240 104V114" fill="none" stroke="var(--line)" stroke-width="2"/>
+  <path d="M240 114V134" stroke="var(--wake)" stroke-width="2"/>
+  <path d="M234 132L240 144L246 132Z" fill="var(--wake)"/>
+  <rect x="140" y="146" width="200" height="54" rx="8" fill="var(--watch-soft)" stroke="var(--watch)"/>
+  <text class="title mid watch" x="240" y="168">your filter</text>
+  <text class="mid watch" x="240" y="187">passes people you name</text>
+  <path d="M340 173H366" stroke="var(--bad)" stroke-width="2"/>
+  <path d="M364 167L376 173L364 179Z" fill="var(--bad)"/>
+  <text class="bad" x="384" y="170">the rest:</text>
+  <text class="bad" x="384" y="188">not read</text>
+
+  <path d="M240 202V222" stroke="var(--wake)" stroke-width="2"/>
+  <path d="M234 220L240 232L246 220Z" fill="var(--wake)"/>
+  <rect x="140" y="234" width="200" height="54" rx="8" fill="var(--wake-soft)" stroke="var(--wake)"/>
+  <text class="title mid wake" x="240" y="256">your agent</text>
+  <text class="mid wake" x="240" y="275">has no tokens</text>
+
+  <path d="M240 290V310" stroke="var(--wake)" stroke-width="2"/>
+  <path d="M234 308L240 320L246 308Z" fill="var(--wake)"/>
+  <text class="wake" x="256" y="309">may run only</text>
+  <rect x="140" y="322" width="200" height="54" rx="8" fill="var(--watch-soft)" stroke="var(--watch)"/>
+  <text class="title mid watch" x="240" y="344">narrow scripts</text>
+  <text class="mid watch" x="240" y="363">which load the tokens</text>
+
+  <path d="M240 378V398" stroke="var(--watch)" stroke-width="2"/>
+  <path d="M234 396L240 408L246 396Z" fill="var(--watch)"/>
+  <rect x="140" y="410" width="200" height="38" rx="8" fill="var(--panel)" stroke="var(--line)"/>
+  <text class="title mid" x="240" y="434">Slack, GitHub</text>
+</svg>

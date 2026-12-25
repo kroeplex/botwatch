@@ -1,0 +1,39 @@
+[book]
+title = "botwatch"
+description = "A command-line tool that wakes your AI agent when a pull request is reviewed, CI fails, or a Slack message arrives."
+language = "en"
+src = "."
+
+[build]
+build-dir = "../target/site"
+create-missing = false
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "navy"
+additional-css = ["theme/site.css"]
+additional-js = ["theme/site.js", "theme/widgets.js"]
+site-url = "/botwatch/" # where 404.html finds its styles; every other page uses relative links
+git-repository-url = "https://github.com/kroeplex/botwatch/tree/v1"
+edit-url-template = "https://github.com/kroeplex/botwatch/edit/v1/docs/{path}"
+no-section-label = true
+
+[output.html.print]
+enable = false
+
+[output.html.playground]
+runnable = false
+
+[output.html.fold]
+enable = false
+
+[output.html.search]
+limit-results = 20
+use-boolean-and = false
+boost-title = 3
+boost-hierarchy = 2
+
+# These are for people changing botwatch or writing a publisher. They crowd out the guide.
+[output.html.search.chapter]
+"design.md" = { enable = false }
+"doorbell.md" = { enable = false }

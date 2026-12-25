@@ -1,0 +1,239 @@
+# Keeping wakes few and useful
+
+Waiting is free, and waking isn't: every wake is a turn over your agent's whole
+context. Here's how to make each one worth it, in the order to try. Start by counting,
+since that tells you which of the rest you need.
+
+## See what woke you
+
+Have [`wait.sh`](agent-loop.md#write-the-wait) keep a copy of what it prints. Change its
+last line to these two:
+
+```bash
+mkdir -p wakes
+printf '%s\n' "$events" | tee "wakes/$(date +%s).jsonl"
+```
+
+The copies hold people's messages, so keep that directory out of any repository.
+
+A day later, count how many wakes each source and type of event had a part in:
+
+```console
+$ jq -r '"\(input_filename)\t\(.source)\t\(.event.type)"' \
+    wakes/*.jsonl | sort -u | cut -f 2- | sort | uniq -c | sort -rn
+      8 slack:C0123456789	slack.message_posted
+      2 github:octo-org/octo-repo#26	github.comment_posted
+      2 github:octo-org/octo-repo#26	github.checks_concluded
+      1 github:octo-org/octo-repo#26	github.review_submitted
+      1 github:octo-org/octo-repo#26	github.head_changed
+```
+
+To see who was behind them, put `.event.username // .event.user` in place of
+`.event.type`. Here, that shows a deploy bot behind six of the eight Slack
+wakes.
+
+Take the top line and ask what the agent did about it. If the answer is nothing,
+skip those events. If it's something that could have waited, batch them.
+
+## Skip what you'd ignore
+
+Slack and GitHub sources take `exclude`, rules for what to drop. Files, Pub/Sub
+subscriptions and [commands that print JSON](sources/command.md) take `include`,
+rules for what to keep.
+
+```yaml
+defaults:
+  slack:
+    exclude:
+      - {bot_id: B0123BOT}                     # the agent itself
+      - {username: deploy-bot, text: staging}  # only production deploys matter
+  github:
+    exclude:
+      - {user: 'octo-coverage[bot]'}
+      - {type: github.head_changed}
+```
+
+To match a rule, an event must match every field in it, and one matching rule is
+enough. So the second Slack rule drops the deploy bot's posts about staging, but
+not its posts about production, nor a colleague's question about staging.
+
+`include` combines the same way. This keeps an agent's finished turns, and any
+error:
+
+```yaml
+sources:
+  - type: file
+    path: /home/me/agent/session.jsonl
+    include:
+      - {type: assistant, message.stop_reason: end_turn}
+      - {type: error}
+```
+
+Patterns are regular expressions, and the two kinds of rule match differently:
+
+- `text` in an `exclude` rule matches **anywhere**. `text: deploy` also drops
+  "The redeployed build is broken".
+- An `include` pattern must match the **whole** value. `type: assist` doesn't
+  match `assistant`.
+
+Patterns have no lookaheads, so there's no simple rule for "everything except".
+[`jq` can do that](#filter-what-rules-cant).
+
+### Try a rule on the past
+
+Put one source and its rule in a scratch config, with a `start_after` from before
+the events you want to test it on, and run it without `--state`. It prints everything the
+rule lets through, and saves nothing.
+
+```yaml
+quiet_timeout: 5s
+linger: 0s
+sources:
+  - type: slack
+    conversation: C0123456789
+    start_after: '1785600000.000000'
+    exclude:
+      - {bot_id: B0123BOT}
+      - {username: deploy-bot, text: staging}
+```
+
+```console
+$ botwatch --config try.yaml \
+    | jq -r '"\(.event.username // .event.user): \(.event.text)"'
+U0456ABC: Has 2.4.2 been deployed to staging?
+deploy-bot: Deployed 2.4.2 to production
+U0456ABC: Thanks!
+```
+
+For a pull request, `start_after` is a time. For a file, `0` is its beginning.
+
+**When not to.** Nothing tells you what a rule dropped, so one that's too wide
+looks like a quiet day. Skip bots and event types rather than people. Take most
+care with Pub/Sub, where a message that no rule matches is removed from the
+subscription.
+
+### Filter what rules can't
+
+`jq` can test anything in an event. This wakes the agent for a channel message only when it's
+mentioned, or for a keyword, and still for everything in the threads it watches.
+Give it to [`wait.sh`](agent-loop.md#write-the-wait) as its `filter`:
+
+```bash
+filter='select(
+  (.event.type | startswith("slack.message_") | not)
+  or (.source | contains("/"))
+  or (.event.text | test("<@U0123BOT>|checkout"; "i"))
+)'
+```
+
+A thread's source has a `/` in its key, and a channel's doesn't. To use two filters,
+join them with `|`.
+
+## Read less per wake
+
+Some records are far bigger than what your agent needs from them. One line of a
+transcript can hold a whole test log. `fields` cuts each record down to the paths
+you name:
+
+```yaml
+sources:
+  - type: file
+    path: /home/me/agent/session.jsonl
+    fields: [uuid, type, message.stop_reason]
+```
+
+```console
+$ botwatch --config watch.yaml --state state.yaml | jq -c .event.record
+{"uuid":"a2","type":"assistant","message":{"stop_reason":"end_turn"}}
+{"uuid":"e1","type":"error"}
+```
+
+It works where `include` does. Keep an id, so that the agent can look up the
+rest.
+
+**When not to.** If the agent opens the file after every wake to read what you
+cut, you've added a step. Keep that field too.
+
+## Batch a busy source: `linger` or `delay`?
+
+![Two timers over the same 31 events. A 5-second linger wakes the agent 10 times. A 30-second delay wakes it twice.](../images/linger-delay.svg)
+
+**`linger` belongs to the run.** It gathers a short burst from every source, then
+ends the wait. On a source that never pauses, each run ends a few seconds after
+it starts.
+
+**`delay` belongs to one source.** That source holds what it finds, and reports
+it all once the delay is up, counted from the first event. The other sources wake
+the agent as promptly as ever.
+
+To see the difference, add a line a second to a file for a minute. With the
+default linger, that's about a dozen wakes. With `delay: 60s` as well, it's one.
+
+A busy feed usually wants all three: `include` to keep what matters, `fields` to
+trim it, and `delay` to batch it.
+
+```yaml
+sources:
+  - type: pubsub
+    subscription: projects/my-project/subscriptions/helper-findings
+    include: [{data.severity: HIGH|CRITICAL}]
+    fields: [data.id, data.severity, data.resource]
+    delay: 10m
+```
+
+**When not to.** A delay holds the urgent event as long as the dull one, so leave
+it off anything that needs a prompt answer. Slack and GitHub sources don't take
+one. For them, raise the linger to 20 or 30 seconds, knowing that it holds up
+every source's events.
+
+## Match `quiet_timeout` to your prompt cache
+
+Many model providers cache the start of a prompt, and charge far less to read it
+again than to read it afresh. The cache expires after a while, and each use starts
+the time again. So a [heartbeat](runs.md#the-quiet-timeout-is-a-heartbeat) that comes
+in time costs a little, and keeps the next real wake cheap.
+
+How long the cache lasts depends on your account and settings. Claude Code
+[uses an hour](https://code.claude.com/docs/en/prompt-caching#which-ttl-each-request-gets)
+on a Claude subscription, and five minutes with an API key unless you ask for more.
+
+A heartbeat takes about three requests: the agent reads the output, starts the next
+wait, and stops. Letting the cache expire costs one full-price read. At [Anthropic's
+prices](https://platform.claude.com/docs/en/about-claude/pricing#prompt-caching), that's
+as much as at least six heartbeats with an hour's cache, or about four with a
+five-minute one. That decides it:
+
+| Your cache lasts | Keep it warm |
+| --- | --- |
+| An hour | While the next event is likely to come within about six hours, such as during a working day. Set `quiet_timeout: 55m`, and let the agent take its heartbeats. |
+| Five minutes | Hardly ever. It pays only if something happens every quarter of an hour. |
+
+The rest of the time, let quiet runs pass without waking the agent, as
+[`wait.sh`](agent-loop.md#write-the-wait) does. To keep the cache warm, add this line to
+it, just above `done`:
+
+```bash
+  [ -n "$all" ] || events='{"seq":0,"heartbeat":true}'
+```
+
+A run that had nothing to print then wakes the agent with that. If you use a `filter`,
+though, each event it drops starts the `quiet_timeout` again, so in a busy channel the
+heartbeat comes too late to help.
+
+## Stop watching what's gone quiet
+
+A quiet source doesn't wake anyone, but it still costs API calls, and a finished
+thread can come back with something you've stopped caring about. With
+`quiet_after`, botwatch points out the ones to drop:
+
+```yaml
+defaults:
+  slack: {quiet_after: 3d}
+```
+
+The report never ends the wait. It comes along with the next wake, and the
+agent decides whether to run `botwatch remove`.
+[Managing the watch set](watch-set.md) has the whole cycle.
+
+**When not to.** Leave it off sources that are meant to be silent, such as
+alerts.

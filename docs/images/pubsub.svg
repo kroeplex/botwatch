@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="620" height="532" viewBox="0 0 480 412" role="img" aria-labelledby="title">
+  <title id="title">An alert's way to two agents</title>
+  <style>
+    :root { --bg: #f5f7f9; --panel: #ffffff; --ink: #1c2935; --muted: #586878; --line: #c3ced8; --watch: #0b6b62; --watch-soft: #cfe9e5; --wake: #b45309; --wake-text: #92400e; --wake-soft: #fbe3bd; --idle: #dde4ea; --bad: #b3372a; --bad-soft: #f8d9d4; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #18222b; --panel: #111920; --ink: #e3eaf0; --muted: #9aabba; --line: #3d4e5c; --watch: #6fd3c6; --watch-soft: #1f4a48; --wake: #f0b04e; --wake-text: #f0b04e; --wake-soft: #59401a; --idle: #2a3843; --bad: #f08d80; --bad-soft: #55302c; }
+    }
+    text { font: 14px system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
+    .title { font-size: 15px; font-weight: 650; }
+    .note { fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
+    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+    .watch { fill: var(--watch); }
+    .wake { fill: var(--wake-text); }
+    .bad { fill: var(--bad); }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+  </style>
+  <defs>
+    <marker id="amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--wake)"/></marker>
+  </defs>
+  <rect width="480" height="412" rx="12" fill="var(--bg)"/>
+
+  <rect x="140" y="24" width="200" height="40" rx="8" fill="var(--panel)" stroke="var(--line)"/>
+  <text class="title mid" x="240" y="49">Cloud Monitoring</text>
+  <path d="M240 64V108" stroke="var(--wake)" stroke-width="2" marker-end="url(#amber)"/>
+  <text class="wake" x="252" y="91">an alert fires</text>
+
+  <rect x="140" y="110" width="200" height="40" rx="8" fill="var(--panel)" stroke="var(--line)"/>
+  <text class="mid" x="240" y="135">topic <tspan class="code">alerts</tspan></text>
+  <g fill="none" stroke="var(--wake)" stroke-width="2">
+    <path d="M200 150C200 184 128 166 128 204" marker-end="url(#amber)"/>
+    <path d="M280 150C280 184 352 166 352 204" marker-end="url(#amber)"/>
+  </g>
+  <text class="mid wake" x="240" y="186">a copy each</text>
+
+  <g fill="var(--panel)" stroke="var(--line)">
+    <rect x="28" y="206" width="200" height="56" rx="8"/>
+    <rect x="252" y="206" width="200" height="56" rx="8"/>
+  </g>
+  <text class="mid" x="128" y="229">subscription</text>
+  <text class="mid" x="352" y="229">subscription</text>
+  <text class="mid code" x="128" y="249">helper-alerts</text>
+  <text class="mid code" x="352" y="249">reviewer-alerts</text>
+  <path d="M128 262V292" stroke="var(--wake)" stroke-width="2" marker-end="url(#amber)"/>
+  <path d="M352 262V292" stroke="var(--wake)" stroke-width="2" marker-end="url(#amber)"/>
+
+  <g fill="var(--watch-soft)" stroke="var(--watch)">
+    <rect x="58" y="294" width="140" height="36" rx="8"/>
+    <rect x="282" y="294" width="140" height="36" rx="8"/>
+  </g>
+  <text class="mid watch" x="128" y="317">botwatch</text>
+  <text class="mid watch" x="352" y="317">botwatch</text>
+  <path d="M128 330V356" stroke="var(--wake)" stroke-width="2" marker-end="url(#amber)"/>
+  <path d="M352 330V356" stroke="var(--wake)" stroke-width="2" marker-end="url(#amber)"/>
+
+  <g fill="var(--wake-soft)" stroke="var(--wake)">
+    <rect x="58" y="358" width="140" height="36" rx="8"/>
+    <rect x="282" y="358" width="140" height="36" rx="8"/>
+  </g>
+  <text class="mid wake" x="128" y="381">helper wakes</text>
+  <text class="mid wake" x="352" y="381">reviewer wakes</text>
+</svg>
