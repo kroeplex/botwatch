@@ -64,7 +64,7 @@ $ mkdir helper && cd helper
 
 [Slack](sources/slack.md#get-a-token) has more on tokens and scopes.
 
-## 2. Set the tokens, and find two IDs
+## 2. Set the tokens, and find three IDs
 
 botwatch and both scripts read the tokens from the environment. Set them in the
 terminal you'll use for the rest of this page:
@@ -77,23 +77,27 @@ export GITHUB_TOKEN=$(gh auth token)
 The second line borrows the token `gh` already has. For a helper you leave running,
 [give it one of its own](sources/github.md#get-a-token).
 
-Now ask Slack for the bot's user ID:
+Now ask Slack for the bot's own two IDs:
 
 ```console
-$ curl -s -H "Authorization: Bearer $SLACK_TOKEN" https://slack.com/api/auth.test | jq -r .user_id
+$ curl -s -H "Authorization: Bearer $SLACK_TOKEN" https://slack.com/api/auth.test | jq -r '.user_id, .bot_id'
 U0123BOT
+B0123BOT
 ```
+
+The first, its user ID, is what a mention of it contains. The second is on
+everything it posts.
 
 The channel's ID is in the link to any message in it:
 `https://example.slack.com/archives/C0123456789/p1785600000000200`. Use your own
-two IDs wherever this page has `U0123BOT` and `C0123456789`.
+IDs wherever this page has `U0123BOT`, `B0123BOT` and `C0123456789`.
 
 ## 3. Watch the channel
 
 ```console
 $ botwatch add --config watch.yaml slack C0123456789
 added slack:C0123456789
-$ botwatch defaults --config watch.yaml slack --exclude '{user: U0123BOT}'
+$ botwatch defaults --config watch.yaml slack --exclude '{bot_id: B0123BOT}'
 updated defaults for slack
 ```
 
@@ -156,7 +160,7 @@ of this script.
 
 ## 5. Tell the agent its job
 
-Save this as `instructions.md`, with your bot's ID in the first paragraph:
+Save this as `instructions.md`, with your bot's user ID in the first paragraph:
 
 ```markdown
 You are @helper, a bot in our team's Slack. In messages, your name appears as
@@ -177,7 +181,7 @@ wait or poll. People hear you only through `say.sh`:
 
 That's a message that mentions you, or any message in a thread you're watching.
 Do nothing about other messages. THREAD is the message's `thread_ts`, or its
-`ts` if that's null. If they ask you to watch a pull request:
+`ts` if that's null. If they ask about a pull request:
 
 1. Watch the thread, from the message's `ts`, and the pull request, from its
    `time`:
@@ -197,8 +201,8 @@ answer.
 ## When something happens on it
 
 Tell the thread that asked, if it's what they're waiting for or they need to do
-something about it. Keep quiet about the rest. Once it's merged or closed, say
-so, then stop watching both:
+something about it. Keep quiet about the rest. Once it's merged or closed, say so,
+and that anything new goes in the channel. Then stop watching both:
 
     botwatch remove --config watch.yaml github:OWNER/REPO#NUMBER slack:CHANNEL/THREAD
 
@@ -259,7 +263,9 @@ done
   events aren't acknowledged, and the next run hands them over again.
 
 The script runs botwatch, not the agent, when nothing happens, so a quiet night
-costs no turns. An agent can also wait [inside one long session](agent-loop.md).
+costs no turns. What arrives while the agent is working waits for its next wake. An
+agent that waits [inside one long session](agent-loop.md#claude-code) can hear it
+sooner.
 
 ## 7. Try it
 
@@ -277,6 +283,22 @@ note. Work through these in Slack and on your pull request:
 | Let the checks finish | About a minute: the result, in the thread |
 | Ask "has anyone reviewed it?" in the thread, with no mention | 15 to 35 seconds: an answer |
 | Merge it, or close it | About a minute: a last word, and it stops watching |
+
+In a test with these instructions, it went like this:
+
+> **Ada:** @helper can you keep an eye on #26 and tell me when CI's green?
+>
+> **helper:** Watching #26 (Wait for the cart before checkout), and I'll tell you
+> here when CI's green. Right now it's open, `lint` and `test` are still running, and
+> it still needs a review.
+>
+> **helper:** @Ada CI's green on #26 now (`lint` and `test` passed on `14cb5d7`). It
+> still needs a review before it's approved.
+>
+> **Ada:** has anyone reviewed it?
+>
+> **helper:** Not yet: there are no reviews on #26, and nobody has been requested as a
+> reviewer. It's still waiting on a required review.
 
 In another terminal, look at `watch.yaml` after the second step and after the
 last. The thread and the pull request appear, and then they're gone.
