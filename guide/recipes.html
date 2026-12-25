@@ -1,0 +1,517 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Recipes: CI, deploys, alerts - botwatch</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="A command-line tool that wakes your AI agent when a pull request is reviewed, CI fails, or a Slack message arrives.">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon-c0371bc3.svg">
+        <link rel="stylesheet" href="../css/variables-8adf115d.css">
+        <link rel="stylesheet" href="../css/general-e96d0476.css">
+        <link rel="stylesheet" href="../css/chrome-d279d366.css">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../fonts/fonts-2e5ce930.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="../highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="../tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="../ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="../theme/site-4dd58884.css">
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../";
+            const default_light_theme = "light";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "../searchindex-cf86eaff.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../toc-30cb7059.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">botwatch</h1>
+
+                    <div class="right-buttons">
+                        <a href="https://github.com/kroeplex/botwatch/tree/v1" title="Git repository" aria-label="Git repository">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/kroeplex/botwatch/edit/v1/docs/./guide/recipes.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <span class=fa-svg id="git-edit-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M421.7 220.3l-11.3 11.3-22.6 22.6-205 205c-6.6 6.6-14.8 11.5-23.8 14.1L30.8 511c-8.4 2.5-17.5 .2-23.7-6.1S-1.5 489.7 1 481.2L38.7 353.1c2.6-9 7.5-17.2 14.1-23.8l205-205 22.6-22.6 11.3-11.3 33.9 33.9 62.1 62.1 33.9 33.9zM96 353.9l-9.3 9.3c-.9 .9-1.6 2.1-2 3.4l-25.3 86 86-25.3c1.3-.4 2.5-1.1 3.4-2l9.3-9.3H112c-8.8 0-16-7.2-16-16V353.9zM453.3 19.3l39.4 39.4c25 25 25 65.5 0 90.5l-14.5 14.5-22.6 22.6-11.3 11.3-33.9-33.9-62.1-62.1L314.3 67.7l11.3-11.3 22.6-22.6 14.5-14.5c25-25 65.5-25 90.5 0z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="recipes-ci-deploys-alerts"><a class="header" href="#recipes-ci-deploys-alerts">Recipes: CI, deploys, alerts</a></h1>
+<p>Copy a command, change the names, and your agent’s next run wakes for it. Each
+recipe adds a <a href="sources/command.html">command source</a>: botwatch runs a command every
+so often, or keeps one running, and reports what’s new.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Tell me when…</th><th>Checks with</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>On GitHub</strong></td><td></td></tr>
+<tr><td><a href="#ci-finishes-on-a-branch">CI finishes on a branch</a></td><td><code>gh</code></td></tr>
+<tr><td><a href="#an-issue-or-pull-request-is-opened">An issue or pull request is opened</a></td><td><code>gh</code></td></tr>
+<tr><td><a href="#a-pull-request-is-merged-and-nothing-before-that">A pull request is merged, and nothing before that</a></td><td><code>gh</code></td></tr>
+<tr><td><a href="#a-release-is-published">A release is published</a></td><td><code>gh</code></td></tr>
+<tr><td><a href="#youre-given-access-to-a-repository">You’re given access to a repository</a></td><td><code>gh</code></td></tr>
+<tr><td><strong>Deploys and websites</strong></td><td></td></tr>
+<tr><td><a href="#a-deploy-changes-the-version">A deploy changes the version</a></td><td><code>curl</code>, <code>jq</code></td></tr>
+<tr><td><a href="#a-site-goes-down-or-comes-back">A site goes down or comes back</a></td><td><code>curl</code></td></tr>
+<tr><td><a href="#a-feed-has-a-new-post">A feed has a new post</a></td><td><code>curl</code>, <code>xmllint</code></td></tr>
+<tr><td><a href="#a-certificate-is-about-to-expire">A certificate is about to expire</a></td><td><code>openssl</code></td></tr>
+<tr><td><a href="#a-kubernetes-rollout-finishes-or-gets-stuck">A Kubernetes rollout finishes or gets stuck</a></td><td><code>kubectl</code></td></tr>
+<tr><td><strong>On a machine</strong></td><td></td></tr>
+<tr><td><a href="#a-container-starts-or-dies">A container starts or dies</a></td><td><code>docker</code></td></tr>
+<tr><td><a href="#a-service-logs-an-error">A service logs an error</a></td><td><code>journalctl</code>, or <code>tail</code> and <code>jq</code></td></tr>
+<tr><td><a href="#a-nightly-job-on-another-machine-ends">A nightly job on another machine ends</a></td><td><code>ssh</code></td></tr>
+<tr><td><a href="#a-file-arrives-or-changes">A file arrives or changes</a></td><td><code>find</code>, <code>jq</code></td></tr>
+<tr><td><a href="#a-disk-fills-up-or-a-queue-backs-up">A disk fills up, or a queue backs up</a></td><td><code>python3</code>, <code>redis-cli</code></td></tr>
+<tr><td><strong>From other tools</strong></td><td></td></tr>
+<tr><td><a href="#a-row-lands-in-a-database">A row lands in a database</a></td><td><code>psql</code></td></tr>
+<tr><td><a href="#an-alert-fires">An alert fires</a></td><td><code>curl</code>, <code>jq</code></td></tr>
+<tr><td><a href="#its-nine-in-the-morning">It’s nine in the morning</a></td><td><code>date</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>Three things hold for all of them:</p>
+<ul>
+<li><strong>Try it by hand first.</strong> Run what comes after <code>--</code> in your terminal. What it
+prints is what your agent will hear about. A stream prints until you press
+Ctrl-C.</li>
+<li><strong>The first poll is silent.</strong> It only notes how things stand. A recipe with a
+<code>--start-after</code> speaks up at once if the answer is anything else. To see an
+event straight away from another poll, give it <code>--start-after ''</code>, or <code>'[]'</code> if
+it has <code>--format json</code>.</li>
+<li><strong>It runs as you.</strong> <code>gh</code>, <code>kubectl</code> and <code>docker</code> use the login they have in
+your terminal, and a <code>GITHUB_TOKEN</code> in botwatch’s environment overrides <code>gh</code>’s
+own.</li>
+</ul>
+<p>Each event is shown cut down to what the command found, with long ones wrapped.</p>
+<h2 id="on-github"><a class="header" href="#on-github">On GitHub</a></h2>
+<p>To follow one pull request, its reviews and its checks, use the
+<a href="sources/github.html">GitHub source</a> instead.</p>
+<h3 id="ci-finishes-on-a-branch"><a class="header" href="#ci-finishes-on-a-branch">CI finishes on a branch</a></h3>
+<pre><code class="language-bash">botwatch add --config watch.yaml command main-ci --format json -- \
+    gh run list --repo octo-org/octo-repo --branch main --event push \
+    --limit 100 --json databaseId,attempt,workflowName,status,conclusion,url \
+    --jq '.[] | select(.status == "completed")
+        | {id: "\(.databaseId)/\(.attempt)", conclusion, url,
+           workflow: .workflowName}'
+</code></pre>
+<pre><code class="language-json">{"record":{"conclusion":"success","id":"51714088558/1",
+  "url":"https://github.com/octo-org/octo-repo/actions/runs/51714088558",
+  "workflow":"Tests"}}
+</code></pre>
+<p>The attempt is in the <code>id</code> so that a re-run counts as new, and <code>--limit 100</code>
+keeps a slow run on the list until it finishes. <code>--event push</code> leaves out scheduled
+runs, and those of pull requests from a branch of the same name. To hear only about failures, put
+<code>--include 'conclusion=failure|timed_out'</code> before the <code>--</code>.</p>
+<h3 id="an-issue-or-pull-request-is-opened"><a class="header" href="#an-issue-or-pull-request-is-opened">An issue or pull request is opened</a></h3>
+<pre><code class="language-bash">botwatch add --config watch.yaml command new-issues --format json -- \
+    gh api 'repos/octo-org/octo-repo/issues?state=all&amp;per_page=30' \
+    --jq '.[] | {id: .number, title, user: .user.login, url: .html_url}'
+</code></pre>
+<pre><code class="language-json">{"record":{"id":27,"title":"Checkout times out on slow networks",
+  "url":"https://github.com/octo-org/octo-repo/issues/27","user":"octocat"}}
+</code></pre>
+<p>GitHub lists pull requests as issues too, newest first. <code>state=all</code> matters: in a
+list of open ones, closing one pulls an older one in, and it would look new. If more than
+30 could be opened while your agent is off, raise <code>per_page</code>, up to 100.</p>
+<h3 id="a-pull-request-is-merged-and-nothing-before-that"><a class="header" href="#a-pull-request-is-merged-and-nothing-before-that">A pull request is merged, and nothing before that</a></h3>
+<p>For one your work depends on, whose discussion doesn’t concern you:</p>
+<pre><code class="language-bash">botwatch add --config watch.yaml command pr-26-state \
+    --poll-interval 10m --start-after OPEN -- \
+    gh pr view 26 --repo octo-org/octo-repo --json state --jq .state
+</code></pre>
+<pre><code class="language-json">{"output":"MERGED"}
+</code></pre>
+<p>It prints <code>CLOSED</code> if the pull request is closed without merging.</p>
+<h3 id="a-release-is-published"><a class="header" href="#a-release-is-published">A release is published</a></h3>
+<pre><code class="language-bash">botwatch add --config watch.yaml command new-release --poll-interval 15m -- \
+    gh api repos/octo-org/octo-repo/releases/latest --jq .tag_name
+</code></pre>
+<pre><code class="language-json">{"output":"v2.5.0"}
+</code></pre>
+<p><code>releases/latest</code> leaves out drafts and prereleases.</p>
+<h3 id="youre-given-access-to-a-repository"><a class="header" href="#youre-given-access-to-a-repository">You’re given access to a repository</a></h3>
+<pre><code class="language-bash">botwatch add --config watch.yaml command repo-access --start-after false -- \
+    gh api repos/octo-org/octo-repo --jq .permissions.push
+</code></pre>
+<pre><code class="language-json">{"output":"true"}
+</code></pre>
+<p>GitHub answers 404 until you can see a private repository, so those polls fail,
+which doesn’t wake your agent. <code>--start-after false</code> makes the first <code>true</code> news,
+even if it’s the first answer of any kind. For access to Google Cloud, use the
+<a href="sources/google-cloud.html"><code>gcp_iam</code> source</a>.</p>
+<h2 id="deploys-and-websites"><a class="header" href="#deploys-and-websites">Deploys and websites</a></h2>
+<h3 id="a-deploy-changes-the-version"><a class="header" href="#a-deploy-changes-the-version">A deploy changes the version</a></h3>
+<pre><code class="language-bash">botwatch add --config watch.yaml command live-version --poll-interval 30s -- \
+    bash -o pipefail -c 'curl -fsS -m 10 https://example.com/version.json |
+        jq -r .version'
+</code></pre>
+<pre><code class="language-json">{"output":"2.4.2"}
+</code></pre>
+<p><code>curl -f</code> fails on an error page, and <code>pipefail</code> passes the failure on. So an
+outage in mid-deploy is a failed poll, not a new version.</p>
+<h3 id="a-site-goes-down-or-comes-back"><a class="header" href="#a-site-goes-down-or-comes-back">A site goes down or comes back</a></h3>
+<pre><code class="language-bash">botwatch add --config watch.yaml command site-health --start-after up -- \
+    sh -c 'curl -fs -o /dev/null -m 5 --retry 2 --retry-all-errors \
+        https://example.com/health &amp;&amp; echo up || echo down'
+</code></pre>
+<pre><code class="language-json">{"output":"down"}
+</code></pre>
+<p>It prints a word either way and always exits 0, since here the failure is the
+news. The retries keep one dropped request from waking anyone. It can’t tell the site’s
+trouble from your own network’s.</p>
+<h3 id="a-feed-has-a-new-post"><a class="header" href="#a-feed-has-a-new-post">A feed has a new post</a></h3>
+<pre><code class="language-bash">botwatch add --config watch.yaml command blog --poll-interval 15m -- \
+    bash -o pipefail -c 'curl -fsSL -m 20 https://example.com/blog/rss.xml |
+        xmllint --xpath "concat(//item[1]/title, \" \", //item[1]/link)" -'
+</code></pre>
+<pre><code class="language-json">{"output":"Moving to queues https://example.com/blog/moving-to-queues"}
+</code></pre>
+<p>It watches the newest post, so two within 15 minutes are one event. For a page
+with no feed, replace <code>xmllint</code> with a <code>grep -o</code> for the words you care about,
+since whole pages change for no reason.</p>
+<h3 id="a-certificate-is-about-to-expire"><a class="header" href="#a-certificate-is-about-to-expire">A certificate is about to expire</a></h3>
+<pre><code class="language-bash">botwatch add --config watch.yaml command certificate \
+    --poll-interval 6h --start-after ok -- \
+    sh -c 'cert=$(openssl s_client -connect example.com:443 \
+        -servername example.com &lt;/dev/null 2&gt;/dev/null | openssl x509) || exit
+      echo "$cert" | openssl x509 -noout -checkend 1209600 &gt;/dev/null \
+        &amp;&amp; echo ok || echo expires within 14 days'
+</code></pre>
+<pre><code class="language-json">{"output":"expires within 14 days"}
+</code></pre>
+<p><code>1209600</code> is 14 days in seconds. If the server doesn’t answer, <code>|| exit</code> makes
+that a failed poll, rather than a certificate about to expire.</p>
+<h3 id="a-kubernetes-rollout-finishes-or-gets-stuck"><a class="header" href="#a-kubernetes-rollout-finishes-or-gets-stuck">A Kubernetes rollout finishes or gets stuck</a></h3>
+<pre><code class="language-bash">botwatch add --config watch.yaml command web-rollout --poll-interval 15s -- \
+    kubectl get deployment web --namespace shop \
+    -o jsonpath='{.status.conditions[?(@.type=="Progressing")].reason} {.spec.template.spec.containers[*].image}'
+</code></pre>
+<pre><code class="language-json">{"output":"ReplicaSetUpdated octo/web:2.4.2"}
+{"output":"NewReplicaSetAvailable octo/web:2.4.2"}
+</code></pre>
+<p><code>NewReplicaSetAvailable</code> means it finished, and <code>ProgressDeadlineExceeded</code> that it
+got stuck. Pod counts would wake your agent at every step in between.</p>
+<h2 id="on-a-machine"><a class="header" href="#on-a-machine">On a machine</a></h2>
+<h3 id="a-container-starts-or-dies"><a class="header" href="#a-container-starts-or-dies">A container starts or dies</a></h3>
+<pre><code class="language-bash">botwatch add --config watch.yaml command containers --mode stream \
+    --id-field timeNano --start-after "$(date +%s)000000000" \
+    --field Action --field Actor.Attributes -- \
+    sh -c 'since="${BOTWATCH_CURSOR%?????????}.${BOTWATCH_CURSOR#??????????}"
+      exec docker events --since "$since" ${BOTWATCH_ONCE:+--until 0s} \
+        --filter type=container --filter event=start --filter event=die \
+        --format "{{json .}}"'
+</code></pre>
+<pre><code class="language-json">{"record":{"Action":"die","Actor":{"Attributes":{"exitCode":"137",
+  "image":"octo/web:2.4.2","name":"web"}}}}
+{"record":{"Action":"start","Actor":{"Attributes":{
+  "image":"octo/web:2.4.2","name":"web"}}}}
+</code></pre>
+<p>A stream catches a container that dies and restarts between two polls. Each run
+asks Docker for what happened since the last event, a time that Docker wants with
+a dot before the nanoseconds. To try it by hand, set <code>BOTWATCH_CURSOR</code> to the
+value <code>--start-after</code> has here.</p>
+<h3 id="a-service-logs-an-error"><a class="header" href="#a-service-logs-an-error">A service logs an error</a></h3>
+<p>With systemd:</p>
+<pre><code class="language-bash">botwatch add --config watch.yaml command app-errors --mode stream \
+    --id-field __CURSOR --field MESSAGE -- \
+    sh -c 'if [ -n "$BOTWATCH_CURSOR" ]; then
+        set -- --no-tail --after-cursor="$BOTWATCH_CURSOR"
+      else set -- -n 1; fi
+      [ -n "$BOTWATCH_ONCE" ] || set -- "$@" --follow
+      exec journalctl -u app -p err -o json "$@"'
+</code></pre>
+<pre><code class="language-json">{"record":{"MESSAGE":"checkout: cart 5512 timed out"}}
+</code></pre>
+<p>The first run reports the newest error already there, which gives the stream its
+place. From then on it misses nothing, even between runs.</p>
+<p>For a log in a file, on any system, use
+<a href="sources/command.html#follow-a-stream"><code>follow.sh</code></a>, which also remembers its place. If
+the log is already JSON lines, use a <a href="sources/file.html">file source</a>.</p>
+<h3 id="a-nightly-job-on-another-machine-ends"><a class="header" href="#a-nightly-job-on-another-machine-ends">A nightly job on another machine ends</a></h3>
+<pre><code class="language-bash">botwatch add --config watch.yaml command backup --poll-interval 10m -- \
+    ssh -o BatchMode=yes -o ConnectTimeout=10 backup.example.com \
+    'tail -n 1 /var/log/backup.log'
+</code></pre>
+<pre><code class="language-json">{"output":"2026-08-01 02:14 finished, 41 GB"}
+</code></pre>
+<p>The line has to hold the date. If all it said was <code>finished</code>, every night would look the
+same, and only the first would be news.</p>
+<h3 id="a-file-arrives-or-changes"><a class="header" href="#a-file-arrives-or-changes">A file arrives or changes</a></h3>
+<pre><code class="language-bash">botwatch add --config watch.yaml command inbox --format json \
+    --poll-interval 10s --delay 10s -- \
+    bash -o pipefail -c 'find /home/me/inbox -type f -exec cksum {} + |
+        jq -Rc "{id: .}"'
+</code></pre>
+<pre><code class="language-json">{"record":{"id":"1915328460 9 /home/me/inbox/orders 2026.csv"}}
+</code></pre>
+<p>The <code>id</code> is a checksum, a size and a path, so a file is new whenever its contents
+are. The <code>delay</code> gives a file that’s still being written time to finish. One that takes
+longer is reported again when it’s done.</p>
+<h3 id="a-disk-fills-up-or-a-queue-backs-up"><a class="header" href="#a-disk-fills-up-or-a-queue-backs-up">A disk fills up, or a queue backs up</a></h3>
+<pre><code class="language-bash">botwatch add --config watch.yaml command disk \
+    --poll-interval 5m --start-after ok -- \
+    python3 -c 'import shutil; d = shutil.disk_usage("/")
+print("nearly full" if d.free &lt; 0.1 * d.total else "ok")'
+</code></pre>
+<pre><code class="language-json">{"output":"nearly full"}
+</code></pre>
+<p>It prints a word, not the number, which would change at every poll. A queue works
+the same way:</p>
+<pre><code class="language-bash">botwatch add --config watch.yaml command jobs-queue --start-after ok -- \
+    sh -c 'n=$(redis-cli llen jobs) || exit
+      [ "$n" -gt 100 ] &amp;&amp; echo backed up || echo ok'
+</code></pre>
+<pre><code class="language-json">{"output":"backed up"}
+</code></pre>
+<h2 id="from-other-tools"><a class="header" href="#from-other-tools">From other tools</a></h2>
+<h3 id="a-row-lands-in-a-database"><a class="header" href="#a-row-lands-in-a-database">A row lands in a database</a></h3>
+<pre><code class="language-bash">botwatch add --config watch.yaml command failed-orders --format json -- \
+    psql -XAt service=shop -c "select json_build_object('id', id, 'total', total)
+      from orders where status = 'failed' order by id desc limit 100"
+</code></pre>
+<pre><code class="language-json">{"record":{"id":4021,"total":59.9}}
+</code></pre>
+<p>Keep the password out of the config: <code>service=shop</code> names an entry in <code>psql</code>’s own
+<a href="https://www.postgresql.org/docs/current/libpq-pgservice.html">service file</a>. Any
+database whose client prints JSON works the same way.</p>
+<h3 id="an-alert-fires"><a class="header" href="#an-alert-fires">An alert fires</a></h3>
+<p>Alerts often go to a Slack channel already, and a <a href="sources/slack.html">Slack source</a>
+on it is the least work. Otherwise, ask the tool’s API what’s firing. For
+PagerDuty:</p>
+<pre><code class="language-bash">botwatch add --config watch.yaml command incidents --format json -- \
+    bash -o pipefail -c 'curl -fsS -g -m 20 \
+        -H "Authorization: Token token=$PAGERDUTY_TOKEN" \
+        -H "Accept: application/vnd.pagerduty+json;version=2" \
+        "https://api.pagerduty.com/incidents?statuses[]=triggered&amp;limit=100" |
+      jq -c ".incidents[] | {id, title, urgency, url: .html_url}"'
+</code></pre>
+<pre><code class="language-json">{"record":{"id":"Q1ABCDEF2GHIJK","title":"Checkout error rate above 5%",
+  "urgency":"high","url":"https://octo.pagerduty.com/incidents/Q1ABCDEF2GHIJK"}}
+</code></pre>
+<p>For Datadog:</p>
+<pre><code class="language-bash">botwatch add --config watch.yaml command monitors --format json -- \
+    bash -o pipefail -c 'api=https://api.datadoghq.com/api/v1
+      curl -fsS -m 20 -H "Authorization: Bearer $DATADOG_TOKEN" \
+        "$api/monitor/search?query=status:alert&amp;per_page=100" |
+      jq -c ".monitors[] | {id, name, status}"'
+</code></pre>
+<pre><code class="language-json">{"record":{"id":2699850,"name":"Checkout latency is high","status":"Alert"}}
+</code></pre>
+<p>An alert that clears leaves the list silently, and is reported again if it comes
+back. The single quotes keep the token itself out of the config: the shell reads
+it from botwatch’s environment at each poll.</p>
+<p>A tool that can only call a webhook needs something listening. Have the listener
+append each call to a file as a line of JSON, and watch that with a
+<a href="sources/file.html">file source</a>. Google Cloud’s alerts can go to Pub/Sub, which has
+<a href="sources/google-cloud.html">a source of its own</a>.</p>
+<h3 id="its-nine-in-the-morning"><a class="header" href="#its-nine-in-the-morning">It’s nine in the morning</a></h3>
+<p>A daily job can share the wait with everything else:</p>
+<pre><code class="language-bash">botwatch add --config watch.yaml command morning --format json -- \
+    sh -c '[ "$(date +%H)" -lt 9 ] || date "+{\"id\":\"%F\"}"'
+</code></pre>
+<pre><code class="language-json">{"record":{"id":"2026-08-03"}}
+</code></pre>
+<p>From nine on, the command prints the day’s date, which is new once a day. If the
+computer was off at nine, the agent hears of it when it’s back.</p>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../guide/sources/google-cloud.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="../guide/fewer-wakes.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../guide/sources/google-cloud.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="../guide/fewer-wakes.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr-ef4e11c1.min.js"></script>
+        <script src="../mark-09e88c2c.min.js"></script>
+        <script src="../searcher-09f2665d.js"></script>
+
+        <script src="../clipboard-1626706a.min.js"></script>
+        <script src="../highlight-abc7f01d.js"></script>
+        <script src="../book-609e4cb8.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="../theme/site-6898d7d8.js"></script>
+        <script src="../theme/widgets-14736a63.js"></script>
+
+
+
+    </div>
+    </body>
+</html>

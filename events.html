@@ -1,0 +1,1059 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Events and output - botwatch</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="A command-line tool that wakes your AI agent when a pull request is reviewed, CI fails, or a Slack message arrives.">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="favicon-c0371bc3.svg">
+        <link rel="stylesheet" href="css/variables-8adf115d.css">
+        <link rel="stylesheet" href="css/general-e96d0476.css">
+        <link rel="stylesheet" href="css/chrome-d279d366.css">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="fonts/fonts-2e5ce930.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="theme/site-4dd58884.css">
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "";
+            const default_light_theme = "light";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "searchindex-cf86eaff.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="toc-30cb7059.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">botwatch</h1>
+
+                    <div class="right-buttons">
+                        <a href="https://github.com/kroeplex/botwatch/tree/v1" title="Git repository" aria-label="Git repository">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/kroeplex/botwatch/edit/v1/docs/./events.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <span class=fa-svg id="git-edit-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M421.7 220.3l-11.3 11.3-22.6 22.6-205 205c-6.6 6.6-14.8 11.5-23.8 14.1L30.8 511c-8.4 2.5-17.5 .2-23.7-6.1S-1.5 489.7 1 481.2L38.7 353.1c2.6-9 7.5-17.2 14.1-23.8l205-205 22.6-22.6 11.3-11.3 33.9 33.9 62.1 62.1 33.9 33.9zM96 353.9l-9.3 9.3c-.9 .9-1.6 2.1-2 3.4l-25.3 86 86-25.3c1.3-.4 2.5-1.1 3.4-2l9.3-9.3H112c-8.8 0-16-7.2-16-16V353.9zM453.3 19.3l39.4 39.4c25 25 25 65.5 0 90.5l-14.5 14.5-22.6 22.6-11.3 11.3-33.9-33.9-62.1-62.1L314.3 67.7l11.3-11.3 22.6-22.6 14.5-14.5c25-25 65.5-25 90.5 0z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="events-and-output"><a class="header" href="#events-and-output">Events and output</a></h1>
+<p>What a run writes to stdout: one JSON object per line, each a <strong>record</strong> that
+carries one <strong>event</strong>. Here’s one, spread out:</p>
+<pre><code class="language-json">{
+  "seq": 1785600121040,
+  "replay": false,
+  "wake": true,
+  "source": "slack:C0123456789",
+  "event": {
+    "type": "slack.message_posted",
+    "id": "1785600123.000100",
+    "time": "2026-08-01T16:02:03.000Z",
+    "conversation": "C0123456789",
+    "ts": "1785600123.000100",
+    "thread_ts": null,
+    "user": "U0456ABC",
+    "bot_id": null,
+    "username": null,
+    "subtype": null,
+    "text": "The checkout test is flaky again. Can someone take a look at #62?"
+  }
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Source</th><th>Events</th></tr>
+</thead>
+<tbody>
+<tr><td><a href="#slack-events">Slack</a></td><td><a href="#slackmessage_posted"><code>slack.message_posted</code></a>, <a href="#slackmessage_edited"><code>slack.message_edited</code></a>, <a href="#slackthread_active"><code>slack.thread_active</code></a></td></tr>
+<tr><td><a href="#github-events">GitHub</a></td><td><a href="#githubcomment_posted"><code>github.comment_posted</code></a>, <a href="#githubreview_submitted"><code>github.review_submitted</code></a>, <a href="#githubhead_changed"><code>github.head_changed</code></a>, <a href="#githubstate_changed"><code>github.state_changed</code></a>, <a href="#githubchecks_concluded"><code>github.checks_concluded</code></a></td></tr>
+<tr><td><a href="#file-events">File</a></td><td><a href="#filerecord_appended"><code>file.record_appended</code></a>, <a href="#filerewound"><code>file.rewound</code></a></td></tr>
+<tr><td><a href="#git-events">Git</a></td><td><a href="#gitcommit_landed"><code>git.commit_landed</code></a>, <a href="#gitref_forced"><code>git.ref_forced</code></a>, <a href="#gitcommits_skipped"><code>git.commits_skipped</code></a></td></tr>
+<tr><td><a href="#pubsub-events">Pub/Sub</a></td><td><a href="#pubsubmessage_received"><code>pubsub.message_received</code></a></td></tr>
+<tr><td><a href="#google-cloud-iam-events">Google Cloud IAM</a></td><td><a href="#gcp_iambinding_added"><code>gcp_iam.binding_added</code></a>, <a href="#gcp_iambinding_removed"><code>gcp_iam.binding_removed</code></a></td></tr>
+<tr><td><a href="#command-events">Command</a></td><td><a href="#commandchanged"><code>command.changed</code></a>, <a href="#commandrecord"><code>command.record</code></a></td></tr>
+<tr><td><a href="#botwatch-events">botwatch itself</a></td><td><a href="#botwatchsource_failed"><code>botwatch.source_failed</code></a>, <a href="#botwatchsource_down"><code>botwatch.source_down</code></a>, <a href="#botwatchdoorbell_failed"><code>botwatch.doorbell_failed</code></a>, <a href="#botwatchsource_quiet"><code>botwatch.source_quiet</code></a>, <a href="#botwatchsource_unchecked"><code>botwatch.source_unchecked</code></a></td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="the-record"><a class="header" href="#the-record">The record</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>seq</code></td><td>integer</td><td>The record’s number. It only goes up, and can’t be reset. Pass the last one you handled to the next run’s <a href="cli.html#run"><code>--ack</code></a>.</td></tr>
+<tr><td><code>replay</code></td><td>boolean</td><td>Whether an earlier run wrote this event already, and it hasn’t been acknowledged. A replay keeps its <code>seq</code> and its event’s <code>id</code>.</td></tr>
+<tr><td><code>wake</code></td><td>boolean</td><td>Whether this record can end the wait. See <a href="#what-wakes-the-agent">What wakes the agent</a>.</td></tr>
+<tr><td><code>source</code></td><td>string</td><td>The <a href="config.html#top-level">key</a> of the source it came from, or <code>botwatch:doorbell</code>.</td></tr>
+<tr><td><code>event</code></td><td>object</td><td>What happened.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Every event has these fields, and then those of its type:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>type</code></td><td>string</td><td>What kind of event it is.</td></tr>
+<tr><td><code>id</code></td><td>string</td><td>Unique within its source, and the same every time it’s written.</td></tr>
+<tr><td><code>time</code></td><td>string</td><td>When it happened, in UTC, to the millisecond.</td></tr>
+</tbody>
+</table>
+</div>
+<p>A <a href="cli.html#peek"><code>peek</code></a> writes the same records, but only a replay has a <code>seq</code>.</p>
+<p>Diagnostics go to stderr. Stdout carries nothing but records. Parse them as JSON:
+the order of an event’s fields differs between sources.</p>
+<h3 id="order"><a class="header" href="#order">Order</a></h3>
+<p>Replays come first, in their original order. New events follow as they’re found,
+with failures among them. Quiet reports come last.</p>
+<h3 id="what-wakes-the-agent"><a class="header" href="#what-wakes-the-agent">What wakes the agent</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Record</th><th><code>wake</code></th><th>Written again until acknowledged</th></tr>
+</thead>
+<tbody>
+<tr><td>A new event</td><td><code>true</code></td><td>yes</td></tr>
+<tr><td>A replay, until a run that wrote it as a replay has ended normally</td><td><code>true</code></td><td>yes</td></tr>
+<tr><td>A replay after that</td><td><code>false</code></td><td>yes</td></tr>
+<tr><td><a href="#botwatchsource_quiet"><code>botwatch.source_quiet</code></a></td><td><code>false</code></td><td>yes</td></tr>
+<tr><td>A failure or outage: <a href="#botwatchsource_failed"><code>botwatch.source_failed</code></a>, <a href="#botwatchsource_down"><code>botwatch.source_down</code></a>, <a href="#botwatchdoorbell_failed"><code>botwatch.doorbell_failed</code></a></td><td><code>false</code></td><td>no</td></tr>
+</tbody>
+</table>
+</div>
+<p>So an event you don’t acknowledge wakes the agent once more, and then comes along
+with whatever wakes it next.</p>
+<h3 id="duplicates"><a class="header" href="#duplicates">Duplicates</a></h3>
+<p>If you must act on an event only once, remember the pairs of <code>source</code> and <code>id</code>
+you’ve handled. An unacknowledged event is written again with the same <code>id</code>.</p>
+<p>Some ids count from when the state file first held the source: those of <code>file</code> and
+<code>gcp_iam</code> events, of a command’s polls, and of <code>git.ref_forced</code>,
+<code>git.commits_skipped</code>, <code>github.head_changed</code> and <code>github.checks_concluded</code>. Remove the source and add it again, delete the state file,
+or run without <code>--state</code>, and those ids can repeat.</p>
+<h2 id="slack-events"><a class="header" href="#slack-events">Slack events</a></h2>
+<p>From a <a href="config.html#slack"><code>slack</code></a> source. The examples from here on show only the
+<code>event</code> object, spread over several lines.</p>
+<p>Deleted messages and reactions aren’t reported.</p>
+<h3 id="slackmessage_posted"><a class="header" href="#slackmessage_posted">slack.message_posted</a></h3>
+<p>Someone posted a message, or a reply in a watched thread.</p>
+<pre><code class="language-json">{
+  "type": "slack.message_posted",
+  "id": "1785600123.000100",
+  "time": "2026-08-01T16:02:03.000Z",
+  "conversation": "C0123456789",
+  "ts": "1785600123.000100",
+  "thread_ts": null,
+  "user": "U0456ABC",
+  "bot_id": null,
+  "username": null,
+  "subtype": null,
+  "text": "The checkout test is flaky again. Can someone take a look at #62?"
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>string</td><td>The same as <code>ts</code>.</td></tr>
+<tr><td><code>conversation</code></td><td>string</td><td>The conversation’s ID.</td></tr>
+<tr><td><code>ts</code></td><td>string</td><td>The message’s <code>ts</code>, Slack’s name for it within the conversation.</td></tr>
+<tr><td><code>thread_ts</code></td><td>string or null</td><td>The <code>ts</code> of its thread’s first message, if it’s in a thread.</td></tr>
+<tr><td><code>user</code></td><td>string or null</td><td>The author’s user ID.</td></tr>
+<tr><td><code>bot_id</code></td><td>string or null</td><td>The ID of the app that posted it.</td></tr>
+<tr><td><code>username</code></td><td>string or null</td><td>The display name the app posted under, if it set one.</td></tr>
+<tr><td><code>subtype</code></td><td>string or null</td><td>Slack’s <a href="https://docs.slack.dev/reference/events/message/">message subtype</a>, such as <code>thread_broadcast</code>. <code>null</code> for an ordinary message.</td></tr>
+<tr><td><code>text</code></td><td>string</td><td>The raw text. <code>&amp;</code>, <code>&lt;</code> and <code>&gt;</code> arrive as <code>&amp;amp;</code>, <code>&amp;lt;</code> and <code>&amp;gt;</code>, and a mention as <code>&lt;@U0456ABC&gt;</code>.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="slackmessage_edited"><a class="header" href="#slackmessage_edited">slack.message_edited</a></h3>
+<p>Someone edited a message that this source had already read, within
+<a href="config.html#slack"><code>edit_window</code></a> of its posting. Edits found together arrive as
+one event, with the latest text. An edit to a thread’s first message comes from
+the conversation’s source, never the thread’s.</p>
+<pre><code class="language-json">{
+  "type": "slack.message_edited",
+  "id": "1785600123.000100@1785600125.000000",
+  "time": "2026-08-01T16:02:05.000Z",
+  "conversation": "C0123456789",
+  "ts": "1785600123.000100",
+  "thread_ts": null,
+  "user": "U0456ABC",
+  "bot_id": null,
+  "username": null,
+  "subtype": null,
+  "text": "The checkout test is flaky again. Can someone take a look at #26?",
+  "edited_ts": "1785600125.000000"
+}
+</code></pre>
+<p>It has the fields of <a href="#slackmessage_posted"><code>slack.message_posted</code></a>, and:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>string</td><td><code>&lt;ts&gt;@&lt;edited_ts&gt;</code>, so each edit is an event of its own.</td></tr>
+<tr><td><code>time</code></td><td>string</td><td>When it was edited.</td></tr>
+<tr><td><code>text</code></td><td>string</td><td>The text after the edit.</td></tr>
+<tr><td><code>edited_ts</code></td><td>string</td><td>The edit’s own <code>ts</code>.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="slackthread_active"><a class="header" href="#slackthread_active">slack.thread_active</a></h3>
+<p>Someone replied in a thread that no source watches. Only from a source with
+<a href="config.html#slack"><code>discover_threads</code></a>.</p>
+<pre><code class="language-json">{
+  "type": "slack.thread_active",
+  "id": "1785600000.000200/1785600126.000400",
+  "time": "2026-08-01T16:02:06.000Z",
+  "conversation": "C0123456789",
+  "thread_ts": "1785600000.000200",
+  "since": "1785600000.000200",
+  "latest_reply": "1785600126.000400",
+  "user": "U0789DEF",
+  "bot_id": null,
+  "username": null,
+  "text": "Release 2.4.1 goes out at 3pm. Shout if anything should hold it."
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>string</td><td><code>&lt;thread_ts&gt;/&lt;latest_reply&gt;</code>.</td></tr>
+<tr><td><code>time</code></td><td>string</td><td>When the latest reply was posted.</td></tr>
+<tr><td><code>conversation</code></td><td>string</td><td>The conversation’s ID.</td></tr>
+<tr><td><code>thread_ts</code></td><td>string</td><td>The <code>ts</code> of the thread’s first message.</td></tr>
+<tr><td><code>since</code></td><td>string</td><td>Every reply after this <code>ts</code> is one you haven’t been told about. To read them, watch the thread with this as its <a href="config.html#start_after"><code>start_after</code></a>.</td></tr>
+<tr><td><code>latest_reply</code></td><td>string</td><td>The newest reply’s <code>ts</code>.</td></tr>
+<tr><td><code>user</code>, <code>bot_id</code>, <code>username</code>, <code>text</code></td><td>string or null</td><td>From the thread’s <strong>first</strong> message, not the reply.</td></tr>
+</tbody>
+</table>
+</div>
+<p>A thread can be announced more than once in a run. Use the earliest <code>since</code>.</p>
+<p><a href="config.html#exclude"><code>exclude</code></a> rules don’t apply, so your agent’s own reply in a
+thread it doesn’t watch is announced too.</p>
+<h2 id="github-events"><a class="header" href="#github-events">GitHub events</a></h2>
+<p>From a <a href="config.html#github"><code>github</code></a> source. All of them have:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>repo</code></td><td>string</td><td><code>OWNER/NAME</code>.</td></tr>
+<tr><td><code>pull</code></td><td>integer</td><td>The pull request’s number.</td></tr>
+<tr><td><code>url</code></td><td>string</td><td>Where to see it on github.com.</td></tr>
+</tbody>
+</table>
+</div>
+<p>A <code>user</code> is a login, or <code>null</code> when the account has been deleted. Edits to
+comments and reviews aren’t reported.</p>
+<h3 id="githubcomment_posted"><a class="header" href="#githubcomment_posted">github.comment_posted</a></h3>
+<p>Someone commented on the pull request’s conversation.</p>
+<pre><code class="language-json">{
+  "id": "comment-1001",
+  "time": "2026-08-01T16:02:06.000Z",
+  "repo": "octo-org/octo-repo",
+  "pull": 26,
+  "type": "github.comment_posted",
+  "user": "monalisa",
+  "body": "Could this wait for the cart to load, rather than sleep for 2 seconds?",
+  "url": "https://github.com/octo-org/octo-repo/pull/26#issuecomment-1001"
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>string</td><td><code>comment-&lt;the comment's ID&gt;</code>.</td></tr>
+<tr><td><code>user</code></td><td>string or null</td><td>Who wrote it.</td></tr>
+<tr><td><code>body</code></td><td>string</td><td>The comment, in Markdown.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="githubreview_submitted"><a class="header" href="#githubreview_submitted">github.review_submitted</a></h3>
+<p>Someone submitted a review. A single comment or reply on the diff is a review
+too, with one entry in <code>comments</code> and an empty <code>body</code>.</p>
+<pre><code class="language-json">{
+  "id": "review-2001",
+  "time": "2026-08-01T16:02:07.000Z",
+  "repo": "octo-org/octo-repo",
+  "pull": 26,
+  "type": "github.review_submitted",
+  "user": "hubot",
+  "state": "CHANGES_REQUESTED",
+  "body": "One thing before this goes in.",
+  "url": "https://github.com/octo-org/octo-repo/pull/26#pullrequestreview-2001",
+  "comments": [
+    {
+      "id": 3001,
+      "path": "tests/checkout_test.py",
+      "line": 42,
+      "in_reply_to": null,
+      "body": "This still sleeps, so it will still be flaky on a slow runner.",
+      "url": "https://github.com/octo-org/octo-repo/pull/26#discussion_r3001"
+    }
+  ]
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>string</td><td><code>review-&lt;the review's ID&gt;</code>.</td></tr>
+<tr><td><code>user</code></td><td>string or null</td><td>Who reviewed.</td></tr>
+<tr><td><code>state</code></td><td>string</td><td><code>APPROVED</code>, <code>CHANGES_REQUESTED</code>, <code>COMMENTED</code>, or <code>DISMISSED</code> if it was dismissed before it was reported.</td></tr>
+<tr><td><code>body</code></td><td>string</td><td>The review’s own text, in Markdown. Empty if it has none.</td></tr>
+<tr><td><code>comments</code></td><td>list</td><td>Its comments on the diff, oldest first.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Each entry in <code>comments</code>:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>integer</td><td>The comment’s ID, to reply to it.</td></tr>
+<tr><td><code>path</code></td><td>string</td><td>The file it’s on.</td></tr>
+<tr><td><code>line</code></td><td>integer or null</td><td>The line it’s on. <code>null</code> once the diff has moved on.</td></tr>
+<tr><td><code>in_reply_to</code></td><td>integer or null</td><td>The ID of the comment it replies to.</td></tr>
+<tr><td><code>body</code></td><td>string</td><td>The comment, in Markdown.</td></tr>
+<tr><td><code>url</code></td><td>string</td><td>The comment on github.com.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="githubhead_changed"><a class="header" href="#githubhead_changed">github.head_changed</a></h3>
+<p>The pull request’s head moved to another commit, by a push or a force-push. One
+event covers however many commits came with it.</p>
+<pre><code class="language-json">{
+  "id": "head-1-0c5f89180a81a58dbe46549a1a5376a08bd44a17",
+  "time": "2026-08-01T16:02:08.000Z",
+  "repo": "octo-org/octo-repo",
+  "pull": 26,
+  "type": "github.head_changed",
+  "user": "octocat",
+  "before": "1ef4eee51d2ee101d4f80be3eb7a0010f19929c9",
+  "after": "0c5f89180a81a58dbe46549a1a5376a08bd44a17",
+  "message": "Wait for the cart to load before checking out",
+  "url": "https://github.com/octo-org/octo-repo/compare/1ef4eee51d2ee101d4f80be3eb7a0010f19929c9...0c5f89180a81a58dbe46549a1a5376a08bd44a17"
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>string</td><td><code>head-&lt;n&gt;-&lt;after&gt;</code>, where <code>n</code> counts the pushes this source has seen.</td></tr>
+<tr><td><code>time</code></td><td>string</td><td>When botwatch saw it.</td></tr>
+<tr><td><code>user</code></td><td>string or null</td><td>The committer of the new head commit, as the commit itself claims. That’s usually whoever pushed, but it’s no proof. <code>web-flow</code> for a commit made on github.com. <code>null</code> if GitHub can’t match it to an account.</td></tr>
+<tr><td><code>before</code>, <code>after</code></td><td>string</td><td>The head’s SHA before and after.</td></tr>
+<tr><td><code>message</code></td><td>string</td><td>The new head commit’s message.</td></tr>
+<tr><td><code>url</code></td><td>string</td><td>The changes between the two.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="githubstate_changed"><a class="header" href="#githubstate_changed">github.state_changed</a></h3>
+<p>The pull request was merged, closed or reopened, or switched between draft and
+ready for review.</p>
+<pre><code class="language-json">{
+  "id": "event-4001",
+  "time": "2026-08-01T16:02:10.000Z",
+  "repo": "octo-org/octo-repo",
+  "pull": 26,
+  "type": "github.state_changed",
+  "user": "monalisa",
+  "state": "merged",
+  "url": "https://github.com/octo-org/octo-repo/pull/26"
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>string</td><td><code>event-&lt;GitHub's ID for the change&gt;</code>.</td></tr>
+<tr><td><code>user</code></td><td>string or null</td><td>Who did it.</td></tr>
+<tr><td><code>state</code></td><td>string</td><td><code>merged</code>, <code>closed</code>, <code>reopened</code>, <code>ready_for_review</code> or <code>converted_to_draft</code>. A merge arrives as <code>merged</code> alone, without a <code>closed</code>.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="githubchecks_concluded"><a class="header" href="#githubchecks_concluded">github.checks_concluded</a></h3>
+<p>The checks and commit statuses on the pull request’s head reached a result.
+<code>failure</code> is reported as soon as one fails, and any other result once all have
+finished. If a re-run changes the result, that’s reported too.</p>
+<pre><code class="language-json">{
+  "id": "checks-1-0c5f89180a81a58dbe46549a1a5376a08bd44a17-failure",
+  "time": "2026-08-01T16:02:09.000Z",
+  "repo": "octo-org/octo-repo",
+  "pull": 26,
+  "type": "github.checks_concluded",
+  "head": "0c5f89180a81a58dbe46549a1a5376a08bd44a17",
+  "conclusion": "failure",
+  "failed": [
+    "test"
+  ],
+  "pending": [
+    "deploy/preview"
+  ],
+  "url": "https://github.com/octo-org/octo-repo/pull/26/checks"
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>string</td><td><code>checks-&lt;n&gt;-&lt;head&gt;-&lt;conclusion&gt;</code>, where <code>n</code> counts the results this source has reported.</td></tr>
+<tr><td><code>head</code></td><td>string</td><td>The SHA of the commit the checks ran on.</td></tr>
+<tr><td><code>conclusion</code></td><td>string</td><td><code>success</code>, <code>failure</code>, or <code>cancelled</code> if a check was cancelled and none failed.</td></tr>
+<tr><td><code>failed</code></td><td>list of strings</td><td>The names of the checks that failed or were cancelled.</td></tr>
+<tr><td><code>pending</code></td><td>list of strings</td><td>The names of the checks still running when a failure was reported.</td></tr>
+</tbody>
+</table>
+</div>
+<p>It has no <code>user</code>. When one poll finds both a push and its result, this event can
+come before the <a href="#githubhead_changed"><code>github.head_changed</code></a>. Match <code>head</code> to
+<code>after</code>, rather than relying on the order.</p>
+<h2 id="file-events"><a class="header" href="#file-events">File events</a></h2>
+<p>From a <a href="config.html#file"><code>file</code></a> source.</p>
+<h3 id="filerecord_appended"><a class="header" href="#filerecord_appended">file.record_appended</a></h3>
+<p>A JSON object was appended to the file.</p>
+<pre><code class="language-json">{
+  "type": "file.record_appended",
+  "id": "0:54",
+  "time": "2026-08-01T16:02:06.539Z",
+  "offset": 54,
+  "record": {
+    "type": "assistant",
+    "uuid": "5f0c9a1e",
+    "text": "The test now waits for the cart. Ready for review.",
+    "stop_reason": "end_turn"
+  }
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>string</td><td><code>&lt;n&gt;:&lt;offset&gt;</code>, where <code>n</code> counts the times the file has started over. See <a href="#duplicates">Duplicates</a>.</td></tr>
+<tr><td><code>time</code></td><td>string</td><td>When botwatch read it.</td></tr>
+<tr><td><code>offset</code></td><td>integer</td><td>The byte its line starts at.</td></tr>
+<tr><td><code>record</code></td><td>object</td><td>The object, cut down to <a href="config.html#fields"><code>fields</code></a>.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="filerewound"><a class="header" href="#filerewound">file.rewound</a></h3>
+<p>The file was truncated or replaced, and is being read again from its beginning.
+It comes with the next record reported, just before it.</p>
+<pre><code class="language-json">{
+  "type": "file.rewound",
+  "id": "rewound:1",
+  "time": "2026-08-01T16:02:08.557Z",
+  "reason": "truncated"
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>string</td><td><code>rewound:&lt;n&gt;</code>, where <code>n</code> counts the times the file has started over.</td></tr>
+<tr><td><code>time</code></td><td>string</td><td>When botwatch noticed.</td></tr>
+<tr><td><code>reason</code></td><td>string</td><td><code>truncated</code>, or <code>replaced</code> when another file has taken its place.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Records that a <a href="config.html#delay"><code>delay</code></a> was holding when the file started over
+are lost.</p>
+<h2 id="git-events"><a class="header" href="#git-events">Git events</a></h2>
+<p>From a <a href="config.html#git"><code>git</code></a> source.</p>
+<h3 id="gitcommit_landed"><a class="header" href="#gitcommit_landed">git.commit_landed</a></h3>
+<p>A commit landed on the ref. Each new commit is an event of its own.</p>
+<pre><code class="language-json">{
+  "type": "git.commit_landed",
+  "id": "71be4fc7e3d9ab94f57206dc2a91692afb665d44",
+  "time": "2026-08-01T16:02:06.000Z",
+  "sha": "71be4fc7e3d9ab94f57206dc2a91692afb665d44",
+  "subject": "Wait for the cart to load before checking out",
+  "author": "Mona Lisa",
+  "email": "mona@example.com"
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>string</td><td>The same as <code>sha</code>.</td></tr>
+<tr><td><code>time</code></td><td>string</td><td>The commit’s committer date, which can be long before it landed.</td></tr>
+<tr><td><code>sha</code></td><td>string</td><td>The full SHA.</td></tr>
+<tr><td><code>subject</code></td><td>string</td><td>The first line of its message.</td></tr>
+<tr><td><code>author</code>, <code>email</code></td><td>string</td><td>The author’s name and email address.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="gitref_forced"><a class="header" href="#gitref_forced">git.ref_forced</a></h3>
+<p>The ref moved to a commit that doesn’t descend from the last one, as after a
+rebase or a reset. Its new commits follow.</p>
+<pre><code class="language-json">{
+  "type": "git.ref_forced",
+  "id": "ref_forced:1",
+  "time": "2026-08-01T16:02:08.904Z",
+  "before": "71be4fc7e3d9ab94f57206dc2a91692afb665d44",
+  "after": "1920d68021e41bd17c039694a2e65d7ecba9fad3"
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>string</td><td><code>ref_forced:&lt;n&gt;</code>, where <code>n</code> counts the forced moves and skips so far.</td></tr>
+<tr><td><code>time</code></td><td>string</td><td>When botwatch noticed.</td></tr>
+<tr><td><code>before</code>, <code>after</code></td><td>string</td><td>The ref’s commit before and after.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="gitcommits_skipped"><a class="header" href="#gitcommits_skipped">git.commits_skipped</a></h3>
+<p>More than 100 commits landed at once. This says how many are left out, and the
+newest 100 follow.</p>
+<pre><code class="language-json">{
+  "type": "git.commits_skipped",
+  "id": "commits_skipped:1",
+  "time": "2026-08-01T16:02:28.913Z",
+  "count": 5,
+  "before": "cd2f5ceb94a7032a39a53bd6fca5f9afdef8711e",
+  "after": "ffd9a27869935895f7cec731565c6de0d35970d5"
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>string</td><td><code>commits_skipped:&lt;n&gt;</code>, where <code>n</code> counts the forced moves and skips so far.</td></tr>
+<tr><td><code>time</code></td><td>string</td><td>When botwatch noticed.</td></tr>
+<tr><td><code>count</code></td><td>integer</td><td>How many commits aren’t reported.</td></tr>
+<tr><td><code>before</code>, <code>after</code></td><td>string</td><td>The ref’s commit before and after.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="pubsub-events"><a class="header" href="#pubsub-events">Pub/Sub events</a></h2>
+<p>From a <a href="config.html#pubsub"><code>pubsub</code></a> source.</p>
+<h3 id="pubsubmessage_received"><a class="header" href="#pubsubmessage_received">pubsub.message_received</a></h3>
+<p>A message arrived on the subscription.</p>
+<pre><code class="language-json">{
+  "type": "pubsub.message_received",
+  "id": "12800010008",
+  "time": "2026-08-01T16:02:25.989Z",
+  "attributes": {
+    "severity": "high"
+  },
+  "data": {
+    "incident": {
+      "state": "open",
+      "summary": "Checkout errors above 5%",
+      "url": "https://example.com/incidents/42"
+    }
+  }
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>string</td><td>Pub/Sub’s message ID.</td></tr>
+<tr><td><code>time</code></td><td>string</td><td>When it was published.</td></tr>
+<tr><td><code>attributes</code></td><td>object</td><td>The message’s attributes, each a string.</td></tr>
+<tr><td><code>data</code></td><td>any</td><td>The payload, decoded if it’s JSON, or else as a string. <code>null</code> if there’s an <code>error</code>, or if <code>fields</code> leaves it out.</td></tr>
+<tr><td><code>error</code></td><td>string</td><td>Why the payload couldn’t be read. Left out otherwise.</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>attributes</code> and <code>data</code> are cut down to <a href="config.html#fields"><code>fields</code></a>.</p>
+<p>A payload that’s too large, isn’t UTF-8, or is JSON that botwatch can’t hold
+arrives like this, whatever <code>include</code> says:</p>
+<pre><code class="language-json">{
+  "type": "pubsub.message_received",
+  "id": "12800010015",
+  "time": "2026-08-01T16:02:25.999Z",
+  "attributes": {},
+  "data": null,
+  "error": "300 bytes, more than 200"
+}
+</code></pre>
+<p>Pub/Sub can deliver a message twice. botwatch drops a repeat that comes within 10
+minutes. After that it’s reported again, with the same <code>id</code>.</p>
+<h2 id="google-cloud-iam-events"><a class="header" href="#google-cloud-iam-events">Google Cloud IAM events</a></h2>
+<p>From a <a href="config.html#gcp_iam"><code>gcp_iam</code></a> source. A binding gives one principal one
+role, sometimes on a condition.</p>
+<p>A binding whose condition’s expression changes is reported as removed and then
+added. A new title for the condition isn’t reported, and neither is a time limit
+running out, since the policy itself doesn’t change.</p>
+<h3 id="gcp_iambinding_added"><a class="header" href="#gcp_iambinding_added">gcp_iam.binding_added</a></h3>
+<p>A binding appeared in the resource’s policy.</p>
+<pre><code class="language-json">{
+  "type": "gcp_iam.binding_added",
+  "id": "added:1:ecc59387a2aeb749",
+  "time": "2026-08-01T16:02:26.000Z",
+  "resource": "buckets/my-bucket",
+  "role": "roles/storage.objectViewer",
+  "member": "user:alice@example.com",
+  "condition": {
+    "title": "Until September",
+    "expression": "request.time &lt; timestamp(\"2026-09-01T00:00:00Z\")"
+  },
+  "etag": "BwZcybM4Jfk="
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>string</td><td><code>added:&lt;n&gt;:&lt;digest&gt;</code>, where <code>n</code> counts the polls that found a change. A binding removed and added again gets a new one.</td></tr>
+<tr><td><code>time</code></td><td>string</td><td>When the poll that found it was answered.</td></tr>
+<tr><td><code>resource</code></td><td>string</td><td>The project or bucket, as in the config.</td></tr>
+<tr><td><code>role</code></td><td>string</td><td>The role.</td></tr>
+<tr><td><code>member</code></td><td>string</td><td>The principal.</td></tr>
+<tr><td><code>condition</code></td><td>object or null</td><td>The condition’s <code>title</code> and <code>expression</code>.</td></tr>
+<tr><td><code>etag</code></td><td>string</td><td>The policy’s version at the time.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="gcp_iambinding_removed"><a class="header" href="#gcp_iambinding_removed">gcp_iam.binding_removed</a></h3>
+<p>A binding disappeared from the resource’s policy.</p>
+<pre><code class="language-json">{
+  "type": "gcp_iam.binding_removed",
+  "id": "removed:2:ecc59387a2aeb749",
+  "time": "2026-08-01T16:02:30.000Z",
+  "resource": "buckets/my-bucket",
+  "role": "roles/storage.objectViewer",
+  "member": "user:alice@example.com",
+  "condition": {
+    "title": "Until September",
+    "expression": "request.time &lt; timestamp(\"2026-09-01T00:00:00Z\")"
+  },
+  "etag": "BwYfIyX4qc0="
+}
+</code></pre>
+<p>It has the fields of <a href="#gcp_iambinding_added"><code>gcp_iam.binding_added</code></a>, and its
+<code>id</code> is <code>removed:&lt;n&gt;:&lt;digest&gt;</code>.</p>
+<h2 id="command-events"><a class="header" href="#command-events">Command events</a></h2>
+<p>From a <a href="config.html#command"><code>command</code></a> source.</p>
+<h3 id="commandchanged"><a class="header" href="#commandchanged">command.changed</a></h3>
+<p>The command printed something other than it did last time. Only from a text poll.</p>
+<pre><code class="language-json">{
+  "type": "command.changed",
+  "id": "changed:1",
+  "time": "2026-08-01T16:02:06.834Z",
+  "output": "2.4.1 healthy"
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>string</td><td><code>changed:&lt;n&gt;</code>, where <code>n</code> counts the changes.</td></tr>
+<tr><td><code>time</code></td><td>string</td><td>When the command finished.</td></tr>
+<tr><td><code>output</code></td><td>string</td><td>Everything it printed to stdout, without the newlines at the end.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="commandrecord"><a class="header" href="#commandrecord">command.record</a></h3>
+<p>The command printed a new record. Only from a json poll or a stream.</p>
+<pre><code class="language-json">{
+  "type": "command.record",
+  "id": "1:7302",
+  "time": "2026-08-01T16:02:06.843Z",
+  "record": {
+    "id": 7302,
+    "workflow": "nightly",
+    "conclusion": "failure"
+  }
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>string</td><td>From a poll, <code>&lt;n&gt;:&lt;the record's id&gt;</code>, where <code>n</code> counts the polls that reported something, so a record that goes away and comes back is a new event. From a stream, the record’s own id.</td></tr>
+<tr><td><code>time</code></td><td>string</td><td>When the poll’s command finished, or when the stream’s record was read.</td></tr>
+<tr><td><code>record</code></td><td>object</td><td>The record, cut down to <a href="config.html#fields"><code>fields</code></a>.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="botwatch-events"><a class="header" href="#botwatch-events">botwatch events</a></h2>
+<p>These are about the watching itself. None of them ends the wait.</p>
+<h3 id="botwatchsource_failed"><a class="header" href="#botwatchsource_failed">botwatch.source_failed</a></h3>
+<p>A source can’t be watched, and won’t be for the rest of this run. The next run
+tries it again. The other sources carry on.</p>
+<pre><code class="language-json">{
+  "type": "botwatch.source_failed",
+  "id": "136dedb3d9db4224b66e1c2ac005a42b",
+  "time": "2026-08-01T16:02:06.265Z",
+  "error": "conversations.history: not_in_channel"
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>string</td><td>Random.</td></tr>
+<tr><td><code>error</code></td><td>string</td><td>Why, such as a pull request that doesn’t exist, a permission denied, or a command that can’t be started.</td></tr>
+</tbody>
+</table>
+</div>
+<p>If every source fails, the run still lasts its <code>quiet_timeout</code>, so a loop around
+botwatch doesn’t spin.</p>
+<h3 id="botwatchsource_down"><a class="header" href="#botwatchsource_down">botwatch.source_down</a></h3>
+<p>A source can’t be read for now, and botwatch keeps trying. Each run reports an outage
+once, and nothing says when it ends, except the source’s events arriving again. Nothing is missed: the source carries on from where it was.</p>
+<pre><code class="language-json">{
+  "type": "botwatch.source_down",
+  "id": "49d6e8676408430cb6b9cdc1db6618bd",
+  "time": "2026-08-01T16:02:11.363Z",
+  "error": "calling conversations.history: HTTP 503, after 5 retries"
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>string</td><td>Random.</td></tr>
+<tr><td><code>error</code></td><td>string</td><td>What went wrong.</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Source</th><th>Reported when</th></tr>
+</thead>
+<tbody>
+<tr><td>Slack, GitHub</td><td>The API keeps failing through five retries, over about 30 seconds. Rate limiting isn’t an outage: it’s waited out.</td></tr>
+<tr><td>Pub/Sub</td><td>The subscription can’t be opened for 10 seconds, or pulls fail for 30.</td></tr>
+<tr><td>Command</td><td>It fails three times in a row.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Slack sources on one conversation share calls, so their outage is reported once,
+under one of them. A <code>gcp_iam</code> source retries without reporting, and says so on
+stderr.</p>
+<h3 id="botwatchdoorbell_failed"><a class="header" href="#botwatchdoorbell_failed">botwatch.doorbell_failed</a></h3>
+<p>The <a href="config.html#doorbell">doorbell</a> is down. Slack sources go back to polling at
+their own pace, so messages arrive later. <a href="config.html#slack">Replies in old
+threads</a> aren’t announced meanwhile. Its record’s <code>source</code> is
+<code>botwatch:doorbell</code>.</p>
+<pre><code class="language-json">{
+  "type": "botwatch.doorbell_failed",
+  "id": "5ed0c734805f45a29c07f67ccd4647b7",
+  "time": "2026-08-01T16:02:44.942Z",
+  "error": "projects/my-project/subscriptions/botwatch-me: not open within 10s: GET projects/my-project/subscriptions/botwatch-me: HTTP 503: Service Unavailable"
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>string</td><td>Random.</td></tr>
+<tr><td><code>error</code></td><td>string</td><td>What went wrong.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="botwatchsource_quiet"><a class="header" href="#botwatchsource_quiet">botwatch.source_quiet</a></h3>
+<p>A source has had no events for its <a href="config.html#quiet_after"><code>quiet_after</code></a>. It’s
+written only at the end of a run that something else woke, and is repeated until
+you acknowledge it.</p>
+<pre><code class="language-json">{
+  "type": "botwatch.source_quiet",
+  "id": "2026-08-01T16:00:03.000Z",
+  "time": "2026-08-01T16:00:03.000Z",
+  "quiet_since": "2026-07-29T16:00:03.000Z",
+  "due": "2026-08-01T16:00:03.000Z"
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code>, <code>time</code></td><td>string</td><td>The same as <code>due</code>.</td></tr>
+<tr><td><code>quiet_since</code></td><td>string</td><td>When the source last had events, or when a run first watched it if it has had none.</td></tr>
+<tr><td><code>due</code></td><td>string</td><td>When it had been quiet for long enough to report.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="botwatchsource_unchecked"><a class="header" href="#botwatchsource_unchecked">botwatch.source_unchecked</a></h3>
+<p>A <a href="cli.html#peek"><code>peek</code></a> couldn’t look at a source, or couldn’t finish. Only <code>peek</code>
+writes it, and without a <code>seq</code>.</p>
+<pre><code class="language-json">{
+  "type": "botwatch.source_unchecked",
+  "id": "4518cbf492a84cfe8a7252b8a061d43a",
+  "time": "2026-08-01T16:02:32.934Z",
+  "reason": "missing_subscription"
+}
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Type</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>id</code></td><td>string</td><td>Random.</td></tr>
+<tr><td><code>reason</code></td><td>string</td><td>One of those below.</td></tr>
+</tbody>
+</table>
+</div>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th><code>reason</code></th><th>Why</th></tr>
+</thead>
+<tbody>
+<tr><td><code>timeout</code></td><td>It hadn’t finished by <code>--timeout</code>: its API is down, say, or a command stream ignored <code>BOTWATCH_ONCE</code>.</td></tr>
+<tr><td><code>missing_subscription</code></td><td>Its Pub/Sub subscription doesn’t exist, and a peek never creates one.</td></tr>
+<tr><td><code>dead_letter_policy</code></td><td>Its Pub/Sub subscription has a dead-letter policy. Handing a message back would count as a failed delivery, so a peek doesn’t pull it.</td></tr>
+<tr><td><code>cut_off</code></td><td>A Pub/Sub pull was still under way at the timeout, which is rare. Its messages come back after the subscription’s acknowledgement deadline.</td></tr>
+</tbody>
+</table>
+</div>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="config.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="cli.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="config.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="cli.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="elasticlunr-ef4e11c1.min.js"></script>
+        <script src="mark-09e88c2c.min.js"></script>
+        <script src="searcher-09f2665d.js"></script>
+
+        <script src="clipboard-1626706a.min.js"></script>
+        <script src="highlight-abc7f01d.js"></script>
+        <script src="book-609e4cb8.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="theme/site-6898d7d8.js"></script>
+        <script src="theme/widgets-14736a63.js"></script>
+
+
+
+    </div>
+    </body>
+</html>

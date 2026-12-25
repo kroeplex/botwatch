@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="620" height="512" viewBox="0 0 480 396" role="img" aria-labelledby="title">
+  <title id="title">Two agents that answer each other</title>
+  <style>
+    :root { --bg: #f5f7f9; --panel: #ffffff; --ink: #1c2935; --muted: #586878; --line: #c3ced8; --watch: #0b6b62; --watch-soft: #cfe9e5; --wake: #b45309; --wake-text: #92400e; --wake-soft: #fbe3bd; --idle: #dde4ea; --bad: #b3372a; --bad-soft: #f8d9d4; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #18222b; --panel: #111920; --ink: #e3eaf0; --muted: #9aabba; --line: #3d4e5c; --watch: #6fd3c6; --watch-soft: #1f4a48; --wake: #f0b04e; --wake-text: #f0b04e; --wake-soft: #59401a; --idle: #2a3843; --bad: #f08d80; --bad-soft: #55302c; }
+    }
+    text { font: 14px system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
+    .title { font-size: 15px; font-weight: 650; }
+    .note { fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
+    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+    .watch { fill: var(--watch); }
+    .wake { fill: var(--wake-text); }
+    .bad { fill: var(--bad); }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+  </style>
+  <defs>
+    <marker id="bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--bad)"/></marker>
+    <marker id="amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--wake)"/></marker>
+  </defs>
+  <rect width="480" height="396" rx="12" fill="var(--bg)"/>
+
+  <text class="title" x="28" y="36">Both answer everything: it never ends</text>
+  <text x="28" y="93">helper</text>
+  <text x="28" y="155">reviewer</text>
+  <rect x="100" y="78" width="352" height="20" rx="4" fill="var(--watch-soft)"/>
+  <rect x="100" y="140" width="352" height="20" rx="4" fill="var(--watch-soft)"/>
+  <path d="M138.9 93.8L197.6 142.9" stroke="var(--wake)" stroke-width="2" marker-end="url(#amber)"/>
+  <path d="M212.9 144.2L271.6 95.1" stroke="var(--bad)" stroke-width="2" marker-end="url(#bad)"/>
+  <path d="M286.9 93.8L345.6 142.9" stroke="var(--bad)" stroke-width="2" marker-end="url(#bad)"/>
+  <path d="M360.9 144.2L419.6 95.1" stroke="var(--bad)" stroke-width="2" marker-end="url(#bad)"/>
+  <circle cx="132" cy="88" r="8" fill="var(--wake)"/>
+  <text class="mid wake" x="132" y="71">“Done.”</text>
+  <circle cx="206" cy="150" r="8" fill="var(--bad)"/>
+  <text class="mid bad" x="206" y="177">“Thanks!”</text>
+  <circle cx="280" cy="88" r="8" fill="var(--bad)"/>
+  <text class="mid bad" x="280" y="71">“Any time!”</text>
+  <circle cx="354" cy="150" r="8" fill="var(--bad)"/>
+  <text class="mid bad" x="354" y="177">“Cheers!”</text>
+  <circle cx="428" cy="88" r="8" fill="var(--bad)"/>
+  <text class="mid bad" x="428" y="71">…</text>
+
+  <path d="M28 200H452" stroke="var(--line)"/>
+
+  <text class="title" x="28" y="232">Both answer only requests: it ends</text>
+  <text x="28" y="289">helper</text>
+  <text x="28" y="351">reviewer</text>
+  <rect x="100" y="274" width="352" height="20" rx="4" fill="var(--watch-soft)"/>
+  <rect x="100" y="336" width="352" height="20" rx="4" fill="var(--watch-soft)"/>
+  <path d="M138.9 289.8L197.6 338.9" stroke="var(--wake)" stroke-width="2" marker-end="url(#amber)"/>
+  <path d="M212.9 340.2L271.6 291.1" stroke="var(--wake)" stroke-width="2" marker-end="url(#amber)"/>
+  <circle cx="132" cy="284" r="8" fill="var(--wake)"/>
+  <text class="mid wake" x="132" y="267">“Check #26?”</text>
+  <circle cx="206" cy="346" r="8" fill="var(--wake)"/>
+  <text class="mid wake" x="206" y="373">“Approved.”</text>
+  <circle cx="280" cy="284" r="8" fill="var(--wake)"/>
+  <text class="mid" x="318" y="267">reads it, says nothing</text>
+  <text class="mid watch" x="390" y="289">waiting</text>
+  <text class="mid watch" x="390" y="351">waiting</text>
+</svg>

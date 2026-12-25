@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="620" height="416" viewBox="0 0 480 322" role="img" aria-labelledby="title">
+  <title id="title">A linger and a delay on the same busy source</title>
+  <style>
+    :root { --bg: #f5f7f9; --panel: #ffffff; --ink: #1c2935; --muted: #586878; --line: #c3ced8; --watch: #0b6b62; --watch-soft: #cfe9e5; --wake: #b45309; --wake-text: #92400e; --wake-soft: #fbe3bd; --idle: #dde4ea; --bad: #b3372a; --bad-soft: #f8d9d4; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #18222b; --panel: #111920; --ink: #e3eaf0; --muted: #9aabba; --line: #3d4e5c; --watch: #6fd3c6; --watch-soft: #1f4a48; --wake: #f0b04e; --wake-text: #f0b04e; --wake-soft: #59401a; --idle: #2a3843; --bad: #f08d80; --bad-soft: #55302c; }
+    }
+    text { font: 14px system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
+    .title { font-size: 15px; font-weight: 650; }
+    .note { fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
+    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+    .watch { fill: var(--watch); }
+    .wake { fill: var(--wake-text); }
+    .bad { fill: var(--bad); }
+    .end { text-anchor: end; }
+  </style>
+  <rect width="480" height="322" rx="12" fill="var(--bg)"/>
+
+  <text class="title" x="28" y="36">One busy source</text>
+  <text class="end" x="452" y="36">31 events</text>
+  <g fill="var(--wake)"><circle cx="34" cy="56" r="4"/><circle cx="47" cy="56" r="4"/><circle cx="58" cy="56" r="4"/><circle cx="73" cy="56" r="4"/><circle cx="94" cy="56" r="4"/><circle cx="103" cy="56" r="4"/><circle cx="112" cy="56" r="4"/><circle cx="130" cy="56" r="4"/><circle cx="139" cy="56" r="4"/><circle cx="152" cy="56" r="4"/><circle cx="170" cy="56" r="4"/><circle cx="179" cy="56" r="4"/><circle cx="197" cy="56" r="4"/><circle cx="208" cy="56" r="4"/><circle cx="217" cy="56" r="4"/><circle cx="226" cy="56" r="4"/><circle cx="241" cy="56" r="4"/><circle cx="256" cy="56" r="4"/><circle cx="265" cy="56" r="4"/><circle cx="276" cy="56" r="4"/><circle cx="285" cy="56" r="4"/><circle cx="303" cy="56" r="4"/><circle cx="318" cy="56" r="4"/><circle cx="327" cy="56" r="4"/><circle cx="345" cy="56" r="4"/><circle cx="354" cy="56" r="4"/><circle cx="365" cy="56" r="4"/><circle cx="386" cy="56" r="4"/><circle cx="407" cy="56" r="4"/><circle cx="425" cy="56" r="4"/><circle cx="434" cy="56" r="4"/></g>
+
+  <text class="title" x="28" y="100"><tspan class="code">linger: 5s</tspan></text>
+  <text class="end bad" x="452" y="100">10 wakes</text>
+  <path d="M28 158H452" stroke="var(--line)"/>
+  <path d="M34 158V118L66 158Z" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500" stroke-linejoin="round"/>
+  <path d="M73 158V118L105 158Z" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500" stroke-linejoin="round"/>
+  <path d="M112 158V118L144 158Z" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500" stroke-linejoin="round"/>
+  <path d="M152 158V118L184 158Z" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500" stroke-linejoin="round"/>
+  <path d="M197 158V118L229 158Z" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500" stroke-linejoin="round"/>
+  <path d="M241 158V118L273 158Z" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500" stroke-linejoin="round"/>
+  <path d="M276 158V118L308 158Z" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500" stroke-linejoin="round"/>
+  <path d="M318 158V118L350 158Z" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500" stroke-linejoin="round"/>
+  <path d="M354 158V118L386 158Z" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500" stroke-linejoin="round"/>
+  <path d="M407 158V118L439 158Z" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500" stroke-linejoin="round"/>
+  <g fill="var(--wake)"><path d="M66 163l6 10h-12z"/><path d="M105 163l6 10h-12z"/><path d="M144 163l6 10h-12z"/><path d="M184 163l6 10h-12z"/><path d="M229 163l6 10h-12z"/><path d="M273 163l6 10h-12z"/><path d="M308 163l6 10h-12z"/><path d="M350 163l6 10h-12z"/><path d="M386 163l6 10h-12z"/><path d="M439 163l6 10h-12z"/></g>
+
+  <text class="title" x="28" y="206"><tspan class="code">delay: 30s</tspan></text>
+  <text class="end watch" x="452" y="206">2 wakes</text>
+  <path d="M28 264H452" stroke="var(--line)"/>
+  <path d="M34 264V224L224 264Z" fill="var(--watch-soft)" stroke="var(--watch)" stroke-width="1.500" stroke-linejoin="round"/>
+  <path d="M226 264V224L416 264Z" fill="var(--watch-soft)" stroke="var(--watch)" stroke-width="1.500" stroke-linejoin="round"/>
+  <path d="M425 264V224L446 228.4V264Z" fill="var(--watch-soft)"/><path d="M425 264V224L446 228.4" fill="none" stroke="var(--watch)" stroke-width="1.500" stroke-linejoin="round"/>
+  <g fill="var(--wake)"><path d="M224 269l6 10h-12z"/><path d="M416 269l6 10h-12z"/></g>
+
+  <path d="M34 292l6 10h-12z" fill="var(--wake)"/><text class="note" x="48" y="302">a wake. Each slope is a timer running down.</text>
+</svg>

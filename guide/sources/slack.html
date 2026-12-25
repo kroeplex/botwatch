@@ -1,0 +1,530 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Slack - botwatch</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="A command-line tool that wakes your AI agent when a pull request is reviewed, CI fails, or a Slack message arrives.">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../../favicon-c0371bc3.svg">
+        <link rel="stylesheet" href="../../css/variables-8adf115d.css">
+        <link rel="stylesheet" href="../../css/general-e96d0476.css">
+        <link rel="stylesheet" href="../../css/chrome-d279d366.css">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../../fonts/fonts-2e5ce930.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="../../highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="../../tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="../../ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="../../theme/site-4dd58884.css">
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../../";
+            const default_light_theme = "light";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "../../searchindex-cf86eaff.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../../toc-30cb7059.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../../toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">botwatch</h1>
+
+                    <div class="right-buttons">
+                        <a href="https://github.com/kroeplex/botwatch/tree/v1" title="Git repository" aria-label="Git repository">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/kroeplex/botwatch/edit/v1/docs/./guide/sources/slack.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <span class=fa-svg id="git-edit-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M421.7 220.3l-11.3 11.3-22.6 22.6-205 205c-6.6 6.6-14.8 11.5-23.8 14.1L30.8 511c-8.4 2.5-17.5 .2-23.7-6.1S-1.5 489.7 1 481.2L38.7 353.1c2.6-9 7.5-17.2 14.1-23.8l205-205 22.6-22.6 11.3-11.3 33.9 33.9 62.1 62.1 33.9 33.9zM96 353.9l-9.3 9.3c-.9 .9-1.6 2.1-2 3.4l-25.3 86 86-25.3c1.3-.4 2.5-1.1 3.4-2l9.3-9.3H112c-8.8 0-16-7.2-16-16V353.9zM453.3 19.3l39.4 39.4c25 25 25 65.5 0 90.5l-14.5 14.5-22.6 22.6-11.3 11.3-33.9-33.9-62.1-62.1L314.3 67.7l11.3-11.3 22.6-22.6 14.5-14.5c25-25 65.5-25 90.5 0z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="slack"><a class="header" href="#slack">Slack</a></h1>
+<p>A Slack source wakes your agent when someone posts or edits a message in a
+channel, a DM or a single thread. It only reads. To answer, your agent uses
+<a href="../agent-loop.html">its own Slack tools</a>.</p>
+<p>With a <a href="#get-a-token">token</a> and a <a href="#find-the-ids">conversation’s ID</a>, this is
+the whole config:</p>
+<pre><code class="language-yaml">sources:
+  - type: slack
+    conversation: C0123456789
+</code></pre>
+<pre><code class="language-console">$ botwatch --config watch.yaml --state state.yaml | jq .event
+{
+  "type": "slack.message_posted",
+  "id": "1785600123.000100",
+  "time": "2026-08-01T16:02:03.000Z",
+  "conversation": "C0123456789",
+  "ts": "1785600123.000100",
+  "thread_ts": null,
+  "user": "U0456ABC",
+  "bot_id": null,
+  "username": null,
+  "subtype": null,
+  "text": "&lt;@U0123BOT&gt; can you look at the checkout test?"
+}
+</code></pre>
+<p>The <code>ts</code> is Slack’s name for the message, and what your agent needs to reply to
+it. The <code>text</code> is as Slack stores it, so a mention of <code>U0123BOT</code> is
+<code>&lt;@U0123BOT&gt;</code>.</p>
+<h2 id="get-a-token"><a class="header" href="#get-a-token">Get a token</a></h2>
+<p>botwatch reads Slack through a Slack app that you make for your workspace.</p>
+<ol>
+<li>
+<p>Open <a href="https://api.slack.com/apps?new_app=1">Create new app</a>, choose to paste a
+manifest, and pick your workspace.</p>
+</li>
+<li>
+<p>Paste this, check the summary, and create the app:</p>
+<pre><code class="language-yaml">display_information:
+  name: botwatch
+  description: Reads new messages, so that an agent knows when to wake.
+features:
+  bot_user:
+    display_name: botwatch
+oauth_config:
+  scopes:
+    bot:
+      - channels:history
+      - groups:history
+</code></pre>
+</li>
+<li>
+<p>Under <strong>OAuth &amp; Permissions</strong>, choose <strong>Install to Workspace</strong>, then
+<strong>Allow</strong>. In some workspaces, an administrator has to approve the app first.</p>
+</li>
+<li>
+<p>The same page now shows a token that starts with <code>xoxb-</code>. Put it in the
+environment that botwatch runs in:</p>
+<pre><code class="language-bash">export SLACK_TOKEN=xoxb-…
+</code></pre>
+<p>For an agent, <a href="../agent-loop.html#write-the-wait">keep it in a file instead</a>.</p>
+</li>
+<li>
+<p>In each channel you want to watch, type <code>/invite @botwatch</code>. The bot can’t
+read a conversation it isn’t in.</p>
+</li>
+</ol>
+<p>Each scope allows one thing. Drop or add them as you need, and reinstall the app
+after you add one:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Scope</th><th>Allows</th></tr>
+</thead>
+<tbody>
+<tr><td><code>channels:history</code></td><td>Reading public channels the bot is in</td></tr>
+<tr><td><code>groups:history</code></td><td>Reading private channels the bot is in</td></tr>
+<tr><td><code>mpim:history</code></td><td>Reading group DMs the bot is in</td></tr>
+<tr><td><code>im:history</code></td><td>Reading DMs with the bot</td></tr>
+<tr><td><code>chat:write</code></td><td>Posting. botwatch never does, but your agent can use the same app to answer</td></tr>
+</tbody>
+</table>
+</div>
+<p>For people to DM the bot, Slack also wants <code>chat:write</code>, and this under <code>features</code>:</p>
+<pre><code class="language-yaml">app_home:
+  messages_tab_enabled: true
+  messages_tab_read_only_enabled: false
+</code></pre>
+<p>A <strong>user token</strong> (<code>xoxp-</code>, from scopes listed under <code>user</code> instead of <code>bot</code>) reads
+everything its owner can, private DMs included. Prefer a bot token unless you need
+that.</p>
+<h2 id="find-the-ids"><a class="header" href="#find-the-ids">Find the IDs</a></h2>
+<p>Copy the link to any message in the conversation. It holds two IDs:</p>
+<pre><code class="language-text">https://example.slack.com/archives/C0123456789/p1785600000000200
+</code></pre>
+<p>The conversation is <code>C0123456789</code>. A DM’s ID starts with <code>D</code>. The message’s <code>ts</code> is
+<code>1785600000.000200</code>: the digits after the <code>p</code>, with a dot put back six from the end. To
+watch a thread, copy the link to its first message.</p>
+<p>A person’s ID, such as <code>U0456ABC</code>, is in the menu of their Slack profile, as <strong>Copy
+member ID</strong>.</p>
+<p>Quote a <code>ts</code> in YAML. Without quotes it’s a number, and the config fails:</p>
+<pre><code class="language-console">$ botwatch show --config watch.yaml
+botwatch: bad config watch.yaml: invalid type: floating point `1785600000.0002`, expected a string
+</code></pre>
+<h2 id="a-channel-and-a-thread-are-separate-sources"><a class="header" href="#a-channel-and-a-thread-are-separate-sources">A channel and a thread are separate sources</a></h2>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../../images/slack-views.svg" alt="A channel with two messages. The channel’s source hears both. The replies to the first are heard by a source for that thread. The reply to the second has no source, so it isn’t heard."><span class="img-wrapper"><img src="../../images/slack-views.svg" alt="A channel with two messages. The channel’s source hears both. The replies to the first are heard by a source for that thread. The reply to the second has no source, so it isn’t heard."></span></label></p>
+<p>Slack’s history of a channel leaves out the replies in its threads. They have to be
+asked for, one thread at a time. So a source watches either a conversation’s top
+level or one thread, and you list both if you want both:</p>
+<pre><code class="language-yaml">sources:
+  - type: slack
+    conversation: C0123456789
+  - type: slack
+    conversation: C0123456789
+    thread_ts: '1785600000.000200'
+</code></pre>
+<p>A reply that’s “also sent to the channel” is in both places, so with this config
+it’s printed twice, once from each source. Its <code>subtype</code> is <code>thread_broadcast</code>.</p>
+<h2 id="dont-wake-yourself"><a class="header" href="#dont-wake-yourself">Don’t wake yourself</a></h2>
+<p>An agent that posts where it watches wakes to its own message. Exclude its app’s
+<code>bot_id</code>, once for all your Slack sources:</p>
+<pre><code class="language-console">$ botwatch defaults --config watch.yaml slack --exclude '{bot_id: B0123BOT}'
+updated defaults for slack
+</code></pre>
+<p>Slack tells you the ID that goes with the token your agent posts with:</p>
+<pre><code class="language-console">$ curl -s -H "Authorization: Bearer $SLACK_TOKEN" \
+    https://slack.com/api/auth.test | jq -r .bot_id
+B0123BOT
+</code></pre>
+<p>Every message an app posts carries its <code>bot_id</code>. The <code>user</code> can be missing, such as
+when a post has a name of its own. Here an agent posts, and then a deploy script:</p>
+<pre><code class="language-console">$ botwatch --config watch.yaml --state state.yaml \
+    | jq -c '.event | {user, bot_id, username, text}'
+{"user":"U0123BOT","bot_id":"B0123BOT","username":null,"text":"On it."}
+{"user":null,"bot_id":"B0DEPLOY1","username":"deploy-bot","text":"Deployed 2.4.1"}
+</code></pre>
+<p>A message is skipped if it matches any rule, and it matches a rule if it matches
+every <a href="../../config.html#slack">field</a> in it. Edits are skipped by the same rules.</p>
+<p>If your agent posts from <strong>your</strong> account, as some Slack connectors do, its messages
+carry your <code>user</code> and may have no <code>bot_id</code>, so no field tells them from yours. Have it
+start each message with a mark, and exclude the two together:</p>
+<pre><code class="language-yaml">defaults:
+  slack:
+    exclude:
+      - user: U0456ABC
+        text: '^\[agent\]'
+</code></pre>
+<p>Several agents on one account need <a href="../many-agents.html">a mark each</a>.</p>
+<h2 id="edits"><a class="header" href="#edits">Edits</a></h2>
+<p>If someone fixes a message before botwatch has read it, your agent gets the fixed
+text and never knows. If they fix it afterwards, a <code>slack.message_edited</code> event
+arrives with the same <code>ts</code> and the whole new text, if the message is <a href="../../config.html#slack">less than 15
+minutes old</a> and was posted since the source started.</p>
+<p>Tell your agent to treat an edit as a correction to a message it already has, not
+as a new request. If the edit changes what was asked, it should adjust, and say so
+if it has already acted. If it fixes a typo, there’s nothing to do.</p>
+<p>An edit made more than 15 minutes after the message was posted isn’t reported,
+unless you raise <a href="../../config.html#slack"><code>edit_window</code></a>. A link preview
+appearing isn’t reported either. Edits to a thread’s first message come from the
+channel’s source, not the thread’s.</p>
+<h2 id="replies-in-threads-you-dont-watch"><a class="header" href="#replies-in-threads-you-dont-watch">Replies in threads you don’t watch</a></h2>
+<p>You can’t list every thread in advance. Let the channel’s source tell you which
+ones are alive:</p>
+<pre><code class="language-yaml">sources:
+  - type: slack
+    conversation: C0123456789
+    discover_threads: true
+</code></pre>
+<p>When someone replies in a thread that has no source, you get this:</p>
+<pre><code class="language-console">$ botwatch --config watch.yaml --state state.yaml | jq .event
+{
+  "type": "slack.thread_active",
+  "id": "1785600000.000200/1785600126.000400",
+  "time": "2026-08-01T16:02:06.000Z",
+  "conversation": "C0123456789",
+  "thread_ts": "1785600000.000200",
+  "since": "1785600000.000200",
+  "latest_reply": "1785600126.000400",
+  "user": "U0789DEF",
+  "bot_id": null,
+  "username": null,
+  "text": "Release 2.4.1 goes out at 3pm. Shout if anything should hold it."
+}
+</code></pre>
+<p>The <code>user</code> and <code>text</code> are from the thread’s <strong>first</strong> message, so that your agent
+can judge whether it cares. To hear the replies, it adds the thread, starting from
+<code>since</code>. <a href="../watch-set.html#let-threads-come-and-go">Let threads come and go</a> follows one
+from here until it goes quiet and is dropped again.</p>
+<p>Two things to know:</p>
+<ul>
+<li><strong>Your agent’s own replies count.</strong> <code>exclude</code> doesn’t apply to
+<code>slack.thread_active</code>, so an agent that replies in an unwatched thread wakes
+itself. Have it add the thread before it replies.</li>
+<li><strong>Old threads stay hidden.</strong> If a thread’s first message is no longer among the
+channel’s newest 200, a reply in it isn’t noticed, unless you have a
+<a href="#the-doorbell">doorbell</a>. Give a long-lived thread a source of its own.</li>
+</ul>
+<h2 id="how-often-it-polls-and-slacks-rate-limit"><a class="header" href="#how-often-it-polls-and-slacks-rate-limit">How often it polls, and Slack’s rate limit</a></h2>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../../images/slack-pacing.svg" alt="While a conversation is quiet, botwatch looks every 30 seconds. After a message, it looks every 10 seconds until 10 minutes have passed without another, then every 30 seconds again."><span class="img-wrapper"><img src="../../images/slack-pacing.svg" alt="While a conversation is quiet, botwatch looks every 30 seconds. After a message, it looks every 10 seconds until 10 minutes have passed without another, then every 30 seconds again."></span></label></p>
+<p>Any message or reply speeds a conversation up, even one you exclude. All of a
+run’s sources on one conversation share each look, so ten quiet threads cost no more
+than one. <a href="../../config.html#slack">Two kinds of thread cost more</a>: one with a reply from
+the last 15 minutes, and one that started before the channel’s newest 200 messages.
+In a busy channel, most threads are soon one or the other.</p>
+<p>Slack allows an app about 50 calls a minute to read history in one workspace. That
+allowance covers every process that uses the app’s token:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Watching</th><th>Calls a minute</th></tr>
+</thead>
+<tbody>
+<tr><td>A quiet conversation, with its threads</td><td>2</td></tr>
+<tr><td>An active conversation, with its threads</td><td>6</td></tr>
+<tr><td>Each quiet thread older than the channel’s newest 200 messages</td><td>2 more</td></tr>
+<tr><td>The same active conversation, from five agents</td><td>30</td></tr>
+</tbody>
+</table>
+</div>
+<p>Going over isn’t a failure. Slack says how long to wait, botwatch waits, and
+messages arrive later. If it happens often, try these in order:</p>
+<ol>
+<li>
+<p>Remove conversations nobody needs.</p>
+</li>
+<li>
+<p>Slow the active pace, for every source at once:</p>
+<pre><code class="language-yaml">defaults:
+  slack:
+    active_poll_interval: 20s
+    active_window: 3m
+</code></pre>
+</li>
+<li>
+<p>Give some agents a Slack app of their own, with its own allowance.</p>
+</li>
+<li>
+<p>Add a <a href="#the-doorbell">doorbell</a>.</p>
+</li>
+</ol>
+<blockquote class="blockquote-tag blockquote-tag-note">
+<p class="blockquote-tag-title"><svg viewbox="0 0 16 16" width="18" height="18"><path d="M0 8a8 8 0 1 1 16 0A8 8 0 0 1 0 8Zm8-6.5a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM6.5 7.75A.75.75 0 0 1 7.25 7h1a.75.75 0 0 1 .75.75v2.75h.25a.75.75 0 0 1 0 1.5h-2a.75.75 0 0 1 0-1.5h.25v-2h-.25a.75.75 0 0 1-.75-.75ZM8 6a1 1 0 1 1 0-2 1 1 0 0 1 0 2Z"></path></svg>Note</p>
+<p>An app you make for your own workspace gets the full allowance. Slack allows
+<a href="https://docs.slack.dev/changelog/2025/05/29/rate-limit-changes-for-non-marketplace-apps">one call a minute, for at most 15 messages</a>,
+to apps that are distributed commercially outside its Marketplace. If your token
+comes from another company’s app, check which kind it is.</p>
+</blockquote>
+<h2 id="the-doorbell"><a class="header" href="#the-doorbell">The doorbell</a></h2>
+<p>Without a doorbell, botwatch keeps going to look. With one,
+someone rings when a message arrives, and botwatch looks then. The ring says only
+where the message is. botwatch still reads the message from Slack.</p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="../../images/doorbell.svg" alt="Slack sends an event to a publisher you run. The publisher puts a ring on a Pub/Sub topic, naming the conversation. The ring reaches botwatch, which reads the message from Slack itself."><span class="img-wrapper"><img src="../../images/doorbell.svg" alt="Slack sends an event to a publisher you run. The publisher puts a ring on a Pub/Sub topic, naming the conversation. The ring reaches botwatch, which reads the message from Slack itself."></span></label></p>
+<p>It’s worth it if you want messages within seconds, or if many agents together
+come close to Slack’s rate limit: each conversation is then polled only when it rings, and every
+5 minutes to be safe. For one agent on a few channels, it’s more machinery than it
+saves.</p>
+<p>You need three things:</p>
+<ul>
+<li><strong>A publisher</strong>, a small service that receives your Slack app’s message events and
+publishes a ring for each. You write and run it, following
+<a href="../../doorbell.html">the doorbell contract</a>, which comes with test cases. The app
+has to be in every conversation you watch.</li>
+<li><strong>A Pub/Sub topic</strong> in Google Cloud for the rings.</li>
+<li><strong>Google credentials</strong> where botwatch runs, with
+<a href="../../config.html#doorbell">these permissions</a>.</li>
+</ul>
+<p>Then name the topic, and a subscription for this agent alone. The first run creates
+the subscription:</p>
+<pre><code class="language-yaml">doorbell:
+  pubsub:
+    topic: projects/app-project/topics/slack-doorbells
+    subscription: projects/my-project/subscriptions/botwatch-me
+sources:
+  - type: slack
+    conversation: C0123456789
+</code></pre>
+<p>A broken doorbell makes messages late, not lost. The one exception is a reply in an
+old thread you don’t watch, which only a ring reveals.</p>
+<ul>
+<li><strong>If botwatch can’t reach Pub/Sub</strong>, it prints <code>botwatch.doorbell_failed</code>, which
+doesn’t wake your agent, and goes back to its usual pace.</li>
+<li><strong>If the publisher stops ringing</strong>, messages wait for the 5-minute poll. When it
+finds one, botwatch warns on stderr that no doorbell announced it.</li>
+</ul>
+<h2 id="what-it-doesnt-report"><a class="header" href="#what-it-doesnt-report">What it doesn’t report</a></h2>
+<ul>
+<li><strong>Reactions, pins and deleted messages.</strong></li>
+<li><strong>Files and attachments.</strong> A record carries only a message’s text. If that’s empty,
+the message may be a picture, or an app’s formatted card. Your agent can fetch it
+with its own Slack tools, by <code>conversation</code> and <code>ts</code>.</li>
+</ul>
+<p>People joining a channel do arrive, as messages with a <code>subtype</code> of <code>channel_join</code>.
+To skip them, exclude <code>{text: 'has joined the channel$'}</code>.</p>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../../guide/sources/index.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="../../guide/sources/github.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../../guide/sources/index.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="../../guide/sources/github.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../../elasticlunr-ef4e11c1.min.js"></script>
+        <script src="../../mark-09e88c2c.min.js"></script>
+        <script src="../../searcher-09f2665d.js"></script>
+
+        <script src="../../clipboard-1626706a.min.js"></script>
+        <script src="../../highlight-abc7f01d.js"></script>
+        <script src="../../book-609e4cb8.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="../../theme/site-6898d7d8.js"></script>
+        <script src="../../theme/widgets-14736a63.js"></script>
+
+
+
+    </div>
+    </body>
+</html>

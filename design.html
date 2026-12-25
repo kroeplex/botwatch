@@ -1,0 +1,1977 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Design - botwatch</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="A command-line tool that wakes your AI agent when a pull request is reviewed, CI fails, or a Slack message arrives.">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="favicon-c0371bc3.svg">
+        <link rel="stylesheet" href="css/variables-8adf115d.css">
+        <link rel="stylesheet" href="css/general-e96d0476.css">
+        <link rel="stylesheet" href="css/chrome-d279d366.css">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="fonts/fonts-2e5ce930.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="theme/site-4dd58884.css">
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "";
+            const default_light_theme = "light";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "searchindex-cf86eaff.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="toc-30cb7059.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">botwatch</h1>
+
+                    <div class="right-buttons">
+                        <a href="https://github.com/kroeplex/botwatch/tree/v1" title="Git repository" aria-label="Git repository">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/kroeplex/botwatch/edit/v1/docs/./design.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <span class=fa-svg id="git-edit-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M421.7 220.3l-11.3 11.3-22.6 22.6-205 205c-6.6 6.6-14.8 11.5-23.8 14.1L30.8 511c-8.4 2.5-17.5 .2-23.7-6.1S-1.5 489.7 1 481.2L38.7 353.1c2.6-9 7.5-17.2 14.1-23.8l205-205 22.6-22.6 11.3-11.3 33.9 33.9 62.1 62.1 33.9 33.9zM96 353.9l-9.3 9.3c-.9 .9-1.6 2.1-2 3.4l-25.3 86 86-25.3c1.3-.4 2.5-1.1 3.4-2l9.3-9.3H112c-8.8 0-16-7.2-16-16V353.9zM453.3 19.3l39.4 39.4c25 25 25 65.5 0 90.5l-14.5 14.5-22.6 22.6-11.3 11.3-33.9-33.9-62.1-62.1L314.3 67.7l11.3-11.3 22.6-22.6 14.5-14.5c25-25 65.5-25 90.5 0z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="botwatch-design"><a class="header" href="#botwatch-design">botwatch design</a></h1>
+<p>How botwatch works, for someone who has never seen it. This document
+describes the code, and the code wins any disagreement; a PR that changes what
+is described here updates it. For the reasoning that led here, see the design
+proposal, <a href="https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0015.md">0015</a>, and the Rust implementation’s,
+<a href="https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0026.md">0026</a>.</p>
+<h2 id="the-problem"><a class="header" href="#the-problem">The problem</a></h2>
+<p>An agent that reacts to outside activity has to notice it. Polling costs a full
+agent turn per tick whether or not anything happened, and it delays every event
+by up to a whole interval. botwatch turns the poll into a block. One process
+waits on every source at once, prints what happened, and exits. The caller acts
+on that output and runs it again.</p>
+<p>Three properties shape everything below:</p>
+<ul>
+<li><strong>One-shot.</strong> There is no daemon. All memory between runs is a state file
+the caller holds.</li>
+<li><strong>Cheap to wait, prompt to wake.</strong> An idle run costs one blocked process. A
+burst of events costs one wake, not one per event.</li>
+<li><strong>Nothing lost.</strong> However a run ends, and whatever its reader does with the
+output, no event is skipped, and an event the caller hasn’t acknowledged is
+printed again.</li>
+</ul>
+<h2 id="sources-updates-and-events"><a class="header" href="#sources-updates-and-events">Sources, updates and events</a></h2>
+<p>A <strong>source</strong> watches one thing, such as one Slack conversation’s top level,
+one Slack thread, one GitHub pull request, one JSON-lines file, one ref of a
+local git repository, one Pub/Sub subscription, one Google Cloud
+resource’s IAM policy, or the output of one command of the caller’s own. In
+code, a source is a value with two methods, the <code>Source</code> trait (<code>source.rs</code>):
+<code>next</code>, a future that resolves to the source’s next step, and <code>saved</code>, which
+tells it the run has saved the update <code>next</code> last delivered. A sketch:</p>
+<pre><code class="language-rust">// A sketch of source.rs.
+pub enum Step&lt;S, E&gt; {
+    Update(Update&lt;S, E&gt;), // the events and the state after them
+    Down(String),         // gone down, and still trying
+    Done,                 // a one-pass source has made its look
+}
+
+pub struct Update&lt;S, E&gt; {
+    pub events: Vec&lt;E&gt;, // zero or more, in source order
+    pub state: S,       // the source's full state after these events
+}
+
+pub trait Source: Send {
+    type State: Serialize + DeserializeOwned + Send;
+    type Event: Serialize + Send;
+
+    fn next(&amp;mut self) -&gt; impl Future&lt;Output = Result&lt;Step&lt;Self::State, Self::Event&gt;, SourceError&gt;&gt; + Send;
+    fn saved(&amp;mut self);
+}</code></pre>
+<ul>
+<li><strong>Creation.</strong> A source is built from its previous state, or from none to
+start from now. Its first update is always a <em>checkpoint</em>: no events, just
+its starting state. A fresh source that has to look at what it watches to
+find its start, such as where a file ends, looks in its first <code>next</code>.</li>
+<li><strong>Lifetime.</strong> A source steps for as long as the run asks. The run stops it
+by dropping it, which can happen at any <code>.await</code>, a pending <code>next</code>
+included, so a source cleans up synchronously as it’s dropped, and leaves
+what has to be awaited, such as handing back what Pub/Sub leased, to the
+<a href="#source-types-and-services">service</a> it’s on. It fails by resolving <code>next</code>
+with a <code>SourceError</code>, or by panicking, in <code>next</code> or in <code>saved</code>.</li>
+<li><strong>Saved.</strong> The run calls <code>saved</code> right after the save that holds an update
+lands, before it writes the update’s records or awaits anything, and calls
+<code>next</code> again only after that, so a source knows which of its updates are
+saved. One dropped
+before it’s told treats its last update as unsaved. A source acknowledges
+what it reported to where it came from in <code>saved</code>, such as Pub/Sub messages
+and answered rings, and what it drops unreported in <code>next</code>, such as a
+Pub/Sub message that matches no rule, since no saved state accounts for it.</li>
+<li><strong>One pass.</strong> Built for a <a href="#peek">peek</a>, a source makes its opening poll
+from its state, delivers an update if the poll found anything, and is then
+done.</li>
+<li><strong>State.</strong> A source’s state is a type of its own that only the source
+interprets, which the state file keeps as the source serializes it, tagged
+with its type. Whoever consumes the updates handles each one whole: the run
+saves its state together with its events, then writes the events. The state
+always accounts for exactly the events written, each either acknowledged or
+still buffered, so no separate step can get them out of step.</li>
+</ul>
+<p><strong>Pollers.</strong> Most sources only poll. A <strong>poller</strong> (<code>Poller</code>, <code>driver.rs</code>)
+implements the poll: what’s new since the state last delivered, the state to
+save with it, and when the source was last active. The <strong>driver</strong> (<code>Driver</code>)
+turns a poller into a source, and owns what every polling source shares:
+pacing, by activity for a Slack source, prompts to poll at once, such as a
+doorbell’s ring, the <a href="#the-capped-delay">capped delay</a>, one-pass mode, and
+counting failed polls into <code>botwatch.source_down</code>.</p>
+<ul>
+<li><strong>A failed poll</strong> returns a <code>PollError</code> that says what it means:
+<code>Transient</code>, counted, and reported down at the third in a row
+(<code>DOWN_AFTER</code>); <code>Down</code>, an API’s outage, reported at once
+(<a href="#slack-and-github-outages">outages</a>); <code>SharedDown</code>, an outage another
+source reports; or <code>Fatal</code>, which fails the source.</li>
+<li><strong>Progress</strong> a poll makes without events, such as past records no rule
+matches, is saved as a checkpoint at once, or for a file, at most once a
+minute (<code>checkpoint_interval</code>). A poll that changes nothing delivers
+nothing.</li>
+<li><strong>A fresh start</strong> that needs a look at what’s watched is found as the
+source first starts (<code>Deferred</code>), and for Slack and GitHub, tried again
+through an outage.</li>
+</ul>
+<p>A Pub/Sub source and a command stream implement <code>Source</code> themselves, since
+what they hold is leased from Pub/Sub or read from a running command.</p>
+<p>An <strong>event</strong> is a JSON object with a <code>type</code> namespaced by its source type
+(<code>slack.message_posted</code>), or by <code>botwatch</code> for events the run emits itself
+(<code>botwatch.source_failed</code>, <code>botwatch.source_down</code>, <code>botwatch.source_quiet</code>),
+or a peek does (<code>botwatch.source_unchecked</code>). Every event has an <code>id</code>,
+unique within its source and stable across replays, and a <code>time</code>. Each source
+type’s events are a Rust type of its own, tagged by <code>type</code>, so the set of
+event types is closed: the CLI’s are those of the types it registers.</p>
+<p>A source’s <strong>key</strong> is derived from what it watches: <code>slack:C0123456789</code>, or
+<code>slack:C0123456789/1785600000.000200</code> for a thread, <code>github:octo-org/octo-repo#26</code>,
+<code>file:/home/me/session.jsonl</code>, <code>git:/home/me/repo#refs/heads/main</code>,
+<code>pubsub:projects/my-project/subscriptions/alerts</code>,
+<code>gcp_iam:buckets/my-bucket#user:alice@example.com</code>, or <code>command:app-log</code>,
+from the name a command source is given. A source can therefore
+never inherit another source’s state, and the state file needs no migration
+when sources are added or removed.</p>
+<h2 id="source-types-and-services"><a class="header" href="#source-types-and-services">Source types and services</a></h2>
+<p>The run doesn’t match a closed set of sources: it runs <strong>source types</strong>,
+registered by their config’s <code>type</code> in a <code>Registry</code> (<code>registry.rs</code>), and the
+CLI registers its seven (<code>types.rs</code>). A type can’t be a factory per source,
+since Slack’s thread discovery spans a conversation’s sources, so each type:</p>
+<ul>
+<li>reads its sources’ settings and its defaults, as a <code>SourceSettings</code>, which
+gives each source’s key and <code>quiet_after</code>, checks what serde can’t, and
+<a href="#editing-the-watch-set">resolves</a> the type’s defaults;</li>
+<li>declares the services its sources need, such as the Pub/Sub engine;</li>
+<li>builds all of its sources at once, for a run or a peek (<code>Policy</code>), from
+their settings as they run, every stored state of the type, configured or
+not, and the services: one source for each config, under its key, and the
+stored states of sources no longer configured that it still needs kept,
+each with the source that needs it (<code>Built</code>).</li>
+</ul>
+<p>A type implements <code>TypedSourceType</code>, with its settings typed, which a blanket
+impl runs as the registry’s erased <code>SourceType</code>. That derives each source’s
+key and quiet time, and checks that the type built one source for each
+config, under its key. A built source is a <code>BoxSource</code>: its state and events
+are JSON values, behind a boxed future, and that’s all the engine sees, so a
+Rust program can run the engine with source types of its own.</p>
+<p><strong>The config</strong> is YAML 1.2, or JSON for a path ending in <code>.json</code>, with its
+merge keys applied (<code>yaml.rs</code>), so <code>yes</code>, <code>off</code> and <code>1_000</code> are strings: an
+<code>include</code> pattern of <code>no</code> is the text <code>no</code>, and <code>discover_threads: yes</code> fails
+the config. A setting reads only a value of its own type, with no coercion
+between types, such as of <code>"26"</code> or <code>26.0</code> to an integer; one that takes more
+than one type, as an <code>include</code> pattern takes any scalar, says so. Patterns
+use the <code>regex</code> crate’s syntax, and one with a lookaround or a backreference
+fails the config, saying so (<code>pattern.rs</code>). The config keeps each source’s
+settings as written, tagged with its <code>type</code>, and each type’s defaults as
+written, which only their type reads. The registry checks a config through
+the types: a source of a type not registered, or watched twice, fails it, and
+a type checks what it reads beyond its sources, as the Pub/Sub type checks
+that no source is on the doorbell’s subscription.</p>
+<p><strong>Services</strong> are the per-run resources that sources share (<code>service.rs</code>):
+the Pub/Sub engine, <code>pubsub</code>; the doorbell, <code>doorbell</code>, which runs on it;
+and the <a href="#stopping-commands">process supervisor</a>, <code>supervisor</code>, which
+command sources need.</p>
+<ul>
+<li><strong>Starting.</strong> Each <code>ServiceType</code> is registered by name, and declares the
+services it needs. A run starts those the types need, and those the config
+sets, whether or not a type needs them, as a doorbell is, each once and
+after those it needs, before any source is built. If one fails to start,
+or a source can’t be built, those started are closed again.</li>
+<li><strong>Opening.</strong> A service can open once the buffer is replayed, before any
+source starts, as the doorbell’s subscription does.</li>
+<li><strong>Reports.</strong> A service reports what goes wrong, such as a subscription gone
+down, through a stream that the run drains beside the select, writing each
+report as it comes.</li>
+<li><strong>Closing.</strong> The run closes the services once every source is dropped, in
+the reverse of the order they started, so the doorbell closes before the
+engine it’s on. A dropped source can’t await, so what it leaves to finish,
+such as handing back what it leased or stopping its command, the service
+finishes as it closes.</li>
+</ul>
+<h2 id="the-run"><a class="header" href="#the-run">The run</a></h2>
+<p><code>botwatch [run] --config watch.yaml [--state state.yaml] [--ack SEQ]</code>:</p>
+<ol>
+<li><strong>Load.</strong> It loads and validates the config. Given a state file, it takes
+its <a href="#the-lock">lock</a>, and then loads it, keeping the text it read, having
+<a href="#migrating-from-0x">migrated</a> a file 0.x wrote. Any of these failing
+exits 2 before anything starts. So does a state file in a
+directory botwatch can’t write to, <code>--ack</code> without <code>--state</code>, a token a
+source reads that isn’t set, a stored state its source’s type can’t read,
+and a Pub/Sub source without <code>--state</code>, since it consumes what it reports
+and needs a durable record of it. It applies <code>--ack</code>, dropping the
+buffered events up to its <code>seq</code> (<a href="#acknowledgement">acknowledgement</a>).</li>
+<li><strong>Start.</strong> It starts the services the config needs: the
+<a href="#the-pubsub-engine">Pub/Sub engine</a>, if the config has a Pub/Sub source
+or a doorbell, and then the <a href="#the-doorbell">doorbell</a>, if it has one, and
+the <a href="#stopping-commands">process supervisor</a>, if it has a command source.
+Then each source type builds its sources from their stored states. A Slack
+top level that discovers threads is also told which of its conversation’s
+threads have sources of their own, and given the positions of those just
+removed (<a href="#thread-discovery">thread discovery</a>). A source starts only once
+the select asks it for a step.</li>
+<li><strong>Replay.</strong> It writes the buffer, in order, before anything new.</li>
+<li><strong>Select.</strong> It opens the services, such as the doorbell’s subscription,
+within 10s, and then waits on every source at once. Each source’s pending
+<code>next</code> is a future that owns its source, in a <code>FuturesUnordered</code>, so the
+run needs no task or channel per source. For each update, it adds the
+events to the buffer, and once a save of the state file that holds them
+has landed, tells the source with <code>saved</code>, then hands the records to the
+writer and asks the source for its next step. Saves go one at a time,
+beside the select, which goes on with every other source meanwhile.
+Beside the sources, it writes what the services report.</li>
+<li><strong>Depart.</strong> The select waits up to <code>quiet_timeout</code> for an update with
+events, then exactly <code>linger</code> more, counted from that update. Then it
+saves and writes what it has taken in, and drops every source, which
+hands the commands still running to the process supervisor, which sends
+each SIGTERM (<a href="#stopping-commands">stopping commands</a>). Then it closes the
+services:
+the supervisor, which gives those commands their grace and kills what’s
+left, the doorbell, and then the Pub/Sub engine, which hands back what’s
+leased and drains its acknowledgements.
+<ul>
+<li>If the buffer holds an event that still wakes the caller, the linger
+starts with the select instead. Replays riding along, and quiet reports,
+never start it.</li>
+<li>Checkpoints, failures and what the services report never start the
+linger, nor move the quiet timeout.</li>
+<li>Both are timed on the runtime’s monotonic clock, which stops while the
+machine sleeps, so a run that spans a sleep lasts that much longer by
+the wall clock.</li>
+<li>If every source fails first, the run still lasts the quiet timeout, so a
+loop around botwatch is paced rather than spinning. Once the linger has
+started, the last source failing departs at once.</li>
+</ul>
+</li>
+<li><strong>Report.</strong> If it has written a record that wakes the caller, new or
+replayed, it reports each source that has gone quiet
+(<a href="#quiet-sources">quiet sources</a>).</li>
+<li><strong>Save.</strong> Once the writer has written everything, it saves the state file
+once more: under <code>ack: exit</code>, with the buffer emptied; otherwise, with each
+event it replayed marked <code>replayed</code>. The saved state holds each configured
+source’s state from its last update, and its activity.</li>
+</ol>
+<p><strong>Records.</strong> Each line of output is a <code>Record</code> (<code>record.rs</code>): <code>seq</code>, <code>replay</code>,
+<code>wake</code>, <code>source</code> and <code>event</code>. <code>wake</code> is true for a new event and for a replay
+that hasn’t woken the caller before, and false for a replay riding along, for
+a failure and for a quiet report, so a caller can tell a run that printed
+nothing new.</p>
+<p><strong>The engine</strong> (<code>engine.rs</code>) runs the replay, the select, the departure, the
+report and the final save as a library with no process assumptions: it takes
+the sources and their services, the loaded state and its store, the writer
+and a stop token, and returns how the run ended. Exit codes, stdout, signals
+and the lock belong to the CLI.</p>
+<p><strong>Saving.</strong> The engine’s ledger is the run’s only saver, through the state
+file’s <code>StateStore</code> (<code>state.rs</code>). It takes in what’s to be saved into the
+state it holds: during the select, a source’s update or the <code>seq</code> of an event
+the run emits, and after it, the run’s quiet reports. The services report
+going down through the stream the select drains beside the sources, and only
+a source’s own update moves its saved state.</p>
+<ul>
+<li><strong>One at a time.</strong> A save runs on a blocking thread, beside the select, and
+saves the state as it stands when it starts. What’s taken in while one is
+in flight rides the next, together, so a slow save, such as a sync on a
+busy disk, holds up only what waits for it: every other source goes on
+being polled, and what they deliver meanwhile costs one more save, not one
+each.</li>
+<li><strong>What waits.</strong> A source whose update is taken in waits for the save that
+holds it, and is told and asked for its next step once it lands, so it has
+at most one update unsaved. A save’s records are written once it lands, in
+<code>seq</code> order, so saves landing in order keep print order.</li>
+<li><strong>What it writes.</strong> Each save writes the whole state file atomically,
+through a temporary file and a rename: the source states, each source’s
+activity, the buffer, <code>next_seq</code>, and a fresh random <code>generation</code>. The
+directory’s sync after the rename makes the save durable; the file’s own
+sync before it only keeps the rename from landing without its data. On
+macOS, where a full sync (<code>F_FULLFSYNC</code>) flushes the drive’s whole cache,
+the file’s is a barrier (<code>F_BARRIERFSYNC</code>), so a save flushes the drive
+once; elsewhere, it syncs the file’s data.</li>
+</ul>
+<p>Before each save, the store checks that the file still holds, byte for byte,
+what it last read or wrote, which holds the generation. If it doesn’t, the
+file has changed under the run, as when another run has saved it or it has
+been edited, and the run exits 2 before any further save or acknowledgement.
+The check and the rename aren’t atomic, so two saves moments apart can both
+pass, and the loser is caught at its next save. The <a href="#the-lock">lock</a> keeps
+two runs from saving at all; the check stays for filesystems where <code>flock</code>
+doesn’t hold. A save drops the state and activity of sources no longer
+configured, except those a source type keeps: a removed thread’s are kept
+until its conversation’s discovering top level, which it seeds, has saved its
+starting checkpoint. A save that fails exits 2.</p>
+<p><strong>The writer</strong> (<code>writer.rs</code>) drains records to stdout from a thread of its
+own, flushing each line, so a reader that stops draining a pipe holds up only
+the run’s exit, never its sources. Its file descriptor is a duplicate of
+stdout’s, and the process exits without waiting for it, so that a write
+stuck on such a reader doesn’t hold up exiting either. A run whose writer
+fails, because its reader has gone, doesn’t end normally: it skips the final
+save, and exits 2.</p>
+<p><strong>Signals.</strong> SIGINT and SIGTERM cancel the run’s stop token, a
+<code>CancellationToken</code>, and exit 130 and 143. The run stops on the token, never
+by being dropped, since dropping can’t await its services’ close: the select
+ends once a save in flight has landed and its records are written, the
+sources are dropped, those with an update taken in since unsaved, and the
+services close in full. Everything the run wrote is already saved, so it
+skips the quiet reports, the final save and the wait for the writer; under
+<code>ack: exit</code>, a final save would acknowledge output the caller may never read.
+A newer run on the same state file ends one this way (<a href="#the-lock">the lock</a>).</p>
+<p><strong>Failures.</strong> A source whose <code>next</code> fails, or that panics, in <code>next</code> or in
+<code>saved</code>, is reported as a <code>botwatch.source_failed</code> event with a fresh id, and
+is dropped for the rest of the run. Each pending <code>next</code> catches a panic, so a
+panic fails only its source. The source keeps the state from its last update
+before the failure. Errors that are only transient
+never get this far: a Pub/Sub source’s engine reports a subscription that’s
+down as <code>botwatch.source_down</code> and recovers within the run, a command source
+counts failed runs and reports the third in a row likewise, and a Slack or
+GitHub source reports its API down once a call’s retries run out
+(<a href="#slack-and-github-outages">outages</a>). A failure, like a <code>botwatch.doorbell_failed</code> or
+a <code>botwatch.source_down</code>, carries a <code>seq</code>, saved before it’s written, but is
+never buffered or replayed: it describes the run it happened in, and the next
+run retries.</p>
+<h3 id="the-lock"><a class="header" href="#the-lock">The lock</a></h3>
+<p>A run with a state file holds an <code>flock</code> on a sidecar beside it,
+<code>&lt;state&gt;.lock</code>, for as long as it runs, so that only one run at a time reads
+and saves it, which a source whose reads can’t be repeated needs
+(<a href="https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0022.md">RFC 0022</a>). The logic is <code>Lock::take</code>, in <code>state.rs</code>.</p>
+<ul>
+<li><strong>Taken first,</strong> before the state file is loaded, and released as the
+process ends. The descriptor isn’t inherited, so a child process can’t keep
+it.</li>
+<li><strong>The newest run wins.</strong> A run first tries the lock without waiting. If
+another holds it, it reads the PID that run wrote in the sidecar’s first
+line, ignoring one that’s empty, unparsable, from another host or its own,
+sends that PID SIGTERM, and waits up to 10s for the lock, which covers a
+closing run’s acknowledgements. It reads the sidecar again on each try, since
+a holder that has just taken the lock may not have written its own yet, and
+signals a new PID it names when that holder is a <a href="#peek">peek</a>, which may
+take the lock just as the old holder releases it. A newer run that takes the
+lock meanwhile isn’t signalled, so the newest run still wins. A run ended
+this way exits 143, as on any SIGTERM, and doesn’t save again; whatever it
+pulled from Pub/Sub and didn’t acknowledge is delivered again. If the lock
+still isn’t free, the new run exits 2.</li>
+<li><strong>The sidecar.</strong> A run that takes the lock truncates the sidecar and writes
+its host and PID as its first line, such as <code>laptop 4242</code>, and truncates it
+again as it releases the lock, so a PID left there names a run that holds
+it. Until the run starts, SIGTERM ends it with 143 too. A
+<a href="#peek">peek</a> holding the lock writes the same first line, so a newer run
+signals it like any holder, and a second line, <code>peek</code>. Holders are read
+from the first line only (<code>parse_holder</code>).</li>
+<li><strong>Never unlinked.</strong> Removing a held lock’s file would let a third run lock a
+fresh one.</li>
+<li><strong>Every config.</strong> The lock applies whatever the sources. A run without a
+state file takes none.</li>
+</ul>
+<h3 id="the-buffer"><a class="header" href="#the-buffer">The buffer</a></h3>
+<p>The state file holds a <strong>buffer</strong>: every event written and not yet
+acknowledged, quiet reports included, in the order written, each with its
+source key and its <code>seq</code>.
+<code>next_seq</code> is the <code>seq</code> the next record takes. <code>seq</code>s increase in print order
+and are never issued twice: each is saved before it’s written, and a new state
+file starts <code>next_seq</code> from the clock, in milliseconds, so a <code>seq</code> from a
+deleted file can’t come round again.</p>
+<p>The buffer and the source states move only together:</p>
+<ul>
+<li>An update’s events join the buffer in the same save that records its state.</li>
+<li>An acknowledgement only removes events from the buffer.</li>
+<li>A replay writes what’s in the buffer, and never asks a source.</li>
+</ul>
+<p>A removed source’s buffered events stay until acknowledged, and are replayed
+like any other, since removing a source means to stop watching it, not to
+forget what it reported.</p>
+<h3 id="acknowledgement"><a class="header" href="#acknowledgement">Acknowledgement</a></h3>
+<p>A config’s <code>ack</code> chooses what acknowledges a run’s output:</p>
+<ul>
+<li><strong><code>explicit</code></strong>, the default: only the caller does, by naming the last record
+it handled when it starts its next run, as <code>--ack SEQ</code>. That drops every
+buffered event up to and including <code>SEQ</code>, and never fails the run: <code>0</code>
+acknowledges nothing, a <code>SEQ</code> issued but no longer buffered drops nothing
+more, and one never issued acknowledges nothing, with a warning on stderr.</li>
+<li><strong><code>exit</code></strong>: a run that ends normally acknowledges everything it wrote, in
+its final save. The buffer then holds only the events of runs that didn’t.</li>
+</ul>
+<p>Every run writes the whole buffer before anything new, so a caller that
+acknowledges the last <code>seq</code> it read acknowledges exactly what it read. A stale
+<code>SEQ</code> acknowledges less, never more.</p>
+<p><strong>Replays wake once.</strong> A replayed record has <code>replay: true</code>. Its <code>wake</code> is true
+until a run that replayed it has ended normally, which marks it <code>replayed</code> in
+the buffer; after that it only rides along with later wakes, with <code>wake: false</code>, until acknowledged. So a caller that never acknowledges isn’t woken
+again and again by the same events. A quiet report never wakes, new or
+replayed, so a buffered one never starts the linger.</p>
+<p><strong>Delivery</strong> is at-least-once, with acknowledgement. Every run writes the
+unacknowledged events again, first, until they are acknowledged. A replayed
+event keeps its <code>seq</code> and <code>id</code>, and callers dedupe on <code>(source, id)</code>.</p>
+<h3 id="migrating-from-0x"><a class="header" href="#migrating-from-0x">Migrating from 0.x</a></h3>
+<p>A state file starts with <code>version: 1</code>, its format’s. One without a <code>version</code>
+is 0.x’s, which a run migrates as it loads it, under its lock:</p>
+<ul>
+<li>It reads the file by YAML 1.1’s rules, as 0.x’s PyYAML wrote it, so that a
+scalar 0.x writes plain, such as a command id <code>2e5</code>, reads as the text it
+was. Everything else botwatch reads is YAML 1.2.</li>
+<li>It carries every stored state, configured or not, so a thread removed
+before the upgrade still seeds its top level; when each source was last
+active; and the buffer, each event with its <code>seq</code>, <code>id</code> and <code>replayed</code>
+mark, and <code>next_seq</code>, so an <code>--ack</code> from 0.x’s output acknowledges the
+same events.</li>
+<li>It keeps the 0.x file beside the new one, as <code>state.yaml.0x</code>, for 0.x to
+pick up from where it left off, and saves the state in 1.0’s form.</li>
+</ul>
+<p>A peek, or <code>show</code>, reads a 0.x file the same way and leaves it as it is. A
+state file of another <code>version</code> fails to load.</p>
+<h3 id="quiet-sources"><a class="header" href="#quiet-sources">Quiet sources</a></h3>
+<p>A caller that adds a source for every thread it joins rarely removes any, and
+the sources that have gone quiet for good keep costing calls. botwatch keeps
+the record the caller would need to prune them, and reports a source that has
+been quiet for its <code>quiet_after</code>, and again after every further <code>quiet_after</code>
+it stays quiet. Removing it stays the caller’s call: a run never edits the
+config. <a href="https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0016.md">RFC 0016</a> has the reasoning. The logic is in
+<code>quiet.rs</code> and the engine (<code>engine.rs</code>).</p>
+<ul>
+<li><strong>Activity.</strong> The state file’s <code>active</code> holds, for each source, an
+<code>Activity</code>: <code>at</code>, when it was last active, by the local clock to the
+millisecond, and <code>reported</code>, when its last report was made, if ever. Activity
+is an update a source delivers in the run with events in it, after its
+exclude rules, and is saved with that update. A replay isn’t activity, nor
+is an update whose events were all excluded, which reaches the run as a
+checkpoint.</li>
+<li><strong>Starting.</strong> A configured source with no entry, such as a new one, or every
+source in a state file without <code>active</code>, starts its quiet time at the run’s
+start. Nothing is backfilled from its own state.</li>
+<li><strong>Dropping.</strong> An entry is kept and dropped by the same rule as its source’s
+state, so a source removed and added again starts afresh.</li>
+<li><strong>When a report is due.</strong> The first <code>quiet_after</code> after <code>at</code>, and each later
+one <code>quiet_after</code> after <code>reported</code>, when that’s no earlier than <code>at</code>. A
+report made before the latest activity belongs to an earlier stretch, so
+activity needs no reset. A report that falls due between runs is made by
+the next run that wakes, however late, so a long gap yields one report.</li>
+<li><strong>The report.</strong> <code>botwatch.source_quiet</code> carries <code>quiet_since</code>, the source’s
+<code>at</code>, and <code>due</code>, when it fell due. Its <code>id</code> and <code>time</code> are <code>due</code>, under the
+source’s own key. <code>due</code> follows from saved state alone, so a report written
+again after a crash is identical.</li>
+<li><strong>Only with a wake.</strong> A run reports once its select has departed, and only
+if it has written a record that wakes the caller, new or replayed, so a
+report always rides along with output the caller reads. Under <code>ack: exit</code>,
+a run that timed out would otherwise acknowledge a report nobody looked at.</li>
+<li><strong>Saving.</strong> The reports go through the same save-then-write as every record,
+in one save that also records each source’s <code>reported</code> as the time they
+were made, before the run’s final save. They’re buffered and acknowledged
+like events.</li>
+</ul>
+<h3 id="slack-and-github-outages"><a class="header" href="#slack-and-github-outages">Slack and GitHub outages</a></h3>
+<p>A Slack or GitHub source reports <code>botwatch.source_down</code> when its API fails,
+rather than retrying in silence. The calls’ budget is in <code>http.rs</code>, and the
+reporting in the driver (<code>driver.rs</code>), as for a command poll.</p>
+<ul>
+<li><strong>A failed poll</strong> is one with a call whose retries run out. A call retries
+server errors, network errors and timeouts after 1s, 2s, 4s, 8s and 16s,
+its <code>Budget</code>, and then fails with <code>HttpError::OutOfRetries</code>, which the
+poller returns as <code>PollError::Down</code>. An <code>ok: false</code> answer with one of
+Slack’s own codes for failing, <code>service_unavailable</code>, <code>internal_error</code> or
+<code>fatal_error</code>, is a server error whatever its status, and one with
+<code>ratelimited</code> is rate limiting. The source logs it and polls again at
+its pace. A fresh source’s start, such as Slack’s newest message or GitHub’s
+clock and head, is tried again likewise (<code>Deferred::retrying</code>).</li>
+<li><strong>Rate limiting never fails a poll.</strong> A call waits it out, honouring
+<code>Retry-After</code> or GitHub’s reset however long they are, and those waits
+spend none of its retries, nor lengthen their waits: the API is up, and
+says when to come back.</li>
+<li><strong>The report</strong> is a <code>botwatch.source_down</code> under the source’s key, with the
+error, once per run of failed polls, which a successful poll ends.</li>
+<li><strong>A shared Slack page</strong> that can’t be fetched is one outage for every
+source on its conversation that reads it, reported once, under the key of
+the source whose poll found it. The client records the outage on the page
+until a fetch succeeds: the fetch that finds it fails with its own error,
+and every caller after it, including one whose own fetch fails again, with
+<code>SlackError::SharedOutage</code>, which its poller returns as
+<code>PollError::SharedDown</code>, logged and never reported. A failed fetch is
+shared as a page is, with the callers asking within half their poll
+interval of when it began. A thread’s own <code>conversations.replies</code> calls,
+and a top level’s own <code>conversations.history</code> calls past the page, are its
+own.</li>
+<li><strong>Errors that aren’t transient</strong>, such as any other Slack error response or
+a GitHub 401 that outlasts its three retries, still fail the source.</li>
+<li><strong>With a doorbell up</strong>, a failed poll paces the next from its end, as one
+that succeeds does, and counts as beginning then too, so the doorbell’s
+coming up during it prompts no poll straight after it.</li>
+<li><strong>In a peek</strong>, a failed poll isn’t a finished look (<a href="#peek">peek</a>).</li>
+</ul>
+<h2 id="peek"><a class="header" href="#peek">Peek</a></h2>
+<p><code>botwatch peek --config CONFIG --state STATE [--idle D] [--timeout D]</code>
+(<code>peek.rs</code>) makes one bounded look at a watch set and prints what a run
+would report, changing nothing a run relies on. A supervisor can thus tell a
+caller that has stopped while something waits for it, which only a run could
+otherwise show, and a run would consume it. <a href="https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0023.md">0023</a> has the
+reasoning. It runs as the caller’s user on the caller’s host, since it needs
+the caller’s credentials, and its lock has to be the caller’s.</p>
+<ul>
+<li><strong>Who else is running.</strong> It takes the state file’s
+<a href="#the-lock">lock</a> without waiting, through <code>Lock::take_for_peek</code>, which
+never signals the holder.
+<ul>
+<li>A run holding it: the peek prints nothing and exits 3.</li>
+<li>Another peek holding it, one whose sidecar’s second line is <code>peek</code>: it
+exits 2.</li>
+<li>An empty sidecar, as a holder that has just taken the lock leaves it, is
+read again for up to 1s (<code>HOLDER_WAIT</code>), and if still empty counts as a
+run’s.</li>
+<li>Holding the lock, it writes its host and PID as the first line and
+<code>peek</code> as the second. With <code>--idle D</code>, it then exits 3 if the state file
+was written less than D ago. A run saves as it goes and last as it ends,
+and a peek never saves, so the file’s age is how long the caller has gone
+without a run, which tells a stalled caller from one still acting on its
+last output, whose buffered records would otherwise look pending.</li>
+</ul>
+</li>
+<li><strong>A newer run</strong> reads the peek’s PID and signals it, as it does any
+holder. A peek signalled before its look starts exits 3 at once. Once the
+look is under way, the signal cancels the peek’s stop token, which ends the
+look and only the look: the sources are dropped, and the services still
+close in full, the Pub/Sub engine handing back what it leased within its 5s
+drain, however late the signal comes. The peek then stops waiting for its
+output’s reader, leaving
+the rest to the writer’s thread, so a reader that has stopped reading
+never holds the lock, and exits 3, having printed only what it already
+had. It holds the lock until the engine has closed, so the hand-back has
+landed before the run’s 10s wait for the lock runs out, however long the
+peek’s <code>--timeout</code>.</li>
+<li><strong>Replay.</strong> It writes the buffer as a run replays it, marking nothing
+replayed. A replay that would wake the caller settles it there, before any
+source starts.</li>
+<li><strong>The look.</strong> Otherwise each source type builds its sources from their
+stored states for a peek (<code>Policy::Peek</code>): in one-pass mode, holding
+nothing back under a <code>delay</code>, since a peek saves nothing for a delay to
+protect. It runs its own select over them (<code>peek.rs</code>), rather than the
+run’s, which waits out its quiet timeout even once every source has ended.
+It ends at the first update with events, once every source is done, or
+after <code>--timeout</code>, 10s by default (<code>TIMEOUT</code>), which covers a credentials
+token, a subscription’s lookup and a pull taking seconds each. The timeout
+needs no cap: a newer run never waits for it.
+<ul>
+<li>It never calls a source’s <code>saved</code>, so a Pub/Sub source never acknowledges
+what it reported, and it drops a source once it has delivered events.
+Checkpoints are ignored.</li>
+<li>It starts no doorbell, since that would lease its rings, so it can’t see
+what only a ring shows: an edit to a message that has scrolled out of
+the shared page, or a reply in an unwatched thread that’s off it. It
+makes no quiet reports.</li>
+</ul>
+</li>
+<li><strong>A one-pass Pub/Sub source</strong> reads its subscription without creating it
+(<code>Feed::look_up</code>), trying again after transient errors until the peek’s
+<code>--timeout</code>. A missing one fails it (<code>PubSubError::MissingSubscription</code>),
+and so does one with a <code>deadLetterPolicy</code>, under which a hand-back counts
+as a delivery attempt, without being pulled
+(<code>PubSubError::DeadLetterPolicy</code>). Its feed never creates the
+subscription, even reopening after going down (<code>may_create</code>). Then it
+pulls, with <code>returnImmediately</code>, so Pub/Sub answers at once rather than
+holding an empty pull open until a message arrives, taking the first pull
+that succeeds, even an empty one.
+<ul>
+<li>It acknowledges what a run would drop, as a run would: messages
+published before <code>started</code>, already in <code>seen</code>, or matching no <code>include</code>
+rule. After a pull of only those, it pulls again.</li>
+<li>It delivers the first pull with anything to report, and is done after an
+empty one, which is Pub/Sub’s best answer, not proof that nothing is
+pending.</li>
+<li>It never acknowledges what it reports: dropping its feed hands that back,
+with a deadline of 0, so the next run gets it at once. A pull request
+still in flight as it’s dropped is abandoned, which the engine notes for
+the peek (<code>Engine::is_cut_off</code>), and its messages come back only after
+the subscription’s own deadline.</li>
+</ul>
+</li>
+<li><strong>A one-pass Slack or GitHub source</strong> whose poll fails as its API is down
+hasn’t finished its look. It’s printed <code>botwatch.source_down</code>, as a run
+prints it, and tries again at its pace until the peek’s <code>--timeout</code>, when
+it’s reported <code>botwatch.source_unchecked</code> (<code>timeout</code>), so exit 1 still means
+every source looked and found nothing.</li>
+<li><strong>A one-pass command source</strong> runs a poll’s command once, within the
+peek’s <code>--timeout</code>, which cuts a longer <code>timeout</code> short. A stream’s command
+is started with <code>BOTWATCH_ONCE=1</code>; one that honours it prints what’s
+pending and exits, a complete look, and one that doesn’t is reported
+<code>timeout</code>, unless it printed a record first. A command that fails, exiting
+non-zero, is reported failed at once, rather than counted.</li>
+<li><strong>Never saving.</strong> Nothing a source carries in its state, such as
+positions, <code>seen</code>, <code>reported</code> or thread records, outlives a peek. Only a
+Pub/Sub subscription changes, as above.</li>
+<li><strong>Records.</strong> Each line is a <code>PeekRecord</code>: a run’s <a href="#the-run">record</a>, with
+a <code>seq</code> only on a replay, since a peek issues none. A source that fails is
+printed as <code>botwatch.source_failed</code>, as a run prints it, without a <code>seq</code>.
+One not fully looked at gets <code>botwatch.source_unchecked</code>, with a <code>reason</code>:
+<code>dead_letter_policy</code>, <code>missing_subscription</code>, <code>cut_off</code> for a Pub/Sub
+pull request in flight at the timeout, or <code>timeout</code> for any other source
+still looking then, such as one waiting to try a failed pull or poll again.
+Neither wakes the caller. A peek that has printed a record that would wake
+the caller ends without reporting the sources still looking.</li>
+<li><strong>Exit status.</strong> 0 if it printed a record that would wake the caller; 1 if
+every source finished its look and found nothing; 4 if a source failed or
+was unchecked; 3 for a live or recent run; 2 for an error, including
+another peek holding the lock.</li>
+<li><strong>Cost.</strong> Each source’s opening poll, with no cache to make it cheaper: for
+a Slack conversation, one <code>conversations.history</code> call, plus one
+<code>conversations.replies</code> call per thread off the shared page; for a GitHub
+pull request, eight calls, or more for a new review or a moved head,
+against the caller’s own token; for a file
+or git source, a local read; for a Pub/Sub source, one pull, or more
+past drops; and for a command source, one run of its command, which a
+peek runs as a run does, so a watched command is best read-only.</li>
+</ul>
+<h2 id="editing-the-watch-set"><a class="header" href="#editing-the-watch-set">Editing the watch set</a></h2>
+<p><code>botwatch add</code>, <code>botwatch defaults</code> and <code>botwatch remove</code> load the config,
+change it through the registry (<code>Registry::with_source</code>, which replaces the
+source with the same key in place or else appends it, <code>Registry::without</code>,
+or <code>Config::with_defaults</code>, with the defaults read as their type reads
+them), validate it as it will be read back, exiting 2 on a config that
+wouldn’t load, and write it back atomically, keeping just the settings it
+gives (<code>Registry::save</code>), all under a lock on the config’s directory that
+each command takes before it loads the config (<code>files::lock_directory</code>).
+They never touch the state file: since keys derive from what a source
+watches, an added
+source has no entry until a run saves one, and a removed source’s entry is
+dropped by the next run’s first save, or for a removed thread, once its
+conversation’s discovering top level has saved its starting checkpoint, along
+with its activity. Its buffered events are kept until acknowledged. That run
+still loads the entry, which is how a removed thread’s position reaches a top
+level that discovers threads. <code>botwatch show</code> reads both files and changes
+neither, and reports each source’s quiet time and last report, how many events
+the buffer holds, and its oldest.</p>
+<p><strong>Defaults.</strong> A config’s <code>defaults</code> hold settings for every source of a
+type, which the type reads as its own <code>Defaults</code>, refusing any it doesn’t
+take. Its <code>SourceSettings::resolve</code> applies them to a source as it runs: for
+Slack and GitHub, the default exclude rules ahead of the source’s own, and
+each other default, such as the poll interval, unless the source sets its
+own. <a href="config.html#defaults">The reference</a> lists which settings each type’s
+defaults take. None take <code>include</code> rules: they’re OR’d, so a default rule
+would widen each source rather than narrow it. Slack’s <code>discover_threads</code>
+applies to top levels only, and its <code>quiet_after</code> to threads only, so a
+discovering top level, which brings a removed thread back, is never reported
+quiet unless it sets its own. They never change a source’s key, and the
+config keeps them apart from the sources, so editing one never rewrites the
+other. Pub/Sub defaults never apply to the doorbell (<a href="#the-doorbell">the
+doorbell</a>).</p>
+<p><strong>Durations</strong> (<code>Span</code>, <code>duration.rs</code>) are written as <code>500ms</code>, <code>5s</code>, <code>55m</code>,
+<code>1h</code> or <code>3d</code>, or with a fraction that comes to whole milliseconds, such as
+<code>1.5m</code>. botwatch writes one in the largest unit up to hours that it’s a whole
+number of, so a config rewritten by a command never gains a <code>d</code> that an older
+botwatch would reject.</p>
+<h2 id="the-slack-source"><a class="header" href="#the-slack-source">The Slack source</a></h2>
+<p>A <code>slack</code> source (<code>slack.rs</code>), set by its <code>conversation</code>, and a <code>thread_ts</code>
+for a thread, with <code>poll_interval</code>, <code>active_poll_interval</code>, <code>active_window</code>,
+<code>edit_window</code>, <code>exclude</code>, <code>discover_threads</code> and <code>quiet_after</code>, watches a
+conversation’s top level through <code>conversations.history</code>, or one thread
+through <code>conversations.replies</code>. Its type builds every Slack source in a run
+together, on one client, each a poller the driver runs (<code>slack/poller.rs</code>).
+It polls because only the Web API covers the gaps between runs: Slack keeps the
+backlog, while the Events API and Socket Mode drop whatever arrives when no run
+is listening.</p>
+<ul>
+<li>
+<p><strong>State.</strong> The state is a position, <code>after</code>: the source reports only
+messages after this <code>ts</code>. A Slack <code>ts</code> is fixed-width, so string order is
+time order. It also holds <code>reported</code>: each message the source has reported,
+by <code>ts</code>, with the <code>edited.ts</code> it was last read at, if any, while the message
+is young enough to be edited within <code>edit_window</code> (15m by default; <code>0s</code>
+records none).</p>
+<ul>
+<li>An entry is dropped once the source applies a poll that compared it
+against data fetched, by the local clock, more than a minute after the
+message’s <code>ts</code> plus <code>edit_window</code>: for the top level, the shared page,
+which can be older than the poll; for a thread, its last replies call,
+which the poll can skip. So whether a late edit is reported depends on
+Slack’s clock, not on when polls happen, and a little skew costs nothing.</li>
+<li>It’s bounded by how many messages a conversation gets in <code>edit_window</code>,
+and left out of the state file while empty.</li>
+<li>A top level that discovers threads also holds <code>threads</code>, a record per
+thread, and <code>unchecked</code>, the seeded threads whose check is still pending
+(<a href="#thread-discovery">thread discovery</a>), each likewise left out while
+empty. A source that doesn’t discover threads drops both.</li>
+</ul>
+</li>
+<li>
+<p><strong>Starting.</strong> A fresh source starts just after the newest message already
+there. That position comes from Slack rather than the local clock, so clock
+skew can’t skip or repeat a message. An empty conversation starts at the
+beginning.</p>
+</li>
+<li>
+<p><strong>Polling.</strong> Each poll gets the messages after <code>after</code>, and those in
+<code>reported</code> that it reads, and a pure step, <code>fold</code> (<code>slack/state.rs</code>), turns
+them into events and the next state. A poll that changes nothing delivers
+nothing, and one that only drops or records entries in <code>reported</code> delivers
+a checkpoint, so the state file never keeps entries past their window.</p>
+</li>
+<li>
+<p><strong>Edits.</strong> A message in <code>reported</code> whose <code>edited.ts</code> is newer than the one
+recorded has been edited, whoever edited it. The edit is recorded, and
+reported if it was made within <code>edit_window</code> of the message’s posting.</p>
+<ul>
+<li>An update’s edits follow its posts, oldest edit first. Edits that one poll
+sees together fold into one, for the newer.</li>
+<li>An edit made before a message is reported is in the text that reports
+it, and is never reported again.</li>
+<li>Unfurls, a parent’s reply metadata and the tombstone that replaces a
+deleted parent leave <code>edited</code> alone, so they aren’t edits.</li>
+<li>The top level compares the shared page below on every poll. A message
+that has scrolled out of it is noticed only through its doorbell.</li>
+<li>A thread can’t use the page, since its parent shows when it gained a
+reply but not when one changed. While it has a <code>reported</code> entry, it reads
+<code>conversations.replies</code> from its oldest entry, inclusively: whenever it
+calls it anyway, and otherwise on a poll at least <code>poll_interval</code> after
+its last call, so on each safety-net poll while the doorbell is up. A
+reported reply therefore costs about 30 calls over the default window
+without a doorbell, and 2 or 3 with one.</li>
+</ul>
+</li>
+<li>
+<p><strong>Pacing.</strong> A source polls every <code>active_poll_interval</code> (10s by default)
+while its conversation is active, and every <code>poll_interval</code> (30s) while it’s
+quiet, so a conversation in use is noticed quickly while the many quiet ones
+cost little. Active means that the newest message the source can see without
+a call of its own was posted within <code>active_window</code> (10m): any message or
+reply in the shared page below, excluded ones included, or for a thread whose
+first message is older than the page, only its own newest reply, since each
+of its polls costs a call. The window is measured by the local clock, so
+clock skew shifts only when the pace changes, never which messages are
+reported, and a message posted after the local now counts as just posted.</p>
+</li>
+<li>
+<p><strong>Sharing a conversation.</strong> Every source on one conversation reads the same
+<code>conversations.history</code> page, the conversation’s newest 200 top-level
+messages. A caller gets any page fetched up to half its current poll
+interval before it asked. The top level and the threads in the page see the
+same activity, so they poll in step and share one call, even a slow one, and
+one outage of it (<a href="#slack-and-github-outages">outages</a>).</p>
+<ul>
+<li><strong>A thread</strong> looks up its first message in that page. Slack marks it with
+<code>latest_reply</code>, and when that isn’t after the thread’s <code>after</code>, the thread
+has nothing new and makes no call. Otherwise it calls
+<code>conversations.replies</code>. Once an incomplete page that shows any messages
+has shown the first message to be older than all of them, the thread
+stops reading the page for the rest of the run, since the message only
+ever scrolls further
+out, and calls <code>conversations.replies</code> on every poll. Slack can return a
+short page while more remain, which can mislead it, at the cost of a call
+per poll until the next run. A stale page can delay a reply by up to its
+age, but never skip one, since a thread only advances on its own
+<code>conversations.replies</code> result.</li>
+<li><strong>The top level</strong> reads the page directly whenever the page reaches back to
+<code>after</code>, and otherwise calls <code>conversations.history</code> from <code>after</code>,
+following pagination.</li>
+</ul>
+<p>Idle threads, the common case, therefore cost nothing beyond the shared
+call, once their reported replies have aged out of <code>edit_window</code>. All of
+this stays inside the client and the poller (<code>slack/poller.rs</code>): each source
+is still its own poller, driven on its own.</p>
+</li>
+<li>
+<p><strong>The client</strong> (<code>slack/api.rs</code>, over <code>slack/web.rs</code>) parses Slack’s
+responses into types of its own. A call times out after 30s without
+connecting, or without a byte of its response. It waits
+out rate limiting, honouring <code>Retry-After</code>, and retries server errors,
+Slack’s own codes for failing, network errors and timeouts within its
+budget (<a href="#slack-and-github-outages">outages</a>), through <code>http.rs</code>, logging
+each retry to stderr. Any other Slack error response is a <code>SlackError</code> that
+fails the source.</p>
+</li>
+<li>
+<p><strong>Events</strong> are botwatch’s own (<code>slack/events.rs</code>).
+<code>slack.message_posted</code> carries <code>conversation</code>, <code>ts</code>, <code>thread_ts</code>, <code>user</code>,
+<code>bot_id</code>, <code>username</code>, <code>subtype</code> and <code>text</code>. <code>slack.message_edited</code> carries
+the same, with the message’s current text, plus <code>edited_ts</code>, the edit’s own
+<code>ts</code>; its <code>id</code> is <code>&lt;ts&gt;@&lt;edited_ts&gt;</code>, so each edit is its own event, and its
+<code>time</code> is <code>edited_ts</code>’s. <code>slack.thread_active</code> is a discovering top level’s
+announcement (<a href="#thread-discovery">thread discovery</a>). Slack’s own response
+objects never leave the Slack source.</p>
+</li>
+</ul>
+<p>The top level and threads are separate sources because Slack’s history of a
+conversation doesn’t include thread replies.</p>
+<h3 id="thread-discovery"><a class="header" href="#thread-discovery">Thread discovery</a></h3>
+<p>A thread is watched only if the caller added a source for it, so a reply in any
+other thread would go unseen, including in one the caller stopped watching.
+A top-level source with <code>discover_threads</code> announces such a reply as
+<code>slack.thread_active</code>, and the caller decides what to do, typically adding a
+thread source. botwatch never edits the config itself. <a href="https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0020.md">RFC
+0020</a> has the reasoning. The logic is in <code>slack/threads.rs</code>,
+and the handling of its rings in the poller.</p>
+<ul>
+<li><strong>The announcement.</strong> <code>slack.thread_active</code> carries <code>conversation</code>,
+<code>thread_ts</code>, <code>since</code>, <code>latest_reply</code> (the newest reply’s <code>ts</code> as the source
+saw it), and the thread’s first message’s <code>user</code>, <code>bot_id</code>, <code>username</code> and
+<code>text</code>. <code>since</code> is a position to pass as a new thread source’s
+<code>start_after</code>: every reply after it is one the caller hasn’t been told
+about. Its <code>id</code> is <code>&lt;thread_ts&gt;/&lt;latest_reply&gt;</code>, and its <code>time</code> is
+<code>latest_reply</code>’s. Exclude rules describe messages, and never apply to it.</li>
+<li><strong>Which threads are watched.</strong> The Slack type, building a run’s Slack
+sources together, gives each discovering top level the <code>thread_ts</code> of every
+thread source on its conversation (<code>Discovery</code>), fixed for the run.</li>
+<li><strong>The record.</strong> <code>threads</code> holds, for each top-level message no source
+watches, the newest <code>ts</code> in its thread the caller has been told about: the
+<code>latest_reply</code> last announced or recorded, or the message’s own <code>ts</code> while
+it has no replies. Every first message on the shared page is recorded; a
+reply also sent to the channel isn’t one. Records are kept until 200 newer
+ones exist, by <code>thread_ts</code>. One the page doesn’t show is otherwise left
+alone, so a short page costs nothing. A record is dropped once its thread
+has a source. A poll that changes only <code>threads</code> delivers a checkpoint.</li>
+<li><strong>On the page.</strong> Each poll compares each record the page shows against
+the page, at no extra cost, along with any message newer than its starting
+<code>after</code> that it read further back because the page didn’t reach <code>after</code>.
+A message newer than the poll’s starting <code>after</code>, whether or not the poll
+reports it, is first recorded at its own <code>ts</code>, so one that arrives with
+replies is announced from its own <code>ts</code>. A
+message whose <code>latest_reply</code> is newer than its record is announced from the
+record, which moves to it. An unrecorded message older than that is
+recorded silently at its newest <code>ts</code>, which is how a fresh source, or one
+turning discovery on, starts from now. Announcements follow a poll’s posts
+and edits, oldest <code>latest_reply</code> first.</li>
+<li><strong>Seeds.</strong> The first run without a thread source still loads its state,
+which the Slack type keeps (<a href="#the-run">saving</a>), and hands its <code>after</code> to
+the conversation’s discovering source as the thread’s record, merged into
+the state the source starts from. A reply posted while
+the caller was removing the thread is thus announced from just after the
+last reply its source reported. Each seed is also listed in <code>unchecked</code>
+until a page that shows messages has found its thread on or off it, and a
+seeded thread off the page is then checked once, with one
+<code>conversations.replies</code> call from the seed. The pending check is saved with
+the starting state, so a run that ends before its first poll, or whose
+first page is empty, leaves it to the next poll or run.</li>
+<li><strong>Off the page</strong> means older than the oldest message of an incomplete page.
+Missing from the page isn’t enough, since a new message and its first reply
+can ring before the message is readable. Without a doorbell, a thread off
+the page isn’t discovered.</li>
+<li><strong>Rings.</strong> The doorbell routes a new reply’s ring for a thread with no
+source of its own to the discovering top level, which keeps it apart from
+its own rings (<a href="#the-doorbell">the doorbell</a>). It prompts a poll, under the
+same floor as any ring. A ring at or before its thread’s record is
+answered at once. A ring for a thread on the page, or not yet on it, is
+answered once the record reaches it, and retried with the poll’s retries.
+For a thread off the page, each try makes one <code>conversations.replies</code> call,
+returning the first message, from the thread’s record, or else from one
+microsecond before the oldest <code>ts</code> rung for it, which is safe since
+<code>start_after</code> is exclusive and a <code>ts</code> is unique within a conversation. A
+call that shows a reply after that announces the thread, answers every ring
+for it heard before the try, and moves a record it has to the newest reply
+it returned. Rings the retries never answer are given up and logged.</li>
+<li><strong>Costs.</strong> Nothing while nothing happens. Off the page, one call per burst
+of rings, plus retries while the Web API trails, and one call, once, per
+removed thread. An on-page ring prompts a top-level poll at the active
+floor, so a conversation busy only in its unwatched threads pays
+<code>conversations.history</code> at the active pace.</li>
+</ul>
+<h2 id="the-doorbell"><a class="header" href="#the-doorbell">The doorbell</a></h2>
+<p>A doorbell wakes a Slack source as soon as its conversation changes, so that
+its poll interval can be a long safety net. <a href="https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0018.md">RFC 0018</a> has the
+reasoning, and <a href="https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0019.md">RFC 0019</a> adds edits. Whoever runs the Slack
+app publishes a Pub/Sub message for each new message and each edit, with
+attributes only: <code>botwatch</code>, <code>type</code>, <code>conversation</code>, <code>thread_ts</code> for a reply,
+<code>ts</code>, and <code>edited</code>, the <code>message.edited.ts</code>, for an edit. A
+<code>message_changed</code> rings only when its message’s <code>edited.ts</code> differs from its
+previous message’s, or it has no previous message. A reply also sent to the
+channel rings both views, edited or new. botwatch itself never publishes, and
+only parses rings (<code>Ring::parse</code>). <a href="doorbell.html">The doorbell contract</a>
+specifies what a publisher sends, mapping Events API events to rings, with
+test vectors that botwatch’s tests read too.</p>
+<ul>
+<li><strong>A ring source.</strong> The doorbell is a Pub/Sub subscription that rings rather
+than reports, set by the config’s top-level <code>doorbell</code> key:
+<code>doorbell.pubsub</code> gives its <code>topic</code> and <code>subscription</code>, both required, and
+<code>doorbell.poll_interval</code> its safety net, its sources’ poll interval while
+it’s up, 5m by default. It’s a service, <code>doorbell</code>, on the
+<a href="#the-pubsub-engine">Pub/Sub engine</a> rather than a source in the select,
+which a run starts whenever the config sets one, and a peek never does: it
+has no key, state, activity or quiet reports, <code>defaults.pubsub</code> doesn’t
+apply to it, a run needs no <code>--state</code> for it, and <code>botwatch show</code> gives it
+a line of its own. A <code>pubsub</code> entry in
+<code>sources</code> is always a Pub/Sub source, and a config has at most one
+doorbell, since a Slack source takes one. The doorbell and a Pub/Sub source
+can’t share a subscription, since they’d split its messages. The ring
+contract is Slack’s alone.</li>
+<li><strong>The subscription.</strong> Once the buffer is replayed, before any source
+starts, the run opens the subscription, through the engine, within 10s,
+creating it on <code>topic</code> if it’s missing, with no filter, an acknowledgement
+deadline of 60s, 3 days’ retention, and expiry after 4 days without use.
+The retention spans a weekend with the caller’s machine asleep, since a
+run’s opening poll covers most of what happened meanwhile, but not a reply
+in a thread found only through its ring. botwatch never changes an existing
+subscription. The ring source (<code>RingSource</code>, <code>pubsub/rings.rs</code>) then pulls
+continuously, on the engine, rather than on demand as a source’s feed does,
+setting each batch’s lease to 60s once, long enough for a ring’s poll and
+its retries.</li>
+<li><strong>Listening.</strong> Each Slack source gets a <code>Listener</code> for its view: the top
+level hears doorbells without a <code>thread_ts</code>, and a thread those with its
+own. A listener keeps each ring until the source’s <code>after</code> reaches its <code>ts</code>,
+or its poll’s retries run out, and the source acknowledges it once the run
+has saved an update that accounts for it: in the poller’s <code>saved</code>, which
+the driver passes on, or as its next poll starts. A ring held past its
+lease is delivered again, and answered then. As the run departs, the
+engine hands back every ring not yet acknowledged, as it does a source’s
+messages, so a source dropped before its update is saved leaves its rings
+to the next run, where they only prompt its poll. A doorbell for a view no
+source watches, short of the unwatched threads below, or of a version or
+type botwatch doesn’t know, is acknowledged at once.</li>
+<li><strong>Unwatched threads.</strong> A new reply’s ring for a thread with no listener of
+its own goes to its conversation’s top-level listener when that source
+discovers threads, and is otherwise acknowledged at once, as is an edit’s
+ring for such a thread. The top-level listener keeps these rings apart from
+its own, so they can’t hold back a poll, or hide a missed ring, at the top
+level. The source answers them by its records
+(<a href="#thread-discovery">thread discovery</a>).</li>
+<li><strong>Edit rings.</strong> A listener keeps an edit’s ring apart from a new message’s,
+by its message’s <code>ts</code> and its <code>edited</code>.
+<ul>
+<li>A ring for an edit to a message in <code>reported</code> is acknowledged once a poll
+shows the message at that edit or later, or its poll’s retries run out,
+never by <code>after</code>.</li>
+<li>A ring for an edit to a message after <code>after</code> counts as a ring for that
+message, which catches the message if its own ring was lost.</li>
+<li>Any other edit ring is acknowledged at once.</li>
+<li>The contract version is <code>1</code>, edits included, since a botwatch that
+ignores <code>edited</code> reads an edit ring as a ring for its message:
+acknowledged at once if it’s already reported, and a harmless poll if
+not.</li>
+</ul>
+</li>
+<li><strong>Pacing.</strong> While the doorbell is up, a source polls when a ring is pending,
+a new message’s, an edit’s to a message in <code>reported</code>, or an unwatched
+thread’s past its record, at once but no sooner than <code>active_poll_interval</code>
+after its last poll finished, and otherwise every <code>doorbell.poll_interval</code>,
+reading a page fetched after the doorbell came up. Down or absent, it paces
+itself as without one. Every run still opens with a poll of each source,
+which covers whatever happened between runs, and when the doorbell comes
+up mid-run, every source whose last poll began before then polls once,
+since nothing rang for what came before.</li>
+<li><strong>Polling on a ring.</strong> A thread calls <code>conversations.replies</code> straight away;
+the top level reads a shared page fetched after the ring arrived, and each
+rung edit’s message that has scrolled out of it on its own, through
+<code>conversations.history</code> with <code>latest</code> and <code>inclusive</code>. The Web API can trail
+the event that rang, and may make messages readable out of order, so a poll
+that shows a message after an announced <code>ts</code> without that message is
+applied only up to it, which never puts it behind <code>after</code>. Every try checks
+all the rings pending then, so one heard during the retries is checked too.
+Polls retry after 1s, 2s and 4s until <code>after</code> reaches every <code>ts</code> announced
+when they began and <code>reported</code> shows every edit rung by then, or the retries
+run out, when the last is applied in full and the miss logged, unless it
+skips a ring heard since the first try. A ring that arrives during a poll,
+and isn’t reached by it, prompts a poll of its own.</li>
+<li><strong>Going down.</strong> The doorbell goes down, and comes back, as the engine’s
+feeds do: when it can’t open its subscription within 10s, trying again
+meanwhile, or when pulls have failed for 30s in a row, reopening with a
+backoff that doubles up to a minute. Pub/Sub documents no bound on how long
+it holds a pull, so a hung one shows only at the client’s 120s read
+timeout. An error the engine counts as lasting, such as a subscription on
+another topic, keeps it down for the rest of the run. Each time it goes
+down, and when it gives up for the run, even if it’s already down, the run
+writes a <code>botwatch.doorbell_failed</code> under the reserved key
+<code>botwatch:doorbell</code>, rather than a <code>botwatch.source_down</code>, which, like a
+source’s failure, never starts the linger. Should its runner ever die, it
+goes down too, rather than staying up and deaf.</li>
+<li><strong>Missed rings.</strong> A safety-net poll that finds a message posted after the
+doorbell came up, more than 30s ago, and newer than any ring, logs a warning:
+a broken publisher, an app missing from the conversation, or a subscription
+two callers share.</li>
+</ul>
+<h2 id="the-github-source"><a class="header" href="#the-github-source">The GitHub source</a></h2>
+<p>A <code>github</code> source (<code>github.rs</code>), set by its <code>repo</code> and <code>pull</code>, with
+<code>poll_interval</code>, <code>exclude</code> and <code>quiet_after</code>, watches one pull request
+through the REST API, as a poller the driver runs. Its type builds every
+GitHub source in a run on one client.</p>
+<ul>
+<li><strong>What it reports.</strong>
+<ul>
+<li><code>github.comment_posted</code> for each conversation comment.</li>
+<li><code>github.review_submitted</code> for each review once submitted, carrying the
+review’s comments on the diff. Every diff comment belongs to a review, even
+a lone reply, so reviews cover them all.</li>
+<li><code>github.head_changed</code> when the head moves to another commit, with the
+SHAs before and after, and the new head commit’s committer as <code>user</code> and
+message as <code>message</code>.</li>
+<li><code>github.state_changed</code> for each merge, close, reopen, and switch between
+draft and ready for review, from the pull request’s issue events. The
+<code>closed</code> that comes with a merge is left out.</li>
+<li><code>github.checks_concluded</code> when the head’s checks reach a conclusion other
+than the last one reported or recorded for that head: <code>failure</code> as soon as
+a check run or commit status fails, and otherwise, once all have finished,
+<code>cancelled</code> or <code>success</code>. Only each check’s newest run counts, as a
+workflow can run again for the same commit. A check suite not yet
+completed holds back a success, since jobs that wait on others, or a
+workflow waiting on its concurrency group, have no check run yet; a queued
+suite with no runs counts only for its first minute, as some apps create
+suites that never run. A completed suite with no runs counts as failed if
+it failed to start, and as running while it awaits approval. A re-run that
+turns a failure into a success is reported too.</li>
+</ul>
+</li>
+<li><strong>State.</strong> The state is a time, <code>after</code>, by GitHub’s clock, plus <code>seen</code>, the
+IDs of the events from then on already reported, each with its time, and
+<code>head</code>, the head commit when last polled, with <code>head_changes</code>, a count that
+numbers each head change so no ID repeats, and <code>checks</code>, the last checks
+conclusion and its head, with its own count, <code>checks_reports</code>. A review is
+placed by when it was submitted rather than by its ID, which it takes
+while still pending. A push has no time of its own to
+place it by, so it’s found by comparing the head with <code>head</code>, which a source
+without one records as it starts, and timed by the poll that found it. A
+source without <code>checks</code> records the conclusion as it starts too, unless it
+was reached at or after <code>after</code>, such as since its <code>start_after</code>: that
+conclusion is left for the first poll to report. A failure is reached when
+its first failing check finished; any other conclusion, when the last check
+did.</li>
+<li><strong>Settling.</strong> GitHub’s timestamps don’t follow the order in which events
+become visible, and a poll lists events in several calls. So <code>after</code> trails
+the newest event reported, by up to ten seconds before the poll began, and
+<code>seen</code> keeps the next poll from reporting again what it lists twice.</li>
+<li><strong>Starting.</strong> A fresh source starts from now by GitHub’s clock: the <code>Date</code>
+of a call that doesn’t count against the rate limit. Each poll starts the
+same way. <code>start_after</code> gives a time to start from instead, from the start
+of its second, since GitHub’s times are whole seconds.</li>
+<li><strong>Polling.</strong> Every <code>poll_interval</code> (1m by default), a poll reads the
+head’s SHA, whose <code>ETag</code> changes only when the head does, and lists the
+comments since <code>after</code>, every review and the
+issue events, and the head’s check runs, check suites and statuses. When a
+review is new, it lists every diff comment, grouped into its review, and
+when the head has moved, it reads the new head commit. A pure
+step, <code>apply_poll</code>, keeps the events not yet reported, oldest first, and
+advances the state.</li>
+<li><strong>The client</strong> (<code>github/api.rs</code>) counts a list’s pages, since a 304 carries
+no <code>Link</code> header, and keeps each page’s <code>ETag</code> to ask again conditionally.
+An unchanged poll is then answered with 304s, which GitHub doesn’t count
+against the rate limit. It waits out rate limiting, honouring <code>Retry-After</code>,
+the rate limit’s reset, or a minute for a secondary limit, and retries server
+errors, network errors and timeouts within its budget
+(<a href="#slack-and-github-outages">outages</a>). It retries a 401, since GitHub now and then
+briefly rejects a valid token, but only three times, so a bad or revoked
+token still fails. It follows redirects. Any other error is a <code>GitHubError</code>
+that fails the source, with one exception. GitHub answers 422 for a pull
+request’s head ref until it has created the ref, a few seconds after the
+pull request opens, and also when no pull request has that number. So on a
+422 the client reads the pull request itself, which fails with a 404 for a
+missing one and gives a new one’s head. A source added as its pull request
+opens would otherwise fail as it starts.</li>
+</ul>
+<h2 id="the-capped-delay"><a class="header" href="#the-capped-delay">The capped delay</a></h2>
+<p>A busy source, such as an agent’s transcript, changes many times a minute,
+and reporting each change would wake the caller as often. File, git,
+Pub/Sub and command sources take <code>delay</code>, a duration, <code>0s</code> by default, which
+turns it off. A source with a delay holds the events it finds, and reports
+them <code>delay</code> after it found the first, including whatever it finds
+meanwhile. <a href="https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0021.md">RFC 0021</a> has the reasoning; the timing is in
+<code>delay.rs</code>.</p>
+<ul>
+<li><strong>Capped, not a debounce.</strong> New events never move the deadline, so a source
+that keeps changing still reports <code>delay</code> after its first change, however
+busy it is, and the next event after a report starts a new deadline.</li>
+<li><strong>In the driver.</strong> For a polling source, the driver holds. The state it
+delivers carries only the position last reported, apart from what the
+poller has read, and it tells the poller <code>saved</code> only once an update that
+holds nothing is saved, so the poller keeps what it read meanwhile. A
+poller with a cheaper look, as git’s is, answers a poll that would only
+hold with whether there’s anything new (<code>Poller::detect</code>). A Pub/Sub source
+and a command stream hold for themselves, to the same timing.</li>
+<li><strong><code>held_since</code>.</strong> The source’s state holds the time it first found the
+events it holds. It’s saved by a checkpoint as holding starts, the only
+checkpoint while it holds, so that the deadline outlives the run: a run
+that departs first, beside a busier source or after its linger, doesn’t
+reset it.</li>
+<li><strong>The deadline.</strong> While holding, the source polls at its pace, and once more
+at <code>held_since + delay</code>, so what was appended since its last poll is
+included. Then it reports, clearing <code>held_since</code> in the same update. If
+what it held is gone by then, such as after a truncation or a reset, it
+clears <code>held_since</code> with a checkpoint.</li>
+<li><strong>Resuming.</strong> A source that starts with <code>held_since</code> set reads again from
+its reported position, and reports at <code>held_since + delay</code>, or at its
+first poll if that has passed. It reads again, rather than trusting a run
+to have kept what it held, since only the reported position is saved. A
+Pub/Sub source has no position to read again from: the previous run handed
+back what it held, and Pub/Sub delivers it again
+(<a href="#the-pubsub-source">the Pub/Sub source</a>). A command poll holds a
+baseline, not a position, and compares its next poll with it.</li>
+</ul>
+<h2 id="the-file-source"><a class="header" href="#the-file-source">The file source</a></h2>
+<p>A <code>file</code> source (<code>file.rs</code>), set by its <code>path</code>, with <code>include</code>, <code>fields</code>,
+<code>max_line</code>, <code>poll_interval</code>, <code>delay</code> and <code>quiet_after</code>, reports the records
+appended to a JSON-lines file, as a poller the driver runs. Its config’s
+<code>path</code> is absolute and normalized, without resolving symlinks, and polling
+follows a symlinked one.</p>
+<ul>
+<li><strong>Records.</strong> Each line is one JSON value, read only once it ends in a
+newline, so a line still being written is never read half-way. A line that
+isn’t a JSON object, or that’s longer than <code>max_line</code> (1 MiB by default,
+without its newline), is skipped with a warning on stderr. That includes a
+line serde_json can’t read, such as one that isn’t UTF-8, is nested more
+than 128 levels deep, or holds a lone surrogate escape.</li>
+<li><strong>Opening.</strong> The source opens the file without blocking, so a FIFO can’t
+hang it, and fails (<code>FileError::NotRegularFile</code>) on anything but a regular
+file, such as a directory or a FIFO, as it does on an error reading it.</li>
+<li><strong>Include rules</strong> (<code>filter.rs</code>, shared with the Pub/Sub and command
+sources). A rule maps field paths to patterns.
+A record matches a rule when every path exists in it and its value matches
+the pattern in full, as a regular expression in the <code>regex</code> crate’s syntax;
+it’s reported when it matches any rule, or always without any.
+<ul>
+<li>A path is dotted object keys, such as <code>message.stop_reason</code>. It doesn’t go
+into arrays, and a key that contains <code>.</code> can’t be addressed.</li>
+<li>A string value is matched as it is, and a number, boolean or null as its
+JSON text, such as <code>false</code> or <code>3</code>. An object or array never matches.</li>
+<li>A pattern may be written as any YAML scalar, and a non-string one is taken
+as its JSON text, so <code>isSidechain: false</code> works. The config keeps it as
+written, and <code>botwatch add</code>, rewriting the source, writes it as the
+string <code>'false'</code>.</li>
+</ul>
+</li>
+<li><strong>Fields.</strong> Each path in <code>fields</code> keeps its value, nested as it was, so
+<code>message.role</code> gives <code>{"message": {"role": …}}</code>. A path that’s missing, or
+that runs through an array or a scalar, is left out. Without <code>fields</code>, the
+whole record is kept.</li>
+<li><strong>State.</strong> <code>offset</code>, the byte after the last line reported or skipped; the
+file’s <code>device</code> and <code>inode</code>; <code>start_hash</code> and <code>end_hash</code>, hashes of up to 64
+bytes at the file’s start and before <code>offset</code>, both up to <code>offset</code>;
+<code>rewinds</code>, the rewinds found; <code>pending_rewind</code>, the <code>reason</code> and <code>time</code> of
+one not yet reported; and <code>held_since</code>. Those unset are left out of the
+state file; <code>offset</code> and <code>rewinds</code> are always written.</li>
+<li><strong>Starting.</strong> A fresh source starts at the end of the file, or, on a missing
+file, at its beginning once it appears. <code>start_after</code> names a byte offset.
+An offset inside a line, as either can be, moves to the next line: the
+source checks the byte before it, and skips the rest of that line without a
+warning.</li>
+<li><strong>Polling.</strong> Every <code>poll_interval</code> (1s by default), the source opens the
+file, on a blocking thread, and checks it, then reads on from its offset, at
+most 8 MiB per poll, so a large backlog takes several. It keeps a line with
+no newline yet in memory, up to <code>max_line</code>, and how far it has read it, so
+the next poll reads on from there rather than scanning it again.</li>
+<li><strong>Rewinds.</strong> A file is <code>replaced</code> when its device or inode differs, or when
+it has gone, having been seen, and <code>truncated</code> when it’s shorter than the
+offset or its hashed bytes differ, which catches a file truncated and
+regrown past the offset between two looks. A file not yet seen, such as
+from a <code>start_after</code>, is only checked for being shorter than the offset.
+The source reads a rewound file from its beginning, and counts the rewind
+as it finds it: the next checkpoint or update that moves past it saves
+<code>rewinds</code> and <code>pending_rewind</code>, so a record after the rewind never reuses
+an <code>id</code> from before it. Records held from before a rewind are lost with it.</li>
+<li><strong>Checkpoints.</strong> Progress past records that don’t match stays in memory,
+with a checkpoint at most once a minute, so a busy file with a narrow
+<code>include</code> doesn’t save the state file on every poll. A held record is never
+checkpointed past (<a href="#the-capped-delay">the capped delay</a>).</li>
+<li><strong>Events.</strong>
+<ul>
+<li><code>file.record_appended</code>, with <code>offset</code>, where its line starts, and
+<code>record</code>, the object cut to <code>fields</code>. Its <code>id</code> is <code>&lt;rewinds&gt;:&lt;offset&gt;</code>,
+and its <code>time</code> is when the source read it. The <code>id</code> is unique only while
+the source’s state lasts: a source removed and added again, or run
+without a state file, counts <code>rewinds</code> from 0 again.</li>
+<li><code>file.rewound</code>, with <code>reason</code>, from <code>pending_rewind</code>. It goes out just
+before the next record reported, in the same update, which clears
+<code>pending_rewind</code>, so a rotation with nothing that matches never wakes the
+caller or counts as activity. Its <code>id</code> is <code>rewound:&lt;rewinds&gt;</code>, and its
+<code>time</code> is when the source found the rewind. Two rewinds before a record
+is reported are reported as one, the later.</li>
+</ul>
+</li>
+</ul>
+<h2 id="the-git-source"><a class="header" href="#the-git-source">The git source</a></h2>
+<p>A <code>git</code> source (<code>git.rs</code>), set by its <code>repo</code> and <code>ref</code>, with
+<code>poll_interval</code>, <code>delay</code> and <code>quiet_after</code>, reports each commit that lands on
+a ref of a local repository, as a poller the driver runs. botwatch never
+fetches; it watches the repository as it is.</p>
+<ul>
+<li><strong>The ref</strong> is a full name, such as <code>refs/heads/main</code> or <code>refs/tags/v1</code>, so
+it can’t be read as a branch, a tag or a path. <code>botwatch add</code> turns a short
+name into the full one with <code>git rev-parse --symbolic-full-name</code>, and keeps
+a full name as given, so a ref that doesn’t exist yet can be watched. Its
+config’s <code>repo</code> is absolute and normalized.</li>
+<li><strong>Running git</strong> (<code>git.rs</code>). The source runs git as a child process, with
+stdin from <code>/dev/null</code>, as <code>git -C &lt;repo&gt; --no-pager</code>, with
+<code>GIT_OPTIONAL_LOCKS=0</code>, so it never takes a lock a commit needs,
+<code>GIT_TERMINAL_PROMPT=0</code> and <code>LC_ALL=C</code>. It drops <code>GIT_DIR</code>, <code>GIT_WORK_TREE</code>,
+<code>GIT_COMMON_DIR</code> and <code>GIT_NAMESPACE</code> from the environment it inherits, and
+sets <code>GIT_CEILING_DIRECTORIES</code> to the directory above <code>repo</code>, so a
+directory inside another repository isn’t taken for one. <code>log</code> runs with
+<code>--no-show-signature</code>, since a user’s <code>log.showSignature</code> would break its
+format. Output is decoded as UTF-8 with replacement, since commit messages
+aren’t always UTF-8. A call that’s dropped kills its process
+(<code>kill_on_drop</code>), which the runtime reaps in the background. A git command
+that fails, such as on a <code>repo</code> that’s missing or isn’t a repository, or
+that git refuses as another user’s, fails the source with git’s message
+(<code>GitError</code>).</li>
+<li><strong>Polling.</strong> Every <code>poll_interval</code> (5s by default), the source resolves the
+ref with <code>rev-parse --verify --quiet &lt;ref&gt;^{commit}</code>, which also peels an
+annotated tag. When it differs from the cursor, the source reports each
+commit in the new commit’s history and not in the cursor’s, oldest first,
+in the order <code>git log --reverse --topo-order cursor..new</code> lists them, so
+every commit comes after its parents.
+<ul>
+<li><strong>A forced move,</strong> where the cursor isn’t an ancestor of the new commit,
+is reported first as <code>git.ref_forced</code>, then the new commits as usual. A
+cursor that no longer exists counts as a forced move, and the new commit’s
+whole history as new.</li>
+<li><strong>More than 100 new commits</strong> are reported as the newest 100, preceded by
+<code>git.commits_skipped</code> with how many were left out. The log is limited to
+101 commits, and only a range over the cap is counted, with <code>rev-list --count</code>.</li>
+<li>The cap and the forced check apply to each report, from the cursor to the
+ref as it is when the source reports, not to each move it saw.</li>
+<li><strong>A missing ref</strong> is waited for. A fresh source on one starts at the first
+commit it sees there, with a checkpoint and no events. A ref that’s
+deleted reports nothing until it’s back.</li>
+</ul>
+</li>
+<li><strong>State.</strong> <code>cursor</code>, the commit last reported, or null until the ref is
+first seen; <code>moves</code>, the forced moves and skips reported; and <code>held_since</code>.
+A fresh source starts at the ref’s current commit, and <code>start_after</code> names
+a commit by its full SHA.</li>
+<li><strong>Events.</strong>
+<ul>
+<li><code>git.commit_landed</code>, with <code>sha</code>, <code>subject</code>, <code>author</code>, the author’s name,
+and <code>email</code>. Its <code>id</code> is <code>sha</code>, so a commit is the same event however runs
+end, and its <code>time</code> is the commit’s committer time.</li>
+<li><code>git.ref_forced</code>, with <code>before</code>, the cursor, and <code>after</code>, the new commit;
+and <code>git.commits_skipped</code>, with <code>count</code> and the range’s <code>before</code> and
+<code>after</code>. Their <code>id</code> is <code>ref_forced:&lt;moves&gt;</code> or <code>commits_skipped:&lt;moves&gt;</code>,
+counting each in turn, and their <code>time</code> is when the source found them.</li>
+</ul>
+</li>
+</ul>
+<h2 id="the-pubsub-source"><a class="header" href="#the-pubsub-source">The Pub/Sub source</a></h2>
+<p>A <code>pubsub</code> source (<code>pubsub.rs</code>), set by its <code>subscription</code>, with <code>topic</code>,
+<code>include</code>, <code>fields</code>, <code>max_message</code>, <code>delay</code> and <code>quiet_after</code>, reports each
+message on a Pub/Sub subscription, through the
+<a href="#the-pubsub-engine">Pub/Sub engine</a>. Many systems already publish what a
+caller would want to wake on to Pub/Sub, such as monitoring alerts, budgets
+and security findings. <a href="https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0022.md">RFC 0022</a> has the reasoning. Its
+reads can’t be repeated: once botwatch acknowledges a message, it’s gone. So
+it implements <code>Source</code> itself, rather than as a poller, and a run with one
+needs <code>--state</code>.</p>
+<ul>
+<li><strong>The subscription</strong> is a full name, <code>projects/&lt;p&gt;/subscriptions/&lt;s&gt;</code>, and
+the caller’s own, since callers sharing one split its messages. A config
+rejects a Pub/Sub source on the doorbell’s subscription for the same
+reason (<a href="#the-doorbell">the doorbell</a>). With <code>topic</code>, a missing
+subscription is created on it, and an existing one must be attached to it
+(<a href="#the-pubsub-engine">the engine</a>). Without <code>topic</code>, a missing subscription
+fails the source.</li>
+<li><strong>The view.</strong> <code>include</code> and <code>fields</code>, with the file source’s semantics
+(<a href="#the-file-source">the file source</a>), see each message as
+<code>{"attributes": {...}, "data": &lt;payload&gt;}</code>. <code>data</code> is the payload decoded
+as UTF-8 JSON, or as a string if it isn’t JSON, so <code>123</code> decodes to a
+number and an empty payload to <code>""</code>. An attribute key containing <code>.</code> can’t
+be addressed; a subscription’s own filter can select on it instead.</li>
+<li><strong>A payload that can’t be reported</strong> is over <code>max_message</code> (1 MiB by
+default), isn’t UTF-8, or is JSON that serde_json can’t hold: nested more
+than 128 levels deep, with a number out of range, such as <code>1e400</code>, or with
+a lone surrogate escape, such as <code>"\udc00"</code>. It’s reported with
+<code>data: null</code> and an <code>error</code> saying why, whatever <code>include</code> says, so a
+malformed message is never dropped
+silently. <code>fields</code> still cuts its attributes.</li>
+<li><strong>Filtering consumes.</strong> A message that matches no <code>include</code> rule is
+acknowledged and dropped at once, since a subscription can’t hand it to
+anyone else.</li>
+<li><strong>State.</strong> <code>started</code>, when the source started, by Pub/Sub’s clock;
+<code>held_since</code>; and <code>seen</code>, each message ID it has reported, with when it
+reported it, at most 10,000, the newest kept. The subscription is the
+cursor. An entry is kept while it was reported, or the run opened the
+subscription, within the last 10 minutes, since a redelivery comes back
+only while a run is pulling: one reported just before a long gap between
+runs still catches the redelivery the next run gets. <code>seen</code> is pruned as
+part of the source’s next update, never by a checkpoint of its own, and
+<code>held_since</code> and <code>seen</code> are left out of the state file while empty.</li>
+<li><strong>Starting.</strong> A fresh source opens its subscription first, and starts from
+the <code>Date</code> of the opening call, Pub/Sub’s clock, so the local clock’s skew
+doesn’t matter, or from the local clock if the answer has no <code>Date</code>.
+<code>start_after</code> takes a time instead, to start earlier, but
+reaches back only to what the subscription still holds. Every run, not only
+the first, acknowledges and drops the messages published before <code>started</code>,
+so a backlog a first run didn’t get through isn’t reported by the next.</li>
+<li><strong>Acknowledgement.</strong> The source holds each message it reports until its
+update is saved. Told so by <code>saved</code>, which the run calls before it awaits
+anything, it hands the update’s ack IDs to the engine, which acknowledges
+them in the background, so the handoff survives a run that departs at
+once, as with <code>linger: 0s</code>; the engine drains it as it closes. A source
+dropped before it’s told treats the update as unsaved, and its feed hands
+its messages back. A run that’s killed first leaves them leased, and
+Pub/Sub delivers them again once the lease lapses.
+From there, an event is buffered and acknowledged to botwatch like any
+other.</li>
+<li><strong>Redeliveries.</strong> Pub/Sub delivers at least once. A message in <code>seen</code> is
+acknowledged and dropped rather than reported again, so a redelivery never
+wakes the caller; leases are short and closing hands messages back, so one
+comes back well within the window. A second delivery of a message the source
+is holding is kept with it, and acknowledged with it. Callers still dedupe
+on <code>(source, id)</code> for whatever falls outside the window.</li>
+<li><strong>Holding.</strong> With a <code>delay</code>, the source holds what it pulls, under the
+capped delay (<a href="#the-capped-delay">the capped delay</a>), with each message
+leased and its lease renewed. A hold that fills the engine’s cap of leased
+messages reports at once, so a busy subscription keeps up. As a run departs,
+what’s held is handed back, and <code>held_since</code> is kept: a source that resumes
+with it set and nothing held keeps it, even past due, until a message
+arrives, which the hand-back makes immediate, and then reports at
+<code>held_since + delay</code>, or at once if that has passed.</li>
+<li><strong>Events.</strong> <code>pubsub.message_received</code>, with <code>attributes</code> and <code>data</code>, cut to
+<code>fields</code>, and <code>error</code> when set, left out otherwise. Its <code>id</code> is the message
+ID, and its <code>time</code> its publish time.</li>
+</ul>
+<h2 id="the-pubsub-engine"><a class="header" href="#the-pubsub-engine">The Pub/Sub engine</a></h2>
+<p>The Pub/Sub engine (<code>Engine</code>, <code>pubsub/engine.rs</code>) is the <code>pubsub</code>
+<a href="#source-types-and-services">service</a>, which serves every Pub/Sub source in
+a run, and the doorbell, through one REST client (<code>pubsub/client.rs</code>), with
+credentials from Application Default Credentials (<code>adc.rs</code>). Each source
+takes a feed (<code>Feed</code>) of its own, and so does the doorbell, a service on the
+engine whose feed is in ring mode (<a href="#the-doorbell">the doorbell</a>), which
+differs only where this section says.</p>
+<ul>
+<li><strong>Opening.</strong> A feed reads its subscription, and with a <code>topic</code> creates a
+missing one with no filter, an acknowledgement deadline of 60s, 7 days’
+retention, so a feed that’s quiet for a week loses nothing, and expiry after
+31 days without use; in ring mode, with the doorbell’s 3 days’ retention and
+4 days’ expiry. botwatch never changes an existing subscription.</li>
+<li><strong>Pulling on demand.</strong> A feed pulls only when its source asks for more, and
+holds at most 100 messages leased, so a run never leases what it won’t
+report. A source that stops waiting leaves the pull in flight, and its
+messages come with the next request, rather than lapsing. In ring mode, the
+doorbell pulls continuously, up to 100 messages at a time, however many
+rings it holds.</li>
+<li><strong>Leases.</strong> Each batch pulled has its acknowledgement deadline set to 60s
+with <code>modifyAckDeadline</code>, whatever the subscription’s own, and every lease
+held is renewed every 30s, so a killed run’s leases lapse within a minute.
+In ring mode, a lease is set once and never renewed.</li>
+<li><strong>Closing.</strong> A feed closes as its source is dropped, and the engine, as it
+closes, stops the doorbell’s pulling and closes every feed left. Closing a
+feed hands back every message leased and not acknowledged, rings included,
+with a deadline of 0, once any call leasing or renewing it has landed, so
+none lands after the hand-back. A pull answered as its feed closes, before
+it has leased what it got, hands that back itself. The engine waits for its
+pulls to end, and up to 5s for the hand-backs and the acknowledgements in
+flight. The next run gets the handed-back messages at once. A pull request
+still in flight is abandoned, and its messages lapse with the subscription’s
+own deadline.</li>
+<li><strong>Down isn’t failed.</strong> A feed is down when it can’t open within 10s, or
+when pulls have failed for 30s in a row. A pull the client’s own timeout
+ends had hung, so it was failing from when it began; one whose connection
+the OS times out, as after the machine sleeps, is failing only from then,
+like any other transport error. Until then, a failed call is tried again
+after 1s. It reopens with a backoff that doubles from 1s up to a minute,
+reset once a pull succeeds, and recovers within the run. Each time it goes
+down, the run writes <code>botwatch.source_down</code> under the source’s key, or for
+the doorbell, <code>botwatch.doorbell_failed</code>, as it happens, never buffered, and
+never waking the caller, so a broken subscription is never silent.</li>
+<li><strong>Lasting errors</strong> fail the source, as <code>botwatch.source_failed</code>, or keep
+the doorbell down for the run: a missing
+subscription without <code>topic</code>; one attached to another topic, which only
+<code>topic</code> can show; HTTP 400, 403 or 404; a third 401 or missing credentials
+in a row; and a request that can’t be sent at all, such as to a malformed
+URL.</li>
+<li><strong>Transient errors</strong> are tried again: any other HTTP status, such as 408,
+429, 409 from a subscription another run has just created, and 5xx,
+transport errors, an answer that can’t be read, and failed credential
+refreshes. After a 401, the client refreshes the credentials before its
+next call, and after missing credentials, ADC looks for them again, so
+either counts as lasting only on the third in a row. <code>PubSubError::Status</code>
+carries the HTTP status, and <code>PubSubError::MissingCredentials</code> marks the
+missing credentials.</li>
+<li><strong>These classes apply to opening and pulling.</strong> A failed acknowledgement or
+<code>modifyAckDeadline</code> is logged, and left to redelivery and <code>seen</code>; an expired
+ack ID can even answer 400.</li>
+</ul>
+<h2 id="the-gcp_iam-source"><a class="header" href="#the-gcp_iam-source">The gcp_iam source</a></h2>
+<p>A <code>gcp_iam</code> source (<code>gcp_iam.rs</code>), set by its <code>resource</code>, and a <code>member</code> if
+it watches one, with <code>poll_interval</code> and <code>quiet_after</code>, reports each binding
+that appears in or disappears from a Google Cloud resource’s IAM policy, such
+as an access request’s grants landing, and later being removed, as a poller
+the driver runs. <a href="https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0024.md">0024</a> has the reasoning.</p>
+<ul>
+<li><strong>The resource</strong> is <code>projects/&lt;project-id&gt;</code>, read through Resource
+Manager v3’s <code>projects.getIamPolicy</code>, or <code>buckets/&lt;bucket&gt;</code>, read through
+the Cloud Storage JSON API’s <code>buckets.getIamPolicy</code>. Another collection
+would add an endpoint and a naming rule.</li>
+<li><strong>The member,</strong> if set, is a principal as the policy writes it, such as
+<code>user:alice@example.com</code> or <code>allUsers</code>, matched exactly, and the source
+watches only its bindings. It’s part of the key,
+<code>gcp_iam:&lt;resource&gt;#&lt;member&gt;</code>, so two sources can watch one resource for
+different principals.</li>
+<li><strong>Polling.</strong> Every <code>poll_interval</code> (1m by default), one getIamPolicy call,
+with <code>requestedPolicyVersion</code> 3, so conditional bindings come back whole.
+Only <code>bindings</code> and <code>etag</code> are read. In its one-pass mode, the source makes
+that one call.</li>
+<li><strong>Credentials</strong> come from Application Default Credentials, found on first
+use and refreshed as they expire, with the <code>cloud-platform</code> scope; the
+caller’s IAM permissions, not the scope, limit what it reads. It needs
+<code>resourcemanager.projects.getIamPolicy</code> on a project, or
+<code>storage.buckets.getIamPolicy</code> on a bucket.</li>
+<li><strong>Triples.</strong> A poll compares the policy’s triples, each (role, member,
+condition expression), with the state’s. A changed expression is a
+removal and an addition; a retitle alone isn’t a change, and the state
+takes the new title with the next update that has changes. A time
+condition that lapses leaves the policy as it was, so it isn’t reported.</li>
+<li><strong>State.</strong> <code>bindings</code>, the triples last reported or baselined, each with
+its condition’s title, sorted by role and member, only the member’s when
+it’s set; and <code>changes</code>, the number of polls that have found a change. A
+fresh source’s first poll is a silent baseline, saved as its opening
+checkpoint; one that fails saves nothing. <code>start_after</code> is a list of
+bindings, <code>{role, member, condition}</code>, the condition <code>{title, expression}</code>
+or <code>null</code>, to start from instead, entries for other principals ignored, so
+<code>[]</code> reports every binding present at the first poll. A policy written
+without changing a watched triple delivers nothing, and the state stays as
+it was.</li>
+<li><strong>Events.</strong> <code>gcp_iam.binding_removed</code> for each triple gone, then
+<code>gcp_iam.binding_added</code> for each new one, each sorted by role and member,
+with <code>resource</code>, <code>role</code>, <code>member</code>, <code>condition</code>, its <code>title</code> and
+<code>expression</code> or <code>null</code>, and <code>etag</code>, the policy’s at that poll, for
+information. The <code>id</code> is <code>&lt;added|removed&gt;:&lt;n&gt;:&lt;digest&gt;</code>, <code>n</code> being the
+poll’s number among those that found a change, and the digest the first
+16 hex digits of the SHA-256 of the triple as compact JSON,
+<code>[role,member,expression]</code>, with each character outside printable ASCII
+escaped, so a binding removed and granted again gets a new id, and a replay
+keeps its own. The <code>time</code> is when the poll was answered, by the response’s
+<code>Date</code> header, or by the local clock without one.</li>
+<li><strong>Errors.</strong> HTTP 408, 429 and 5xx, and transport errors, a refresh’s
+included, are retried without limit, with a backoff that doubles from 1s
+up to a minute, each retry logged. After a 401 the credentials are
+refreshed before the next try; a 401, missing credentials and a rejected
+refresh each count towards three in a row within a poll, the third of
+which fails the source. Any other error status fails it, 403 and 404
+included, as does an answer it can’t read; Resource Manager answers 403 for
+a project that doesn’t exist.</li>
+</ul>
+<h2 id="the-command-source"><a class="header" href="#the-command-source">The command source</a></h2>
+<p>A <code>command</code> source (<code>command.rs</code>), set by its <code>name</code>, <code>argv</code> and <code>mode</code>, runs
+a command of the caller’s own, either every <code>poll_interval</code>, reporting when
+its output changes, as a poller the driver runs, or as one long-running
+process printing JSON records, resumed from a cursor, as a source of its
+own. It covers whatever a command can check, such as a user’s permission on
+a repository, a CI run’s state or a service’s log, without a source type of
+its own. <a href="https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0025.md">0025</a> has the reasoning.</p>
+<ul>
+<li><strong>The command.</strong> <code>argv</code> runs without a shell, so an argument built from
+untrusted text stays one argument; <code>[sh, -c, '…']</code> opts into one. It runs
+in <code>cwd</code>, or else the config file’s directory, with botwatch’s own
+environment and <code>env</code> merged over it, and stdin from <code>/dev/null</code>. stdout
+is read as UTF-8 with replacement. stderr is logged to botwatch’s, line by
+line, as warnings prefixed with the source’s key, and a line over 64 KiB
+as its length.</li>
+<li><strong>The key</strong> is <code>command:&lt;name&gt;</code>, from the source’s <code>name</code>, so editing its
+command keeps its key. The state’s <code>command</code> is a digest of what decides
+how its output reads: <code>mode</code>, <code>format</code>, <code>argv</code>, the directory it runs in,
+and <code>id_field</code>; not <code>env</code>, <code>include</code> or <code>fields</code>. A source whose saved
+digest differs starts afresh, with a silent baseline or no cursor, keeping
+<code>changes</code>, so a poll’s ids never repeat ones already issued under its key.</li>
+<li><strong>Records.</strong> A <code>json</code> poll and a stream read each line as a JSON object
+with an id at <code>id_field</code> (<code>id</code> by default), a non-empty string without NUL
+or an integer, which is kept as its JSON text. <code>include</code> and <code>fields</code> work
+as for the file source. A line that isn’t a JSON object, or has no such
+id, is skipped with a warning.</li>
+<li><strong>Security.</strong> <code>argv</code>, <code>cwd</code> and <code>env</code> come only from the config, never
+from the state file or a command’s output. Output reaches a command only
+as <code>BOTWATCH_CURSOR</code>, an id it printed, which a <code>sh -c</code> command quotes.
+botwatch alone sets it and <code>BOTWATCH_ONCE</code>, dropping both from the
+environment the command inherits and from <code>env</code>. A config others can write
+is code execution as the caller.</li>
+</ul>
+<p><strong>Poll mode.</strong> Every <code>poll_interval</code> (1m by default), counted from the end
+of the last, the source runs its command to completion, never two at once,
+and at once as it starts. A run that exits 0 within <code>timeout</code> (30s), printing
+at most <code>max_output</code> bytes (64 KiB), is a poll.</p>
+<ul>
+<li><code>text</code>, the default, keeps a digest of the output, with trailing newlines
+removed, and reports a poll whose output differs as <code>command.changed</code>,
+with the whole <code>output</code>, under <code>changed:&lt;n&gt;</code>.</li>
+<li><code>json</code> keeps the sorted ids of the records <code>include</code> matched, the first of
+each id in one poll, and reports each matching record whose id wasn’t in
+the last poll’s as <code>command.record</code>, with <code>record</code>, under <code>&lt;n&gt;:&lt;id&gt;</code>. A
+record that leaves and comes back gets a new id. Ids that leave alone are
+saved as a checkpoint.</li>
+<li><code>n</code> is <code>changes</code>, the number of polls that have reported a change. The
+<code>time</code> is when the poll finished. A fresh source’s first poll is a silent
+baseline, unless <code>start_after</code> gives the output or ids the caller knows
+of, so <code>''</code> or <code>[]</code> reports what the first poll finds.</li>
+<li>With a <code>delay</code>, the first poll that finds a change starts a hold, and the
+poll as the delay falls due reports what differs from the saved baseline
+then, nothing if the change was undone.</li>
+</ul>
+<p><strong>Stream mode.</strong> The source starts its command as it starts, and reads each
+line once it ends in a newline, up to <code>max_line</code> (1 MiB); a longer one is
+skipped with a warning, and a last line with no newline is dropped as the
+command exits. Lines read together go out in one update.</p>
+<ul>
+<li><strong>The cursor</strong> is the id of the last record read and saved past. It moves
+past records <code>include</code> doesn’t match by the file source’s checkpoint rule,
+at most once a minute, never past a held record. The command is started
+with <code>BOTWATCH_CURSOR</code> set to it, and its first line is dropped if it’s at
+the cursor, for a command that resumes inclusively. <code>start_after</code> sets the
+first cursor; without one, the command starts wherever it does.</li>
+<li><strong>Events.</strong> Each record as <code>command.record</code>, under its own id, at the time
+it was read.</li>
+<li><strong>Restarts.</strong> A command that exits is started again, from the cursor, after
+1s, doubling with each start up to 1m, and back to 1s once a start has
+stayed up for 1m.</li>
+</ul>
+<p><strong>Failures.</strong> A failed run is a poll that exits non-zero, outlasts <code>timeout</code>
+or prints more than <code>max_output</code>, or a stream start that exits non-zero
+before staying up for 1m. Exiting 0 isn’t one, and neither is a command
+the supervisor stops once its source is dropped. Each is logged, and tried
+again at the next poll or start; the third in a row is reported as
+<code>botwatch.source_down</code> under the source’s key: for a poll, by the driver,
+with the status and stderr’s last line, and for a stream, by the source, with
+the status. It’s reported once per run of failures, which a success ends. A
+command that can’t be started, such as a missing <code>argv[0]</code>, fails the source.</p>
+<h3 id="stopping-commands"><a class="header" href="#stopping-commands">Stopping commands</a></h3>
+<p>Each command runs in a process group of its own, so stopping it stops what
+it started too.</p>
+<ul>
+<li><strong>What it leaves.</strong> Once a command has exited, or been stopped, what it
+left in its group is sent SIGKILL.</li>
+<li><strong>Stopping one.</strong> A command is stopped with SIGTERM to its group, then
+SIGKILL to what’s left of it once a grace of 3s (<code>GRACE</code>) from that
+SIGTERM is up, and a reap. Its group is sent SIGTERM once: a later stop,
+such as the supervisor’s, keeps the first SIGTERM’s grace. Its stdout is
+read and discarded meanwhile, so a command that writes as it stops can’t
+block on a full pipe.</li>
+<li><strong>Past its limits.</strong> A poll past its <code>timeout</code>, or printing more than
+<code>max_output</code>, is stopped.</li>
+<li><strong>Dropped.</strong> A command source dropped while its command runs, as the run
+drops every source as it departs or stops, or as one fails, hands the
+command to the process supervisor (<code>Supervisor</code>, <code>command/supervisor.rs</code>),
+which sends its group SIGTERM at once. The command’s stdout and the
+forwarding of its stderr stay open, so a command that writes as it stops
+isn’t ended by a closed pipe.</li>
+<li><strong>Closing.</strong> As the run closes its services, the supervisor stops every
+command it holds, waiting out their graces together, and waits for their
+stderr only until each one’s grace is up. It closes first, so a closing
+run’s commands take at most 3s, before the Pub/Sub engine’s 5s drain,
+within a newer run’s 10s wait for the lock.</li>
+<li><strong>The backstop.</strong> A supervisor dropped without closing, as in a panic,
+sends each group it holds SIGKILL at once, and the command too
+(<code>kill_on_drop</code>), which the runtime reaps in the background.</li>
+<li><strong>A botwatch that dies.</strong> On Linux, each command’s parent-death signal is
+SIGTERM, set before it runs, so the kernel sends it once the thread that
+started it ends. The run and the peek poll their sources in their own
+select, not as tasks, so that’s the thread polling the run: in the CLI,
+the main thread, inside <code>block_on</code>, which lasts until botwatch exits. A
+command whose botwatch has already gone by then doesn’t run.
+The signal reaches only that process, not what it starts, which runs on
+until it exits or next writes to a closed pipe. A command also runs on if
+the kernel refuses to set the signal, as a sandbox may, or clears it, as it
+does for a set-user-ID, set-group-ID or file-capability program such as
+<code>sudo</code>. Elsewhere, a botwatch that dies leaves its commands running.</li>
+<li><strong>stderr.</strong> A poll’s stderr is read until it closes, up to 3s after its
+group is sent SIGKILL, as something it started outside its group may hold
+it open, and a stream’s in the background until it closes. Once the
+supervisor holds a command, its stderr is read only until the grace is up.</li>
+</ul>
+<h2 id="filtering"><a class="header" href="#filtering">Filtering</a></h2>
+<p>A source filters its own events, in its poll, or for a Pub/Sub source or a
+command stream, as it reads, through shared rules: <code>include</code> rules select
+what’s reported, and <code>exclude</code> rules skip what they match. Skipped events
+still move the source along: the poll returns the state past them, so one
+whose events are all skipped delivers a checkpoint of its progress
+(<a href="#sources-updates-and-events">pollers</a>). A rule matches when every field
+set in it matches; an event is reported when it matches any <code>include</code> rule,
+or always without any, and skipped when it matches any <code>exclude</code> rule.</p>
+<ul>
+<li><strong><code>include</code></strong> (<code>filter.rs</code>), for file, Pub/Sub and command sources, is over
+a record’s fields (<a href="#the-file-source">the file source</a>). Where a rule
+shapes the state, the source applies it there: a <code>json</code> command poll’s
+baseline is the ids its rules matched, and a Pub/Sub source acknowledges a
+message no rule matches at once, since a subscription can’t hand it to
+anyone else.</li>
+<li><strong>Slack’s <code>exclude</code></strong> (<code>slack/exclude.rs</code>) is over <code>user</code>, <code>bot_id</code>,
+<code>username</code> and a <code>text</code> regex, searched for anywhere in a message’s raw
+text, and applies to an edit as to a post. The poller folds a poll into the
+state before it skips anything, so an excluded edit is still recorded in
+<code>reported</code>, and an edit to a message whose post was excluded is reported
+unless it’s excluded too. An announcement is never skipped.</li>
+<li><strong>GitHub’s <code>exclude</code></strong> (<code>github/exclude.rs</code>) is over the event <code>type</code>,
+<code>user</code>, the login, matched whatever its case, and a <code>text</code> regex, searched
+for in a comment’s or review’s body or a new head commit’s message; a
+review with no body, such as a lone reply on the diff, matches when every
+one of its comments does.</li>
+<li>A rule that can’t match anything, with no field set, or for GitHub, a
+field its <code>type</code> lacks, fails the config. Git and <code>gcp_iam</code> sources take
+no rules.</li>
+</ul>
+<h2 id="code-map"><a class="header" href="#code-map">Code map</a></h2>
+<p>The workspace has three crates under <code>crates/</code>. The library, <code>botwatch</code>, holds
+everything a run does, in <code>crates/botwatch/src/</code>:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Module</th><th>What it holds</th></tr>
+</thead>
+<tbody>
+<tr><td><code>source.rs</code></td><td>The source contract, <code>Source</code>, with <code>next</code> and <code>saved</code>, its <code>Update</code>, and the type-erased form the engine selects over</td></tr>
+<tr><td><code>driver.rs</code></td><td>The source driver, which turns a <code>Poller</code> into a source: pacing, prompts to poll at once, the capped delay, one-pass mode, <code>botwatch.source_down</code> after <code>DOWN_AFTER</code> failed polls in a row or at an API’s outage, and where a fresh source starts, tried again through an outage</td></tr>
+<tr><td><code>registry.rs</code></td><td>Source types, registered by their config’s <code>type</code>: each reads its sources’ settings and defaults, declares the services they need, and builds them</td></tr>
+<tr><td><code>service.rs</code></td><td>Services, the per-run resources sources share, such as the Pub/Sub engine: started before any source, after the services they need, and closed after every source</td></tr>
+<tr><td><code>engine.rs</code></td><td>The engine, under a run’s policy, and the plan of a run, its sources started with their services: the replay, the select, saving each update before writing it, through its ledger, one save at a time beside the select, the departure, quiet reports and the final save</td></tr>
+<tr><td><code>peek.rs</code></td><td>The peek policy, its <code>PeekRecord</code>, and <code>botwatch.source_unchecked</code></td></tr>
+<tr><td><code>config.rs</code></td><td>The config: its sources, the run’s two clocks and <code>ack</code>, kept as written, so that a config a command edits is written back as it was</td></tr>
+<tr><td><code>settings.rs</code></td><td>What source configs share: local paths, the local types’ defaults, and the checks serde can’t express</td></tr>
+<tr><td><code>yaml.rs</code></td><td>YAML 1.2, as the config and the state file are read and written, through <code>serde_norway</code>, with a config’s merge keys applied</td></tr>
+<tr><td><code>duration.rs</code></td><td>Durations as a config writes them</td></tr>
+<tr><td><code>time.rs</code></td><td>Times to the millisecond, written in RFC 3339</td></tr>
+<tr><td><code>state.rs</code>, <code>state/</code></td><td><code>StateFile</code>, with each source’s activity and the buffer, under its format’s <code>version</code>, <code>StateStore</code>, which saves it once the file is unchanged since the run last read or wrote it, and its <code>Lock</code>, for a run and for a peek; and the migration from 0.x, with its YAML 1.1 reader (<code>migration.rs</code>)</td></tr>
+<tr><td><code>quiet.rs</code></td><td><code>Activity</code>, when a source was last active and reported, and the quiet report</td></tr>
+<tr><td><code>record.rs</code></td><td>The output <code>Record</code>, and the events a run writes itself</td></tr>
+<tr><td><code>writer.rs</code></td><td>The output’s writer thread</td></tr>
+<tr><td><code>delay.rs</code></td><td>The capped delay’s timing, shared by the file, git, Pub/Sub and command sources</td></tr>
+<tr><td><code>filter.rs</code></td><td>Include rules and fields, for the file, Pub/Sub and command sources</td></tr>
+<tr><td><code>pattern.rs</code></td><td>A config’s regular expressions, in the <code>regex</code> crate’s syntax, refusing a lookaround or a backreference by name</td></tr>
+<tr><td><code>files.rs</code></td><td>The atomic file write, the lock on a config’s directory, and random names</td></tr>
+<tr><td><code>http.rs</code></td><td>HTTP calls for the API clients, retried by each service’s rules: rate limiting waited out, and the API failing retried without limit or within a <code>Budget</code></td></tr>
+<tr><td><code>gcp.rs</code></td><td>What the Google Cloud clients share: their authorization, its errors, <code>MAX_AUTH_FAILURES</code>, and reading Google’s responses and the <code>Date</code> header</td></tr>
+<tr><td><code>adc.rs</code></td><td>Tokens from Application Default Credentials</td></tr>
+<tr><td><code>slack.rs</code>, <code>slack/</code></td><td>The Slack source type; its client (<code>api.rs</code>, over <code>web.rs</code>), timestamps (<code>ts.rs</code>), events, the pure step that folds a poll into the state (<code>state.rs</code>), the poller, its pacing, thread discovery (<code>threads.rs</code>) and exclude rules</td></tr>
+<tr><td><code>github.rs</code>, <code>github/</code></td><td>The GitHub source; its client (<code>api.rs</code>), events, the head’s checks, and exclude rules</td></tr>
+<tr><td><code>file.rs</code></td><td>The file source</td></tr>
+<tr><td><code>git.rs</code></td><td>Running git, and the git source</td></tr>
+<tr><td><code>pubsub.rs</code>, <code>pubsub/</code></td><td>The Pub/Sub source; the REST API and its client, the engine, and the doorbell’s service and ring source, <code>RingSource</code>, with each Slack source’s <code>Listener</code> (<code>rings.rs</code>)</td></tr>
+<tr><td><code>gcp_iam.rs</code>, <code>gcp_iam/</code></td><td>The <code>gcp_iam</code> source, and the IAM policy API and its client</td></tr>
+<tr><td><code>command.rs</code>, <code>command/</code></td><td>The command source, in poll and stream mode, each command run in a process group of its own, and the process supervisor, which stops the commands its sources leave running</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>github/fake.rs</code>, <code>pubsub/testing.rs</code> and <code>slack/testing.rs</code> are in-memory
+fakes of those APIs, for the library’s tests. <code>spec.rs</code> and <code>spec/</code> hold the
+design specs’ property tests, with a fake of the IAM API of their own.</p>
+<p>The binary, <code>botwatch-cli</code>, is the <code>botwatch</code> command, in
+<code>crates/botwatch-cli/src/</code>:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Module</th><th>What it holds</th></tr>
+</thead>
+<tbody>
+<tr><td><code>main.rs</code></td><td>The command line, with <code>run</code> the default command, and the exit status</td></tr>
+<tr><td><code>run.rs</code></td><td><code>botwatch run</code>, with the state file’s lock and the signals that end a run</td></tr>
+<tr><td><code>peek.rs</code></td><td><code>botwatch peek</code></td></tr>
+<tr><td><code>edit.rs</code></td><td><code>botwatch add</code> and <code>botwatch remove</code></td></tr>
+<tr><td><code>defaults.rs</code></td><td><code>botwatch defaults</code></td></tr>
+<tr><td><code>show.rs</code></td><td><code>botwatch show</code></td></tr>
+<tr><td><code>types.rs</code></td><td>The source types it registers, with the tokens they read, and each source read as its type reads it</td></tr>
+<tr><td><code>clients.rs</code></td><td>The Google Cloud API clients, authorized through Application Default Credentials</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>botwatch-conformance</code> is the black-box suite: it runs the binary that
+<code>BOTWATCH_BIN</code> names against real files, git repositories and commands, and
+fakes of the APIs it calls (<a href="cli.html#test-settings">test settings</a>).</p>
+<p>Adding a source type means adding:</p>
+<ul>
+<li>a source, usually a <code>Poller</code> that the driver runs;</li>
+<li>its settings, a <code>SourceSettings</code> with its <code>key</code>, <code>quiet_after</code>, checks and
+<code>Defaults</code>, and its state and events, serialized as the state file and the
+output write them;</li>
+<li>its type, a <code>TypedSourceType</code> that builds its sources, and declares any
+service they need, such as the Pub/Sub engine;</li>
+<li>its registration in <code>botwatch-cli</code>’s <code>types.rs</code>, with the token it reads,
+if any, and its client, if it needs one, with the base URL its API’s
+<code>BOTWATCH_*_API_URL</code> variable gives, a <a href="cli.html#test-settings">test setting</a>
+for pointing it at a fake; for a Google Cloud API, through <code>gcp.rs</code>, whose
+lasting auth failures fail the source at <code>MAX_AUTH_FAILURES</code> in a row;</li>
+<li>its arguments to <code>botwatch add</code>, and its lines in <code>botwatch show</code>;</li>
+<li>its conformance tests.</li>
+</ul>
+<h2 id="design-specs"><a class="header" href="#design-specs">Design specs</a></h2>
+<p>Properties the code is held to for as long as botwatch exists, and a change to
+one is a deliberate decision. Each is checked by a property test.</p>
+<h3 id="where-a-run-ends-never-changes-what-is-emitted"><a class="header" href="#where-a-run-ends-never-changes-what-is-emitted">Where a run ends never changes what is emitted</a></h3>
+<p>For every source whose state has been saved, or that has a <code>start_after</code>, and
+given the same activity at that source, the events successive runs emit for it
+form the same sequence however each run ends, a crash included, and however
+much of each run’s output the caller acknowledges, once repeats are dropped by
+<code>(source, id)</code> and <code>botwatch.*</code> events are ignored. Every later run emits an
+event again until it is acknowledged, and those repeats come first, in their
+original order. Only unacknowledged events are repeated, and no event is ever
+skipped. A GitHub source is held to the same set of events but
+not to one order, since GitHub can reveal events out of time order, and its
+whole-second times don’t order the events within one second. Until a state
+with its <code>head</code> is first saved, it measures pushes from the head at each run’s
+start.</p>
+<p>A Slack source’s edits are held to it too, in this form: each reported
+message’s newest edit within <code>edit_window</code> is reported once, wherever runs
+end, while the message is in the shared page, or for a reply in its thread’s
+replies, or reached by its edit rings.
+Which earlier edits also surface depends on when polls happen, as with a
+slower poll: edits between two polls fold into the later one. A message’s
+reported text is as it read when it was reported, and a repeat carries the
+same text.</p>
+<p>A discovering source’s announcements are held to it in this form: every reply
+that no thread source has reported, posted after the discovering source’s
+first poll, is covered by at least one announcement whose <code>since</code> is before
+it, wherever runs end. It holds while the thread’s first message is among the
+conversation’s newest 200 top-level messages, or, once that has scrolled out,
+while the reply’s ring is heard. Which announcement an earlier reply folds into depends on when polls happen. A
+fresh source starts from its first page: if that page is short, a thread it
+doesn’t show is recorded silently when a later page first shows it, past any
+reply posted in between.</p>
+<p>A file source is held to it as one sequence of <code>file.record_appended</code> events,
+while the file is only appended to. A truncation or a replacement can lose
+records that were held or not yet read, depending on when botwatch sees it. A
+git source is held to the same set of <code>git.commit_landed</code> events, each after
+its parents, rather than to one sequence, since a merge can be listed in
+different topological orders depending on what a run sees. That holds for
+every commit except one that a forced move drops from the ref before it’s
+reported, or one the cap skips. <code>file.rewound</code>, <code>git.ref_forced</code> and
+<code>git.commits_skipped</code> depend on when botwatch looks, so they’re left out, as
+<code>botwatch.*</code> events are. A delay changes when events are reported. It changes
+which only by widening the window in which a rewind or a forced move can drop
+them.</p>
+<p>A Pub/Sub source is held to it as a set: every message published after the
+source started and matching <code>include</code> is reported, each under its message
+ID, in no guaranteed order. That holds while the subscription retains the
+message, since a message is acknowledged in Pub/Sub only after it’s saved.</p>
+<p>A <code>gcp_iam</code> source is held to it in the form Slack edits are: each change to
+a watched triple that’s still in place at a poll is reported once, wherever
+runs end. A binding granted and revoked between two polls is never seen, as
+with a slower poll.</p>
+<p>A command source in poll mode is held to it in the form a <code>gcp_iam</code> source
+is: each change still in place at a poll is reported once, wherever runs
+end, and one undone between two polls is never seen. A stream is held to one
+sequence of <code>command.record</code> events, given a command that, started with a
+cursor, prints the same records after it.</p>
+<p>Without either, a new source’s state is first saved as soon as the source
+delivers its first update. Until then, each run starts it from that run’s own
+now. The gap between runs observes nothing, so
+several changes made inside it can surface as one, just as they would with a
+slower poll.</p>
+<p>Checked by <code>crates/botwatch/src/spec.rs</code>, which runs the engine in-process
+again and again, as a caller does, from a saved state in some cases and from
+each source’s <code>start_after</code> in the others. Its cases acknowledge none, all, or
+a prefix of each run’s output, or acknowledge by <code>ack: exit</code>, and some kill
+every other run before it departs. The first two kills come as SIGKILL does, at
+a Pub/Sub source’s update: as it’s handed over, its save lost, and as its save
+lands, before the source is told. The rest come once the run has written
+something: as SIGKILL does, a save in flight landing, or lost just after a
+write; or as SIGTERM does, through the stop token. The kills follow a fixed
+rotation, so that a failure reproduces. Each run’s replays are checked against
+what the caller acknowledged, by its own account. Its thread and pull request
+have a <code>quiet_after</code>, so quiet reports ride along, and it checks they are
+delivered like events without ever waking the caller. Its file, git and Pub/Sub
+sources have a delay, so holds are saved, and resumed, across runs that end and
+runs that are killed, and its git history has a merge. Its subscription holds a
+message published before the source started, which is never reported, and
+delivers what’s leased again twice along the way; what a run killed hard
+leased lapses before the next run. Its IAM source watches one member on a
+bucket whose bindings are granted, revoked, retitled and changed for that
+member and another. Its command sources
+poll a status file’s text, with a delay, and a file of jobs as JSON lines,
+which come and go, one of them coming back, and stream a JSON-lines file
+through <code>tail</code>, with a delay, from a cursor it resumes inclusively, each step
+ending on a record it reports. Its Slack sources have a doorbell, rung for each
+post and edit, on the engine the Pub/Sub source uses. Where the spec’s form
+rests on a saved state, the activity waits for a run to leave it, as no later
+kill can undo: a top-level post that scrolls a message out of the shared page
+waits until the message is read at its last edit, and the push waits until the
+pull request’s head is saved.</p>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="cli.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="doorbell.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="cli.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="doorbell.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="elasticlunr-ef4e11c1.min.js"></script>
+        <script src="mark-09e88c2c.min.js"></script>
+        <script src="searcher-09f2665d.js"></script>
+
+        <script src="clipboard-1626706a.min.js"></script>
+        <script src="highlight-abc7f01d.js"></script>
+        <script src="book-609e4cb8.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="theme/site-6898d7d8.js"></script>
+        <script src="theme/widgets-14736a63.js"></script>
+
+
+
+    </div>
+    </body>
+</html>

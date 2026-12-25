@@ -1,0 +1,760 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Command line - botwatch</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="A command-line tool that wakes your AI agent when a pull request is reviewed, CI fails, or a Slack message arrives.">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="favicon-c0371bc3.svg">
+        <link rel="stylesheet" href="css/variables-8adf115d.css">
+        <link rel="stylesheet" href="css/general-e96d0476.css">
+        <link rel="stylesheet" href="css/chrome-d279d366.css">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="fonts/fonts-2e5ce930.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="theme/site-4dd58884.css">
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "";
+            const default_light_theme = "light";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "searchindex-cf86eaff.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="toc-30cb7059.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">botwatch</h1>
+
+                    <div class="right-buttons">
+                        <a href="https://github.com/kroeplex/botwatch/tree/v1" title="Git repository" aria-label="Git repository">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/kroeplex/botwatch/edit/v1/docs/./cli.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <span class=fa-svg id="git-edit-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M421.7 220.3l-11.3 11.3-22.6 22.6-205 205c-6.6 6.6-14.8 11.5-23.8 14.1L30.8 511c-8.4 2.5-17.5 .2-23.7-6.1S-1.5 489.7 1 481.2L38.7 353.1c2.6-9 7.5-17.2 14.1-23.8l205-205 22.6-22.6 11.3-11.3 33.9 33.9 62.1 62.1 33.9 33.9zM96 353.9l-9.3 9.3c-.9 .9-1.6 2.1-2 3.4l-25.3 86 86-25.3c1.3-.4 2.5-1.1 3.4-2l9.3-9.3H112c-8.8 0-16-7.2-16-16V353.9zM453.3 19.3l39.4 39.4c25 25 25 65.5 0 90.5l-14.5 14.5-22.6 22.6-11.3 11.3-33.9-33.9-62.1-62.1L314.3 67.7l11.3-11.3 22.6-22.6 14.5-14.5c25-25 65.5-25 90.5 0z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="command-line"><a class="header" href="#command-line">Command line</a></h1>
+<pre><code class="language-console">$ botwatch [run] --config CONFIG [--state STATE] [--ack SEQ]
+$ botwatch peek --config CONFIG --state STATE \
+    [--idle DURATION] [--timeout DURATION]
+$ botwatch add --config CONFIG TYPE TARGET [OPTION]... [-- COMMAND [ARG]...]
+$ botwatch defaults --config CONFIG TYPE [--reset] [OPTION]...
+$ botwatch remove --config CONFIG KEY...
+$ botwatch show --config CONFIG [--state STATE] [--json]
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Command</th><th>What it does</th></tr>
+</thead>
+<tbody>
+<tr><td><a href="#run"><code>run</code></a></td><td>Waits for events and prints them. The default, so <code>botwatch --config CONFIG</code> runs.</td></tr>
+<tr><td><a href="#peek"><code>peek</code></a></td><td>Prints what a run would report, without consuming it.</td></tr>
+<tr><td><a href="#add"><code>add</code></a></td><td>Watches a source, or changes the settings of one.</td></tr>
+<tr><td><a href="#defaults"><code>defaults</code></a></td><td>Changes the settings that every source of a type falls back on.</td></tr>
+<tr><td><a href="#remove"><code>remove</code></a></td><td>Stops watching sources.</td></tr>
+<tr><td><a href="#show"><code>show</code></a></td><td>Checks the config, and lists the sources and where each is up to.</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>botwatch --version</code> prints the version. <code>-h</code> prints help, for botwatch or for
+one command.</p>
+<h2 id="exit-statuses"><a class="header" href="#exit-statuses">Exit statuses</a></h2>
+<p>For every command but <code>peek</code>, which has <a href="#peek-exit-statuses">its own</a>:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Status</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td>0</td><td>It worked. For <code>run</code>, that includes a run in which nothing happened.</td></tr>
+<tr><td>2</td><td>An error, with the reason on stderr: a bad command line, config or state file, a missing token, a file that can’t be written, or stdout closed by its reader. For <code>run</code>, also a <a href="#files">state file</a> that something else changed or holds locked.</td></tr>
+<tr><td>130</td><td><code>run</code> was stopped by SIGINT.</td></tr>
+<tr><td>143</td><td><code>run</code> was stopped by SIGTERM, such as by a newer run on the same state file.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Any other status means that botwatch crashed. It never leaves a file half
+written.</p>
+<h2 id="run"><a class="header" href="#run">run</a></h2>
+<pre><code class="language-console">$ botwatch [run] --config CONFIG [--state STATE] [--ack SEQ]
+</code></pre>
+<p>Writes the events you haven’t acknowledged, then waits. When something happens,
+it collects for a further <a href="config.html#top-level"><code>linger</code></a>, and exits. If nothing
+does, it exits after <a href="config.html#top-level"><code>quiet_timeout</code></a>. See
+<a href="events.html">Events and output</a> for what it writes.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Option</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--config CONFIG</code></td><td>The <a href="config.html">config</a>: what to watch. Required.</td></tr>
+<tr><td><code>--state STATE</code></td><td>The <a href="#files">state file</a>, which remembers where each source got to and which events aren’t acknowledged. Created if it’s missing.</td></tr>
+<tr><td><code>--ack SEQ</code></td><td>Acknowledges every record up to and including this <code>seq</code>, so they aren’t written again. Give the last one you handled. Needs <code>--state</code>.</td></tr>
+</tbody>
+</table>
+</div>
+<p><strong>Without <code>--state</code>,</strong> every run starts each source afresh, from its
+<a href="config.html#start_after"><code>start_after</code></a> or from now, so anything that happens
+between runs is missed. A <a href="config.html#pubsub"><code>pubsub</code></a> source refuses to run
+without it.</p>
+<p><strong>A wrong <code>SEQ</code> never fails a run.</strong> <code>0</code> acknowledges nothing, and an old <code>SEQ</code> has no
+further effect. One that was never issued acknowledges nothing, with a warning.
+With <a href="config.html#top-level"><code>ack: exit</code></a>, you don’t need it.</p>
+<p><strong>With <code>--state</code>, a killed run loses nothing.</strong> Each event is saved before it’s
+printed, and the next run prints it again.</p>
+<p><strong>One run per state file.</strong> Starting a run on a state file that another run is
+using stops the older one, which exits 143 without a message. If it hasn’t stopped
+after 10 seconds, the new run exits 2.</p>
+<p><strong>If stdout is closed,</strong> the run exits 2 and acknowledges nothing. A reader that’s
+only slow doesn’t hold up the watching.</p>
+<h2 id="peek"><a class="header" href="#peek">peek</a></h2>
+<pre><code class="language-console">$ botwatch peek --config CONFIG --state STATE \
+    [--idle DURATION] [--timeout DURATION]
+</code></pre>
+<p>Looks once at every source and prints what a run would report, changing nothing
+for the next run. A supervisor can use it to tell whether an agent that has
+stopped running botwatch has something waiting. Run it as the agent’s user, on the
+agent’s machine, with the agent’s <a href="#environment">environment</a>.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Option</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--config CONFIG</code></td><td>The agent’s config. Required.</td></tr>
+<tr><td><code>--state STATE</code></td><td>The agent’s state file. Read, never saved. Required. Check the path: one that doesn’t exist isn’t an error, and looks like an agent with nothing waiting.</td></tr>
+<tr><td><code>--idle DURATION</code></td><td>Exit 3 without looking if the state file was saved less than this long ago. A run saves it as it goes and as it ends, so a recent save means the agent is probably still busy with its last output.</td></tr>
+<tr><td><code>--timeout DURATION</code></td><td>How long to look. <code>10s</code> by default.</td></tr>
+</tbody>
+</table>
+</div>
+<pre><code class="language-console">$ botwatch peek --config watch.yaml --state state.yaml --idle 5m
+{"replay":false,"wake":true,"source":"slack:C0123456789/1785600000.000200","event":{"type":"slack.message_posted","id":"1785600126.000400","time":"2026-08-01T16:02:06.000Z","conversation":"C0123456789","ts":"1785600126.000400","thread_ts":"1785600000.000200","user":"U0456ABC","bot_id":null,"username":null,"subtype":null,"text":"Hold off."}}
+$ echo $?
+0
+</code></pre>
+<p>It stops at the first thing that would wake the agent: an unacknowledged event, or
+else the first source with something new. A source it couldn’t look at is reported
+as <a href="events.html#botwatchsource_failed"><code>botwatch.source_failed</code></a>,
+<a href="events.html#botwatchsource_down"><code>botwatch.source_down</code></a> or
+<a href="events.html#botwatchsource_unchecked"><code>botwatch.source_unchecked</code></a>.</p>
+<h3 id="peek-exit-statuses"><a class="header" href="#peek-exit-statuses">Peek exit statuses</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Status</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td>0</td><td>Something would wake the agent.</td></tr>
+<tr><td>1</td><td>It looked at every source, and nothing would.</td></tr>
+<tr><td>2</td><td>An error, or another peek is using the state file.</td></tr>
+<tr><td>3</td><td>The agent is busy: a run is using the state file, saved it within <code>--idle</code>, or started during the peek.</td></tr>
+<tr><td>4</td><td>It found nothing, but couldn’t look at every source.</td></tr>
+<tr><td>130</td><td>It was stopped by SIGINT. SIGTERM gives 3, as it’s how a run ends a peek.</td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="what-a-peek-touches"><a class="header" href="#what-a-peek-touches">What a peek touches</a></h3>
+<ul>
+<li><strong>The agent’s runs.</strong> A peek never disturbs a run. A run that starts during a
+peek ends it at once.</li>
+<li><strong>The state file.</strong> Never saved, so every source stays where it was.</li>
+<li><strong>Pub/Sub.</strong> Messages it pulls are handed back for the next run. Those that a
+run would drop, such as one that no <code>include</code> rule matches, are acknowledged.</li>
+<li><strong>Commands.</strong> It runs each source’s command once, as a run would, with
+<code>BOTWATCH_ONCE=1</code> set for a stream.</li>
+<li><strong>Rate limits.</strong> It uses the agent’s tokens. A peek costs one call for each
+Slack conversation, one more for each thread whose first message is older than
+the conversation’s newest 200, and about 8 for each pull request, 7 of which
+count against GitHub’s limit. For an agent with 30 pull requests, a peek every 5
+minutes uses about half of that limit, so peek minutes apart, with <code>--idle</code>.</li>
+</ul>
+<p>It ignores any <code>delay</code>, writes no quiet reports, and doesn’t use the
+<a href="config.html#doorbell">doorbell</a>, so it can’t see what only a doorbell shows, such
+as an edit to an old message.</p>
+<h2 id="add"><a class="header" href="#add">add</a></h2>
+<pre><code class="language-console">$ botwatch add --config CONFIG TYPE TARGET [OPTION]... [-- COMMAND [ARG]...]
+</code></pre>
+<p>Adds a source to the config, creating the file if needed, and prints <code>added</code>,
+<code>updated</code> or <code>unchanged</code>, and the source’s <a href="config.html#top-level">key</a>. The next
+run starts watching it. A run already under way doesn’t.</p>
+<p>If the source is already there, the options you give replace those settings, and
+the rest stay as they are. A list, such as <code>--exclude</code>, is replaced whole. To
+clear a setting, <a href="#remove">remove</a> the source and add it again. Neither moves the
+source’s place in the state file, as long as no run starts between the two.</p>
+<p>Commands that change the config don’t keep its comments. See
+<a href="config.html#when-a-command-rewrites-the-file">When a command rewrites the file</a>.</p>
+<h3 id="shared-options"><a class="header" href="#shared-options">Shared options</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Option</th><th>For</th><th>Sets</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--start-after POSITION</code></td><td>every type</td><td><a href="config.html#start_after"><code>start_after</code></a></td></tr>
+<tr><td><code>--quiet-after DURATION</code></td><td>every type</td><td><a href="config.html#quiet_after"><code>quiet_after</code></a></td></tr>
+<tr><td><code>--poll-interval DURATION</code></td><td>all but <code>pubsub</code> and command streams</td><td><a href="config.html#poll_interval"><code>poll_interval</code></a></td></tr>
+<tr><td><code>--delay DURATION</code></td><td><code>file</code>, <code>git</code>, <code>pubsub</code>, <code>command</code></td><td><a href="config.html#delay"><code>delay</code></a></td></tr>
+<tr><td><code>--include FIELD=PATTERN</code></td><td><code>file</code>, <code>pubsub</code>, command streams and json polls</td><td><a href="config.html#include"><code>include</code></a></td></tr>
+<tr><td><code>--field PATH</code></td><td>the same</td><td><a href="config.html#fields"><code>fields</code></a></td></tr>
+<tr><td><code>--exclude RULE</code></td><td><code>slack</code>, <code>github</code></td><td><a href="config.html#exclude"><code>exclude</code></a></td></tr>
+</tbody>
+</table>
+</div>
+<ul>
+<li><strong><code>--start-after</code></strong> should be the last thing you’ve <em>read</em> there. The time of
+your own last reply can be later than a message you haven’t seen.</li>
+<li><strong><code>--include</code></strong> can be repeated, and makes a single rule: every <code>FIELD</code> has to
+match. For more than one rule, edit the config.</li>
+<li><strong><code>--field</code></strong> can be repeated, once for each field to keep.</li>
+<li><strong><code>--exclude</code></strong> can be repeated, once for each rule. A rule is a YAML mapping,
+such as <code>'{bot_id: B0123BOT}'</code>.</li>
+</ul>
+<h3 id="add-slack"><a class="header" href="#add-slack">add slack</a></h3>
+<pre><code class="language-console">$ botwatch add --config watch.yaml slack C0123456789 --discover-threads
+added slack:C0123456789
+$ botwatch add --config watch.yaml slack C0123456789 --thread 1785600000.000200
+added slack:C0123456789/1785600000.000200
+</code></pre>
+<p><code>TARGET</code> is the conversation’s ID, not a link. <a href="config.html#slack">Finding the
+IDs</a> says how to read it from one. The options set the keys of a
+<a href="config.html#slack"><code>slack</code></a> source.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Option</th><th>Sets</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--thread TS</code></td><td><code>thread_ts</code>, to watch one thread</td></tr>
+<tr><td><code>--discover-threads</code>, <code>--no-discover-threads</code></td><td><code>discover_threads</code></td></tr>
+<tr><td><code>--active-poll-interval DURATION</code></td><td><code>active_poll_interval</code></td></tr>
+<tr><td><code>--active-window DURATION</code></td><td><code>active_window</code></td></tr>
+<tr><td><code>--edit-window DURATION</code></td><td><code>edit_window</code></td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="add-github"><a class="header" href="#add-github">add github</a></h3>
+<pre><code class="language-console">$ botwatch add --config watch.yaml github octo-org/octo-repo#26 \
+    --exclude '{user: octo-bot}'
+added github:octo-org/octo-repo#26
+</code></pre>
+<p><code>TARGET</code> is the pull request, as <code>octo-org/octo-repo#26</code> or its URL. It takes only
+the <a href="#shared-options">shared options</a>. See <a href="config.html#github"><code>github</code></a>.</p>
+<h3 id="add-file"><a class="header" href="#add-file">add file</a></h3>
+<pre><code class="language-console">$ botwatch add --config watch.yaml file /home/me/agent/session.jsonl \
+    --include type=assistant --include stop_reason=end_turn \
+    --field uuid --field text --delay 60s
+added file:/home/me/agent/session.jsonl
+</code></pre>
+<p><code>TARGET</code> is the file’s path. A relative one is made absolute, and the file needn’t
+exist yet. The options set the keys of a <a href="config.html#file"><code>file</code></a> source.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Option</th><th>Sets</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--max-line BYTES</code></td><td><code>max_line</code></td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="add-git"><a class="header" href="#add-git">add git</a></h3>
+<pre><code class="language-console">$ botwatch add --config watch.yaml git src --ref main
+added git:/home/me/src#refs/heads/main
+</code></pre>
+<p><code>TARGET</code> is the repository’s path. A relative one is made absolute. See
+<a href="config.html#git"><code>git</code></a>.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Option</th><th>Sets</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--ref REF</code></td><td><code>ref</code>. Required, even to change a source that’s already there.</td></tr>
+</tbody>
+</table>
+</div>
+<p>A short name, such as <code>main</code>, is looked up in the repository. For a ref that
+doesn’t exist yet, give the full name, such as <code>refs/heads/release</code>.</p>
+<h3 id="add-pubsub"><a class="header" href="#add-pubsub">add pubsub</a></h3>
+<pre><code class="language-console">$ botwatch add --config watch.yaml pubsub projects/my-project/subscriptions/my-agent-alerts \
+    --topic projects/my-project/topics/monitoring-alerts \
+    --include data.incident.state=open
+added pubsub:projects/my-project/subscriptions/my-agent-alerts
+</code></pre>
+<p><code>TARGET</code> is the subscription’s full name. The options set the keys of a
+<a href="config.html#pubsub"><code>pubsub</code></a> source.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Option</th><th>Sets</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--topic TOPIC</code></td><td><code>topic</code></td></tr>
+<tr><td><code>--max-message BYTES</code></td><td><code>max_message</code></td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="add-gcp_iam"><a class="header" href="#add-gcp_iam">add gcp_iam</a></h3>
+<pre><code class="language-console">$ botwatch add --config watch.yaml gcp_iam buckets/my-bucket \
+    --member user:alice@example.com --start-after '[]'
+added gcp_iam:buckets/my-bucket#user:alice@example.com
+</code></pre>
+<p><code>TARGET</code> is <code>projects/PROJECT_ID</code> or <code>buckets/BUCKET</code>. See
+<a href="config.html#gcp_iam"><code>gcp_iam</code></a>.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Option</th><th>Sets</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--member PRINCIPAL</code></td><td><code>member</code></td></tr>
+</tbody>
+</table>
+</div>
+<p><code>--start-after</code> takes a YAML list of bindings, such as
+<code>'[{role: roles/viewer, member: "user:alice@example.com", condition: null}]'</code>.</p>
+<h3 id="add-command"><a class="header" href="#add-command">add command</a></h3>
+<pre><code class="language-console">$ botwatch add --config watch.yaml command deploy-status --poll-interval 5m -- \
+    cat /home/me/deploy/status.txt
+added command:deploy-status
+$ botwatch add --config watch.yaml command ci-runs --format json --id-field databaseId \
+    --include conclusion=failure -- \
+    gh run list --json databaseId,conclusion --jq '.[]'
+added command:ci-runs
+</code></pre>
+<p><code>TARGET</code> is a name of your choice. The command goes last, after <code>--</code>, and is
+required for a new source. The options set the keys of a
+<a href="config.html#command"><code>command</code></a> source.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Option</th><th>Sets</th></tr>
+</thead>
+<tbody>
+<tr><td><code>-- COMMAND [ARG]...</code></td><td><code>argv</code>, and <code>cwd</code> too: see below</td></tr>
+<tr><td><code>--cwd DIR</code></td><td><code>cwd</code>. A relative path is made absolute.</td></tr>
+<tr><td><code>--mode poll|stream</code></td><td><code>mode</code></td></tr>
+<tr><td><code>--format text|json</code></td><td><code>format</code></td></tr>
+<tr><td><code>--id-field PATH</code></td><td><code>id_field</code></td></tr>
+<tr><td><code>--env NAME=VALUE</code></td><td><code>env</code>. Repeat it for each variable. Together they replace the whole set.</td></tr>
+<tr><td><code>--timeout DURATION</code></td><td><code>timeout</code></td></tr>
+<tr><td><code>--max-output BYTES</code></td><td><code>max_output</code></td></tr>
+<tr><td><code>--max-line BYTES</code></td><td><code>max_line</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>Whenever you give a command, it’s set to run in <code>--cwd</code>, or else in the directory
+you’re in now.</p>
+<p>For a json poll, <code>--start-after</code> takes a JSON list of ids, such as <code>'["7301"]'</code> or
+<code>'[]'</code>.</p>
+<h2 id="defaults"><a class="header" href="#defaults">defaults</a></h2>
+<pre><code class="language-console">$ botwatch defaults --config watch.yaml slack \
+    --exclude '{bot_id: B0123BOT}' --quiet-after 3d
+updated defaults for slack
+</code></pre>
+<p>Changes the config’s <a href="config.html#defaults"><code>defaults</code></a> for one type, creating the
+file if needed, and prints <code>updated</code> or <code>unchanged</code>. The options you give replace
+those defaults, and the rest stay as they are.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Option</th><th>For</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--reset</code></td><td>every type. Clears the type’s defaults first, so on its own it removes them all.</td></tr>
+<tr><td><code>--quiet-after DURATION</code></td><td>every type</td></tr>
+<tr><td><code>--poll-interval DURATION</code></td><td>all but <code>pubsub</code></td></tr>
+<tr><td><code>--delay DURATION</code></td><td><code>file</code>, <code>git</code>, <code>pubsub</code>, <code>command</code></td></tr>
+<tr><td><code>--exclude RULE</code></td><td><code>slack</code>, <code>github</code></td></tr>
+<tr><td><code>--discover-threads</code>, <code>--no-discover-threads</code></td><td><code>slack</code></td></tr>
+<tr><td><code>--active-poll-interval DURATION</code></td><td><code>slack</code></td></tr>
+<tr><td><code>--active-window DURATION</code></td><td><code>slack</code></td></tr>
+<tr><td><code>--edit-window DURATION</code></td><td><code>slack</code></td></tr>
+<tr><td><code>--max-message BYTES</code></td><td><code>pubsub</code></td></tr>
+<tr><td><code>--timeout DURATION</code></td><td><code>command</code></td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="remove"><a class="header" href="#remove">remove</a></h2>
+<pre><code class="language-console">$ botwatch remove --config watch.yaml slack:C0123456789/1785600000.000200
+removed slack:C0123456789/1785600000.000200
+</code></pre>
+<p>Removes the sources with these <a href="config.html#top-level">keys</a> from the config. A key
+that isn’t there is noted on stderr, and the command still exits 0.</p>
+<p>The next run forgets where the source had got to. Events it has already reported
+are still written until you acknowledge them.</p>
+<p>After you remove a thread, a source on the same conversation with
+<a href="config.html#slack"><code>discover_threads</code></a> reports any reply that comes after the last
+one you were shown.</p>
+<h2 id="show"><a class="header" href="#show">show</a></h2>
+<pre><code class="language-console">$ botwatch show --config CONFIG [--state STATE] [--json]
+</code></pre>
+<p>Checks that the config loads, and lists its sources with the settings they run
+with, <a href="config.html#defaults">defaults</a> included. It contacts nothing, so it can’t
+tell whether a token works.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Option</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>--config CONFIG</code></td><td>The config to check. Required.</td></tr>
+<tr><td><code>--state STATE</code></td><td>Also show where each source is up to, and what’s waiting to be acknowledged.</td></tr>
+<tr><td><code>--json</code></td><td>Print one JSON object instead of the table.</td></tr>
+</tbody>
+</table>
+</div>
+<pre><code class="language-console">$ botwatch show --config watch.yaml --state state.yaml
+quiet_timeout 20m, linger 5s, ack explicit
+defaults for slack: {"exclude": [{"bot_id": "B0123BOT"}], "quiet_after": "72h"}
+  slack:C0123456789                    every 30s, 10s while active, edits within 15m, discovers threads  after 2026-08-01 16:02:03 UTC, 1 thread recorded, quiet since 2026-08-01 16:02:13 UTC
+  slack:C0123456789/1785600000.000200  every 30s, 10s while active, edits within 15m, reported quiet after 72h  after 2026-08-01 16:00:00 UTC, quiet since 2026-08-01 16:02:01 UTC
+1 event awaiting acknowledgement, the oldest seq 1785600121040: slack.message_posted from slack:C0123456789 at 2026-08-01 16:02:03 UTC
+In state.yaml but no longer configured, dropped on the next run:
+  github:octo-org/octo-repo#26
+</code></pre>
+<p>After the settings comes where the source is up to:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Source</th><th>Such as</th></tr>
+</thead>
+<tbody>
+<tr><td><code>slack</code>, <code>github</code></td><td><code>after 2026-08-01 16:02:03 UTC</code></td></tr>
+<tr><td><code>file</code></td><td><code>at byte 1834</code></td></tr>
+<tr><td><code>git</code></td><td><code>at ffd9a2786993</code></td></tr>
+<tr><td><code>pubsub</code></td><td><code>from 2026-08-01 16:00:00 UTC, 3 seen lately</code></td></tr>
+<tr><td><code>gcp_iam</code></td><td><code>knowing 2 bindings</code></td></tr>
+<tr><td><code>command</code>, text poll</td><td><code>knowing its output 87695fdac817, 1 change</code></td></tr>
+<tr><td><code>command</code>, json poll</td><td><code>knowing 3 ids</code></td></tr>
+<tr><td><code>command</code>, stream</td><td><code>after o-2</code></td></tr>
+<tr><td>any source that no run has saved</td><td><code>starts from now on its next run</code>, or from its <code>start_after</code></td></tr>
+</tbody>
+</table>
+</div>
+<h3 id="json-output"><a class="header" href="#json-output">JSON output</a></h3>
+<p><code>show --json</code> prints an object with these fields:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>quiet_timeout</code>, <code>linger</code>, <code>ack</code></td><td>The top-level settings.</td></tr>
+<tr><td><code>defaults</code></td><td>Every type’s defaults. One that isn’t set is <code>null</code>, or <code>[]</code> for <code>exclude</code>.</td></tr>
+<tr><td><code>doorbell</code></td><td>The doorbell’s settings, or <code>null</code>.</td></tr>
+<tr><td><code>sources</code></td><td>One object per source, below.</td></tr>
+<tr><td><code>unconfigured_state</code></td><td>The keys of sources that are in the state file but not in the config.</td></tr>
+<tr><td><code>buffered</code></td><td>How many events are waiting to be acknowledged: <a href="guide/delivery.html">the tray</a>.</td></tr>
+<tr><td><code>oldest_buffered</code></td><td>The oldest of them, with its <code>seq</code>, <code>source</code> and <code>event</code>, and <code>replayed</code> once it has had its one <a href="events.html#what-wakes-the-agent">wake as a replay</a>. <code>null</code> if there are none.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Each source has:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Field</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>key</code></td><td>Its key.</td></tr>
+<tr><td><code>config</code></td><td>Its settings as it runs, so <code>exclude</code> starts with the type’s default rules. Don’t repeat those in <code>add --exclude</code>. A rule has only the fields it sets.</td></tr>
+<tr><td><code>state</code></td><td>What the state file holds for it, or <code>null</code>. Its fields differ by type, and <a href="design.html">the design</a> describes them.</td></tr>
+<tr><td><code>active</code></td><td>When it last had events (<code>at</code>), and when it was last reported quiet (<code>reported</code>, left out until it is). <code>null</code> until a run has saved it.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="files"><a class="header" href="#files">Files</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>File</th><th>What it is</th></tr>
+</thead>
+<tbody>
+<tr><td><code>CONFIG</code></td><td><a href="config.html">What to watch</a>. Only <code>add</code>, <code>defaults</code> and <code>remove</code> write it.</td></tr>
+<tr><td><code>STATE</code></td><td>Where each source got to, and the events not yet acknowledged, in YAML. Only a run writes it.</td></tr>
+<tr><td><code>STATE.lock</code></td><td>Marks the state file as in use, and by which process. Leave it there: it’s meant to stay when nothing is running, and it’s empty then.</td></tr>
+<tr><td><code>STATE.0x</code></td><td>A copy of a state file from botwatch 0.x, kept when a 1.0 run converts it.</td></tr>
+</tbody>
+</table>
+</div>
+<ul>
+<li><strong>Give each agent its own state file.</strong> Two runs can’t share one.</li>
+<li><strong>Don’t edit it.</strong> A run that finds its state file changed exits 2.</li>
+<li><strong>It holds message text,</strong> for the events you haven’t acknowledged, so keep it
+as private as what you watch.</li>
+<li><strong>If you delete or empty it,</strong> what your agent hadn’t acknowledged is gone, and every source
+starts again: from now, or from its <a href="config.html#start_after"><code>start_after</code></a>, which
+brings back old events as if they were new.</li>
+</ul>
+<p>Edits to the config are safe to make at the same time: <code>add</code>, <code>defaults</code> and
+<code>remove</code> wait for each other. The design describes how a run
+<a href="design.html#the-run">saves</a>, <a href="design.html#the-lock">locks</a> and
+<a href="design.html#migrating-from-0x">converts</a> its state file.</p>
+<h2 id="environment"><a class="header" href="#environment">Environment</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Variable</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>SLACK_TOKEN</code></td><td>The token that <a href="config.html#slack"><code>slack</code></a> sources read with. Required if there are any.</td></tr>
+<tr><td><code>GITHUB_TOKEN</code></td><td>The token that <a href="config.html#github"><code>github</code></a> sources read with. Required if there are any.</td></tr>
+<tr><td><code>BOTWATCH_LOG</code></td><td>How much to log on stderr: <code>error</code>, <code>warn</code> (the default), <code>info</code>, <code>debug</code> or <code>trace</code>.</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>run</code> and <code>peek</code> need the tokens, and an empty one counts as unset. The other
+commands don’t.</p>
+<p>A stream’s command also gets <code>BOTWATCH_CURSOR</code>, and <code>BOTWATCH_ONCE</code> in a peek. See
+<a href="config.html#command"><code>command</code></a>.</p>
+<h3 id="google-credentials"><a class="header" href="#google-credentials">Google credentials</a></h3>
+<p><a href="config.html#pubsub"><code>pubsub</code></a> and <a href="config.html#gcp_iam"><code>gcp_iam</code></a> sources and the
+<a href="config.html#doorbell">doorbell</a> use Google’s Application Default Credentials. The
+quickest way to get them is <code>gcloud auth application-default login</code>. botwatch
+takes the first of these that it finds:</p>
+<ol>
+<li>The file that <code>GOOGLE_APPLICATION_CREDENTIALS</code> names. If this is set, it looks
+nowhere else.</li>
+<li>gcloud’s <code>application_default_credentials.json</code>, in <code>CLOUDSDK_CONFIG</code> or
+<code>~/.config/gcloud</code>.</li>
+<li>The metadata server, on Google Cloud. <code>GCE_METADATA_HOST</code> overrides its
+address.</li>
+</ol>
+<p>A credentials file must have the type <code>authorized_user</code>, as gcloud writes, or
+<code>service_account</code>. Others, such as <code>external_account</code>, aren’t supported.</p>
+<p>botwatch asks for the <code>pubsub</code> scope for Pub/Sub, and <code>cloud-platform</code> for
+<code>gcp_iam</code>. Your permissions still limit what it can read.</p>
+<h2 id="test-settings"><a class="header" href="#test-settings">Test settings</a></h2>
+<p>These point botwatch at stand-ins for the APIs it calls, for testing.</p>
+<blockquote class="blockquote-tag blockquote-tag-warning">
+<p class="blockquote-tag-title"><svg viewbox="0 0 16 16" width="18" height="18"><path d="M6.457 1.047c.659-1.234 2.427-1.234 3.086 0l6.082 11.378A1.75 1.75 0 0 1 14.082 15H1.918a1.75 1.75 0 0 1-1.543-2.575Zm1.763.707a.25.25 0 0 0-.44 0L1.698 13.132a.25.25 0 0 0 .22.368h12.164a.25.25 0 0 0 .22-.368Zm.53 3.996v2.5a.75.75 0 0 1-1.5 0v-2.5a.75.75 0 0 1 1.5 0ZM9 11a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z"></path></svg>Warning</p>
+<p>botwatch sends your tokens and credentials wherever these point.</p>
+</blockquote>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Variable</th><th>Replaces</th></tr>
+</thead>
+<tbody>
+<tr><td><code>BOTWATCH_SLACK_API_URL</code></td><td><code>https://slack.com/api/</code></td></tr>
+<tr><td><code>BOTWATCH_GITHUB_API_URL</code></td><td><code>https://api.github.com/</code></td></tr>
+<tr><td><code>BOTWATCH_PUBSUB_API_URL</code></td><td><code>https://pubsub.googleapis.com/v1/</code>, for <code>pubsub</code> sources and the doorbell</td></tr>
+<tr><td><code>BOTWATCH_RESOURCE_MANAGER_API_URL</code></td><td><code>https://cloudresourcemanager.googleapis.com/v3/</code>, for <code>gcp_iam</code> sources on projects</td></tr>
+<tr><td><code>BOTWATCH_STORAGE_API_URL</code></td><td><code>https://storage.googleapis.com/storage/v1/</code>, for <code>gcp_iam</code> sources on buckets</td></tr>
+<tr><td><code>BOTWATCH_RETRY_BACKOFF</code></td><td><code>1s</code>, the wait before the first retry of a Slack or GitHub call when the API is failing. Each later wait doubles, and the call gives up after the fifth retry.</td></tr>
+</tbody>
+</table>
+</div>
+<p>A URL can end with a slash or not. <code>run</code> and <code>peek</code> read these, and an empty one
+counts as unset.</p>
+<p><strong>Stand-in Google credentials.</strong> Point <code>GOOGLE_APPLICATION_CREDENTIALS</code> at a
+service account key file with any RSA key and your own <code>token_uri</code>. botwatch signs
+a request with the key, and gets its token there. A user’s credentials file won’t
+do, since its token always comes from Google.</p>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="events.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="design.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="events.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="design.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="elasticlunr-ef4e11c1.min.js"></script>
+        <script src="mark-09e88c2c.min.js"></script>
+        <script src="searcher-09f2665d.js"></script>
+
+        <script src="clipboard-1626706a.min.js"></script>
+        <script src="highlight-abc7f01d.js"></script>
+        <script src="book-609e4cb8.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="theme/site-6898d7d8.js"></script>
+        <script src="theme/widgets-14736a63.js"></script>
+
+
+
+    </div>
+    </body>
+</html>
