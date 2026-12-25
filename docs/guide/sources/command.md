@@ -236,9 +236,7 @@ the last good one, so a change in the meantime is still news. A command that can
 be started at all, such as a misspelled one, prints `botwatch.source_failed`, and
 isn't tried again until the next run.
 
-## Guard the config
-
-Whoever can edit the config can run any program as you. [Guard it like a
+Whoever can edit the config can run any program as you, so [guard it like a
 script](../unattended.md#guard-the-config-like-a-script).
 
 Every setting is in the [reference](../../config.md#command).

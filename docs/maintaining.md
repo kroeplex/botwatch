@@ -59,7 +59,7 @@ Console sessions and scripts aren't checked. Run them, and paste what they print
 
 ## Adding a page or a diagram
 
-- Don't link one page to another folder's `README.md`: on the site, that file is called
+- Don't link one page to another directory's `README.md`: on the site, that file is called
   `index.html`, and the link check fails.
 - A page needs a line in [`SUMMARY.md`](SUMMARY.md), which is the site's sidebar.
 - A diagram is an SVG file in `images/`, written by hand. Copy one, and keep its

@@ -189,9 +189,9 @@ as a new request. If the edit changes what was asked, it should adjust, and say 
 if it has already acted. If it fixes a typo, there's nothing to do.
 
 An edit made more than 15 minutes after the message was posted isn't reported,
-unless you raise [`edit_window`](../../config.md#slack). Nor is a link preview
-appearing. Edits to a thread's first message come from the channel's source, not
-the thread's.
+unless you raise [`edit_window`](../../config.md#slack). A link preview
+appearing isn't reported either. Edits to a thread's first message come from the
+channel's source, not the thread's.
 
 ## Replies in threads you don't watch
 
@@ -246,7 +246,7 @@ Any message or reply speeds a conversation up, even one you exclude. All of a
 run's sources on one conversation share each look, so ten quiet threads cost no more
 than one. [Two kinds of thread cost more](../../config.md#slack): one with a reply from
 the last 15 minutes, and one that started before the channel's newest 200 messages.
-In a busy channel, that soon includes most threads.
+In a busy channel, most threads are soon one or the other.
 
 Slack allows an app about 50 calls a minute to read history in one workspace. That
 allowance covers every process that uses the app's token:
@@ -288,8 +288,8 @@ where the message is. botwatch still reads the message from Slack.
 
 ![Slack sends an event to a publisher you run. The publisher puts a ring on a Pub/Sub topic, naming the conversation. The ring reaches botwatch, which reads the message from Slack itself.](../../images/doorbell.svg)
 
-It's worth it if you want messages within seconds, or if many agents press on
-Slack's rate limit: each conversation is then polled only when it rings, and every
+It's worth it if you want messages within seconds, or if many agents together
+come close to Slack's rate limit: each conversation is then polled only when it rings, and every
 5 minutes to be safe. For one agent on a few channels, it's more machinery than it
 saves.
 

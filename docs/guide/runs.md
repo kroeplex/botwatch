@@ -28,9 +28,9 @@ about the first event five seconds after botwatch sees it, however much follows.
 Five seconds, the default, suits people typing. Raise it to 20 or 30 seconds if
 your agent keeps waking to half a thought. If it
 [starts its next wait before it acts](agent-loop.md#claude-code), one second will
-do, since whatever comes later ends that wait instead. For one source that chatters all day,
-such as a log, leave the linger alone and give that source a
-[`delay`](fewer-wakes.md) instead.
+do, since whatever comes later ends the next wait. For one source that chatters all
+day, such as a log, leave the linger alone and give that source a
+[`delay`](fewer-wakes.md#batch-a-busy-source-linger-or-delay) instead.
 
 ## The quiet timeout is a heartbeat
 
@@ -91,4 +91,5 @@ around botwatch therefore never spins, however wrong things go.
 | 2 | A bad config, a missing token, or a state file it can't use. The reason is on stderr | Fix it. Running it again unchanged fails the same way |
 | 130, 143 | Something stopped it: Ctrl-C, a `kill`, or a newer run on the same state file | Nothing is lost. If a newer run took over, leave that one waiting |
 
-Both clocks stop [while the computer is asleep](unattended.md#laptops-that-sleep).
+Neither `quiet_timeout` nor `linger` counts the time that [the computer is
+asleep](unattended.md#laptops-that-sleep).

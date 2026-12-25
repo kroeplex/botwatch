@@ -70,7 +70,7 @@ wake-up call. [Connect your agent](docs/guide/agent-loop.md) has the script to c
 - **It never loses an event it has seen.** Each one is saved, and printed again
   until your agent acknowledges it, so one can arrive twice.
 - **It isn't** a high-throughput event pipeline, or a hosted service. It works
-  while the machine it's on does, and hears of most things within seconds to a
+  only while its machine is awake, and hears of most things within seconds to a
   minute.
 
 ## Documentation

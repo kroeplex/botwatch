@@ -107,7 +107,7 @@ $ botwatch defaults --config watch.yaml github --exclude '{user: octo-agent}'
 updated defaults for github
 ```
 
-Checks belong to no one, so they still come through.
+Checks have no `user`, so this rule doesn't skip them.
 
 If the agent works as you, that rule would hide your comments and your merge as
 well. Have it mark what it writes instead, and exclude the mark:
@@ -175,7 +175,7 @@ A `closed` one can be reopened. Keep watching if you'd want to know.
 ## What it costs
 
 botwatch polls each pull request once a minute, and asks GitHub only for what has
-changed. GitHub doesn't count the answer "nothing" against your hourly rate limit,
+changed. GitHub doesn't count an answer of "nothing changed" against your hourly rate limit,
 so an idle pull request is close to free. Each run's first poll does count, as about
 seven requests. If you do reach the limit, botwatch waits it out and then
 catches up.

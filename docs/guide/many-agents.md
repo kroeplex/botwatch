@@ -13,7 +13,7 @@ Give each agent a directory of its own:
 /home/me/agents/
 ├── helper/
 │   ├── watch.yaml     what it watches
-│   └── state.yaml     how far it has read
+│   └── state.yaml     its place
 └── reviewer/
     ├── watch.yaml
     └── state.yaml
@@ -30,8 +30,8 @@ Keep the configs separate as well, since each holds rules that suit one agent.
 ## Agents that post through one bot account
 
 An agent has to skip its own messages, or every reply it sends wakes it again. But
-if your agents share a bot account, skipping the account deafens each of them to
-all the others.
+if your agents share a bot account, skipping the account hides every agent's messages
+from the others.
 
 Have each agent start its messages with its name, such as `[helper]`, and skip
 only its own:
@@ -41,7 +41,7 @@ defaults:
   slack:
     exclude:
       - {bot_id: B0123BOT, text: '^\[helper\]'}   # my own messages
-      - {bot_id: B0123BOT, text: '^(?:$|[^\[])'}  # whatever no agent signed
+      - {bot_id: B0123BOT, text: '^(?:$|[^\[])'}  # whatever has no such name
 ```
 
 The second rule is for an account that other tools post through too. It skips a
@@ -60,8 +60,8 @@ would hide it from every other agent without a trace. Print a real message with
 botwatch before you write a rule for it.
 
 The same rules work under `github`, with the account's login as `user`. There, the
-second one also skips the account's pushes, unless the commit message is signed, and
-its approvals without a comment. Neither can skip a merge, which has no text.
+second one also skips the account's pushes, unless the commit message starts with
+`[`, and its approvals without a comment. Neither can skip a merge, which has no text.
 
 ## Stop two agents answering each other forever
 
@@ -88,8 +88,8 @@ defaults:
 ```
 
 Agents that message each other where no person is reading need a hard stop as well.
-Have the script they send with refuse after so many messages an hour, until someone
-has taken a look.
+Have their sending script refuse to post after a set number of messages an hour, until a
+person has looked.
 
 ## Give each conversation one owner
 
@@ -100,16 +100,6 @@ For a busy Slack channel, let one agent watch the channel, with
 [`discover_threads`](watch-set.md#let-threads-come-and-go), and hand each thread to
 another. It should pass on the event's `since` too. The other agent adds the thread
 with that as its `--start-after`, or it misses what was said before it got there.
-
-A thread that's been handed over is still announced to the first agent. To stop that,
-have it watch the thread as well, but skip everything there, and never report it as
-quiet:
-
-```console
-$ botwatch add --config watch.yaml slack C0123456789 \
-    --thread 1785600000.000200 --exclude "{text: '^'}" --quiet-after 3650d
-added slack:C0123456789/1785600000.000200
-```
 
 This lists the sources that more than one agent watches:
 
@@ -152,8 +142,8 @@ $ botwatch add --config watch.yaml file /home/me/agents/inbox.jsonl \
 added file:/home/me/agents/inbox.jsonl
 ```
 
-A message `to` a name that nobody uses vanishes without a word, so have the script that
-sends it check the name.
+A message `to` a name that no agent uses reaches nobody, and nothing warns you, so have
+the script that sends it check the name.
 
 **Across computers,** give each computer a log that only it writes, number the messages
 in it, and copy the logs around with whatever you have, such as a shared git repository.

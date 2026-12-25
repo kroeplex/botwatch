@@ -140,4 +140,4 @@ subscription of its own if you use one.
 
 Delete `~/.local/bin/botwatch`, or run `cargo uninstall botwatch-cli` if you
 built it. The only other files are the ones you chose, your config and your state
-file, and what's beside the latter: a `.lock`, and a `.0x` if you upgraded from 0.x.
+file, and, next to the state file, a `.lock`, and a `.0x` if you upgraded from 0.x.

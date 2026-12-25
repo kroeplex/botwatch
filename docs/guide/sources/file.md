@@ -10,15 +10,27 @@ server's log, use a [command source](command.md).
 
 ## Follow another agent
 
-Say another agent is fixing a test, and writes its session to a file as it goes:
+Say another agent is fixing a test, and adds a line to its session's file at every step.
+When it's done, it adds this one, here spread out:
 
 ```json
-{"type":"user","uuid":"a1","message":{"role":"user","content":"Make the checkout test wait for the cart."}}
-{"type":"assistant","uuid":"a2","message":{"role":"assistant","stop_reason":"tool_use","content":[{"type":"text","text":"I'll look at the test first."}]}}
+{
+  "type": "assistant",
+  "uuid": "a5",
+  "message": {
+    "role": "assistant",
+    "stop_reason": "end_turn",
+    "content": [
+      {
+        "type": "text",
+        "text": "The test now waits for the cart. Ready for review."
+      }
+    ]
+  }
+}
 ```
 
-You want to know when it's done, not every step on the way. In this file, that's an
-`assistant` record with a `stop_reason` of `end_turn`:
+You want to hear of that one, and not of every step on the way:
 
 ```console
 $ botwatch add --config watch.yaml file session.jsonl \

@@ -38,7 +38,7 @@ Every line of output has a `seq`, a number that only goes up. Once your agent ha
 dealt with the output, it passes the last `seq` to its next run:
 
 ```console
-$ botwatch --config watch.yaml --state state.yaml --ack 1785600200042
+$ botwatch --config watch.yaml --state state.yaml --ack 1785600200041
 ```
 
 That clears the tray up to and including that event, whichever sources the events
@@ -83,10 +83,10 @@ end the wait:
   one arrived. From here on, the old one only rides along. With no new message,
   that run would have lasted the whole `quiet_timeout`.
 
-One wake suits an agent that has lost its memory, to a restart or a compacted
-context. It gets to look at what it may have missed, and isn't woken for it over
-and over. Every run still prints it, though, and your agent pays to read
-it, so do acknowledge.
+One wake is enough for an agent that lost its memory in a restart, or when its context
+was compacted. It gets to look at what it may have missed, and isn't woken for it again
+until the `quiet_timeout`. Every run still prints it, though, and your agent pays to
+read it, so do acknowledge.
 
 ## If your agent crashed
 

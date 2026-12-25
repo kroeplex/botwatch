@@ -78,7 +78,7 @@ function mountRuns(root) {
             shapes.push(el("rect", { x: at, y: y - 10, width: 11, height: 11, rx: 3, class: kind }));
             label(text, at + 16, y);
         };
-        label("events: click to add or remove", left, 12);
+        label("events: tap or click to add or remove", left, 12);
         shapes.push(el("path", { d: `M${left} 28H${right}`, class: "axis" }));
         for (const time of [0, 30, 60, 90, 120]) {
             shapes.push(el("path", { d: `M${x(time)} 28v5`, class: "axis" }));

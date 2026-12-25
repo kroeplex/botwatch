@@ -73,7 +73,7 @@ $ mkdir -m 700 helper && cd helper
 
 The agent will read messages from other people, so it should never hold a token that
 one of them could talk it into posting. Keep the tokens in a file outside its
-folder, which only botwatch and two scripts load:
+directory, which only botwatch and two scripts load:
 
 ```bash
 mkdir -p -m 700 ~/.config/my-agent
@@ -197,7 +197,7 @@ gh pr view "$1" --json \
 
 Save this as `instructions.md`, with your bot's user ID in the first paragraph:
 
-```markdown
+```text
 You are @helper, a bot in our team's Slack. In messages, your name appears as
 `<@U0123BOT>`. You keep an eye on the pull requests people ask you about, and
 tell them how it's going.
@@ -321,12 +321,12 @@ done
 
 - **`--continue`** makes every wake part of one conversation, so the agent
   remembers who asked for what. It picks up the latest conversation in this
-  folder, so don't start another Claude Code session here.
+  directory, so don't start another Claude Code session here.
 - **`--allowedTools`** is what the agent may do, whatever a message talks it into.
-  Besides reading files in this folder, Claude Code refuses the rest, such as
+  Besides reading files in this directory, Claude Code refuses the rest, such as
   `gh pr merge` or `curl`.
 - **Each permission is narrow.** `gh pr view *` would be too wide: gh's `--jq` can
-  print the environment, and any repository the token reaches would do. `pr.sh`
+  print the environment, and it takes any repository the token can reach. `pr.sh`
   allows neither, and `say.sh` posts to one channel. The `add` rules name `slack`
   and `github` because a [command source](sources/command.md) could run any program.
 - **What's left to go wrong:** a message can still talk the agent into dropping a
@@ -334,9 +334,6 @@ done
   secret in this terminal's environment is within its reach too.
 - **`--system-prompt-snapshot off`** makes Claude Code read `instructions.md` afresh at
   each wake, rather than keep the first version it saw.
-- **`until`** gives the agent another try every five minutes if it fails.
-- **`ack`** tells botwatch how far the agent has got. If you stop the script before
-  then, the events come back when you start it again.
 
 What arrives while the agent is working waits for its next wake. An
 agent that waits [inside one long session](agent-loop.md#claude-code) can hear it
@@ -351,7 +348,7 @@ $ ./loop.sh
 It prints nothing while it waits. After each wake, you see the agent's closing
 note. Work through these in Slack and on your pull request:
 
-| Do this | Then, within |
+| Do this | What you should see |
 | --- | --- |
 | Post a message that doesn't mention the bot | It stays silent |
 | Ask `@helper` to watch your pull request, with its URL | A minute, plus the agent's own time: a reply in the thread |

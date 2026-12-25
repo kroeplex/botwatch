@@ -14,7 +14,7 @@ mkdir -p wakes
 printf '%s\n' "$events" | tee "wakes/$(date +%s).jsonl"
 ```
 
-The copies hold people's messages, so keep that folder out of any repository.
+The copies hold people's messages, so keep that directory out of any repository.
 
 A day later, count how many wakes each source and type of event had a part in:
 
@@ -166,13 +166,6 @@ it starts.
 it all once the delay is up, counted from the first event. The other sources wake
 the agent as promptly as ever.
 
-```yaml
-sources:
-  - type: file
-    path: /home/me/agent/session.jsonl
-    delay: 60s
-```
-
 To see the difference, add a line a second to a file for a minute. With the
 default linger, that's about a dozen wakes. With `delay: 60s` as well, it's one.
 
@@ -205,10 +198,10 @@ How long the cache lasts depends on your account and settings. Claude Code
 on a Claude subscription, and five minutes with an API key unless you ask for more.
 
 A heartbeat takes about three requests: the agent reads the output, starts the next
-wait, and stops. At [Anthropic's
-prices](https://platform.claude.com/docs/en/about-claude/pricing#prompt-caching), the
-read you'd save pays for at least six of them with an hour's cache, and about four
-with a five-minute one. That decides it:
+wait, and stops. Letting the cache expire costs one full-price read. At [Anthropic's
+prices](https://platform.claude.com/docs/en/about-claude/pricing#prompt-caching), that's
+as much as at least six heartbeats with an hour's cache, or about four with a
+five-minute one. That decides it:
 
 | Your cache lasts | Keep it warm |
 | --- | --- |

@@ -1,10 +1,28 @@
 # Events and output
 
 What a run writes to stdout: one JSON object per line, each a **record** that
-carries one **event**.
+carries one **event**. Here's one, spread out:
 
 ```json
-{"seq":1785600121040,"replay":false,"wake":true,"source":"slack:C0123456789","event":{"type":"slack.message_posted","id":"1785600123.000100","time":"2026-08-01T16:02:03.000Z","conversation":"C0123456789","ts":"1785600123.000100","thread_ts":null,"user":"U0456ABC","bot_id":null,"username":null,"subtype":null,"text":"The checkout test is flaky again. Can someone take a look at #62?"}}
+{
+  "seq": 1785600121040,
+  "replay": false,
+  "wake": true,
+  "source": "slack:C0123456789",
+  "event": {
+    "type": "slack.message_posted",
+    "id": "1785600123.000100",
+    "time": "2026-08-01T16:02:03.000Z",
+    "conversation": "C0123456789",
+    "ts": "1785600123.000100",
+    "thread_ts": null,
+    "user": "U0456ABC",
+    "bot_id": null,
+    "username": null,
+    "subtype": null,
+    "text": "The checkout test is flaky again. Can someone take a look at #62?"
+  }
+}
 ```
 
 | Source | Events |

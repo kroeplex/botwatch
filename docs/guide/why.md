@@ -8,7 +8,7 @@ For a script, that's fine. For an agent it's expensive, because **every wake is 
 full turn**: the model reads its whole context again, only to conclude that
 there's nothing to do.
 
-botwatch moves the looking out of the agent. A small process checks Slack,
+botwatch does the looking instead. A small process checks Slack,
 GitHub and the rest, using no tokens at all, and the agent wakes only when there's
 something to read.
 

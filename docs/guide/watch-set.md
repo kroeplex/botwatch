@@ -105,7 +105,12 @@ The agent does that.
 announces it. This is the `event`, cut down to the fields that matter here:
 
 ```json
-{"type":"slack.thread_active","conversation":"C0123456789","thread_ts":"1785600000.000200","since":"1785600000.000200"}
+{
+  "type": "slack.thread_active",
+  "conversation": "C0123456789",
+  "thread_ts": "1785600000.000200",
+  "since": "1785600000.000200"
+}
 ```
 
 **2. The agent adds the thread,** with `since` as its `--start-after`, and starts
@@ -149,7 +154,7 @@ $ botwatch defaults --config watch.yaml slack --quiet-after 3d
 updated defaults for slack
 ```
 
-```markdown
+```text
 - `slack.thread_active`: someone wrote in a thread you don't watch. The `user`
   and `text` are from its first message, not the new one. Unless it can't
   concern you, add the thread, and start it after the event's `since`. If a

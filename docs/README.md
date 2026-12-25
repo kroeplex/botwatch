@@ -24,7 +24,7 @@ Your agent changes the code, answers on the pull request with its own tools, and
 waits again. botwatch itself only listens: it can't post, comment or merge.
 
 There's no server to host. botwatch does the polling, on your own computer or a
-server, macOS or Linux, for as long as that's awake. It's free and open source, sends no
+server, macOS or Linux, for as long as the machine is awake. It's free and open source, sends no
 telemetry, and [installs](guide/install.md) as a single binary.
 
 ## What your agent can do with it

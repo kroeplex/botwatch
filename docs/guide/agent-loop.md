@@ -31,7 +31,7 @@ The first two ways share a script that does the waiting. It needs
 
 **1. Get and save the tokens.** [Slack](sources/slack.md#get-a-token) and
 [GitHub](sources/github.md#get-a-token) each need one. Keep them in a file that only
-you can read, outside the agent's folder:
+you can read, outside the agent's directory:
 
 ```bash
 mkdir -p -m 700 ~/.config/my-agent
@@ -44,7 +44,7 @@ EOF
 Only the script loads them, so they never get into the agent's environment or its
 conversation.
 
-**2. Say what to watch.** In the agent's folder, add a Slack thread, a pull request, or
+**2. Say what to watch.** In the agent's directory, add a Slack thread, a pull request, or
 [the output of any command](sources/command.md):
 
 ```console
@@ -59,7 +59,7 @@ Without `--thread`, it watches a whole channel, and wakes the agent for every me
 at its top level.
 
 Then keep the agent from waking itself. It will start whatever it writes with
-`[agent]`, so skip that, and commits with Claude's trailer:
+`[agent]`, so skip that, and commits that carry Claude's `Co-Authored-By` line:
 
 ```console
 $ botwatch defaults --config watch.yaml slack --exclude "{text: '^\[agent\]'}"
@@ -97,7 +97,6 @@ printf '%s\n' "$events"
 
 - **A quiet night costs nothing.** If a run ends with no news, another starts, and the
   agent sleeps on. So one *wait* can be many runs of botwatch.
-- **What the agent hasn't acknowledged comes back,** in case it never got that far.
 - **`filter`** can keep things from the agent, such as [messages that don't mention
   it](fewer-wakes.md#filter-what-rules-cant) or [anyone you don't
   trust](unattended.md#events-are-input-not-instructions).
@@ -109,7 +108,8 @@ printf '%s\n' "$events"
 tokens don't stay in your shell:
 
 ```console
-$ (. ~/.config/my-agent/tokens; botwatch peek --config watch.yaml --state state.yaml)
+$ (. ~/.config/my-agent/tokens
+    botwatch peek --config watch.yaml --state state.yaml)
 $ echo $?
 1
 ```
@@ -128,15 +128,15 @@ background](https://code.claude.com/docs/en/interactive-mode#background-bash-com
 The session sits idle meanwhile, and Claude gets a turn when the command exits.
 
 **1. Tell Claude how to wait.** With [`wait.sh`](#write-the-wait) in your project's
-folder, paste this into `CLAUDE.local.md` there, [Claude Code's file for instructions of
+directory, paste this into `CLAUDE.local.md` there, [Claude Code's file for instructions of
 your own](https://code.claude.com/docs/en/memory#choose-where-to-put-claude-md-files).
 Put your own IDs in the last paragraph.
 
-```markdown
+```text
 ## Waiting for events
 
 When I ask you to wait for events, botwatch wakes you when something happens on
-Slack or GitHub. Run everything below from this project's top folder. Keep
+Slack or GitHub. Run everything below from this project's top directory. Keep
 exactly one wait running, started from the main conversation, never from a
 subagent.
 
@@ -236,8 +236,8 @@ other people's messages, read [Running unattended, safely](unattended.md).
 **Why wait before acting?** An agent that waits only when it's idle can't hear
 "never mind" until it has finished. Acknowledging early is safe here, because the
 events are already in the conversation, which Claude Code saves. For an event it
-can't afford to drop, have it keep the old SEQ until the work is done, at the cost of
-one extra wake.
+can't afford to drop, have it keep the old SEQ until the work is done. That costs an
+extra wake, and another at each `quiet_timeout` until then.
 
 A few things about Claude Code to know:
 
@@ -283,8 +283,8 @@ wake. [The tutorial](tutorial.md) builds a whole agent on this loop: its instruc
 the scripts it answers with, what it's allowed to do, and one conversation that lasts.
 
 - **If the agent fails, it gets another try** every five minutes, until it works. If the
-  loop itself is stopped, the events weren't acknowledged, so they come back, at the
-  latest when the first run ends.
+  loop itself is stopped, the events weren't acknowledged. The next `./loop.sh` hands them
+  over again, at the latest when its first run ends.
 - **If botwatch fails, the loop stops** with the same [exit
   status](runs.md#how-a-run-can-end): 2 for something to fix, or 143 when a newer run
   has taken over.
@@ -345,6 +345,6 @@ its user's next message. Cancelling it stops the run and loses nothing.
 or a replay the agent has already been woken for. It's there to be read with the
 rest.
 
-**Keep to one wait per folder.** [The newest run wins](delivery.md#one-run-at-a-time),
+**Keep to one wait per directory.** [The newest run wins](delivery.md#one-run-at-a-time),
 so two agents, or two sessions in one project, would keep ending each other's. Give each
-[a folder of its own](many-agents.md), with its own `wait.sh`, config and state file.
+[a directory of its own](many-agents.md), with its own `wait.sh`, config and state file.
