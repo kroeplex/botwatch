@@ -100,7 +100,7 @@ full. A file whose name ends in `.json` stays JSON. If you want to keep your com
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `quiet_timeout` | duration | `20m` | How long a run waits for something to happen before it exits with nothing. More than zero. |
+| `quiet_timeout` | duration | `20m` | How long a run waits for something to happen before it exits with nothing. More than zero, and [a few hours at most](guide/runs.md#the-quiet-timeout-is-a-heartbeat). |
 | `linger` | duration | `5s` | How much longer a run collects after the first event. `0s` exits at once. |
 | `ack` | `explicit` or `exit` | `explicit` | What acknowledges output, so that it isn't written again: the next run's [`--ack`](cli.md#run), or this run ending normally. |
 | `defaults` | mapping | none | Settings for every source of a type. See [`defaults`](#defaults). |

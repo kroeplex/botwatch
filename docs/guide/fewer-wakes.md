@@ -14,6 +14,8 @@ mkdir -p wakes
 printf '%s\n' "$events" | tee "wakes/$(date +%s).jsonl"
 ```
 
+The copies hold people's messages, so keep that folder out of any repository.
+
 A day later, count how many wakes each source and type of event had a part in:
 
 ```console
@@ -214,8 +216,14 @@ with a five-minute one. That decides it:
 | Five minutes | Hardly ever. It pays only if something happens every quarter of an hour. |
 
 The rest of the time, let quiet runs pass without waking the agent, as
-[`wait.sh`](agent-loop.md#write-the-wait) does. To keep the cache warm, take out its
-`while` and `done`, so that it ends with every run.
+[`wait.sh`](agent-loop.md#write-the-wait) does. To keep the cache warm, add this line to
+it, just above `done`:
+
+```bash
+  [ -n "$all" ] || events='{"seq":0,"heartbeat":true}'
+```
+
+A run that had nothing to print then wakes the agent with that.
 
 ## Stop watching what's gone quiet
 

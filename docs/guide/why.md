@@ -25,6 +25,8 @@ something to read.
 
 **No, if** you need
 
+- Windows, or GitHub Enterprise Server. botwatch runs on macOS and Linux, and reads
+  github.com;
 - a hosted service, or something that works while your machine is off;
 - an answer in milliseconds, or thousands of events a second. Expect
   [seconds to a minute](runs.md#how-soon-you-hear-about-something);

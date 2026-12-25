@@ -9,7 +9,8 @@ finds most problems in a minute or two.
   [events come late](#events-come-late)
 - **Too noisy:** [it wakes on its own messages](#it-wakes-on-its-own-messages),
   [it wakes with no news](#it-wakes-but-theres-no-news),
-  [the same event keeps coming back](#the-same-event-keeps-coming-back)
+  [the same event keeps coming back](#the-same-event-keeps-coming-back),
+  [a busy channel wakes it too often](fewer-wakes.md#filter-what-rules-cant)
 - **It stopped, or exits immediately:** [exit status 2](#exit-status-2),
   [exit status 143](#exit-status-143-and-no-message)
 - **It printed an error:** [`botwatch.source_failed`](#botwatchsource_failed),
@@ -23,6 +24,9 @@ finds most problems in a minute or two.
   [an 0.x config is refused](install.md#coming-from-0x)
 
 ## A three-command checkup
+
+Steps 2 and 3 need your agent's tokens. If it keeps them in a file, load that for each
+command, in parentheses: `(. ~/.config/my-agent/tokens; botwatch peek …)`.
 
 **1. Does the config load, and has each source started?**
 
@@ -125,10 +129,9 @@ Two cases need more than that:
 start another run [without waking the agent](agent-loop.md#write-the-wait).
 
 **Every line has `"wake":false`.** The run lasted its whole `quiet_timeout`. What it
-printed is an event you haven't acknowledged, or a source that can't be read. The
-second needs someone, since that source stays silent until it's fixed.
-[`wait.sh`](agent-loop.md#write-the-wait) wakes the agent for that, and not for the
-first.
+printed is an event you haven't acknowledged, so [pass its `seq` as
+`--ack`](delivery.md#acknowledge-what-youve-handled), or a source that can't be read,
+which stays silent until someone fixes it.
 
 **It's news, but not worth a wake.** See
 [Keeping wakes few and useful](fewer-wakes.md).
@@ -209,8 +212,8 @@ Each message starts with `botwatch:`, and those about the config with
 - `cannot write a state file in /home/me/agent`\
   The directory is missing, or botwatch can't write to it.
 - `bad state file state.yaml: …`\
-  It's damaged, unreadable, or from a newer botwatch. Restore a copy if you have one. If
-  you delete it, every source starts from now, and what wasn't acknowledged is lost.
+  It's damaged, unreadable, or from a newer botwatch. Restore a copy if you have one.
+  Deleting it has [a price](../cli.md#files).
 - `state.yaml has changed since this run last read or wrote it: …`\
   Something edited, restored or synced the file during a run. Leave it to
   botwatch.
@@ -239,8 +242,9 @@ A newer run took over the state file, or something else ended this one with
 leave the newer one waiting.
 
 If it happens again and again, two loops share one state file. One gets 143, and
-the other may get `another run still holds state.yaml.lock after 10s`. Stop one of
-them, or give each agent [its own state file](many-agents.md).
+the other may get `another run still holds state.yaml.lock after 10s`.
+`state.yaml.lock` names the process of the one that's waiting now. Stop one of them, or
+give each agent [its own state file](many-agents.md).
 
 ## `botwatch.source_failed`
 

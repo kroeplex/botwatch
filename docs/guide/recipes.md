@@ -21,6 +21,7 @@ so often, or keeps one running, and reports what's new.
 | **On a machine** | |
 | [A container starts or dies](#a-container-starts-or-dies) | `docker` |
 | [A service logs an error](#a-service-logs-an-error) | `journalctl`, or `tail` and `jq` |
+| [A nightly job on another machine ends](#a-nightly-job-on-another-machine-ends) | `ssh` |
 | [A file arrives or changes](#a-file-arrives-or-changes) | `find`, `jq` |
 | [A disk fills up, or a queue backs up](#a-disk-fills-up-or-a-queue-backs-up) | `python3`, `redis-cli` |
 | **From other tools** | |
@@ -84,7 +85,8 @@ botwatch add --config watch.yaml command new-issues --format json -- \
 ```
 
 GitHub lists pull requests as issues too, newest first. `state=all` matters: in a
-list of open ones, closing one pulls an older one in, and it would look new.
+list of open ones, closing one pulls an older one in, and it would look new. If more than
+30 could be opened while your agent is off, raise `per_page`, up to 100.
 
 ### A pull request is merged, and nothing before that
 
@@ -264,6 +266,21 @@ place. From then on it misses nothing, even between runs.
 For a log in a file, on any system, use
 [`follow.sh`](sources/command.md#follow-a-stream), which also remembers its place. If
 the log is already JSON lines, use a [file source](sources/file.md).
+
+### A nightly job on another machine ends
+
+```bash
+botwatch add --config watch.yaml command backup --poll-interval 10m -- \
+    ssh -o BatchMode=yes -o ConnectTimeout=10 backup.example.com \
+    'tail -n 1 /var/log/backup.log'
+```
+
+```json
+{"output":"2026-08-01 02:14 finished, 41 GB"}
+```
+
+The line has to hold the date. If all it said was `finished`, every night would look the
+same, and only the first would be news.
 
 ### A file arrives or changes
 

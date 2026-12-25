@@ -117,7 +117,11 @@ $ botwatch --config watch.yaml --state state.yaml \
 
 ## Lost events: what can still slip past
 
-There's no time limit: an agent that's been off for two weeks catches up. But a
+There's no time limit: an agent that's been off for two weeks catches up. To skip the
+backlog instead, do one run yourself, and pass the last line's `seq` as `--ack` to the
+agent's first.
+
+But a
 bookmark helps only while the source can still show what came after it, and each kind
 has something it can't show later:
 
@@ -127,7 +131,7 @@ has something it can't show later:
 | [GitHub](sources/github.md) | Pushes from before the source's first run. Several pushes between two polls arrive as one. |
 | [File](sources/file.md) | Lines that were truncated or rotated away before botwatch read them. |
 | [Git](sources/git.md) | All but the newest 100, when more commits land at once. botwatch tells you how many it left out. |
-| [Command, polled](sources/command.md) and [IAM](sources/google-cloud.md) | A change that was undone before the next poll. |
+| [Command, polled](sources/command.md) and [IAM](sources/google-cloud.md) | A change that was undone before the next poll. An item that had already left the list your command prints, such as an issue older than the newest 30. |
 | [Command, streamed](sources/command.md) | Whatever your command can't print again when it's restarted. |
 | [Pub/Sub](sources/google-cloud.md) | Messages older than the subscription keeps: 7 days, if botwatch created it. |
 

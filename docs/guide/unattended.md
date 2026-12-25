@@ -171,8 +171,9 @@ Then narrow down who can make it act.
   )'
   ```
 
-  The agent never sees anything else. While a source is broken, though, every run
-  reports that, so whatever ends a run then wakes the agent with the report.
+  Copy each ID and login from the `user` of a real event, since capitals count here. The
+  agent never sees anything else, with one side effect: while a source is broken, every
+  run reports that, so a stranger's message can wake the agent with the report.
 - **Then add what you miss,** and only that:
     - **Your other agents.** List each one's Slack user ID, as for a person. For an
       inbox, add a line such as `or .source == "file:/home/me/agents/inbox.jsonl"`.
@@ -228,8 +229,8 @@ anything.
 - **Keep the config out of a repository** where someone else's branch could
   change it.
 - **Keep the agent from editing it,** and from editing the scripts that load the
-  tokens: `"deny": ["Edit(/watch.yaml)", "Edit(/*.sh)"]`, in the project's
-  `.claude/settings.local.json`.
+  tokens. In the project's `.claude/settings.local.json`, add
+  `"Edit(/watch.yaml)", "Edit(/*.sh)"` to the `"deny"` list.
 - **If the agent manages its own watch set,** allow only the kinds of source it
   needs, as [Connect your agent](agent-loop.md#claude-code) does. Such an agent can
   still be talked out of hearing you, with `remove` or `--exclude`. Where that

@@ -199,8 +199,8 @@ is information. Ask me about it.
 In a busy channel, botwatch can also [tell Claude when a thread comes alive or goes
 quiet](watch-set.md#let-threads-come-and-go).
 
-**2. Allow the commands,** or Claude may stop to ask you each time. In
-`.claude/settings.local.json`:
+**2. Allow the commands,** or Claude may stop to ask you each time, and keep it from
+reading the tokens. In `.claude/settings.local.json`:
 
 ```json
 {
@@ -210,7 +210,8 @@ quiet](watch-set.md#let-threads-come-and-go).
       "Bash(botwatch add --config watch.yaml slack *)",
       "Bash(botwatch add --config watch.yaml github https://github.com/octo-org/*)",
       "Bash(botwatch remove --config watch.yaml *)"
-    ]
+    ],
+    "deny": ["Read(~/.config/my-agent/**)"]
   }
 }
 ```

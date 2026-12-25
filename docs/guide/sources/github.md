@@ -4,6 +4,9 @@ Point botwatch at a pull request, and your agent wakes when someone reviews it,
 comments on it or pushes to it, when its checks fail or pass, and when it's
 merged. In between, it sleeps.
 
+One source watches one pull request. For issues, or everything new in a whole
+repository, see [what it doesn't cover](#what-it-doesnt-cover).
+
 ![The life of a pull request, from top to bottom. A failing check, passing checks, a review, a comment and the merge each print an event that wakes the agent. The agent's own push is excluded, so it sleeps through that. After the merge, it removes the source.](../../images/pull-request.svg)
 
 ## Get a token
@@ -181,8 +184,8 @@ catches up.
 
 botwatch talks to github.com only, and not to a GitHub Enterprise Server.
 
-One source watches one pull request. For anything else on GitHub, have a
-[command source](command.md) ask `gh` once a minute:
+For anything on GitHub but a pull request, have a [command source](command.md) ask `gh`
+once a minute:
 
 - [An issue or pull request is opened](../recipes.md#an-issue-or-pull-request-is-opened).
   An agent that hears of a new pull request this way can `add` it.
