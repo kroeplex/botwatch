@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 340" role="img" aria-labelledby="title desc">
+  <title id="title">One request, from the first message to the merge</title>
+  <desc id="desc">Someone asks the helper in Slack to watch a pull request. The agent wakes and replies. It wakes again when the checks pass, when someone asks a follow-up, and when the pull request is merged, and replies in the thread each time. In between, botwatch waits and the agent is asleep. The channel is watched all along, and the thread and the pull request from the request until the merge.</desc>
+  <style>
+    :root { --bg: #f5f7f9; --panel: #ffffff; --ink: #1c2935; --muted: #586878; --line: #c3ced8; --watch: #0b6b62; --watch-soft: #cfe9e5; --wake: #b45309; --wake-soft: #fbe3bd; --idle: #dde4ea; --bad: #b3372a; --bad-soft: #f8d9d4; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #18222b; --panel: #111920; --ink: #e3eaf0; --muted: #9aabba; --line: #3d4e5c; --watch: #6fd3c6; --watch-soft: #1f4a48; --wake: #f0b04e; --wake-soft: #59401a; --idle: #2a3843; --bad: #f08d80; --bad-soft: #55302c; }
+    }
+    text { font: 14px system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
+    .title { font-size: 15px; font-weight: 650; }
+    .note { font-size: 13px; fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
+    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 13px; }
+    .watch { fill: var(--watch); }
+    .wake { fill: var(--wake); }
+    .bad { fill: var(--bad); }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+  </style>
+  <rect width="480" height="340" rx="12" fill="var(--bg)"/>
+
+  <text class="title" x="28" y="67">Slack</text>
+  <text class="title" x="28" y="131">Pull request</text>
+  <text class="title" x="28" y="177">botwatch</text>
+  <text class="title" x="28" y="219">Agent</text>
+  <text class="title" x="28" y="274">Watching</text>
+  <path d="M138 62H452M138 126H452M138 214H452" stroke="var(--line)" stroke-width="2"/>
+
+  <path d="M150 62V204" stroke="var(--wake)" stroke-width="1.500"/>
+  <path d="M178 204V68" stroke="var(--wake)" stroke-width="1.500" stroke-dasharray="3 4"/>
+  <path d="M230 126V204" stroke="var(--wake)" stroke-width="1.500"/>
+  <path d="M258 204V68" stroke="var(--wake)" stroke-width="1.500" stroke-dasharray="3 4"/>
+  <path d="M312 62V204" stroke="var(--wake)" stroke-width="1.500"/>
+  <path d="M340 204V68" stroke="var(--wake)" stroke-width="1.500" stroke-dasharray="3 4"/>
+  <path d="M394 126V204" stroke="var(--wake)" stroke-width="1.500"/>
+  <path d="M422 204V68" stroke="var(--wake)" stroke-width="1.500" stroke-dasharray="3 4"/>
+  <rect x="138" y="162" width="12" height="20" rx="4" fill="var(--watch-soft)"/>
+  <rect x="178" y="162" width="52" height="20" rx="4" fill="var(--watch-soft)"/>
+  <rect x="258" y="162" width="54" height="20" rx="4" fill="var(--watch-soft)"/>
+  <rect x="340" y="162" width="54" height="20" rx="4" fill="var(--watch-soft)"/>
+  <rect x="422" y="162" width="30" height="20" rx="4" fill="var(--watch-soft)"/>
+  <rect x="150" y="204" width="28" height="20" rx="4" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500"/>
+  <rect x="230" y="204" width="28" height="20" rx="4" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500"/>
+  <rect x="312" y="204" width="28" height="20" rx="4" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500"/>
+  <rect x="394" y="204" width="28" height="20" rx="4" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500"/>
+
+  <circle cx="150" cy="62" r="6" fill="var(--wake)"/>
+  <circle cx="178" cy="62" r="5" fill="var(--bg)" stroke="var(--wake)" stroke-width="2"/>
+  <circle cx="230" cy="126" r="6" fill="var(--wake)"/>
+  <circle cx="258" cy="62" r="5" fill="var(--bg)" stroke="var(--wake)" stroke-width="2"/>
+  <circle cx="312" cy="62" r="6" fill="var(--wake)"/>
+  <circle cx="340" cy="62" r="5" fill="var(--bg)" stroke="var(--wake)" stroke-width="2"/>
+  <circle cx="394" cy="126" r="6" fill="var(--wake)"/>
+  <circle cx="422" cy="62" r="5" fill="var(--bg)" stroke="var(--wake)" stroke-width="2"/>
+
+  <text class="mid" x="150" y="46">asks</text>
+  <text class="mid" x="312" y="46">asks more</text>
+  <text class="note" x="186" y="86">replies</text>
+  <text class="note mid" x="230" y="112" style="fill: var(--ink)">checks pass</text>
+  <text class="note mid" x="394" y="112" style="fill: var(--ink)">merged</text>
+  <text class="mid watch" x="204" y="177">waits</text>
+  <text class="mid watch" x="285" y="177">waits</text>
+  <text class="mid watch" x="367" y="177">waits</text>
+  <path d="M28 244H452" stroke="var(--line)"/>
+
+  <rect x="138" y="258" width="314" height="22" rx="4" fill="var(--watch-soft)"/>
+  <text class="mid watch" x="295" y="274">the channel</text>
+  <rect x="178" y="290" width="244" height="22" rx="4" fill="var(--watch-soft)"/>
+  <text class="mid watch" x="300" y="306">the thread, and the PR</text>
+</svg>

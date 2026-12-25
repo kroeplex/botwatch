@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 250" role="img" aria-labelledby="title desc">
+  <title id="title">Two terminals during your first wait</title>
+  <desc id="desc">In the first terminal, botwatch waits. In the second, you append a line to the file. Within a second botwatch prints the event, collects for five more seconds, and exits, so the prompt comes back.</desc>
+  <style>
+    :root { --bg: #f5f7f9; --panel: #ffffff; --ink: #1c2935; --muted: #586878; --line: #c3ced8; --watch: #0b6b62; --watch-soft: #cfe9e5; --wake: #b45309; --wake-soft: #fbe3bd; --idle: #dde4ea; --bad: #b3372a; --bad-soft: #f8d9d4; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #18222b; --panel: #111920; --ink: #e3eaf0; --muted: #9aabba; --line: #3d4e5c; --watch: #6fd3c6; --watch-soft: #1f4a48; --wake: #f0b04e; --wake-soft: #59401a; --idle: #2a3843; --bad: #f08d80; --bad-soft: #55302c; }
+    }
+    text { font: 14px system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
+    .title { font-size: 15px; font-weight: 650; }
+    .note { font-size: 13px; fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
+    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 13px; }
+    .watch { fill: var(--watch); }
+    .wake { fill: var(--wake); }
+    .bad { fill: var(--bad); }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+  </style>
+  <rect width="480" height="250" rx="12" fill="var(--bg)"/>
+
+  <text class="title" x="28" y="36">First terminal: botwatch</text>
+  <text class="wake mid" x="200" y="70">prints the event</text>
+  <rect x="28" y="84" width="172" height="20" rx="4" fill="var(--watch-soft)"/>
+  <rect x="200" y="84" width="120" height="20" rx="4" fill="var(--wake-soft)"/>
+  <path d="M200 78V110" stroke="var(--wake)" stroke-width="1.500"/>
+  <circle cx="200" cy="94" r="6" fill="var(--wake)"/>
+  <text class="mid watch" x="108" y="99">waiting</text>
+  <text class="mid wake" x="263" y="99">5 seconds</text>
+  <path d="M320 78V110" stroke="var(--ink)" stroke-width="2"/>
+  <text x="332" y="92">exits: your</text>
+  <text x="332" y="110">prompt is back</text>
+
+  <path d="M28 150H452" stroke="var(--line)"/>
+
+  <text class="title" x="28" y="182">Second terminal: you</text>
+  <path d="M180 206C192 190 198 160 199.500 124" fill="none" stroke="var(--wake)" stroke-width="1.500"/>
+  <path d="M195 126L200 114L205 126Z" fill="var(--wake)"/>
+  <circle cx="180" cy="212" r="6" fill="var(--wake)"/>
+  <text x="196" y="217">append a line to <tspan class="code">inbox.jsonl</tspan></text>
+</svg>

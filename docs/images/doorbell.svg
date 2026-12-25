@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 288" role="img" aria-labelledby="title desc">
+  <title id="title">The doorbell</title>
+  <desc id="desc">Slack sends an event to a publisher you run. The publisher puts a ring on a Pub/Sub topic, naming the conversation but not the message. The ring reaches botwatch, which reads the message from Slack itself.</desc>
+  <style>
+    :root { --bg: #f5f7f9; --panel: #ffffff; --ink: #1c2935; --muted: #586878; --line: #c3ced8; --watch: #0b6b62; --watch-soft: #cfe9e5; --wake: #b45309; --wake-soft: #fbe3bd; --idle: #dde4ea; --bad: #b3372a; --bad-soft: #f8d9d4; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #18222b; --panel: #111920; --ink: #e3eaf0; --muted: #9aabba; --line: #3d4e5c; --watch: #6fd3c6; --watch-soft: #1f4a48; --wake: #f0b04e; --wake-soft: #59401a; --idle: #2a3843; --bad: #f08d80; --bad-soft: #55302c; }
+    }
+    text { font: 14px system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
+    .title { font-size: 15px; font-weight: 650; }
+    .note { font-size: 13px; fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
+    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 13px; }
+    .watch { fill: var(--watch); }
+    .wake { fill: var(--wake); }
+    .bad { fill: var(--bad); }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+  </style>
+  <rect width="480" height="288" rx="12" fill="var(--bg)"/>
+
+  <!-- The world on top, botwatch below left. -->
+  <rect x="28" y="28" width="150" height="64" rx="8" fill="var(--idle)"/>
+  <text class="title mid" x="103" y="55">Slack</text>
+  <text class="mid" x="103" y="76">has the message</text>
+
+  <rect x="302" y="28" width="150" height="64" rx="8" fill="var(--idle)"/>
+  <text class="title mid" x="377" y="55">Publisher</text>
+  <text class="mid" x="377" y="76">you run it</text>
+
+  <rect x="302" y="196" width="150" height="64" rx="8" fill="var(--idle)"/>
+  <text class="title mid" x="377" y="223">Pub/Sub</text>
+  <text class="mid" x="377" y="244">topic</text>
+
+  <rect x="28" y="196" width="150" height="64" rx="8" fill="var(--watch-soft)"/>
+  <text class="title mid watch" x="103" y="223">botwatch</text>
+  <text class="mid" x="103" y="244">waiting</text>
+
+  <!-- The ring, clockwise. -->
+  <path d="M184 60H288" stroke="var(--wake)" stroke-width="2"/>
+  <path d="M286 54l10 6l-10 6z" fill="var(--wake)"/>
+  <text class="mid" x="240" y="48">1. event</text>
+
+  <path d="M377 98V182" stroke="var(--wake)" stroke-width="2"/>
+  <path d="M371 180l6 10l6 -10z" fill="var(--wake)"/>
+  <text class="end" x="364" y="136">2. ring: new in</text>
+  <text class="end code" x="364" y="156">C0123456789</text>
+
+  <path d="M296 228H192" stroke="var(--wake)" stroke-width="2"/>
+  <path d="M194 222l-10 6l10 6z" fill="var(--wake)"/>
+  <text class="mid" x="240" y="216">3. ring</text>
+
+  <!-- The read, straight from Slack. -->
+  <path d="M103 190V106" stroke="var(--watch)" stroke-width="2"/>
+  <path d="M97 108l6 -10l6 10z" fill="var(--watch)"/>
+  <text class="watch" x="116" y="136">4. reads the</text>
+  <text class="watch" x="116" y="156">message</text>
+</svg>

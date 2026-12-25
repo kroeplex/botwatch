@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 412" role="img" aria-labelledby="title desc">
+  <title id="title">Linger, delay and a debounce on the same busy source</title>
+  <desc id="desc">Over the same 31 events, a linger of 5 seconds wakes the agent 10 times and a delay of 30 seconds wakes it twice. A debounce, whose timer every event restarts, never wakes it.</desc>
+  <style>
+    :root { --bg: #f5f7f9; --panel: #ffffff; --ink: #1c2935; --muted: #586878; --line: #c3ced8; --watch: #0b6b62; --watch-soft: #cfe9e5; --wake: #b45309; --wake-soft: #fbe3bd; --idle: #dde4ea; --bad: #b3372a; --bad-soft: #f8d9d4; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #18222b; --panel: #111920; --ink: #e3eaf0; --muted: #9aabba; --line: #3d4e5c; --watch: #6fd3c6; --watch-soft: #1f4a48; --wake: #f0b04e; --wake-soft: #59401a; --idle: #2a3843; --bad: #f08d80; --bad-soft: #55302c; }
+    }
+    text { font: 14px system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
+    .title { font-size: 15px; font-weight: 650; }
+    .note { font-size: 13px; fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
+    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 13px; }
+    .watch { fill: var(--watch); }
+    .wake { fill: var(--wake); }
+    .bad { fill: var(--bad); }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+  </style>
+  <rect width="480" height="412" rx="12" fill="var(--bg)"/>
+
+  <text class="title" x="28" y="36">One busy source</text>
+  <text class="end" x="452" y="36">31 events</text>
+  <g fill="var(--wake)"><circle cx="34" cy="56" r="4"/><circle cx="47" cy="56" r="4"/><circle cx="58" cy="56" r="4"/><circle cx="73" cy="56" r="4"/><circle cx="94" cy="56" r="4"/><circle cx="103" cy="56" r="4"/><circle cx="112" cy="56" r="4"/><circle cx="130" cy="56" r="4"/><circle cx="139" cy="56" r="4"/><circle cx="152" cy="56" r="4"/><circle cx="170" cy="56" r="4"/><circle cx="179" cy="56" r="4"/><circle cx="197" cy="56" r="4"/><circle cx="208" cy="56" r="4"/><circle cx="217" cy="56" r="4"/><circle cx="226" cy="56" r="4"/><circle cx="241" cy="56" r="4"/><circle cx="256" cy="56" r="4"/><circle cx="265" cy="56" r="4"/><circle cx="276" cy="56" r="4"/><circle cx="285" cy="56" r="4"/><circle cx="303" cy="56" r="4"/><circle cx="318" cy="56" r="4"/><circle cx="327" cy="56" r="4"/><circle cx="345" cy="56" r="4"/><circle cx="354" cy="56" r="4"/><circle cx="365" cy="56" r="4"/><circle cx="386" cy="56" r="4"/><circle cx="407" cy="56" r="4"/><circle cx="425" cy="56" r="4"/><circle cx="434" cy="56" r="4"/></g>
+
+  <text class="title" x="28" y="100"><tspan class="code">linger: 5s</tspan></text>
+  <text class="end bad" x="452" y="100">10 wakes</text>
+  <path d="M28 158H452" stroke="var(--line)"/>
+  <path d="M34 158V118L66 158Z" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500" stroke-linejoin="round"/>
+  <path d="M73 158V118L105 158Z" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500" stroke-linejoin="round"/>
+  <path d="M112 158V118L144 158Z" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500" stroke-linejoin="round"/>
+  <path d="M152 158V118L184 158Z" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500" stroke-linejoin="round"/>
+  <path d="M197 158V118L229 158Z" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500" stroke-linejoin="round"/>
+  <path d="M241 158V118L273 158Z" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500" stroke-linejoin="round"/>
+  <path d="M276 158V118L308 158Z" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500" stroke-linejoin="round"/>
+  <path d="M318 158V118L350 158Z" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500" stroke-linejoin="round"/>
+  <path d="M354 158V118L386 158Z" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500" stroke-linejoin="round"/>
+  <path d="M407 158V118L439 158Z" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500" stroke-linejoin="round"/>
+  <g fill="var(--wake)"><path d="M66 163l6 10h-12z"/><path d="M105 163l6 10h-12z"/><path d="M144 163l6 10h-12z"/><path d="M184 163l6 10h-12z"/><path d="M229 163l6 10h-12z"/><path d="M273 163l6 10h-12z"/><path d="M308 163l6 10h-12z"/><path d="M350 163l6 10h-12z"/><path d="M386 163l6 10h-12z"/><path d="M439 163l6 10h-12z"/></g>
+
+  <text class="title" x="28" y="206"><tspan class="code">delay: 30s</tspan></text>
+  <text class="end watch" x="452" y="206">2 wakes</text>
+  <path d="M28 264H452" stroke="var(--line)"/>
+  <path d="M34 264V224L224 264Z" fill="var(--watch-soft)" stroke="var(--watch)" stroke-width="1.500" stroke-linejoin="round"/>
+  <path d="M226 264V224L416 264Z" fill="var(--watch-soft)" stroke="var(--watch)" stroke-width="1.500" stroke-linejoin="round"/>
+  <path d="M425 264V224L446 228.4V264Z" fill="var(--watch-soft)"/><path d="M425 264V224L446 228.4" fill="none" stroke="var(--watch)" stroke-width="1.500" stroke-linejoin="round"/>
+  <g fill="var(--wake)"><path d="M224 269l6 10h-12z"/><path d="M416 269l6 10h-12z"/></g>
+
+  <text class="title" x="28" y="312">A debounce, for comparison</text>
+  <text class="end bad" x="452" y="312">no wake at all</text>
+  <path d="M28 370H452" stroke="var(--line)"/>
+  <path d="M34 370V330L47 332.7V330L58 332.3V330L73 333.2V330L94 334.4V330L103 331.9V330L112 331.9V330L130 333.8V330L139 331.9V330L152 332.7V330L170 333.8V330L179 331.9V330L197 333.8V330L208 332.3V330L217 331.9V330L226 331.9V330L241 333.2V330L256 333.2V330L265 331.9V330L276 332.3V330L285 331.9V330L303 333.8V330L318 333.2V330L327 331.9V330L345 333.8V330L354 331.9V330L365 332.3V330L386 334.4V330L407 334.4V330L425 333.8V330L434 331.9V330L446 332.5V370Z" fill="var(--bad-soft)"/><path d="M34 370V330L47 332.7V330L58 332.3V330L73 333.2V330L94 334.4V330L103 331.9V330L112 331.9V330L130 333.8V330L139 331.9V330L152 332.7V330L170 333.8V330L179 331.9V330L197 333.8V330L208 332.3V330L217 331.9V330L226 331.9V330L241 333.2V330L256 333.2V330L265 331.9V330L276 332.3V330L285 331.9V330L303 333.8V330L318 333.2V330L327 331.9V330L345 333.8V330L354 331.9V330L365 332.3V330L386 334.4V330L407 334.4V330L425 333.8V330L434 331.9V330L446 332.5" fill="none" stroke="var(--bad)" stroke-width="1.500" stroke-linejoin="round"/>
+  <g fill="var(--wake)"><path d="M34 388l6 10h-12z"/></g><text class="note" x="48" y="398">a wake. Each slope is a timer running down.</text>
+</svg>

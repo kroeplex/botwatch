@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 452" role="img" aria-labelledby="title desc">
+  <title id="title">What a rebase prints</title>
+  <desc id="desc">A branch with commits C and D is rebased onto main, which has gained commit E. botwatch prints git.ref_forced, then git.commit_landed for E, for the copy of C and for the copy of D.</desc>
+  <style>
+    :root { --bg: #f5f7f9; --panel: #ffffff; --ink: #1c2935; --muted: #586878; --line: #c3ced8; --watch: #0b6b62; --watch-soft: #cfe9e5; --wake: #b45309; --wake-soft: #fbe3bd; --idle: #dde4ea; --bad: #b3372a; --bad-soft: #f8d9d4; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #18222b; --panel: #111920; --ink: #e3eaf0; --muted: #9aabba; --line: #3d4e5c; --watch: #6fd3c6; --watch-soft: #1f4a48; --wake: #f0b04e; --wake-soft: #59401a; --idle: #2a3843; --bad: #f08d80; --bad-soft: #55302c; }
+    }
+    text { font: 14px system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
+    .title { font-size: 15px; font-weight: 650; }
+    .note { font-size: 13px; fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
+    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 13px; }
+    .watch { fill: var(--watch); }
+    .wake { fill: var(--wake); }
+    .bad { fill: var(--bad); }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+  </style>
+  <rect width="480" height="452" rx="12" fill="var(--bg)"/>
+
+  <text class="title" x="28" y="36">Before the rebase</text>
+  <path d="M48 70H108L168 112H228" fill="none" stroke="var(--line)" stroke-width="3" stroke-linejoin="round"/>
+  <circle cx="48" cy="70" r="14" fill="var(--idle)"/>
+  <text class="mid" x="48" y="75">A</text>
+  <circle cx="108" cy="70" r="14" fill="var(--idle)"/>
+  <text class="mid" x="108" y="75">B</text>
+  <circle cx="168" cy="112" r="14" fill="var(--idle)"/>
+  <text class="mid" x="168" y="117">C</text>
+  <circle cx="228" cy="112" r="14" fill="var(--idle)"/>
+  <text class="mid" x="228" y="117">D</text>
+  <text class="note" x="134" y="75">main</text>
+  <text class="note" x="254" y="117">retry-payments</text>
+
+  <path d="M28 150H452" stroke="var(--line)"/>
+
+  <text class="title" x="28" y="182">After it</text>
+  <path d="M48 216H168L228 258H288" fill="none" stroke="var(--line)" stroke-width="3" stroke-linejoin="round"/>
+  <circle cx="48" cy="216" r="14" fill="var(--idle)"/>
+  <text class="mid" x="48" y="221">A</text>
+  <circle cx="108" cy="216" r="14" fill="var(--idle)"/>
+  <text class="mid" x="108" y="221">B</text>
+  <circle cx="168" cy="216" r="14" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500"/>
+  <text class="mid" x="168" y="221">E</text>
+  <circle cx="228" cy="258" r="14" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500"/>
+  <text class="mid" x="228" y="263">C′</text>
+  <circle cx="288" cy="258" r="14" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500"/>
+  <text class="mid" x="288" y="263">D′</text>
+  <text class="note" x="194" y="221">main</text>
+  <text class="note" x="314" y="263">retry-payments</text>
+
+  <path d="M28 296H452" stroke="var(--line)"/>
+
+  <text class="title" x="28" y="328">What botwatch prints</text>
+  <text class="code wake" x="28" y="356">git.ref_forced</text>
+  <text x="196" y="356">from D to D′</text>
+  <text class="code wake" x="28" y="381">git.commit_landed</text>
+  <text x="196" y="381">E, picked up from main</text>
+  <text class="code wake" x="28" y="406">git.commit_landed</text>
+  <text x="196" y="406">C′</text>
+  <text class="code wake" x="28" y="431">git.commit_landed</text>
+  <text x="196" y="431">D′</text>
+</svg>

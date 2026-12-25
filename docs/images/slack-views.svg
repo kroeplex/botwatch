@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 288" role="img" aria-labelledby="title desc">
+  <title id="title">What each Slack source hears</title>
+  <desc id="desc">A channel with two top-level messages, which the channel's source hears. The replies to the first are heard by a source for that thread. The reply to the second has no source, so nothing hears it.</desc>
+  <style>
+    :root { --bg: #f5f7f9; --panel: #ffffff; --ink: #1c2935; --muted: #586878; --line: #c3ced8; --watch: #0b6b62; --watch-soft: #cfe9e5; --wake: #b45309; --wake-soft: #fbe3bd; --idle: #dde4ea; --bad: #b3372a; --bad-soft: #f8d9d4; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #18222b; --panel: #111920; --ink: #e3eaf0; --muted: #9aabba; --line: #3d4e5c; --watch: #6fd3c6; --watch-soft: #1f4a48; --wake: #f0b04e; --wake-soft: #59401a; --idle: #2a3843; --bad: #f08d80; --bad-soft: #55302c; }
+    }
+    text { font: 14px system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
+    .title { font-size: 15px; font-weight: 650; }
+    .note { font-size: 13px; fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
+    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 13px; }
+    .watch { fill: var(--watch); }
+    .wake { fill: var(--wake); }
+    .bad { fill: var(--bad); }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+  </style>
+  <rect width="480" height="288" rx="12" fill="var(--bg)"/>
+
+  <text class="title" x="28" y="36">One Slack channel</text>
+
+  <!-- Two top-level messages. -->
+  <rect x="28" y="54" width="250" height="34" rx="8" fill="var(--watch-soft)"/>
+  <text x="42" y="76">Release at 3pm</text>
+  <rect x="28" y="188" width="250" height="34" rx="8" fill="var(--watch-soft)"/>
+  <text x="42" y="210">Who can review #26?</text>
+
+  <!-- The replies in each one's thread. -->
+  <path d="M46 88V158M46 115H62M46 157H62" fill="none" stroke="var(--line)" stroke-width="2"/>
+  <rect x="64" y="100" width="214" height="30" rx="8" fill="var(--panel)" stroke="var(--watch)" stroke-width="1.500"/>
+  <text x="78" y="120">Is the migration in?</text>
+  <rect x="64" y="142" width="214" height="30" rx="8" fill="var(--panel)" stroke="var(--watch)" stroke-width="1.500"/>
+  <text x="78" y="162">Yes, since noon</text>
+
+  <path d="M46 222V250M46 249H62" fill="none" stroke="var(--line)" stroke-width="2"/>
+  <rect x="64" y="234" width="214" height="30" rx="8" fill="var(--idle)"/>
+  <text x="78" y="254">I will</text>
+
+  <!-- What hears each. -->
+  <text class="watch" x="296" y="76">the channel's source</text>
+  <path d="M288 104v64" stroke="var(--watch)" stroke-width="2"/>
+  <text class="watch" x="298" y="132">a source for</text>
+  <text class="watch" x="298" y="150">this thread</text>
+  <text class="watch" x="296" y="210">the channel's source</text>
+  <text class="note" x="296" y="254">no source: not heard</text>
+</svg>

@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 426" role="img" aria-labelledby="title desc">
+  <title id="title">The life of a watched pull request</title>
+  <desc id="desc">From top to bottom: opened, a check fails, the agent pushes a fix, checks pass, someone reviews, someone comments, merged. Each but the first and the agent's own push prints an event that wakes the agent, which stops watching after the merge.</desc>
+  <style>
+    :root { --bg: #f5f7f9; --panel: #ffffff; --ink: #1c2935; --muted: #586878; --line: #c3ced8; --watch: #0b6b62; --watch-soft: #cfe9e5; --wake: #b45309; --wake-soft: #fbe3bd; --idle: #dde4ea; --bad: #b3372a; --bad-soft: #f8d9d4; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #18222b; --panel: #111920; --ink: #e3eaf0; --muted: #9aabba; --line: #3d4e5c; --watch: #6fd3c6; --watch-soft: #1f4a48; --wake: #f0b04e; --wake-soft: #59401a; --idle: #2a3843; --bad: #f08d80; --bad-soft: #55302c; }
+    }
+    text { font: 14px system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
+    .title { font-size: 15px; font-weight: 650; }
+    .note { font-size: 13px; fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
+    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 13px; }
+    .watch { fill: var(--watch); }
+    .wake { fill: var(--wake); }
+    .bad { fill: var(--bad); }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+  </style>
+  <rect width="480" height="426" rx="12" fill="var(--bg)"/>
+
+  <text class="title" x="28" y="36">On the pull request</text>
+  <text class="title" x="320" y="36">Your agent</text>
+
+  <path d="M38 68V380" stroke="var(--line)" stroke-width="3"/>
+
+  <circle cx="38" cy="68" r="6" fill="var(--muted)"/>
+  <text x="58" y="73">Opened</text>
+  <rect x="318" y="63" width="134" height="30" rx="6" fill="var(--wake-soft)"/>
+  <text class="mid" x="385" y="83">adds a source</text>
+
+  <circle cx="38" cy="120" r="6" fill="var(--wake)"/>
+  <text x="58" y="125">A check fails</text>
+  <text class="code wake" x="58" y="144">github.checks_concluded</text>
+  <path d="M262 130H306M299 125l7 5l-7 5" fill="none" stroke="var(--wake)" stroke-width="1.500"/>
+  <rect x="318" y="115" width="134" height="30" rx="6" fill="var(--wake-soft)"/>
+  <text class="mid" x="385" y="135">pushes a fix</text>
+
+  <circle cx="38" cy="172" r="6" fill="var(--muted)"/>
+  <text x="58" y="177">Its own push lands</text>
+  <text class="note" x="58" y="196">excluded, so not printed</text>
+  <rect x="318" y="167" width="134" height="30" rx="6" fill="var(--watch-soft)"/>
+  <text class="mid watch" x="385" y="187">sleeps on</text>
+
+  <circle cx="38" cy="224" r="6" fill="var(--wake)"/>
+  <text x="58" y="229">Checks pass</text>
+  <text class="code wake" x="58" y="248">github.checks_concluded</text>
+  <path d="M262 234H306M299 229l7 5l-7 5" fill="none" stroke="var(--wake)" stroke-width="1.500"/>
+  <rect x="318" y="219" width="134" height="30" rx="6" fill="var(--wake-soft)"/>
+  <text class="mid" x="385" y="239">asks for review</text>
+
+  <circle cx="38" cy="276" r="6" fill="var(--wake)"/>
+  <text x="58" y="281">Someone reviews</text>
+  <text class="code wake" x="58" y="300">github.review_submitted</text>
+  <path d="M262 286H306M299 281l7 5l-7 5" fill="none" stroke="var(--wake)" stroke-width="1.500"/>
+  <rect x="318" y="271" width="134" height="30" rx="6" fill="var(--wake-soft)"/>
+  <text class="mid" x="385" y="291">fixes, replies</text>
+
+  <circle cx="38" cy="328" r="6" fill="var(--wake)"/>
+  <text x="58" y="333">Someone comments</text>
+  <text class="code wake" x="58" y="352">github.comment_posted</text>
+  <path d="M262 338H306M299 333l7 5l-7 5" fill="none" stroke="var(--wake)" stroke-width="1.500"/>
+  <rect x="318" y="323" width="134" height="30" rx="6" fill="var(--wake-soft)"/>
+  <text class="mid" x="385" y="343">answers</text>
+
+  <circle cx="38" cy="380" r="6" fill="var(--wake)"/>
+  <text x="58" y="385">Merged</text>
+  <text class="code wake" x="58" y="404">github.state_changed</text>
+  <path d="M262 390H306M299 385l7 5l-7 5" fill="none" stroke="var(--wake)" stroke-width="1.500"/>
+  <rect x="318" y="375" width="134" height="30" rx="6" fill="var(--wake-soft)"/>
+  <text class="mid" x="385" y="395">stops watching</text>
+</svg>

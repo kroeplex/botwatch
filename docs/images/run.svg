@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 278" role="img" aria-labelledby="title desc">
+  <title id="title">The two ways a run ends</title>
+  <desc id="desc">A run waits until the first event, collects for the linger, then exits having printed every event it saw. If nothing happens, it exits after the quiet timeout and prints nothing.</desc>
+  <style>
+    :root { --bg: #f5f7f9; --panel: #ffffff; --ink: #1c2935; --muted: #586878; --line: #c3ced8; --watch: #0b6b62; --watch-soft: #cfe9e5; --wake: #b45309; --wake-soft: #fbe3bd; --idle: #dde4ea; --bad: #b3372a; --bad-soft: #f8d9d4; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #18222b; --panel: #111920; --ink: #e3eaf0; --muted: #9aabba; --line: #3d4e5c; --watch: #6fd3c6; --watch-soft: #1f4a48; --wake: #f0b04e; --wake-soft: #59401a; --idle: #2a3843; --bad: #f08d80; --bad-soft: #55302c; }
+    }
+    text { font: 14px system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
+    .title { font-size: 15px; font-weight: 650; }
+    .note { font-size: 13px; fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
+    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 13px; }
+    .watch { fill: var(--watch); }
+    .wake { fill: var(--wake); }
+    .bad { fill: var(--bad); }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+  </style>
+  <rect width="480" height="278" rx="12" fill="var(--bg)"/>
+
+  <text class="title" x="28" y="36">When something happens</text>
+  <rect x="28" y="66" width="214" height="20" rx="4" fill="var(--watch-soft)"/>
+  <rect x="242" y="66" width="86" height="20" rx="4" fill="var(--wake-soft)"/>
+  <path d="M242 58V94" stroke="var(--wake)" stroke-width="1.500"/>
+  <g fill="var(--wake)"><circle cx="242" cy="76" r="6"/><circle cx="270" cy="76" r="5"/><circle cx="301" cy="76" r="5"/></g>
+  <text class="mid watch" x="135" y="81">waiting</text>
+  <text class="mid" x="285" y="112"><tspan class="code wake">linger</tspan></text>
+  <text class="wake end" x="236" y="112">first event</text>
+  <path d="M328 60V92" stroke="var(--ink)" stroke-width="2"/>
+  <text x="340" y="74">exits, having</text>
+  <text x="340" y="92">printed 3 lines</text>
+
+  <path d="M28 138H452" stroke="var(--line)"/>
+
+  <text class="title" x="28" y="170">When nothing does</text>
+  <rect x="28" y="198" width="368" height="20" rx="4" fill="var(--watch-soft)"/>
+  <text class="mid watch" x="212" y="213">waiting</text>
+  <path d="M396 192V224" stroke="var(--ink)" stroke-width="2"/>
+  <text class="mid" x="396" y="184">exits</text>
+  <path d="M28 232v6H396v-6" fill="none" stroke="var(--muted)"/>
+  <text class="mid" x="212" y="258"><tspan class="code">quiet_timeout</tspan></text>
+  <text class="note end" x="452" y="258">prints nothing</text>
+</svg>
