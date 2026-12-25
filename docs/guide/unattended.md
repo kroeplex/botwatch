@@ -218,9 +218,10 @@ anything.
   haven't acknowledged. The agent's own transcripts keep what it has read, too.
 - **Keep the config out of a repository** where someone else's branch could
   change it.
+- **Keep the agent from editing it,** and from editing the scripts that load the
+  tokens: `"deny": ["Edit(/watch.yaml)", "Edit(/*.sh)"]`, in the project's
+  `.claude/settings.json`.
 - **If the agent manages its own watch set,** allow only the kinds of source it
-  needs, as [Connect your agent](agent-loop.md#claude-code) does, and add
-  `"deny": ["Edit(/watch.yaml)", "Edit(/*.sh)"]` to the same file. The scripts matter
-  because they load the tokens. An agent that can do this can
-  also be talked out of hearing you, with `remove` or `--exclude`. Where that matters,
-  keep the watch set to yourself.
+  needs, as [Connect your agent](agent-loop.md#claude-code) does. Such an agent can
+  still be talked out of hearing you, with `remove` or `--exclude`. Where that
+  matters, keep the watch set to yourself.

@@ -6,10 +6,10 @@
 
 An AI agent that polls for work, such as a Claude Code session, wakes every few
 minutes, reads its whole context again, finds nothing and goes back to sleep.
-botwatch does the waiting instead. It's a small command-line tool that watches Slack threads, pull requests, files,
-or the output of any command, all at once, and blocks without using a token. When
-something happens, it prints the new events as JSON lines and exits, and your
-agent wakes with something to read.
+botwatch does the waiting instead. It's a small command-line tool that watches Slack
+threads, pull requests, files, or the output of any command, all at once, and blocks
+without using a token. When something happens, it prints the new events as JSON lines
+and exits, and your agent wakes with something to read.
 
 People use it for an agent that lives in a Slack channel and answers when it's
 mentioned, one that sees its pull requests through review and CI to the merge, one

@@ -137,9 +137,8 @@ done | sort | uniq -d
 github:octo-org/octo-repo#26
 ```
 
-An overlap can be right, such as an author and a reviewer on one pull request, or a
-shared inbox.
-Then say in both agents' instructions who answers what.
+An overlap can be right, such as a shared inbox, or an author and a reviewer on one
+pull request. Then say in both agents' instructions who answers what.
 
 ## Share Slack's rate limit
 

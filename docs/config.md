@@ -359,8 +359,9 @@ sources:
 | `quiet_after` | duration | never | See [`quiet_after`](#quiet_after). |
 
 A line longer than `max_line`, or that isn't a valid JSON object, is skipped with a
-warning on stderr. So is one with half of a surrogate pair, such as `"\udc00"`. A line is read once it ends in a newline. A path that isn't a
-regular file fails the source.
+warning on stderr. So is one with half of a surrogate pair, such as `"\udc00"`. A
+line is read once it ends in a newline. A path that isn't a regular file fails the
+source.
 
 Everything appended since the last report arrives at once, however much that is.
 On a busy file, keep `include` or `fields` narrow.

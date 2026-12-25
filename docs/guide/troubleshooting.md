@@ -106,9 +106,9 @@ $ botwatch defaults --config watch.yaml slack --exclude '{bot_id: B0123BOT}'
 updated defaults for slack
 ```
 
-The ID to use is the `bot_id` of the message that woke it. For GitHub, use its login: `defaults github --exclude '{user: octo-agent}'`. The
-command replaces any default `exclude` rules you had, so repeat those with an
-`--exclude` each.
+The ID to use is the `bot_id` of the message that woke it. For GitHub, use its login:
+`defaults github --exclude '{user: octo-agent}'`. The command replaces any default
+`exclude` rules you had, so repeat those with an `--exclude` each.
 
 Two cases need more than that:
 

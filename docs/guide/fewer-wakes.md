@@ -1,8 +1,8 @@
 # Keeping wakes few and useful
 
 Waiting is free, and waking isn't: every wake is a turn over your agent's whole
-context. Here's how to make each one worth it, in the order to try. Start by counting, since that tells you
-which of the rest you need.
+context. Here's how to make each one worth it, in the order to try. Start by counting,
+since that tells you which of the rest you need.
 
 ## See what woke you
 
