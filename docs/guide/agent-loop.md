@@ -30,8 +30,8 @@ The first two ways share a script that does the waiting. It needs
 [`jq`](https://jqlang.org).
 
 **1. Say what to watch.** Do this in the agent's folder. If that's a repository, add
-`watch.yaml` and `state.yaml*` to its `.gitignore`. Here it's a Slack channel, a pull
-request, and nothing that the agent itself posts:
+`watch.yaml` and `state.yaml*` to its `.gitignore`. Here it's a Slack channel and a pull
+request, without what the agent itself posts. Leave out what you don't need:
 
 ```console
 $ echo 'quiet_timeout: 2h' > watch.yaml
@@ -243,7 +243,8 @@ Here, the agent doesn't have to exist between events. Next to
 #!/usr/bin/env bash
 # Waits for events, wakes the agent with them, and waits again.
 cd "$(dirname "$0")" || exit
-unset SLACK_TOKEN GITHUB_TOKEN  # the agent must not have them
+unset SLACK_TOKEN GITHUB_TOKEN GH_TOKEN  # the agent must not have them
+trap exit INT  # stop at Ctrl-C, whatever the agent does with it
 
 # Gets the events on stdin. Must fail if the agent didn't deal with them.
 wake_agent() {

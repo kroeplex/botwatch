@@ -9,16 +9,18 @@ keep checking. It wakes every few minutes, reads its whole context again, finds
 nothing and goes back to sleep.
 
 botwatch does the waiting instead. It's a small command-line tool for an agent you
-already run, such as Claude Code. It watches Slack threads, pull requests, files, or
-the output of any command, all at once, and spends no model tokens while it waits.
-When something happens, it prints the new events as JSON lines and exits, and your
-agent wakes with something to read.
+already run, such as Claude Code, or one you're building. It watches Slack threads,
+pull requests, files, or the output of any command, all at once, and spends no model
+tokens while it waits. When something happens, it prints the new events as JSON
+lines and exits, and your agent wakes with something to read.
 
 Use it for an agent that sees its pull requests through review and CI to the merge,
-one that lives in a Slack channel and answers when it's mentioned, one that looks
-into alerts, or several that work together.
+one that reads a Slack channel and answers when it's mentioned, one that looks into
+alerts, or several that work together.
 
-**[Read the user guide →](https://kroeplex.github.io/botwatch/)**
+**[Read the user guide →](https://kroeplex.github.io/botwatch/)** &nbsp;or see [how it
+compares](docs/guide/why.md#what-else-you-could-use) with a bot framework, a webhook
+server or cron.
 
 ## Try it
 
@@ -32,7 +34,7 @@ $ botwatch add --config watch.yaml file inbox.jsonl
 $ botwatch --config watch.yaml --state state.yaml
 ```
 
-It waits. From another terminal, in the same directory, give it something to find:
+It waits, for up to 20 minutes unless you say otherwise. From another terminal, in the same directory, give it something to find:
 
 ```console
 $ echo '{"from": "ci", "text": "the checkout test failed"}' >> inbox.jsonl
@@ -44,8 +46,9 @@ A few seconds later, botwatch prints the event and exits:
 {"seq":1785600200041,"replay":false,"wake":true,"source":"file:/home/me/inbox.jsonl","event":{"type":"file.record_appended","id":"0:0","time":"2026-08-01T16:03:15.041Z","offset":0,"record":{"from":"ci","text":"the checkout test failed"}}}
 ```
 
-A Slack thread or a pull request works the same way, given an access token that can
-read it:
+A Slack thread or a pull request works the same way, given a
+[Slack](docs/guide/sources/slack.md#get-a-token) or
+[GitHub](docs/guide/sources/github.md#get-a-token) token:
 
 ```console
 $ botwatch add --config watch.yaml slack C0123456789 --thread 1785600000.000200
@@ -60,8 +63,9 @@ wake-up call. [Connect your agent](docs/guide/agent-loop.md) has the script to c
 - **It only listens.** It can't post, comment or merge. Your agent answers with
   its own tools. It connects only to what you tell it to watch, and sends no
   telemetry.
-- **There's nothing to host:** no server, public endpoint or message broker. It's
-  a config file, a state file and a process that exits.
+- **There's nothing to host.** botwatch does the polling, so there's no server,
+  public endpoint or message broker: only a config file, a state file and a process
+  that exits.
 - **One wait covers everything,** and a burst of events is one wake.
 - **It never loses an event it has seen.** Each one is saved, and printed again
   until your agent acknowledges it, so one can arrive twice.

@@ -629,19 +629,20 @@ level that discovers threads. `botwatch show` reads both files and changes
 neither, and reports each source's quiet time and last report, how many events
 the buffer holds, and its oldest.
 
-**Defaults.** A config's `defaults` hold settings for every source of a type,
-which the type reads as its own `Defaults`, refusing any it doesn't take. Its
-`SourceSettings::resolve` applies them to a source as it runs: for Slack and
-GitHub, the default exclude rules ahead of the source's own, and each other
-default, such as the poll interval, unless the source sets its own. [The reference](config.md#defaults) lists
-which settings each type's defaults take. None take `include` rules: they're OR'd, so a default rule
+**Defaults.** A config's `defaults` hold settings for every source of a
+type, which the type reads as its own `Defaults`, refusing any it doesn't
+take. Its `SourceSettings::resolve` applies them to a source as it runs: for
+Slack and GitHub, the default exclude rules ahead of the source's own, and
+each other default, such as the poll interval, unless the source sets its
+own. [The reference](config.md#defaults) lists which settings each type's
+defaults take. None take `include` rules: they're OR'd, so a default rule
 would widen each source rather than narrow it. Slack's `discover_threads`
 applies to top levels only, and its `quiet_after` to threads only, so a
 discovering top level, which brings a removed thread back, is never reported
 quiet unless it sets its own. They never change a source's key, and the
 config keeps them apart from the sources, so editing one never rewrites the
-other. Pub/Sub
-defaults never apply to the doorbell ([the doorbell](#the-doorbell)).
+other. Pub/Sub defaults never apply to the doorbell ([the
+doorbell](#the-doorbell)).
 
 **Durations** (`Span`, `duration.rs`) are written as `500ms`, `5s`, `55m`,
 `1h` or `3d`, or with a fraction that comes to whole milliseconds, such as

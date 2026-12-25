@@ -1,6 +1,6 @@
 # Summary
 
-[Overview](README.md)
+[What is botwatch?](README.md)
 
 # Start here
 

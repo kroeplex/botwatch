@@ -4,39 +4,38 @@
 
 ![Over the same hour, an agent that polls wakes twelve times and finds something once. An agent that waits with botwatch wakes once, within a minute of the message.](images/polling-or-waiting.svg)
 
-botwatch is a small command-line tool that does the waiting for an agent you already
-run, such as Claude Code. It watches Slack threads, pull requests, files, or the
-output of any command, all at once, and blocks. When something happens, it prints the
-new events as JSON lines and exits, and your agent wakes with something to read:
+Ask a coding agent to wait for a review, a CI run or a reply on Slack, and it has to
+keep checking, at the cost of a full turn each time.
+
+botwatch does the waiting instead. It's a small command-line tool for an agent you
+already run, such as Claude Code, or one you're building. It watches pull requests,
+Slack threads, files, or the output of any command, all at once. When something
+happens, it prints the news and exits, and that's what wakes your agent:
 
 ```console
-$ botwatch --config watch.yaml --state state.yaml \
-    | jq -r .event.text
-can you take another look?
+$ botwatch --config watch.yaml --state state.yaml | jq -r .event.body
+Could this wait for the cart to load, rather than sleep for 2 seconds?
 ```
 
-Your agent takes another look, answers in the thread with its own Slack tools, and
-runs the same command again. botwatch itself only listens: it can't post, comment
-or merge.
+Your agent changes the code, answers on the pull request with its own tools, and
+waits again. botwatch itself only listens: it can't post, comment or merge.
 
-There's no server to host. It's a config file, a state file, and a process that
-exits. It runs on macOS and Linux, works while that machine is on, and sends no
-telemetry. [Install it](guide/install.md) as a single binary.
+There's no server to host. botwatch does the polling, on your own computer or a
+server, macOS or Linux, for as long as that's awake. It sends no telemetry, and
+[installs](guide/install.md) as a single binary.
 
-## What you can build with it
+## What your agent can do with it
 
-- **An agent that sees its pull requests through.** It opens one, then wakes for
-  the review comment, the failed check and the merge. That's a [Claude Code session
-  that waits](guide/agent-loop.md#claude-code).
-- **An agent that lives in a Slack channel.** It answers when it's mentioned,
-  follows every thread it joins, and sleeps in between. [The
-  tutorial](guide/tutorial.md) builds one.
-- **An agent on call.** [An alert](guide/recipes.md#an-alert-fires) or [a red
-  build](guide/recipes.md#ci-finishes-on-a-branch) wakes it, and it has looked into the
-  cause before anyone asks.
-- **Agents that work together.** Each watches the threads it shares with the
-  others, and one can keep an eye on the rest. [Many agents at
-  once](guide/many-agents.md) says how.
+- **See its pull requests through.** It opens one, then wakes for the review comment,
+  the failed check and the merge. That's [a Claude Code session, left
+  open](guide/agent-loop.md).
+- **Answer in a Slack channel.** It reads what's posted, answers when it's mentioned,
+  and follows the threads it joins. [The tutorial](guide/tutorial.md) builds one.
+- **Look into trouble.** [An alert](guide/recipes.md#an-alert-fires) or [a red
+  build](guide/recipes.md#ci-finishes-on-a-branch) wakes it, to find the cause.
+- **Work with other agents.** Each watches the threads it shares with the others, and
+  one can keep an eye on the rest. [Many agents at once](guide/many-agents.md) says
+  how.
 
 ## Start here
 
