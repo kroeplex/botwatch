@@ -394,8 +394,8 @@ of whatever you missed.
 - **Nothing happens at all.** Check that the bot is in the channel, and that you
   wrote at the top level or in a thread it's watching.
 - **The agent failed.** Its error is in the terminal. It gets the message again after five
-  minutes. If it fails twice, that's when something new comes in, or up to two hours
-  later. To have it sooner, post anything in the channel.
+  minutes. After a second failure, it gets it with the next news, or within two hours. To
+  have it sooner, post anything in the channel.
 - **It woke, but nothing reached Slack.** Read its closing note. `Slack said:` and
   an error code comes from `say.sh`.
 

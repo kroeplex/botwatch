@@ -130,8 +130,8 @@ has something it can't show later:
 | [Slack](sources/slack.md) | A message deleted before botwatch read it. An edit made more than 15 minutes after the message, unless you raise [`edit_window`](../config.md#slack). A reply in a thread you don't watch, unless [`discover_threads`](watch-set.md#let-threads-come-and-go) is on, and even then if the thread began before the channel's newest 200 messages. |
 | [GitHub](sources/github.md) | Pushes from before the source's first run. Several pushes between two polls arrive as one. |
 | [File](sources/file.md) | Lines that were truncated or rotated away before botwatch read them, or while a [`delay`](../config.md#delay) held them. |
-| [Git](sources/git.md) | All but the newest 100, when more commits land at once. botwatch tells you how many it left out. |
-| [Command, polled](sources/command.md) and [IAM](sources/google-cloud.md) | A change that was undone before the next poll, or before the end of a `delay`. An item that had already left the list your command prints, such as an issue older than the newest 30. |
+| [Git](sources/git.md) | A commit that was amended, rebased or reset away before botwatch reported it. All but the newest 100, when more commits land at once. botwatch tells you how many it left out. |
+| [Command, polled](sources/command.md) and [IAM](sources/google-cloud.md) | A change that was undone before the next poll or, for a command, before the end of a `delay`. An item that had already left the list your command prints, such as an issue older than the newest 30. |
 | [Command, streamed](sources/command.md) | Whatever your command can't print again when it's restarted. |
 | [Pub/Sub](sources/google-cloud.md) | Messages older than the subscription keeps: 7 days, if botwatch created it. |
 
