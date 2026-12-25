@@ -2,6 +2,12 @@
 
 **Let your AI agent sleep until something actually happens.**
 
+> [!IMPORTANT]
+> **New here? Start with the [1.0 beta](https://github.com/kroeplex/botwatch/tree/v1#readme)**
+> and its [user guide](https://kroeplex.github.io/botwatch/). It's a rewrite in
+> Rust that installs as a single binary. The rest of this page describes 0.16,
+> the Python version, which takes fixes only.
+
 An agent that reacts to the outside world, such as Slack channels and threads,
 GitHub pull requests, another agent's transcript, commits landing on a branch,
 alerts arriving on a Pub/Sub subscription, access landing on a Google Cloud
