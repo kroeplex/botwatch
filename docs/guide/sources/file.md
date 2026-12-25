@@ -110,8 +110,8 @@ beginning. The next record it reports comes after a
 [`file.rewound`](../../events.md#filerewound), which tells the agent that the file
 started over.
 
-Lines that botwatch hadn't read by then are gone, so don't rotate a file while
-nothing is watching it.
+Lines that botwatch hadn't reported by then are gone, including any that a `delay` was
+holding. So don't rotate a file while nothing is watching it.
 
 ## Make your own inbox
 

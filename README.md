@@ -67,7 +67,7 @@ wake-up call. [Connect your agent](docs/guide/agent-loop.md) has the script to c
   public endpoint or message broker: only a config file, a state file and a process
   that exits.
 - **One wait covers everything,** and a burst of events is one wake.
-- **It never loses an event it has seen.** Each one is saved, and printed again
+- **It never loses an event it has reported.** Each one is saved, and printed again
   until your agent acknowledges it, so one can arrive twice.
 - **It isn't** a high-throughput event pipeline, or a hosted service. It works
   only while its machine is awake, and hears of most things within seconds to a

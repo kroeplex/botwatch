@@ -30,7 +30,7 @@ something to read.
 - a hosted service, or something that works while your machine is off;
 - an answer in milliseconds, or thousands of events a second. Expect
   [seconds to a minute](runs.md#how-soon-you-hear-about-something);
-- exactly-once delivery. botwatch never loses an event it has seen, but it can
+- exactly-once delivery. botwatch never loses an event it has reported, but it can
   [show you one twice](delivery.md).
 
 ## What polling costs

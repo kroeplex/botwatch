@@ -269,6 +269,9 @@ happened in between. The `error` says why:
   GitHub gives the same answer for both.
 - `…: HTTP 401: Bad credentials`\
   `GITHUB_TOKEN` is wrong, expired or revoked.
+- `…: HTTP 403: …`, on a pull request\
+  The token lacks a permission, or is a fine-grained one, which can't read checks.
+  [Use another kind](sources/github.md#get-a-token).
 - `not a regular file: /home/me/logs`\
   The path is a directory. Name one file.
 - `…: fatal: not a git repository …`\

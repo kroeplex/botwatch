@@ -114,8 +114,8 @@ subscription.
 
 ### Filter what rules can't
 
-`jq` can test anything in an event. This wakes the agent for a channel message only if
-it mentions the agent or a keyword, and still for everything in the threads it watches.
+`jq` can test anything in an event. This wakes the agent for a channel message only when it's
+mentioned, or for a keyword, and still for everything in the threads it watches.
 Give it to [`wait.sh`](agent-loop.md#write-the-wait) as its `filter`:
 
 ```bash

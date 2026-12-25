@@ -153,6 +153,8 @@ For `file`, `git`, `pubsub` and `command`. A duration, `0s` by default.
 
 Batches a busy source into fewer wakes. The source holds what it finds, and
 reports it all `delay` after the first event. Later events never push that back.
+What has gone from a file, a git ref or a polled command's output by then isn't
+reported.
 The deadline is saved in the state file, so it holds even if another source ends
 the run first.
 
