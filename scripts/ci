@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 ##
 ## `scripts/ci`: Run the full CI suite locally (cargo fmt, clippy, the tests,
-## the design specs, the conformance suite and the issue index check).
+## the design specs, the conformance suite, the issue index check and the docs).
 ##
 ## This is the *local* convenience runner; GitHub CI runs each check as its own
 ## job (see `.github/workflows/ci.yml`).  Any extra arguments are forwarded to
@@ -63,6 +63,14 @@ _check_issue_index() {
   ./scripts/render_issues --check
 }
 
+_check_docs() {
+  if type -P mdbook lychee > /dev/null; then
+    ./scripts/docs
+  else
+    base::log_warning 'Skipping the docs: run `brew install mdbook lychee` to check them.'
+  fi
+}
+
 _main() {
   cd "${BASE__ROOT_DIR}"
   ## `set -e` stops at the first failing step. Don't wrap the steps in a
@@ -75,6 +83,7 @@ _main() {
   _run_specs
   _run_conformance
   _check_issue_index
+  _check_docs
 
   base::show_banner 'Done.'
 }

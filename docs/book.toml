@@ -1,0 +1,34 @@
+[book]
+title = "botwatch"
+description = "Let your AI agent sleep until something actually happens."
+language = "en"
+src = "."
+
+[build]
+build-dir = "../target/site"
+create-missing = false
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "navy"
+additional-css = ["theme/site.css"]
+additional-js = ["theme/site.js", "theme/widgets.js"]
+site-url = "/botwatch/" # where 404.html finds its styles; every other page uses relative links
+git-repository-url = "https://github.com/kroeplex/botwatch"
+edit-url-template = "https://github.com/kroeplex/botwatch/edit/v1/docs/{path}"
+no-section-label = true
+
+[output.html.print]
+enable = false
+
+[output.html.playground]
+runnable = false
+
+[output.html.fold]
+enable = false
+
+[output.html.search]
+limit-results = 20
+use-boolean-and = true
+boost-title = 3
+boost-hierarchy = 2

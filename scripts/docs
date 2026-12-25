@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+##
+## `scripts/docs`: Build the documentation site, and check its links.
+##
+## Usage:
+##   scripts/docs           build the site into `target/site` and check every link
+##   scripts/docs serve     serve it at http://localhost:3000, rebuilt on every save
+##
+## Needs `mdbook`, and `lychee` for the links: `brew install mdbook lychee`. The
+## conformance suite checks the configs the docs show; `docs/maintaining.md` has the rest.
+##
+
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/base.sh"
+
+_build_site() {
+  base::show_banner 'Building the site ...'
+  mdbook build docs
+}
+
+_check_links() {
+  ##
+  ## Check that every local link and anchor resolves, both in the Markdown, as GitHub
+  ## shows it, and in the built site.
+  ##
+  ## Links to other sites aren't checked, so this can't fail for a reason outside the
+  ## repository. Nor is `404.html`: its links start at the site's root, which a server
+  ## decides.
+  ##
+  base::show_banner 'Checking the links ...'
+  lychee --offline --include-fragments --no-progress -- README.md 'docs/**/*.md'
+  lychee --offline --include-fragments --no-progress --exclude-path '/404\.html$' \
+    -- 'target/site/**/*.html'
+}
+
+_main() {
+  cd "${BASE__ROOT_DIR}"
+
+  case "${1:-check}" in
+    check)
+      _build_site
+      _check_links
+      ;;
+    serve)
+      mdbook serve --open docs
+      ;;
+    *)
+      base::abort 'Usage: scripts/docs [check|serve]'
+      ;;
+  esac
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  _main "$@"
+fi
