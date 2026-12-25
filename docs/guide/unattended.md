@@ -2,7 +2,15 @@
 
 An agent that waits with botwatch can run for days with nobody watching. This
 page is about keeping it going that long, and about who gets to tell it what to
-do while you're away.
+do while you're away. Before you leave:
+
+1. [Filter out](#events-are-input-not-instructions) whoever you don't trust.
+2. [Keep the tokens](#give-it-less-to-misuse) out of the agent's reach, and allow it only
+   narrow scripts.
+3. [Refuse whatever you haven't allowed](#dont-let-it-stop-at-a-question), so that it
+   never stops at a question.
+4. [Run it as a service](#where-to-run-it), which starts again by itself.
+5. [Check on it](#know-that-its-alive) from outside.
 
 ## Where to run it
 
@@ -66,15 +74,15 @@ service also needs `loginctl enable-linger`, or it stops when you log out.
 | The last `seq` | Gone with whatever held it. Use `--ack 0`, which acknowledges nothing |
 | The agent's context | Up to the agent. Claude Code keeps the conversation, and `claude --continue` reopens it. A script's agent starts afresh |
 
-The first run after a restart prints what was never acknowledged, then what happened while
-nothing was running. A few things [can still slip
+The first run after a restart prints what was never acknowledged, then what happened
+while nothing was running. A few things [can still slip
 past](delivery.md#lost-events-what-can-still-slip-past).
 
 ## Laptops that sleep
 
 Sleep is safe, but nothing gets through until the machine wakes. The run
-carries on where it was and catches up at its next poll. Its timeouts count only the time awake, so have the agent check real deadlines
-against the clock. To keep a Mac awake while it's plugged in, start the loop as
+carries on where it was and catches up at its next poll. Its timeouts count only the
+time awake, so have the agent check real deadlines against the clock. To keep a Mac awake while it's plugged in, start the loop as
 `caffeinate -is ./loop.sh`.
 
 ## Know that it's alive
@@ -93,9 +101,13 @@ nobody acknowledged them: when the agent starts waiting again, its run replaces 
 stray one and prints them. But until then, nobody hears of them, and `peek` sees a
 healthy wait. So have the same check make sure that the agent itself is running.
 
-**Tokens that expire** need care too. A run keeps the ones it started with. `wait.sh`
-loads the file again for each run, so refresh the tokens there, and keep the
-`quiet_timeout` shorter than their life.
+**Nor does `peek` notice a token that stops working** while a run is waiting. The agent
+hears of it when the run ends, but if it would tell you with that same token, you never
+will. So have the check also look for new `ERROR source` lines in `loop.log`.
+
+**If a token expires by design,** refresh it in the file that `wait.sh` loads for each
+run, and keep the `quiet_timeout` shorter than its life, since a run keeps the one it
+started with.
 
 ## When the conversation gets long
 
@@ -160,23 +172,25 @@ Then narrow down who can make it act.
 
   ```bash
   filter='select(
-    (.event.type | startswith("botwatch."))
+    (.event.type | startswith("botwatch.") or . == "github.state_changed")
     or ("\(.event.type) \(.event.user)" | IN(
       "slack.message_posted U0456ABC",
       "slack.message_edited U0456ABC",
       "github.comment_posted monalisa",
-      "github.review_submitted monalisa",
-      "github.state_changed monalisa"
+      "github.review_submitted monalisa"
     ))
   )'
   ```
 
-  Copy each ID and login from the `user` of a real event, since capitals count here. The
-  agent never sees anything else, with one side effect: while a source is broken, every
-  run reports that, so a stranger's message can wake the agent with the report.
+  It also lets through botwatch's own reports, and a pull request being merged or closed.
+  Copy each ID and login from the `user` of a real event, since capitals count here.
+
+  The agent never sees anything else. But while a source is broken, every run reports
+  that, so a stranger's message can wake the agent with the report.
 - **Then add what you miss,** and only that:
     - **Your other agents.** List each one's Slack user ID, as for a person. For an
-      inbox, add a line such as `or .source == "file:/home/me/agents/inbox.jsonl"`.
+      inbox, add a line before the last `)`, such as
+      `or .source == "file:/home/me/agents/inbox.jsonl"`.
     - **`github.checks_concluded`,** which has no `user`, so it's listed as
       `"github.checks_concluded null"`. Whoever can push to the pull request can rename
       its checks.
@@ -184,7 +198,8 @@ Then narrow down who can make it act.
       replied. The `user` of a `github.head_changed` is the commit's committer, which is
       whoever the commit says. So neither proves who did it.
 - **Ask who chose the words** in whatever you let through. On a public repository, a
-  stranger can write an issue's title, a commit message and a file's name.
+  stranger can write an issue's title, a commit message and a file's name. And when a
+  command fails, botwatch's report quotes what it wrote to stderr.
 - **Remember what trusted people pass on.** A colleague's "can you look at this
   issue?" is a fair request. The issue is still a stranger's text.
 

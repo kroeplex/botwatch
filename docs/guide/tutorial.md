@@ -314,8 +314,11 @@ wake_agent() {
 ack=0
 while true; do
   events=$(./wait.sh "$ack") || exit
-  until wake_agent <<<"$events"; do sleep 300; done
-  ack=$(jq -s last.seq <<<"$events")
+  if wake_agent <<<"$events"; then
+    ack=$(jq -s last.seq <<<"$events")
+  else
+    sleep 300
+  fi
 done
 ```
 

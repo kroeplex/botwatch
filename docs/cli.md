@@ -426,7 +426,7 @@ Each source has:
 - **Don't edit it.** A run that finds its state file changed exits 2.
 - **It holds message text,** for the events you haven't acknowledged, so keep it
   as private as what you watch.
-- **If you delete it,** what your agent hadn't acknowledged is gone, and every source
+- **If you delete or empty it,** what your agent hadn't acknowledged is gone, and every source
   starts again: from now, or from its [`start_after`](config.md#start_after), which
   brings back old events as if they were new.
 

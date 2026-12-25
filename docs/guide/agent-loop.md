@@ -273,8 +273,11 @@ wake_agent() {
 ack=0
 while true; do
   events=$(./wait.sh "$ack") || exit
-  until wake_agent <<<"$events"; do sleep 300; done
-  ack=$(jq -s last.seq <<<"$events")
+  if wake_agent <<<"$events"; then
+    ack=$(jq -s last.seq <<<"$events")
+  else
+    sleep 300
+  fi
 done
 ```
 
@@ -282,9 +285,10 @@ Put any agent in `wake_agent`. This one is Claude Code, which starts afresh at e
 wake. [The tutorial](tutorial.md) builds a whole agent on this loop: its instructions,
 the scripts it answers with, what it's allowed to do, and one conversation that lasts.
 
-- **If the agent fails, it gets another try** every five minutes, until it works. If the
-  loop itself is stopped, the events weren't acknowledged. The next `./loop.sh` hands them
-  over again, at the latest when its first run ends.
+- **If the agent fails,** its events aren't acknowledged, so it gets them again five
+  minutes later, marked as replays, with anything newer. If it fails once more, they come
+  back with the next news, or when a run ends. So do the events of a loop that was
+  stopped, once you start it again.
 - **If botwatch fails, the loop stops** with the same [exit
   status](runs.md#how-a-run-can-end): 2 for something to fix, or 143 when a newer run
   has taken over.
@@ -318,10 +322,12 @@ async def main() -> None:
     ack = 0
     while True:
         records = await wait_for_events(ack)
-        if records:
-            while not await handle(records):  # your agent: whether it dealt with them
-                await asyncio.sleep(300)
+        if not records:
+            continue
+        if await handle(records):  # your agent: whether it dealt with them
             ack = records[-1]["seq"]
+        else:
+            await asyncio.sleep(300)
 
 
 asyncio.run(main())
