@@ -7,6 +7,7 @@ Conventions and how to write a good issue: **[the shared issue tracker guide](ht
 
 | # | Title | Kind | Status |
 |---|---|---|---|
+| [0028](0028.md) | (reserved) End the wait when a source fails | Enhancement | Open |
 | [0027](0027.md) | (reserved) Wait with one command, so callers needn't wrap runs in a loop of their own | RFC | Open |
 | [0026](0026.md) | Rewrite botwatch in Rust | RFC | Open |
 | [0025](0025.md) | Watch a command's output as a source | RFC | Resolved |
