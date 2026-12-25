@@ -876,6 +876,16 @@ mod tests {
     }
 
     impl Shared {
+        /// Waits for the writer's thread to end, having written what was queued, since a
+        /// stopped run doesn't.
+        async fn settle(&self) {
+            let deadline = tokio::time::Instant::now() + HOLD;
+
+            while Arc::strong_count(&self.0) > 1 && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+
         fn records(&self) -> Vec<Record> {
             let text = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
 
@@ -1634,6 +1644,8 @@ mod tests {
         )
         .await
         .unwrap();
+
+        out.settle().await;
 
         HeldUp {
             outcome,
