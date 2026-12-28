@@ -268,13 +268,14 @@ fn full_defaults(config: &Config) -> Value {
     Value::Object(types)
 }
 
-/// The command that prints the token of the type `kind`, as the config writes it, if it gives
-/// one.
+/// The command that prints the token of the type `kind`, as the config writes it, if it
+/// gives one.
 fn token_command<'config>(config: &'config Config, kind: &str) -> Option<&'config Value> {
     config.tokens.as_ref()?.get(kind)
 }
 
-/// The config's token commands, by each type that reads a token, as `show --json` writes them.
+/// The config's token commands, by each type that reads a token, as `show --json` writes
+/// them.
 fn full_tokens(config: &Config) -> Value {
     let commands: Map<String, Value> = types::TOKENS
         .iter()

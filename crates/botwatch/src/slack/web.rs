@@ -35,8 +35,9 @@ const FAILING: [&str; 3] = ["fatal_error", "internal_error", "service_unavailabl
 /// The code of an `ok: false` answer that says the call is rate limited.
 const RATE_LIMITED: &str = "ratelimited";
 
-/// The codes of an `ok: false` answer that refuse the call's token, as one that has expired,
-/// been revoked or belongs to an account that's gone, which another token may put right.
+/// The codes of an `ok: false` answer that refuse the call's token, as one that has
+/// expired, been revoked or belongs to an account that's gone, which another token may
+/// put right.
 const REFUSED: [&str; 5] = [
     "account_inactive",
     "invalid_auth",
@@ -108,8 +109,8 @@ pub struct WebApi {
 }
 
 impl WebApi {
-    /// The API at `base_url`, or else Slack's own, called with a token of `tokens`, each call
-    /// retrying the API failing within `budget`.
+    /// The API at `base_url`, or else Slack's own, called with a token of `tokens`, each
+    /// call retrying the API failing within `budget`.
     pub fn new(tokens: Tokens, base_url: Option<&str>, budget: Budget) -> Result<Self, HttpError> {
         Ok(Self {
             http: http::client(TIMEOUT, TIMEOUT)?,

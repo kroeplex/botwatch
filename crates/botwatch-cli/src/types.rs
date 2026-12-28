@@ -1,6 +1,7 @@
 //! The source types this botwatch knows of: the closed set it registers with the library,
 //! with the tokens they read from the environment, unless the config names a command that
-//! prints one, and each source read as its type reads it, for the editing commands and `show`.
+//! prints one, and each source read as its type reads it, for the editing commands and
+//! `show`.
 
 use anyhow::Context;
 use anyhow::ensure;
@@ -85,9 +86,10 @@ fn read_budget() -> anyhow::Result<Budget> {
     Ok(budget)
 }
 
-/// The source types botwatch runs, each with the token it reads, if set, and as services the
-/// Pub/Sub engine its Pub/Sub sources need and the process supervisor its command sources and
-/// token commands need. The doorbell's service is a run's to register, once its config sets one.
+/// The source types botwatch runs, each with the token it reads, if set, and as services
+/// the Pub/Sub engine its Pub/Sub sources need and the process supervisor its command
+/// sources and token commands need. The doorbell's service is a run's to register, once
+/// its config sets one.
 pub fn registry() -> anyhow::Result<Registry> {
     let budget = read_budget()?;
 
@@ -124,8 +126,8 @@ fn watches(config: &Config, kind: &str) -> bool {
     config.sources().iter().any(|source| source.kind() == kind)
 }
 
-/// Checks that the token each of `config`'s sources reads is set, or that a command prints it,
-/// for a run or a peek.
+/// Checks that the token each of `config`'s sources reads is set, or that a command
+/// prints it, for a run or a peek.
 pub fn check_tokens(config: &Config) -> anyhow::Result<()> {
     let commands = config.token_commands()?;
 

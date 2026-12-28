@@ -1,9 +1,7 @@
-//! The token a source type's calls carry: a fixed one, such as the environment's, or the one
-//! that a command prints, as a config's `tokens` names it. The command runs at the first call
-//! that needs the token, and again once the service refuses it, so a run goes on through as
-//! many tokens as expire. A type's sources share each run of its command, a failed one
-//! included. What the command prints to stdout goes into a call's `Authorization` alone: never
-//! into an error, a log or an event.
+//! The token a source type's calls carry: a fixed one, such as the environment's, or the
+//! one that a command prints, as a config's `tokens` names it, run again once the service
+//! refuses the last, and shared by the type's sources. What the command prints to stdout
+//! goes into a call's `Authorization` alone: never into an error, a log or an event.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -37,18 +35,18 @@ const KEY: &str = "tokens";
 /// How long a command may take to print its token before it's stopped, failing the call.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The command that prints a type's token, as a config's `tokens` gives it: a program and its
-/// arguments, run without a shell.
+/// The command that prints a type's token, as a config's `tokens` gives it: a program and
+/// its arguments, run without a shell.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TokenCommand(Vec<String>);
 
 impl TokenCommand {
-    /// The command `written` gives the type `kind`. A refusal names the key alone, since what's
-    /// written there may be a token, pasted by mistake.
+    /// The command `written` gives the type `kind`. A refusal names the key alone, since
+    /// what's written there may be a token, pasted by mistake.
     fn read(kind: &str, written: &Value) -> Result<Self, InvalidSetting> {
-        Vec::<String>::deserialize(written)
-            .ok()
-            .filter(|argv| !argv.is_empty() && argv.iter().all(|argument| !argument.contains('\0')))
+        let argv: Option<Vec<String>> = Vec::deserialize(written).ok();
+
+        argv.filter(|argv| !argv.is_empty() && argv.iter().all(|argument| !argument.contains('\0')))
             .map(Self)
             .ok_or_else(|| {
                 InvalidSetting(format!(
@@ -59,10 +57,11 @@ impl TokenCommand {
     }
 }
 
-/// The commands `written`, a config's `tokens`, gives, by the type whose token each prints.
-pub(crate) fn read_commands(
-    written: &Value,
-) -> Result<BTreeMap<String, TokenCommand>, InvalidSetting> {
+/// The commands a config's `tokens` gives, by the type whose token each prints.
+pub type TokenCommands = BTreeMap<String, TokenCommand>;
+
+/// The commands that `written`, a config's `tokens`, gives.
+pub(crate) fn read_commands(written: &Value) -> Result<TokenCommands, InvalidSetting> {
     let by_type = written.as_object().ok_or_else(|| {
         InvalidSetting(format!(
             "{KEY} maps each service to the command that prints its token, such as \
@@ -76,12 +75,9 @@ pub(crate) fn read_commands(
         .collect()
 }
 
-/// Checks that every type `commands` names is one of `kinds`, the types whose sources read a
-/// token.
-pub(crate) fn check_kinds(
-    commands: &BTreeMap<String, TokenCommand>,
-    kinds: &[&str],
-) -> Result<(), InvalidSetting> {
+/// Checks that every type `commands` names is one of `kinds`, the types whose sources
+/// read a token.
+pub(crate) fn check_kinds(commands: &TokenCommands, kinds: &[&str]) -> Result<(), InvalidSetting> {
     match commands.keys().find(|kind| !kinds.contains(&kind.as_str())) {
         Some(kind) => Err(InvalidSetting(format!(
             "{KEY}.{kind}: a token command is for one of {}",
@@ -101,21 +97,32 @@ pub(crate) fn needs<S>(configs: &Configs<S>) -> Needs {
         .collect()
 }
 
-/// Why a command printed no token to use, naming the config's key and the command's program,
+/// Why a command gave no token to use, naming the config's key and the command's program,
 /// and never what it printed to stdout.
 #[derive(Clone, Debug, thiserror::Error)]
-#[error("{message}")]
-pub struct TokenError {
-    message: String,
-    is_outage: bool,
+pub enum TokenError {
+    /// The command ran, and failed or printed no usable token.
+    #[error("{key}: {program}: {reason}")]
+    Unprinted {
+        key: String,
+        program: String,
+        reason: String,
+    },
+
+    /// The command couldn't be run, such as one that isn't installed.
+    #[error("{key}: {error}")]
+    Unrunnable {
+        key: String,
+        error: Arc<CommandError>,
+    },
 }
 
 impl TokenError {
-    /// Whether the command ran and gave no token, which it may yet do, so that a source polls
-    /// again rather than failing. One that can't be started fails the source, as a command
-    /// source's does.
+    /// Whether the command ran and gave no token, which it may yet do, so that a source
+    /// polls again rather than failing. One that can't be started fails the source, as a
+    /// command source's does.
     pub fn is_outage(&self) -> bool {
-        self.is_outage
+        matches!(self, Self::Unprinted { .. })
     }
 }
 
@@ -132,8 +139,8 @@ pub enum CallError {
 }
 
 /// The token in `output`, what a command printed to stdout: all of it but the whitespace
-/// around it. Fails, saying what's wrong and not what was printed, unless that's one line of
-/// printable ASCII without spaces, as a bearer token is.
+/// around it. Fails, saying what's wrong and not what was printed, unless that's one line
+/// of printable ASCII without spaces, as a bearer token is.
 fn read_token(output: &str) -> Result<Arc<str>, &'static str> {
     let token = output.trim();
 
@@ -171,8 +178,8 @@ pub struct Printed {
     /// share the failure.
     retry_after: Duration,
 
-    /// The command's last run, behind a lock held while it runs, so that the calls that need
-    /// a token meanwhile wait to share it.
+    /// The command's last run, behind a lock held while it runs, so that the calls that
+    /// need a token meanwhile wait to share it.
     last: Mutex<Option<Ended>>,
 }
 
@@ -181,28 +188,29 @@ impl Printed {
     async fn run(&self) -> Result<Arc<str>, TokenError> {
         let Invocation { key, argv, .. } = &self.invocation;
 
-        let outage = |reason: &str| TokenError {
-            message: format!("{key}: {}: {reason}", argv[0]),
-            is_outage: true,
+        let unprinted = |reason: String| TokenError::Unprinted {
+            key: key.clone(),
+            program: argv[0].clone(),
+            reason,
         };
 
         let output = command::run_command(&self.invocation, &self.supervisor)
             .await
             .map_err(|error| match error {
-                CommandError::Failed(reason) => outage(&reason),
-                error => TokenError {
-                    message: format!("{key}: {error}"),
-                    is_outage: false,
+                CommandError::Failed(reason) => unprinted(reason),
+                error => TokenError::Unrunnable {
+                    key: key.clone(),
+                    error: Arc::new(error),
                 },
             })?;
 
-        read_token(&output).map_err(outage)
+        read_token(&output).map_err(|reason| unprinted(reason.to_owned()))
     }
 
-    /// The token to call with: the last one printed, unless it's `refused`, the one the
-    /// service refused, and otherwise what the command prints now, which can be the same one
-    /// again.
-    async fn token(&self, refused: Option<&Token>) -> Result<Token, TokenError> {
+    /// Fetches the token to call with: the last one printed, unless it's `refused`, the
+    /// one the service refused, and otherwise what the command prints now, which can be
+    /// the same one again.
+    async fn fetch(&self, refused: Option<&Token>) -> Result<Token, TokenError> {
         let mut last = self.last.lock().await;
 
         let is_shared = |ended: &Ended| match &ended.printed {
@@ -228,6 +236,24 @@ impl Printed {
         token
     }
 
+    /// Fetches the token to go on with in place of `refused`, for a call that the service
+    /// first refused at `refused_at`, or `None` if the command has no better one.
+    async fn replace(
+        &self,
+        refused: &Token,
+        refused_at: Instant,
+    ) -> Result<Option<Token>, TokenError> {
+        // A token printed since the first refusal is as new as they come. An older one,
+        // which another source's call had fetched, may have expired in its turn.
+        let next = if refused.printed_at >= refused_at {
+            None
+        } else {
+            Some(self.fetch(Some(refused)).await?)
+        };
+
+        Ok(next.filter(|next| next.text != refused.text))
+    }
+
     /// As [`Tokens::send`] says.
     async fn send(
         &self,
@@ -236,32 +262,25 @@ impl Printed {
         budget: Budget,
         is_refused: fn(&Response) -> bool,
     ) -> Result<Response, CallError> {
-        let mut token = self.token(None).await?;
+        let mut token = self.fetch(None).await?;
         let mut refused_at = None;
 
         loop {
             let copy = request.try_clone().ok_or(HttpError::Unrepeatable)?;
             let response = http::send_within(copy.bearer_auth(&token.text), retry, budget).await?;
 
-            if !is_refused(&response) {
-                break Ok(response);
+            let next = if is_refused(&response) {
+                let refused_at = *refused_at.get_or_insert_with(Instant::now);
+
+                self.replace(&token, refused_at).await?
+            } else {
+                None
+            };
+
+            match next {
+                Some(next) => token = next,
+                None => break Ok(response),
             }
-
-            // A token printed since the first refusal is as new as they come. An older one,
-            // which another source's call had fetched, may have expired in its turn.
-            let is_newest = token.printed_at >= *refused_at.get_or_insert_with(Instant::now);
-
-            if is_newest {
-                break Ok(response);
-            }
-
-            let next = self.token(Some(&token)).await?;
-
-            if next.text == token.text {
-                break Ok(response);
-            }
-
-            token = next;
         }
     }
 }
@@ -276,9 +295,10 @@ pub enum Tokens {
 }
 
 impl Tokens {
-    /// The token of the type `kind`: the one its command prints, if `configs` have one, run in
-    /// their directory under the run's process supervisor, among `services`, and otherwise
-    /// `fixed`. The command runs again no sooner than `retry_after` after it fails.
+    /// The token of the type `kind`: the one its command prints, if `configs` have one,
+    /// run in their directory under the run's process supervisor, among `services`, and
+    /// otherwise `fixed`. The command runs again no sooner than `retry_after` after it
+    /// fails.
     pub(crate) fn of<S>(
         kind: &str,
         fixed: &str,
@@ -306,10 +326,10 @@ impl Tokens {
         Ok(tokens)
     }
 
-    /// Sends `request` with the token, as [`http::send_within`] does. If `is_refused` says the
-    /// response refuses a token that a command printed, the command runs again, and the
-    /// request is sent with the token it prints then; the response is the refusal if that's
-    /// the same token, or is refused too.
+    /// Sends `request` with the token, as [`http::send_within`] does. If `is_refused`
+    /// says the response refuses a token that a command printed, the command runs again,
+    /// and the request is sent with the token it prints then; the response is the refusal
+    /// if that's the same token, or is refused too.
     pub(crate) async fn send(
         &self,
         request: RequestBuilder,
@@ -341,6 +361,9 @@ mod tests {
     /// How long after a failure the tests' commands can run again.
     const RETRY_AFTER: Duration = Duration::from_secs(60);
 
+    /// A command that prints `token-1`, then `token-2`, and so on, a run each.
+    const COUNTING: &str = "echo run >> runs; echo token-$(($(wc -l < runs)))";
+
     /// The default rules, which don't retry a 401.
     struct Rules;
 
@@ -363,11 +386,8 @@ mod tests {
         }
     }
 
-    /// A command that prints `token-1`, then `token-2`, and so on, a run each.
-    const COUNTING: &str = "echo run >> runs; echo token-$(($(wc -l < runs)))";
-
-    /// A server that accepts calls with `token` alone, refusing others with a 401, which one
-    /// with `token-1` gets after half a second.
+    /// A server that accepts calls with `token` alone, refusing others with a 401, which
+    /// one with `token-1` gets after half a second.
     async fn accepting(token: &str) -> MockServer {
         let server = MockServer::start().await;
 
@@ -412,11 +432,11 @@ mod tests {
 
     /// The clock is paused, so it moves on to the timeout at once.
     #[tokio::test(start_paused = true)]
-    async fn token_is_an_outage_for_a_command_still_running_after_30_seconds() {
+    async fn fetch_is_an_outage_for_a_command_still_running_after_30_seconds() {
         let directory = tempfile::tempdir().unwrap();
         let printed = printed(directory.path(), "echo token-1; exec sleep 60");
 
-        let error = printed.token(None).await.err().unwrap();
+        let error = printed.fetch(None).await.err().unwrap();
 
         assert!(error.is_outage());
         assert_eq!(
@@ -425,19 +445,19 @@ mod tests {
         );
     }
 
-    /// While a call waits on its answer, the token it was made with can be replaced for another
-    /// call, and the replacement expire in its turn.
+    /// While a call waits on its answer, the token it was made with can be replaced for
+    /// another call, and the replacement expire in its turn.
     #[tokio::test]
     async fn send_goes_past_a_replacement_that_expired_while_it_waited() {
         let directory = tempfile::tempdir().unwrap();
         let printed = printed(directory.path(), COUNTING);
         let server = accepting("token-3").await;
-        let first = printed.token(None).await.ok().unwrap();
+        let first = printed.fetch(None).await.ok().unwrap();
 
         let (status, second) = tokio::join!(call(&printed, &server), async {
             tokio::time::sleep(Duration::from_millis(100)).await;
 
-            printed.token(Some(&first)).await
+            printed.fetch(Some(&first)).await
         });
 
         assert_eq!(&*second.ok().unwrap().text, "token-2");

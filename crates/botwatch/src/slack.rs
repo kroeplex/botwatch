@@ -332,8 +332,9 @@ enum Access {
     /// Through this API.
     Given(Arc<dyn SlackApi>),
 
-    /// Through the Web API at a base URL, or else Slack's own, with a token, unless the config
-    /// names a command that prints one, each call retrying the API failing within a budget.
+    /// Through the Web API at a base URL, or else Slack's own, with a token, unless the
+    /// config names a command that prints one, each call retrying the API failing within
+    /// a budget.
     Web {
         token: String,
         base_url: Option<String>,
@@ -355,9 +356,9 @@ impl SlackType {
         }
     }
 
-    /// The type, calling the Web API at `base_url`, or else Slack's own, with `token`, unless
-    /// the config names a command that prints one, each call retrying the API failing within
-    /// `budget`.
+    /// The type, calling the Web API at `base_url`, or else Slack's own, with `token`,
+    /// unless the config names a command that prints one, each call retrying the API
+    /// failing within `budget`.
     pub fn web(token: String, base_url: Option<String>, budget: Budget) -> Self {
         Self {
             access: Access::Web {
@@ -408,11 +409,12 @@ impl SlackType {
         Ok(api)
     }
 
-    /// Builds the sources `configs` describe, each resolved, calling Slack through `api`, from
-    /// `stored`, the stored Slack states by key, for `policy`: one look each for a peek. Each
-    /// listens on `doorbell`, if given, for its view. A top level that discovers threads skips
-    /// its conversation's watched threads, and starts from the positions of the threads just
-    /// removed, whose states are kept until it has saved its starting checkpoint.
+    /// Builds the sources `configs` describe, each resolved, calling Slack through `api`,
+    /// from `stored`, the stored Slack states by key, for `policy`: one look each for a
+    /// peek. Each listens on `doorbell`, if given, for its view. A top level that
+    /// discovers threads skips its conversation's watched threads, and starts from the
+    /// positions of the threads just removed, whose states are kept until it has saved
+    /// its starting checkpoint.
     fn sources(
         api: Arc<dyn SlackApi>,
         configs: &[SlackConfig],

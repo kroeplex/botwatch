@@ -779,9 +779,9 @@ pub struct GitHubType {
 }
 
 impl GitHubType {
-    /// The type whose sources read with `token`, unless the config names a command that prints
-    /// one, from the API at `base_url`, or else GitHub's, each call retrying GitHub failing
-    /// within `budget`.
+    /// The type whose sources read with `token`, unless the config names a command that
+    /// prints one, from the API at `base_url`, or else GitHub's, each call retrying
+    /// GitHub failing within `budget`.
     pub fn new(token: String, base_url: Option<String>, budget: Budget) -> Self {
         Self {
             token,

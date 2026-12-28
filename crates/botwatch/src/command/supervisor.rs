@@ -151,15 +151,16 @@ pub(super) async fn stop(processes: &mut [Process]) -> std::io::Result<()> {
     reaped
 }
 
-/// The process supervisor, shared by the sources it serves: it holds the commands they've left
-/// running, sent SIGTERM, to finish stopping as it closes.
+/// The process supervisor, shared by the sources it serves: it holds the commands they've
+/// left running, sent SIGTERM, to finish stopping as it closes.
 #[derive(Clone, Default)]
 pub struct Supervisor {
     adopted: Arc<Mutex<Vec<Process>>>,
 }
 
 impl Supervisor {
-    /// The run's supervisor, among its started `services`, for the type `kind`, which needs it.
+    /// The run's supervisor, among its started `services`, for the type `kind`, which
+    /// needs it.
     pub(crate) fn among<'services>(
         services: &'services Services,
         kind: &str,

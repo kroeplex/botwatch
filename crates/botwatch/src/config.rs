@@ -4,7 +4,6 @@
 //! Each source's settings, and each type's defaults, are its type's to read, through
 //! [`crate::registry`]. Its YAML is read and written as [`crate::yaml`] has it.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -23,7 +22,7 @@ use crate::settings::InvalidSetting;
 use crate::source::BoxError;
 use crate::source::SourceError;
 use crate::token;
-use crate::token::TokenCommand;
+use crate::token::TokenCommands;
 use crate::yaml;
 use crate::yaml::YamlError;
 
@@ -224,10 +223,10 @@ impl Config {
     }
 
     /// The commands that print the types' tokens, by `type`, for the types that have one.
-    pub fn token_commands(&self) -> Result<BTreeMap<String, TokenCommand>, InvalidSetting> {
+    pub fn token_commands(&self) -> Result<TokenCommands, InvalidSetting> {
         self.tokens
             .as_ref()
-            .map_or_else(|| Ok(BTreeMap::new()), token::read_commands)
+            .map_or_else(|| Ok(TokenCommands::new()), token::read_commands)
     }
 
     /// The defaults the config gives every source of the type `kind`, as written, if any.

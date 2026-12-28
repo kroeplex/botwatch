@@ -1,8 +1,8 @@
-//! A thin client for the parts of the GitHub REST API that a GitHub source reads. It keeps
-//! each page's `ETag` and asks for it again conditionally, so a poll that finds nothing
-//! changed is answered with 304s, which GitHub doesn't count against its rate limit. It waits
-//! out rate limiting, retries GitHub failing within a budget, and calls with another token once
-//! GitHub refuses one that a command printed.
+//! A thin client for the parts of the GitHub REST API that a GitHub source reads. It
+//! keeps each page's `ETag` and asks for it again conditionally, so a poll that finds
+//! nothing changed is answered with 304s, which GitHub doesn't count against its rate
+//! limit. It waits out rate limiting, retries GitHub failing within a budget, and calls
+//! with another token once GitHub refuses one that a command printed.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -361,12 +361,12 @@ fn read_list<T: DeserializeOwned>(content: &[u8]) -> Result<Vec<T>, serde_json::
     serde_json::from_slice(content)
 }
 
-/// A client for the GitHub REST API, which every GitHub source of a run shares. Rate limiting
-/// is waited out, server errors, network errors and timeouts are retried within a budget, and
-/// then are a [`GitHubError::Unavailable`], and a 401 is retried a few times, each retry logged
-/// as a warning, and then with another token, if a command prints one. Any other error response
-/// is a [`GitHubError::Status`], except a 422 for a pull request's head (see
-/// [`Client::fetch_head`]).
+/// A client for the GitHub REST API, which every GitHub source of a run shares. Rate
+/// limiting is waited out, server errors, network errors and timeouts are retried within
+/// a budget, and then are a [`GitHubError::Unavailable`], and a 401 is retried a few
+/// times, each retry logged as a warning, and then with another token, if a command
+/// prints one. Any other error response is a [`GitHubError::Status`], except a 422 for a
+/// pull request's head (see [`Client::fetch_head`]).
 pub struct Client {
     http: reqwest::Client,
     base_url: String,
@@ -376,8 +376,8 @@ pub struct Client {
 }
 
 impl Client {
-    /// A client calling the API at `base_url`, or else GitHub's, with a token of `tokens`, each
-    /// call retrying GitHub failing within `budget`.
+    /// A client calling the API at `base_url`, or else GitHub's, with a token of
+    /// `tokens`, each call retrying GitHub failing within `budget`.
     pub fn new(
         tokens: Tokens,
         base_url: Option<&str>,

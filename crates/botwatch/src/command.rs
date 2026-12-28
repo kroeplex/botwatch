@@ -1083,7 +1083,8 @@ async fn read_output(
 }
 
 /// Runs `process` to completion within the invocation's `timeout`, reading at most its
-/// `max_output` bytes of stdout, and stops it if it outlasts the timeout or prints too much.
+/// `max_output` bytes of stdout, and stops it if it outlasts the timeout or prints too
+/// much.
 async fn complete(
     process: &mut Process,
     invocation: &Invocation,

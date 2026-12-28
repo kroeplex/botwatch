@@ -211,8 +211,8 @@ pub trait SourceType: Send + Sync {
         Ok(())
     }
 
-    /// Whether this type's sources read a token, which a config's `tokens` can name a command
-    /// for: no, unless it says.
+    /// Whether this type's sources read a token, which a config's `tokens` can name a
+    /// command for: no, unless it says.
     fn reads_token(&self) -> bool {
         false
     }
@@ -247,8 +247,8 @@ pub trait TypedSourceType: Send + Sync {
         Ok(())
     }
 
-    /// Whether its sources read a token, which a config's `tokens` can name a command for: no,
-    /// unless it says.
+    /// Whether its sources read a token, which a config's `tokens` can name a command
+    /// for: no, unless it says.
     fn reads_token(&self) -> bool {
         false
     }
@@ -462,9 +462,9 @@ impl Registry {
             .collect()
     }
 
-    /// Checks `config` against the registered types: each type's token command and defaults,
-    /// each source's settings, what each type reads from the config beyond them, such as the
-    /// doorbell, and no source watched twice.
+    /// Checks `config` against the registered types: each type's token command and
+    /// defaults, each source's settings, what each type reads from the config beyond
+    /// them, such as the doorbell, and no source watched twice.
     pub fn check(&self, config: &Config) -> Result<(), ConfigError> {
         token::check_kinds(&config.token_commands()?, &self.token_types())?;
 

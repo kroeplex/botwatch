@@ -1,7 +1,7 @@
-//! The config's `tokens`: the command that prints Slack's or GitHub's token, against a fake of
-//! each that accepts one token at a time. When it runs, what it takes over from the
-//! environment, a token that expires partway through a run, a command that fails, and what it
-//! printed staying out of everything botwatch writes.
+//! The config's `tokens`: the command that prints Slack's or GitHub's token, against a
+//! fake of each that accepts one token at a time. When it runs, what it takes over from
+//! the environment, a token that expires partway through a run, a command that fails, and
+//! what it printed staying out of everything botwatch writes.
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -43,7 +43,20 @@ const EARLIER: &str = "1785600000.000100";
 /// The `ts` of the one message on a fake Slack.
 const POSTED: &str = "1785600060.000200";
 
-/// A fake service that accepts one token at a time, and refuses every other as its API does.
+/// A shell command that notes its PID in `pid` and prints no token, for at most 90s,
+/// until it's sent SIGTERM, when it takes a moment, writes `tidied` and exits.
+const TIDYING: &str = r#"
+trap 'sleep 0.3; echo > tidied; exit 0' TERM
+echo $$ > pid
+i=0
+while [ "$i" -lt 90 ]; do
+    sleep 1
+    i=$((i + 1))
+done
+"#;
+
+/// A fake service that accepts one token at a time, and refuses every other as its API
+/// does.
 struct Service {
     fake: Fake,
     accepted: Arc<Mutex<String>>,
@@ -131,6 +144,7 @@ impl GitHub {
 
         for pull in [26, 27] {
             let head = format!("/repos/{REPO}/commits/refs/pull/{pull}/head");
+
             github.0.serve(&head, Response::text(HEAD));
 
             for list in ["reviews", "comments"] {
@@ -142,6 +156,7 @@ impl GitHub {
             }
 
             let events = format!("/repos/{REPO}/issues/{pull}/events");
+
             github
                 .0
                 .serve(&events, Response::json(&serde_json::json!([])));
@@ -217,7 +232,8 @@ fn start_slack(harness: &Harness, error: &str) -> Service {
     service
 }
 
-/// A source on the top level of the conversation `id`, from before its message, polled often.
+/// A source on the top level of the conversation `id`, from before its message, polled
+/// often.
 fn conversation(id: &str) -> serde_json::Value {
     serde_json::json!({
         "type": "slack",
@@ -264,6 +280,7 @@ fn configure(
 /// Runs what's configured to its end, expecting it to end normally.
 fn watch(harness: &Harness) -> Finished {
     let finished = harness.watch(&[]);
+
     finished.assert_code(0);
 
     finished
@@ -387,6 +404,7 @@ fn a_run_goes_on_through_every_token_that_expires_fetching_each_once() {
         let is_watching = || {
             harness.has_state_for(PULL_KEY) && harness.has_state_for("github:octo-org/octo-repo#27")
         };
+
         process::wait_for("the sources to start", is_watching);
 
         set_token(harness, "github", RENEWED);
@@ -753,18 +771,6 @@ fn a_printed_token_is_in_no_log_and_no_commands_environment() {
         }
     });
 }
-
-/// A shell command that notes its PID in `pid` and prints no token, for at most 90s, until it's
-/// sent SIGTERM, when it takes a moment, writes `tidied` and exits.
-const TIDYING: &str = r#"
-trap 'sleep 0.3; echo > tidied; exit 0' TERM
-echo $$ > pid
-i=0
-while [ "$i" -lt 90 ]; do
-    sleep 1
-    i=$((i + 1))
-done
-"#;
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
