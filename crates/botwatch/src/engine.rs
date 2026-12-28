@@ -26,11 +26,12 @@ use tracing::Instrument;
 use crate::config::Ack;
 use crate::config::Config;
 use crate::config::ConfigError;
-use crate::health;
 use crate::health::Failure;
 use crate::health::Health;
 use crate::health::Now;
 use crate::health::Report;
+use crate::network::Network;
+use crate::network::Reach;
 use crate::quiet::Activity;
 use crate::record;
 use crate::record::Record;
@@ -40,11 +41,13 @@ use crate::registry::Keep;
 use crate::registry::Registry;
 use crate::registry::StartError;
 use crate::registry::Watched;
+use crate::service::Notice;
 use crate::service::Reports;
 use crate::service::Services;
 use crate::source;
 use crate::source::BoxSource;
 use crate::source::ErasedStep;
+use crate::source::Fault;
 use crate::source::SourceError;
 use crate::source::Step;
 use crate::source::Update;
@@ -224,14 +227,17 @@ struct Ledger {
     /// telling whether a failure is news, so none is.
     health: BTreeMap<String, Health>,
 
+    /// The failures the last save started has, or else those the run took from the state file.
+    saved_failures: BTreeMap<String, Failure>,
+
+    /// What the sources' reads say of the network.
+    network: Network,
+
     clock: Clock,
 
     /// Whether a source's health has changed since the last save started, with nothing taken
     /// in to carry it.
     is_unsaved: bool,
-
-    /// When the last save started.
-    saved_at: Instant,
 
     /// The sources that have taken in an update.
     started: BTreeSet<String>,
@@ -241,14 +247,43 @@ struct Ledger {
 
     /// Whether it has written, or taken in to write, a record that wakes the caller.
     is_woken: bool,
+
+    /// Whether one of those is of an outage, so that others are told along with it.
+    is_outage_told: bool,
 }
 
-/// What time it is, by `clock` and the run's own clock.
-fn now_by(clock: &Clock) -> Now {
+/// What time it is, by `clock`, and by how long the run has been online, as `network` has it.
+fn now_by(clock: &Clock, network: &Network) -> Now {
     Now {
         time: clock(),
-        instant: Instant::now(),
+        online: network.online_for(Instant::now()),
+        is_offline: network.is_offline(),
     }
+}
+
+/// The network as a run of `watched` finds it, `loaded` having which sources couldn't connect
+/// at their last try.
+fn load_network(watched: &[Watched], loaded: &StateFile) -> Network {
+    let tries = watched
+        .iter()
+        .filter(|watched| watched.uses_network)
+        .map(|watched| {
+            let is_unconnected = loaded
+                .failures
+                .get(&watched.key)
+                .is_some_and(|failure| failure.unconnected);
+
+            let reach = if is_unconnected {
+                Reach::Unconnected
+            } else {
+                Reach::Unknown
+            };
+
+            (watched.key.clone(), reach)
+        })
+        .collect();
+
+    Network::new(tries, Instant::now())
 }
 
 /// The health of each of `watched`, as `loaded` has it, by `now`.
@@ -298,20 +333,26 @@ impl Ledger {
             })
             .collect();
 
-        let health = if saver.is_some() {
-            load_health(&run.watched, &loaded, now_by(&clock))
-        } else {
-            BTreeMap::new()
-        };
+        // Without a state file, no failure is news, so there's nothing to keep of the sources.
+        let tracked: &[Watched] = if saver.is_some() { &run.watched } else { &[] };
+        let network = load_network(tracked, &loaded);
+        let health = load_health(tracked, &loaded, now_by(&clock, &network));
 
-        Self {
+        let is_newly_owed = loaded
+            .failures
+            .values()
+            .any(|failure| failure.unacknowledged.is_some());
+
+        let mut ledger = Self {
             watched: run.watched.clone(),
             keep: run.keep.clone(),
             ack: run.policy.ack,
             buffer: loaded.buffer.clone(),
             next_seq: loaded.next_seq,
+            saved_failures: BTreeMap::new(),
             loaded,
             writer,
+            is_unsaved: saver.is_some() && is_newly_owed,
             saver,
             saving: None,
             carried: Vec::new(),
@@ -319,13 +360,17 @@ impl Ledger {
             latest,
             active,
             health,
+            network,
             clock,
-            is_unsaved: false,
-            saved_at: Instant::now(),
             started: BTreeSet::new(),
             replayed: BTreeSet::new(),
             is_woken: false,
-        }
+            is_outage_told: false,
+        };
+
+        ledger.saved_failures = ledger.kept_failures();
+
+        ledger
     }
 
     fn write(&self, record: &Record) {
@@ -403,7 +448,11 @@ impl Ledger {
 
         self.health
             .iter()
-            .filter_map(|(key, health)| Some((key.clone(), health.to_save(now)?)))
+            .filter_map(|(key, health)| {
+                let is_unconnected = self.network.is_unconnected(key);
+
+                Some((key.clone(), health.to_save(is_unconnected, now)?))
+            })
             .collect()
     }
 
@@ -420,7 +469,7 @@ impl Ledger {
     }
 
     fn now(&self) -> Now {
-        now_by(&self.clock)
+        now_by(&self.clock, &self.network)
     }
 
     /// Issues a `seq` to each of `events`, by source key, waking the caller if it's one that
@@ -489,107 +538,140 @@ impl Ledger {
     /// Takes in `report`, if any, about `key`, to save its `seq`, and that the caller has been
     /// told if it's news, and then write it.
     fn write_report(&mut self, key: &str, report: Option<Report>) {
-        let Some(Report { event, wake }) = report else {
-            return;
-        };
+        if let Some(Report { event, wake }) = report {
+            let now = self.now();
+            let records = self.issue(vec![(key.to_owned(), event.to_value())], wake);
 
-        let now = self.now();
-        let records = self.issue(vec![(key.to_owned(), event.to_value())], wake);
+            if wake
+                && let Some(record) = records.first()
+                && let Some(health) = self.health.get_mut(key)
+            {
+                health.told(&event, record.seq, now);
+                self.is_outage_told |= matches!(event, RunEvent::SourceDown { .. });
+            }
 
-        if wake
-            && let Some(record) = records.first()
-            && let Some(health) = self.health.get_mut(key)
-        {
-            health.told(&event, record.seq, now);
+            self.queued.push(Entry {
+                records,
+                source: None,
+            });
         }
-
-        self.queued.push(Entry {
-            records,
-            source: None,
-        });
     }
 
-    /// Takes in a run event about `key`, to write now, or for a failure that's news too soon,
-    /// once it may wake the caller.
-    fn take_report(&mut self, key: &str, event: RunEvent) {
+    /// Takes in that a read of the source `key` failed, as `fault` says, and if `is_down`, has
+    /// taken it down.
+    fn take_fault(&mut self, key: &str, fault: Fault, is_down: bool) {
+        self.network.note(key, fault.reach, Instant::now());
+
         let now = self.now();
 
         let report = match self.health.get_mut(key) {
-            Some(health) => health.take(event, now),
-            None => Some(Report { event, wake: false }),
+            Some(health) if is_down => health.go_down(fault, now),
+            Some(health) => health.take_failing(fault, now),
+            None => is_down.then(|| Report {
+                event: RunEvent::source_down(fault.error),
+                wake: false,
+            }),
         };
 
         self.write_report(key, report);
     }
 
-    /// Takes in that a read of the source `key`, which it follows, failed, as `error` says.
-    fn take_failing(&mut self, key: &str, error: String) {
+    /// Takes in that the source `key` has failed, as `error` says, its last read having got as
+    /// far as `reach`, to write now, or if it's news too soon, once it may wake the caller.
+    fn take_failure(&mut self, key: &str, error: String, reach: Reach) {
+        self.network.note(key, reach, Instant::now());
+
         let now = self.now();
 
-        let report = self
-            .health
-            .get_mut(key)
-            .and_then(|health| health.take_failing(error, now));
+        let report = match self.health.get_mut(key) {
+            Some(health) => health.fail(error, now),
+            None => Some(Report {
+                event: RunEvent::source_failed(error),
+                wake: false,
+            }),
+        };
 
         self.write_report(key, report);
     }
 
-    /// Takes in that the source `key` works. If it was broken, the state file is saved at
-    /// once, so that its next failure is news to the next run too.
-    fn take_up(&mut self, key: &str) {
-        let was_broken = self.health.get_mut(key).is_some_and(Health::take_up);
-
-        self.is_unsaved |= was_broken;
+    /// Takes in what a service says, about `key`.
+    fn take_notice(&mut self, key: &str, notice: Notice) {
+        match notice {
+            Notice::Failing(fault) => self.take_fault(key, fault, false),
+            Notice::Down(fault) => self.take_fault(key, fault, true),
+            Notice::Event(event) => self.write_report(key, Some(Report { event, wake: false })),
+        }
     }
 
-    /// `source`'s next step to wait on, following it while it's broken.
+    /// Takes in that the source `key` works. If the state file has it as broken, it's saved at
+    /// once, so that the source's next failure is news to the next run too.
+    fn take_up(&mut self, key: &str) {
+        self.network.note(key, Reach::Reached, Instant::now());
+
+        if let Some(health) = self.health.get_mut(key) {
+            health.take_up();
+        }
+
+        self.is_unsaved |= self.saved_failures.get(key).is_some_and(Failure::is_broken);
+    }
+
+    /// `source`'s next step to wait on, following it while it's broken, or while the run has
+    /// yet to hear that it reached its service.
     fn resume(&self, key: String, mut source: BoxSource) -> Pending {
-        if self.health.get(&key).is_some_and(Health::is_broken) {
+        let is_broken = self.health.get(&key).is_some_and(Health::is_broken);
+
+        if is_broken || self.network.is_awaiting(&key) {
             source.follow();
         }
 
         pend(key, source)
     }
 
-    /// Takes in every failure that has become news, and notes whether how long an outage has
-    /// lasted is due to be saved.
+    /// How long until how long an outage has lasted is next to be saved, if one is being
+    /// counted.
+    fn checkpoint_in(&self, now: Now) -> Option<Duration> {
+        self.health
+            .iter()
+            .filter_map(|(key, health)| health.checkpoint_in(self.saved_failures.get(key), now))
+            .min()
+    }
+
+    /// Takes in every failure that has become news, with the outages told along with another,
+    /// and notes whether how long an outage has lasted is due to be saved.
     fn review(&mut self) {
         let now = self.now();
+        let is_outage_told = self.is_outage_told;
 
         let news: Vec<(String, Report)> = self
             .health
             .iter_mut()
-            .filter_map(|(key, health)| Some((key.clone(), health.review(now)?)))
+            .filter_map(|(key, health)| {
+                let joining = is_outage_told.then(|| health.join(now)).flatten();
+                let report = joining.or_else(|| health.review(now))?;
+
+                Some((key.clone(), report))
+            })
             .collect();
 
         for (key, report) in news {
             self.write_report(&key, Some(report));
         }
 
-        self.is_unsaved |= self
-            .checkpoint_due(now)
-            .is_some_and(|due| due <= now.instant);
-    }
-
-    /// When how long an outage has lasted is next to be saved, if one is being counted.
-    fn checkpoint_due(&self, now: Now) -> Option<Instant> {
-        self.health
-            .values()
-            .any(|health| health.is_counting(now.instant))
-            .then(|| self.saved_at + health::CHECK_EVERY)
+        self.is_unsaved |= self.checkpoint_in(now).is_some_and(|wait| wait.is_zero());
     }
 
     /// When to [`Self::review`] next, if nothing else happens first, or `None` if there's no
     /// need. A checkpoint that waits for the save in flight goes out as that lands.
     fn next_review(&self) -> Option<Instant> {
         let now = self.now();
-        let checkpoint = self.checkpoint_due(now).filter(|_due| !self.is_unsaved);
+        let checkpoint = self.checkpoint_in(now).filter(|_wait| !self.is_unsaved);
 
         self.health
             .values()
-            .filter_map(|health| Some(now.instant + health.next_review(now)?))
+            .filter_map(|health| health.next_review(now))
             .chain(checkpoint)
             .min()
+            .map(|wait| Instant::now() + wait)
     }
 
     fn is_saving(&self) -> bool {
@@ -605,10 +687,12 @@ impl Ledger {
     /// in flight already or there's nothing new to save.
     fn start(&mut self) {
         if self.saving.is_none() && (!self.queued.is_empty() || self.is_unsaved) {
-            self.saving = Some(save(self.saver.take(), self.snapshot()));
+            let snapshot = self.snapshot();
+
+            self.saved_failures.clone_from(&snapshot.failures);
+            self.saving = Some(save(self.saver.take(), snapshot));
             self.carried = std::mem::take(&mut self.queued);
             self.is_unsaved = false;
-            self.saved_at = Instant::now();
         }
     }
 
@@ -635,7 +719,7 @@ impl Ledger {
                 let message = panic_message(payload.as_ref());
 
                 tracing::error!("source {key} {message}");
-                self.take_report(&key, RunEvent::source_failed(message));
+                self.take_failure(&key, message, Reach::Unknown);
 
                 None
             }
@@ -771,19 +855,12 @@ impl Ledger {
     /// The failures as the final save keeps them: under `ack: exit`, with each that this run
     /// told the caller of acknowledged.
     fn final_failures(&self) -> BTreeMap<String, Failure> {
-        let first_told = self.loaded.next_seq.unwrap_or_default();
-
         self.kept_failures()
             .into_iter()
             .map(|(key, failure)| {
-                let is_told_now = failure.unacknowledged.is_some_and(|seq| seq >= first_told);
-
-                let failure = match (self.ack, is_told_now) {
-                    (Ack::Exit, true) => Failure {
-                        unacknowledged: None,
-                        ..failure
-                    },
-                    (Ack::Exit, false) | (Ack::Explicit, _) => failure,
+                let failure = match self.ack {
+                    Ack::Exit => failure.acknowledge(u64::MAX),
+                    Ack::Explicit => failure,
                 };
 
                 (key, failure)
@@ -822,13 +899,13 @@ fn take(ledger: &mut Ledger, key: String, source: BoxSource, step: StepResult) -
 
             None
         }
-        Ok(Ok(Step::Down(error))) => {
-            ledger.take_report(&key, RunEvent::source_down(error));
+        Ok(Ok(Step::Down(fault))) => {
+            ledger.take_fault(&key, fault, true);
 
             Some(ledger.resume(key, source))
         }
-        Ok(Ok(Step::Failing(error))) => {
-            ledger.take_failing(&key, error);
+        Ok(Ok(Step::Failing(fault))) => {
+            ledger.take_fault(&key, fault, false);
 
             Some(ledger.resume(key, source))
         }
@@ -842,7 +919,7 @@ fn take(ledger: &mut Ledger, key: String, source: BoxSource, step: StepResult) -
             let message = source::chain(&error);
 
             tracing::error!("source {key} failed: {message}");
-            ledger.take_report(&key, RunEvent::source_failed(message));
+            ledger.take_failure(&key, message, error.reach());
 
             None
         }
@@ -850,7 +927,7 @@ fn take(ledger: &mut Ledger, key: String, source: BoxSource, step: StepResult) -
             let message = panic_message(payload.as_ref());
 
             tracing::error!("source {key} {message}");
-            ledger.take_report(&key, RunEvent::source_failed(message));
+            ledger.take_failure(&key, message, Reach::Unknown);
 
             None
         }
@@ -858,7 +935,7 @@ fn take(ledger: &mut Ledger, key: String, source: BoxSource, step: StepResult) -
 }
 
 /// The next of what the services report, or never once they've reported all they will.
-pub(crate) async fn next_report(reports: &mut SelectAll<Reports>) -> (String, RunEvent) {
+pub(crate) async fn next_report(reports: &mut SelectAll<Reports>) -> (String, Notice) {
     match reports.next().await {
         Some(report) => report,
         None => futures::future::pending().await,
@@ -938,7 +1015,7 @@ async fn select(
                     pending.push(ledger.resume(key, source));
                 }
             }
-            (key, event) = next_report(&mut reports) => ledger.take_report(&key, event),
+            (key, notice) = next_report(&mut reports) => ledger.take_notice(&key, notice),
             Some((key, source, step)) = pending.next(), if !pending.is_empty() => {
                 if let Some(resumed) = take(ledger, key, source, step) {
                     pending.push(resumed);
@@ -1013,6 +1090,8 @@ pub(crate) async fn drive(
         ..
     } = run;
 
+    // What the caller is owed is saved before it can acknowledge anything this run writes.
+    ledger.flush().await?;
     ledger.replay();
     services.open(&stop).await;
 
@@ -1079,6 +1158,7 @@ mod tests {
 
     use tokio::sync::watch;
 
+    use crate::health::Told;
     use crate::http;
     use crate::http::HttpError;
     use crate::pubsub;
@@ -1196,6 +1276,7 @@ mod tests {
                 key: KEY.to_owned(),
                 quiet_after: None,
                 start_after: None,
+                uses_network: false,
             }],
             sources: vec![(KEY.to_owned(), Box::new(source))],
             keep: Keep::new(),
@@ -1293,7 +1374,7 @@ mod tests {
     #[tokio::test]
     async fn run_reports_a_down_source_without_buffering_it() {
         let steps = vec![
-            Step::Down("exit status 1".to_owned()),
+            Step::Down(Fault::new("exit status 1".to_owned(), Reach::Unknown)),
             update(10, vec![appended(0)]),
         ];
 
@@ -1486,6 +1567,7 @@ mod tests {
             key: other.clone(),
             quiet_after: None,
             start_after: None,
+            uses_network: false,
         });
         plan.sources.insert(0, (other, Box::new(panicky)));
         let out = Shared::default();
@@ -1644,6 +1726,63 @@ mod tests {
         assert!(saved.generation.is_some());
     }
 
+    /// An output that says so on the channel for each write.
+    struct Heard(mpsc::Sender<()>);
+
+    impl Write for Heard {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let _ = self.0.send(());
+
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// An `--ack` of a replay the caller saw could otherwise take in the failure it didn't.
+    #[tokio::test]
+    async fn run_writes_nothing_until_it_has_saved_that_the_caller_missed_a_failure() {
+        let missed = Failure {
+            told: Some(Told::Failed),
+            unacknowledged: Some(5),
+            ..Failure::default()
+        };
+        let buffered = Buffered {
+            seq: 6,
+            source: KEY.to_owned(),
+            replayed: false,
+            event: appended(0),
+        };
+        let state = StateFile {
+            failures: BTreeMap::from([(KEY.to_owned(), missed)]),
+            buffer: vec![buffered],
+            next_seq: Some(7),
+            ..StateFile::default()
+        };
+        let (plan, _) = plan(vec![], false, Ack::Explicit);
+        let refusing: Saver = Box::new(|_state| {
+            Err(StateError::Conflict {
+                path: "state.yaml".into(),
+            })
+        });
+        let (sender, writes) = mpsc::channel();
+
+        let outcome = drive(
+            plan,
+            state,
+            Some(refusing),
+            Writer::spawn(Heard(sender)),
+            Box::new(Time::now),
+            CancellationToken::new(),
+        )
+        .await;
+
+        assert!(outcome.is_err());
+        assert_eq!(writes.iter().count(), 0);
+    }
+
     /// The final save of a run whose one source takes `steps`, from a state holding a removed
     /// source's state and activity, kept until the source saves an update.
     async fn run_keeping(steps: Vec<ErasedStep>) -> StateFile {
@@ -1698,9 +1837,15 @@ mod tests {
         let out = Shared::default();
 
         sender
+            .send(Outage::Failing {
+                key: KEY.to_owned(),
+                fault: Fault::new("HTTP 503: down".to_owned(), Reach::Reached),
+            })
+            .unwrap();
+        sender
             .send(Outage::Source {
                 key: KEY.to_owned(),
-                error: "HTTP 503: down".to_owned(),
+                fault: Fault::new("HTTP 503: down".to_owned(), Reach::Reached),
             })
             .unwrap();
         sender
@@ -1819,6 +1964,7 @@ mod tests {
                 key: key.clone(),
                 quiet_after: None,
                 start_after: None,
+                uses_network: false,
             });
             run.sources.push((key, Box::new(source)));
             saves.push(counted);

@@ -98,7 +98,7 @@ fn state_keeps_failures_only_once_a_source_has_broken() {
 
         assert!(working.get("failures").is_none());
         assert_eq!(broken["version"], working["version"]);
-        assert_eq!(broken["failures"][&key]["told"], true);
+        assert_eq!(broken["failures"][&key]["told"], "failed");
         assert_eq!(
             broken["failures"][&key]["unacknowledged"],
             told.records()[0].seq()

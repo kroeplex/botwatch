@@ -1,7 +1,7 @@
 //! The state file: how far each source has got, when each was last active, which are broken,
-//! and the events written but not yet acknowledged, kept between runs, under the `version` of its format; the
-//! store that saves it once the file is unchanged since the run last read or wrote it, and
-//! migrates a file 0.x wrote; and the lock on it that one run holds.
+//! and the events written but not yet acknowledged, kept between runs, under the `version` of
+//! its format; the store that saves it once the file is unchanged since the run last read or
+//! wrote it, and migrates a file 0.x wrote; and the lock on it that one run holds.
 
 pub mod migration;
 

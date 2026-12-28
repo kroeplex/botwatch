@@ -20,6 +20,7 @@ use crate::pubsub::api::PubSubError;
 use crate::pubsub::engine::Engine;
 use crate::record;
 use crate::record::RunEvent;
+use crate::service::Notice;
 use crate::service::Reports;
 use crate::service::Services;
 use crate::source;
@@ -167,6 +168,18 @@ impl Look {
         self.is_incomplete = true;
     }
 
+    /// Writes `notice`, about the source `key`, unless it's of a failed read alone, since the
+    /// source is still looking.
+    fn take_notice(&mut self, key: &str, notice: Notice) {
+        match notice {
+            Notice::Failing(_) => {}
+            Notice::Down(fault) => {
+                self.report(key, RunEvent::source_down(fault.error).to_value());
+            }
+            Notice::Event(event) => self.report(key, event.to_value()),
+        }
+    }
+
     fn outcome(&self) -> PeekOutcome {
         if self.is_woken {
             PeekOutcome::Woken
@@ -198,7 +211,9 @@ fn unchecked(reason: UncheckedReason) -> Value {
 /// subscription that's missing, or has a dead-letter policy.
 fn unchecked_reason(error: &SourceError) -> Option<UncheckedReason> {
     let failure = match error {
-        SourceError::Failed(failure) => failure.downcast_ref::<PubSubError>(),
+        SourceError::Failed(failure) | SourceError::Refused(failure) => {
+            failure.downcast_ref::<PubSubError>()
+        }
         SourceError::State(_) => None,
     };
 
@@ -225,12 +240,11 @@ fn handle(
 
             None
         }
-        Ok(Ok(Step::Down(error))) => {
-            look.report(key, RunEvent::source_down(error).to_value());
+        Ok(Ok(Step::Down(fault))) => {
+            look.take_notice(key, Notice::Down(fault));
 
             Some(source)
         }
-        // Only a source that's followed says so, and a peek follows none.
         Ok(Ok(Step::Failing(_) | Step::Up)) => Some(source),
         Ok(Ok(Step::Done)) => None,
         Ok(Err(error)) => {
@@ -288,7 +302,7 @@ async fn look_at_sources(
 
                 break;
             }
-            (key, event) = engine::next_report(&mut reports) => look.report(&key, event.to_value()),
+            (key, notice) = engine::next_report(&mut reports) => look.take_notice(&key, notice),
             Some((key, source, step)) = pending.next() => {
                 match handle(look, &key, source, step) {
                     Some(source) => pending.push(engine::pend(key, source)),
@@ -395,8 +409,10 @@ mod tests {
 
     use futures::future::BoxFuture;
 
+    use crate::network::Reach;
     use crate::source::ErasedSource;
     use crate::source::ErasedStep;
+    use crate::source::Fault;
     use crate::source::SourceError;
     use crate::source::Update;
 
@@ -586,12 +602,11 @@ mod tests {
         let source: BoxSource = Box::new(Script {
             steps: vec![Ok(checkpoint())].into(),
         });
-        let down = RunEvent::SourceDown {
-            id: "4b0c7e1f".to_owned(),
-            time: Time::now(),
-            error: "HTTP 503: down".to_owned(),
-        };
-        let reports: Reports = Box::pin(futures::stream::iter([(KEY.to_owned(), down)]));
+        let fault = Fault::new("HTTP 503: down".to_owned(), Reach::Reached);
+        let reports: Reports = Box::pin(futures::stream::iter([
+            (KEY.to_owned(), Notice::Failing(fault.clone())),
+            (KEY.to_owned(), Notice::Down(fault)),
+        ]));
         let plan = Peek {
             sources: vec![(KEY.to_owned(), source)],
             services: Services::reporting(reports),

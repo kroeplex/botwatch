@@ -30,6 +30,7 @@ use crate::gcp::CredentialsError;
 use crate::http;
 use crate::http::HttpError;
 use crate::http::Response;
+use crate::network::Reach;
 use crate::source;
 use crate::time::Time;
 
@@ -65,10 +66,13 @@ const METADATA_TIMEOUT: Duration = Duration::from_secs(3);
 /// The header the metadata server's requests and answers carry.
 const METADATA_FLAVOR: &str = "Metadata-Flavor";
 
-/// A request that got no answer, such as to an unreachable host.
+/// A request that got no answer, such as to an unreachable host, and how far it got.
 #[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct TransportError(pub String);
+#[error("{reason}")]
+pub struct TransportError {
+    pub reason: String,
+    pub reach: Reach,
+}
 
 /// What a token endpoint, or the metadata server, answered.
 #[derive(Clone, Eq, PartialEq)]
@@ -115,9 +119,15 @@ fn to_token_response(response: Response) -> TokenResponse {
 async fn attempt(request: RequestBuilder) -> Result<Response, TransportError> {
     let outcome = http::attempt(request)
         .await
-        .map_err(|error| TransportError(source::chain(&error)))?;
+        .map_err(|error| TransportError {
+            reason: source::chain(&error),
+            reach: error.reach(),
+        })?;
 
-    outcome.map_err(|error| TransportError(source::chain(&error)))
+    outcome.map_err(|error| TransportError {
+        reason: source::chain(&error),
+        reach: http::reach_of(&error),
+    })
 }
 
 /// ADC's requests over the shared HTTP client, one attempt each: the clients whose calls need
@@ -155,9 +165,10 @@ impl HttpTransport {
         if response.header(METADATA_FLAVOR) == Some("Google") {
             Ok(to_token_response(response))
         } else {
-            Err(TransportError(
-                "the answer isn't the metadata server's".to_owned(),
-            ))
+            Err(TransportError {
+                reason: "the answer isn't the metadata server's".to_owned(),
+                reach: Reach::Reached,
+            })
         }
     }
 }
@@ -488,7 +499,10 @@ impl Adc {
 
     /// Sends one token request, returning its answer.
     async fn request(&self, credentials: &Credentials) -> Result<Token, CredentialsError> {
-        let unreachable = |error: TransportError| CredentialsError::Unreachable(error.0);
+        let unreachable = |error: TransportError| CredentialsError::Unreachable {
+            reason: error.reason,
+            reach: error.reach,
+        };
 
         let (url, response) = match credentials {
             Credentials::ServiceAccount(account) => {
@@ -678,6 +692,14 @@ mod tests {
                     .map(|(_field, value)| value.clone()),
                 Self::Metadata { .. } => None,
             }
+        }
+    }
+
+    /// A request that couldn't connect, for `reason`.
+    fn unconnected(reason: &str) -> TransportError {
+        TransportError {
+            reason: reason.to_owned(),
+            reach: Reach::Unconnected,
         }
     }
 
@@ -912,7 +934,7 @@ mod tests {
     async fn authorize_looks_again_for_missing_credentials() {
         let directory = tempfile::tempdir().unwrap();
         let transport = Fake::new(Box::new(|sent| match sent {
-            Sent::Metadata { .. } => Err(TransportError("no such host".to_owned())),
+            Sent::Metadata { .. } => Err(unconnected("no such host")),
             Sent::Form { .. } => Ok(TokenResponse {
                 status: 200,
                 body: br#"{"access_token": "ya29.user", "expires_in": 3600}"#.to_vec(),
@@ -975,9 +997,7 @@ mod tests {
                         .to_vec(),
             })
         }));
-        let unreachable = Fake::new(Box::new(|_sent| {
-            Err(TransportError("connection refused".to_owned()))
-        }));
+        let unreachable = Fake::new(Box::new(|_sent| Err(unconnected("connection refused"))));
 
         let rejected = adc(places.clone(), rejecting).authorize(false).await;
         let unanswered = adc(places, unreachable).authorize(false).await;
@@ -986,7 +1006,13 @@ mod tests {
             "{TOKEN_URI}: HTTP 400: invalid_grant: Invalid JWT Signature."
         ));
         assert_eq!(rejected, Err(expected));
-        assert!(matches!(unanswered, Err(CredentialsError::Unreachable(_))));
+        assert!(matches!(
+            unanswered,
+            Err(CredentialsError::Unreachable {
+                reach: Reach::Unconnected,
+                ..
+            })
+        ));
     }
 
     #[tokio::test]

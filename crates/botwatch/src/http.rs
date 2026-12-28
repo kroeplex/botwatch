@@ -13,6 +13,7 @@ use reqwest::StatusCode;
 use reqwest::header::HeaderMap;
 use reqwest::header::RETRY_AFTER;
 
+use crate::network::Reach;
 use crate::source;
 
 /// The wait before a call's first retry, doubling per retry up to [`MAX_BACKOFF`].
@@ -113,9 +114,19 @@ pub enum HttpError {
     #[error("a request with a streamed body can't be retried")]
     Unrepeatable,
 
-    /// The API kept failing until the call's budget ran out, the last time as this says.
-    #[error("{0}, after {MAX_RETRIES} retries")]
-    OutOfRetries(String),
+    /// The API kept failing until the call's budget ran out, the last time for `reason`.
+    #[error("{reason}, after {MAX_RETRIES} retries")]
+    OutOfRetries { reason: String, reach: Reach },
+}
+
+impl HttpError {
+    /// How far the call got on the network, at its last attempt.
+    pub fn reach(&self) -> Reach {
+        match self {
+            Self::OutOfRetries { reach, .. } => *reach,
+            Self::Client(_) | Self::Unsendable(_) | Self::Unrepeatable => Reach::Unknown,
+        }
+    }
 }
 
 /// An HTTP client on rustls that gives up on connecting after `connect_timeout`, and on a
@@ -135,6 +146,16 @@ pub fn client(
 /// What one attempt at a call produced: a response, or the network failing.
 pub type Outcome = Result<Response, reqwest::Error>;
 
+/// How far an attempt that failed with `error` got on the network. Looking up the host's name,
+/// and TLS, are part of connecting.
+pub fn reach_of(error: &reqwest::Error) -> Reach {
+    if error.is_connect() {
+        Reach::Unconnected
+    } else {
+        Reach::Reached
+    }
+}
+
 /// What a call does after an attempt.
 #[derive(Debug)]
 enum Verdict {
@@ -144,8 +165,11 @@ enum Verdict {
         reason: String,
     },
 
-    /// The API failing has spent the call's budget, the last time as this says.
-    GiveUp(String),
+    /// The API failing has spent the call's budget, the last time for `reason`.
+    GiveUp {
+        reason: String,
+        reach: Reach,
+    },
 }
 
 /// What a call may spend on retrying the API failing, with server errors, network errors
@@ -211,10 +235,10 @@ impl Retries {
     }
 
     /// A retry of the API failing, as `reason` says, after `wait`, or giving up once the
-    /// budget's retries are spent.
-    fn spend(&mut self, wait: Duration, reason: String) -> Verdict {
+    /// budget's retries are spent, this attempt having got as far as `reach`.
+    fn spend(&mut self, wait: Duration, reason: String, reach: Reach) -> Verdict {
         if self.budget.is_some() && self.failing >= MAX_RETRIES {
-            Verdict::GiveUp(reason)
+            Verdict::GiveUp { reason, reach }
         } else {
             self.failing = self.failing.saturating_add(1);
 
@@ -226,7 +250,11 @@ impl Retries {
     /// rules.
     fn judge(&mut self, outcome: Outcome, retry: &impl Retry) -> Verdict {
         let verdict = match outcome {
-            Err(error) => self.spend(self.failing_backoff(), source::chain(&error)),
+            Err(error) => self.spend(
+                self.failing_backoff(),
+                source::chain(&error),
+                reach_of(&error),
+            ),
             Ok(response) if retry.is_rate_limited(&response) => Verdict::Retry {
                 wait: retry.delay(&response, self.backoff),
                 reason: retry.describe(&response),
@@ -234,7 +262,7 @@ impl Retries {
             Ok(response) if retry.is_transient(&response) => {
                 let wait = retry.delay(&response, self.failing_backoff());
 
-                self.spend(wait, retry.describe(&response))
+                self.spend(wait, retry.describe(&response), Reach::Reached)
             }
             Ok(response) if retry.is_flaky(&response) && self.flaky < MAX_FLAKY_RETRIES => {
                 self.flaky += 1;
@@ -304,7 +332,9 @@ async fn send_with(
 
         match retries.judge(outcome, retry) {
             Verdict::Settle(response) => break Ok(response),
-            Verdict::GiveUp(reason) => break Err(HttpError::OutOfRetries(reason)),
+            Verdict::GiveUp { reason, reach } => {
+                break Err(HttpError::OutOfRetries { reason, reach });
+            }
             Verdict::Retry { wait, reason } => {
                 tracing::warn!(
                     "{} {}: {reason}; retrying in {:.1}s",
@@ -384,7 +414,7 @@ mod tests {
     fn wait(verdict: Verdict) -> Option<Duration> {
         match verdict {
             Verdict::Retry { wait, .. } => Some(wait),
-            Verdict::Settle(_) | Verdict::GiveUp(_) => None,
+            Verdict::Settle(_) | Verdict::GiveUp { .. } => None,
         }
     }
 
@@ -473,7 +503,7 @@ mod tests {
             .map(|seconds| Some(Duration::from_secs(seconds)))
             .collect();
         assert_eq!(waits, expected);
-        assert!(matches!(last, Verdict::GiveUp(reason) if reason == "HTTP 503"));
+        assert!(matches!(last, Verdict::GiveUp { reason, .. } if reason == "HTTP 503"));
     }
 
     #[test]
@@ -607,7 +637,11 @@ mod tests {
 
         let sent = send_within(get(&server), &Rules, budget(1)).await;
 
-        assert!(matches!(sent, Err(HttpError::OutOfRetries(reason)) if reason == "HTTP 503"));
+        let Err(HttpError::OutOfRetries { reason, reach }) = sent else {
+            panic!("answered, or failed otherwise");
+        };
+        assert_eq!(reason, "HTTP 503");
+        assert_eq!(reach, Reach::Reached);
         assert_eq!(server.received_requests().await.unwrap().len(), 6);
     }
 
@@ -632,13 +666,37 @@ mod tests {
 
         let sent = send_within(request, &Rules, budget(1)).await;
 
-        assert!(matches!(sent, Err(HttpError::OutOfRetries(_))));
+        assert_eq!(
+            sent.map_err(|error| error.reach()).unwrap_err(),
+            Reach::Reached
+        );
         assert_eq!(server.received_requests().await.unwrap().len(), 6);
+    }
+
+    /// Neither a host that refuses connections nor one whose name isn't found is reached.
+    #[tokio::test]
+    async fn send_within_tells_a_service_it_never_reached() {
+        let client = client(Duration::from_secs(5), Duration::from_secs(5)).unwrap();
+
+        for url in [
+            "http://127.0.0.1:9/rate_limit",
+            "http://api.github.invalid/rate_limit",
+        ] {
+            let sent = send_within(client.get(url), &Rules, budget(1)).await;
+
+            assert_eq!(
+                sent.map_err(|error| error.reach()).unwrap_err(),
+                Reach::Unconnected
+            );
+        }
     }
 
     #[test]
     fn out_of_retries_says_how_the_api_last_failed() {
-        let error = HttpError::OutOfRetries("HTTP 503".to_owned());
+        let error = HttpError::OutOfRetries {
+            reason: "HTTP 503".to_owned(),
+            reach: Reach::Reached,
+        };
 
         assert_eq!(error.to_string(), "HTTP 503, after 5 retries");
     }

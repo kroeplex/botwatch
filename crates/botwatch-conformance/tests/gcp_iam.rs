@@ -379,6 +379,41 @@ fn gcp_iam_retries_server_errors_and_rate_limits() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn gcp_iam_reports_the_api_down_once_and_carries_on() {
+    Harness::test(|harness| {
+        let google = serve_google(harness);
+        let viewers = policy(
+            "BwYxAAAAAAE=",
+            &[binding("roles/viewer", &["user:ada@example.com"])],
+        );
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        harness.set_env(config::RETRY_BACKOFF, config::BRIEF_BACKOFF);
+        google.iam.serve_with(PROJECT_POLICY, move |_request| {
+            let call = calls.fetch_add(1, Ordering::SeqCst);
+            let response = if call < config::TWO_POLLS_DOWN {
+                google_error(503, "UNAVAILABLE")
+            } else {
+                answered(&viewers, 60)
+            };
+
+            async move { response }
+        });
+        let records = report(harness, &reporting_every_binding(PROJECT), config::AWAKE);
+
+        assert_eq!(
+            record::kinds_and_sources(&records),
+            [
+                ("botwatch.source_down", PROJECT_KEY),
+                ("gcp_iam.binding_added", PROJECT_KEY),
+            ]
+        );
+        assert!(!records[0].wake);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn gcp_iam_fails_on_a_third_401_in_a_row_refreshing_its_token_after_each() {
     Harness::test(|harness| {
         let google = serve_google(harness);

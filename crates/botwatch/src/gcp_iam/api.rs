@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::http;
+use crate::network::Reach;
 use crate::time::Time;
 
 /// The OAuth scope the client's credentials need. The caller's IAM permissions, not the
@@ -23,13 +24,18 @@ pub const DEFAULT_STORAGE_URL: &str = "https://storage.googleapis.com/storage/v1
 /// The policy version asked for, the one that returns conditional bindings whole.
 pub const POLICY_VERSION: u32 = 3;
 
-/// Why a policy couldn't be read, in a way retrying won't fix.
+/// Why a policy couldn't be read.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum IamError {
     /// The API answered with an error status, such as 403 for a permission denied, or for a
     /// project that doesn't exist.
     #[error("{message}")]
     Status { status: u16, message: String },
+
+    /// The API, or what refreshes the credentials, kept failing until the call's retries ran
+    /// out, the last having got as far as `reach`, so that it may yet work.
+    #[error("{message}")]
+    Unavailable { message: String, reach: Reach },
 
     /// Credentials couldn't be had, the third time in a row.
     #[error("{0}")]
@@ -49,7 +55,10 @@ impl IamError {
     pub fn status(&self) -> Option<u16> {
         match self {
             Self::Status { status, .. } => Some(*status),
-            Self::Credentials(_) | Self::Invalid(_) | Self::Unsendable(_) => None,
+            Self::Unavailable { .. }
+            | Self::Credentials(_)
+            | Self::Invalid(_)
+            | Self::Unsendable(_) => None,
         }
     }
 }
@@ -88,8 +97,9 @@ pub struct Policy {
     pub answered_at: Time,
 }
 
-/// Reads IAM policies. A client retries transient failures itself, and an authentication
-/// failure, a 401, missing credentials or a rejected refresh, until the third in a row.
+/// Reads IAM policies. A client retries transient failures itself, a few times, and an
+/// authentication failure, a 401, missing credentials or a rejected refresh, until the third
+/// in a row.
 pub trait IamApi: Send + Sync {
     /// The IAM policy of `resource`, `projects/<project-id>` or `buckets/<bucket>`, with its
     /// conditional bindings whole.

@@ -58,8 +58,8 @@ const SLACK_TOKEN: &str = "SLACK_TOKEN";
 /// A test setting: the Slack Web API's base URL, in place of Slack's.
 const SLACK_API_URL: &str = "BOTWATCH_SLACK_API_URL";
 
-/// A test setting: the wait before a Slack or GitHub call's first retry of the API failing,
-/// in place of 1s.
+/// A test setting: the wait before a Slack, GitHub or IAM call's first retry of the API
+/// failing, in place of 1s.
 const RETRY_BACKOFF: &str = "BOTWATCH_RETRY_BACKOFF";
 
 /// The environment variable `name`, if it's set and not empty.
@@ -67,8 +67,8 @@ fn read_env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
-/// What a Slack or GitHub call may spend on retrying the API failing: the default, or with
-/// the first wait `BOTWATCH_RETRY_BACKOFF` gives.
+/// What a Slack, GitHub or IAM call may spend on retrying the API failing: the default, or
+/// with the first wait `BOTWATCH_RETRY_BACKOFF` gives.
 fn read_budget() -> anyhow::Result<Budget> {
     let budget = match read_env(RETRY_BACKOFF) {
         Some(text) => {
@@ -102,7 +102,7 @@ pub fn registry() -> anyhow::Result<Registry> {
         budget,
     )?;
 
-    let apis = Apis::new()?;
+    let apis = Apis::new(budget)?;
 
     let mut registry = Registry::default();
     registry.register(Box::new(SlackType::new(Arc::new(slack_api))));

@@ -15,6 +15,7 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use crate::http::HttpError;
+use crate::network::Reach;
 use crate::slack::ts::Ts;
 use crate::source;
 use crate::time::Time;
@@ -82,7 +83,7 @@ pub enum SlackError {
     /// The conversation's newest page, which its sources share, can't be fetched: one
     /// outage, which the poll that found it reports. `reason` is why, as that poll found it.
     #[error("{reason}")]
-    SharedOutage { reason: String },
+    SharedOutage { reason: String, reach: Reach },
 }
 
 impl SlackError {
@@ -92,10 +93,22 @@ impl SlackError {
         matches!(
             self,
             Self::Http {
-                error: HttpError::OutOfRetries(_),
+                error: HttpError::OutOfRetries { .. },
                 ..
             } | Self::SharedOutage { .. }
         )
+    }
+
+    /// How far the call got on the network.
+    pub fn reach(&self) -> Reach {
+        match self {
+            Self::Http { error, .. } => error.reach(),
+            Self::SharedOutage { reach, .. } => *reach,
+            Self::Answered { .. }
+            | Self::Malformed { .. }
+            | Self::NoFirstMessage { .. }
+            | Self::Status { .. } => Reach::Reached,
+        }
     }
 }
 
@@ -251,6 +264,19 @@ struct Failed {
 
     /// Why it failed.
     reason: String,
+
+    /// How far it got on the network.
+    reach: Reach,
+}
+
+impl Failed {
+    /// The outage as every source but the one that found it hears of it.
+    fn shared(&self) -> SlackError {
+        SlackError::SharedOutage {
+            reason: self.reason.clone(),
+            reach: self.reach,
+        }
+    }
 }
 
 /// A conversation's newest page, as last fetched, and the fetch that an outage last failed,
@@ -472,14 +498,15 @@ impl Client {
                 Ok(history)
             }
             Err(error) if error.is_outage() => {
-                let reason = source::chain(&error);
                 let failed = Failed {
                     began,
-                    reason: reason.clone(),
+                    reason: source::chain(&error),
+                    reach: error.reach(),
                 };
+                let shared = failed.shared();
 
                 if recent.failed.replace(failed).is_some() {
-                    Err(SlackError::SharedOutage { reason })
+                    Err(shared)
                 } else {
                     Err(error)
                 }
@@ -523,11 +550,11 @@ impl Client {
             .failed
             .as_ref()
             .filter(|failed| is_recent(failed.began))
-            .map(|failed| failed.reason.clone());
+            .map(Failed::shared);
 
         match (fresh, failed) {
             (Some(history), _) => Ok(history),
-            (None, Some(reason)) => Err(SlackError::SharedOutage { reason }),
+            (None, Some(shared)) => Err(shared),
             (None, None) => self.refetch(&mut recent, conversation).await,
         }
     }
@@ -791,10 +818,13 @@ mod tests {
             .fetch_recent_history(CONVERSATION, max_age, None)
             .await;
 
-        let reason = "calling conversations.history: HTTP 503, after 5 retries";
+        let Err(SlackError::SharedOutage { reason, .. }) = shared else {
+            panic!("not told of the shared outage");
+        };
         assert!(matches!(found, Err(SlackError::Http { .. })));
-        assert!(
-            matches!(shared, Err(SlackError::SharedOutage { reason: shared }) if shared == reason)
+        assert_eq!(
+            reason,
+            "calling conversations.history: HTTP 503, after 5 retries"
         );
         assert!(matches!(still_down, Err(SlackError::SharedOutage { .. })));
         assert_eq!(back.unwrap().messages.len(), 1);
@@ -806,10 +836,14 @@ mod tests {
     fn is_outage_tells_slack_down_from_an_error_answer() {
         let down = SlackError::Http {
             method: Method::History.as_str(),
-            error: HttpError::OutOfRetries("HTTP 503".to_owned()),
+            error: HttpError::OutOfRetries {
+                reason: "HTTP 503".to_owned(),
+                reach: Reach::Reached,
+            },
         };
         let shared = SlackError::SharedOutage {
             reason: down.to_string(),
+            reach: Reach::Reached,
         };
         let refused = SlackError::Answered {
             method: Method::History.as_str(),

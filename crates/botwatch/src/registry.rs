@@ -43,6 +43,10 @@ pub struct Watched {
     /// Where the config has it start, its `start_after` as written, if it does. Another one
     /// makes it a new source to a run deciding whether its failure is news.
     pub start_after: Option<Value>,
+
+    /// Whether it uses the network, so that how its reads go says whether the machine is
+    /// online.
+    pub uses_network: bool,
 }
 
 /// What sources are built for.
@@ -234,6 +238,10 @@ pub trait TypedSourceType: Send + Sync {
     /// The config's `type` it reads.
     const KIND: &'static str;
 
+    /// Whether its sources use the network, as [`Watched::uses_network`] has it: not, unless
+    /// it says. A command's own use of it doesn't count, since there's no telling.
+    const USES_NETWORK: bool = false;
+
     /// Checks what it reads from `config` beyond its sources and defaults, such as the
     /// Pub/Sub type's doorbell: nothing, unless it says.
     fn check_config(&self, _config: &Config) -> Result<(), ConfigError> {
@@ -295,6 +303,7 @@ impl<T: TypedSourceType> SourceType for T {
             key: running.key(),
             quiet_after: running.quiet_after(),
             start_after: source.start_after().cloned(),
+            uses_network: T::USES_NETWORK,
         })
     }
 
@@ -793,6 +802,7 @@ mod tests {
                 key: format!("{}:{}", self.kind, config.name),
                 quiet_after: quiet_after.map(|Span(duration)| duration),
                 start_after: None,
+                uses_network: false,
             })
         }
 

@@ -32,6 +32,7 @@ use crate::engine::Clock;
 use crate::engine::Policy;
 use crate::engine::Run;
 use crate::engine::Saver;
+use crate::network::Reach;
 use crate::record::Record;
 use crate::registry::Keep;
 use crate::registry::Watched;
@@ -42,8 +43,14 @@ use crate::state::StateFile;
 use crate::time::Time;
 use crate::writer::Writer;
 
-/// How long after a poll of a scripted source ends the next starts.
+/// How long after a poll of a scripted source ends the next starts, unless a test says.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How long a poll of a scripted source takes, unless a test says.
+pub const READ_TIME: Duration = Duration::from_secs(5);
+
+/// How much longer a poll takes that finds a service down, as its call is tried again.
+pub const RETRY_TIME: Duration = Duration::from_secs(31);
 
 /// The type of the events a scripted source reports.
 const HAPPENED: &str = "test.happened";
@@ -61,17 +68,56 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub enum Condition {
     Works,
 
-    /// Each poll fails, as this says, in a way that may pass, as a command that exits
-    /// non-zero does.
+    /// Each poll fails, as this says, in a way that may pass: a service answers with a server
+    /// error, or a command exits non-zero.
     Down(String),
+
+    /// Each poll fails, as this says, since its service can't be connected to, or the command
+    /// can't connect.
+    Unreachable(String),
 
     /// The poll fails the source, as this says.
     Failed(String),
 }
 
-/// What there is to read at a source.
+/// How a source is read.
+#[derive(Clone, Copy, Debug)]
+pub struct Reading {
+    /// Whether it's a service on the network that's read, rather than a command's output.
+    pub uses_network: bool,
+
+    /// How long after a poll ends the next starts.
+    pub poll_interval: Duration,
+
+    /// How long a poll takes.
+    pub read_time: Duration,
+}
+
+impl Reading {
+    /// How long a poll takes that finds the source down.
+    pub fn failing_time(&self) -> Duration {
+        if self.uses_network {
+            self.read_time + RETRY_TIME
+        } else {
+            self.read_time
+        }
+    }
+}
+
+impl Default for Reading {
+    fn default() -> Self {
+        Self {
+            uses_network: false,
+            poll_interval: POLL_INTERVAL,
+            read_time: READ_TIME,
+        }
+    }
+}
+
+/// What there is to read at a source, and how it's read.
 #[derive(Clone, Debug)]
 struct Content {
+    reading: Reading,
     condition: Condition,
 
     /// How many events there have been.
@@ -94,6 +140,19 @@ impl Held for Seen {
     }
 }
 
+/// How a poll that couldn't read a source fails, as `error` says, having got as far as `reach`
+/// if the source uses the network.
+fn fail(reading: Reading, error: String, reach: Reach) -> PollError {
+    if reading.uses_network {
+        PollError::Down {
+            error: error.into(),
+            reach,
+        }
+    } else {
+        PollError::Transient(error.into())
+    }
+}
+
 /// Polls one source's content.
 struct Script(Arc<Mutex<Content>>);
 
@@ -103,7 +162,17 @@ impl Poller for Script {
     type Event = Value;
 
     async fn poll(&mut self, saved: &Seen) -> Result<Polled<Seen, Value>, PollError> {
+        let reading = lock(&self.0).reading;
+        tokio::time::sleep(reading.read_time).await;
+
         let content = lock(&self.0).clone();
+
+        if matches!(
+            content.condition,
+            Condition::Down(_) | Condition::Unreachable(_)
+        ) {
+            tokio::time::sleep(reading.failing_time() - reading.read_time).await;
+        }
 
         match content.condition {
             Condition::Works => Ok(Polled {
@@ -116,7 +185,11 @@ impl Poller for Script {
                     .collect(),
                 active_at: None,
             }),
-            Condition::Down(error) => Err(PollError::Transient(error.into())),
+            Condition::Down(error) => Err(fail(reading, error, Reach::Reached)),
+            Condition::Unreachable(error) => Err(fail(reading, error, Reach::Unconnected)),
+            Condition::Failed(error) if reading.uses_network => {
+                Err(PollError::Refused(error.into()))
+            }
             Condition::Failed(error) => Err(PollError::Fatal(error.into())),
         }
     }
@@ -250,12 +323,22 @@ fn clock(started: Instant) -> Clock {
 }
 
 impl World {
-    /// Sources under `keys`, all of them working, and no state file yet.
+    /// Sources under `keys`, each read as by default, all of them working, and no state file
+    /// yet.
     pub fn new(keys: &[&str]) -> Self {
-        let contents = keys
+        let sources: Vec<(&str, Reading)> =
+            keys.iter().map(|key| (*key, Reading::default())).collect();
+
+        Self::reading(&sources)
+    }
+
+    /// `sources`, each read as it says, all of them working, and no state file yet.
+    pub fn reading(sources: &[(&str, Reading)]) -> Self {
+        let contents = sources
             .iter()
-            .map(|key| {
+            .map(|(key, reading)| {
                 let content = Content {
+                    reading: *reading,
                     condition: Condition::Works,
                     happened: 0,
                 };
@@ -321,17 +404,17 @@ impl World {
     }
 
     fn run_plan(&self, call: Call, state: &StateFile) -> Run {
-        let pacing = Pacing {
-            poll_interval: POLL_INTERVAL,
-            active: None,
-            delay: Delay(Duration::ZERO),
-            once: false,
-        };
-
         let sources = self
             .contents
             .iter()
             .map(|(key, content)| {
+                let pacing = Pacing {
+                    poll_interval: lock(content).reading.poll_interval,
+                    active: None,
+                    delay: Delay(Duration::ZERO),
+                    once: false,
+                };
+
                 let stored = state.sources.get(key).cloned();
                 let start: Seen = stored
                     .and_then(|stored| serde_json::from_value(stored).ok())
@@ -352,11 +435,12 @@ impl World {
             },
             watched: self
                 .contents
-                .keys()
-                .map(|key| Watched {
+                .iter()
+                .map(|(key, content)| Watched {
                     key: key.clone(),
                     quiet_after: None,
                     start_after: self.start_after.clone(),
+                    uses_network: lock(content).reading.uses_network,
                 })
                 .collect(),
             sources,

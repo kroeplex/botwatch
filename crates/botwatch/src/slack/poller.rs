@@ -15,6 +15,7 @@ use crate::driver::Pacing;
 use crate::driver::PollError;
 use crate::driver::Polled;
 use crate::driver::Poller;
+use crate::network::Reach;
 use crate::pubsub::rings::Listener;
 use crate::pubsub::rings::Ring;
 use crate::slack::api::Client;
@@ -34,19 +35,28 @@ use crate::slack::threads::Discovery;
 use crate::slack::threads::Records;
 use crate::slack::threads::Shown;
 use crate::slack::ts::Ts;
-use crate::source::BoxError;
 use crate::time::Time;
 
 /// `error` as a failed poll's: Slack down, as the poll that found it or as an outage another
 /// source's found, or else an error that fails the source.
 fn poll_error(error: SlackError) -> PollError {
-    let failure: fn(BoxError) -> PollError = match &error {
-        SlackError::SharedOutage { .. } => PollError::SharedDown,
-        found if found.is_outage() => PollError::Down,
-        _ => PollError::Fatal,
-    };
+    let reach = error.reach();
 
-    failure(Box::new(error))
+    if matches!(error, SlackError::SharedOutage { .. }) {
+        PollError::SharedDown {
+            error: Box::new(error),
+            reach,
+        }
+    } else if error.is_outage() {
+        PollError::Down {
+            error: Box::new(error),
+            reach,
+        }
+    } else if reach == Reach::Reached {
+        PollError::Refused(Box::new(error))
+    } else {
+        PollError::Fatal(Box::new(error))
+    }
 }
 
 /// What one Slack source watches, and how.
@@ -864,6 +874,7 @@ mod tests {
     use crate::slack::testing::Call;
     use crate::slack::testing::FakeSlack;
     use crate::slack::testing::USER;
+    use crate::source::Fault;
     use crate::source::Source;
     use crate::source::Step;
     use crate::source::Update;
@@ -942,6 +953,33 @@ mod tests {
         steps
     }
 
+    /// The fault of a poll whose call of `method` ran out of retries, its outage another
+    /// source's to report if `is_shared`.
+    fn fault(method: &str, is_shared: bool) -> Fault {
+        Fault {
+            error: format!("calling {method}: HTTP 503, after 5 retries"),
+            reach: Reach::Reached,
+            is_shared,
+        }
+    }
+
+    /// How the source's polls fail until its next update, and that update.
+    async fn faults_until_update(
+        source: &mut Deferred<SlackPoller>,
+    ) -> (
+        Vec<Step<SlackState, SlackEvent>>,
+        Update<SlackState, SlackEvent>,
+    ) {
+        let mut faults = Vec::new();
+
+        loop {
+            match source.next().await.unwrap() {
+                Step::Update(update) => break (faults, update),
+                fault => faults.push(fault),
+            }
+        }
+    }
+
     /// The events of `step`, which must be an update.
     fn events_of(step: &Step<SlackState, SlackEvent>) -> Vec<String> {
         match step {
@@ -972,12 +1010,15 @@ mod tests {
         let mut source = source(watch(&client, None, None), None);
         let started = Instant::now();
 
-        let steps = steps(&mut source, 2).await;
+        let steps = steps(&mut source, 3).await;
 
-        let down = "calling conversations.history: HTTP 503, after 5 retries".to_owned();
-        assert_eq!(steps[0], Step::Down(down));
+        assert_eq!(steps[0], Step::Down(fault("conversations.history", false)));
         assert_eq!(
             steps[1],
+            Step::Failing(fault("conversations.history", true))
+        );
+        assert_eq!(
+            steps[2],
             Step::Update(Update::checkpoint(SlackState::after(newest)))
         );
         assert_eq!(started.elapsed(), Duration::from_secs(60));
@@ -1005,13 +1046,28 @@ mod tests {
         fake.post(replied, Some(thread_ts), USER, "done");
         fake.fail(3);
 
-        let polls = async { tokio::join!(steps(&mut top, 2), steps(&mut thread, 1)) };
-        let (top_steps, thread_steps) = tokio::time::timeout(NOTHING_FOR, polls).await.unwrap();
+        let polls = async {
+            tokio::join!(
+                faults_until_update(&mut top),
+                faults_until_update(&mut thread)
+            )
+        };
+        let ((top_faults, found), (thread_faults, answered)) =
+            tokio::time::timeout(NOTHING_FOR, polls).await.unwrap();
 
-        let down = "calling conversations.history: HTTP 503, after 5 retries".to_owned();
-        assert_eq!(top_steps[0], Step::Down(down));
-        assert_eq!(events_of(&top_steps[1]), [posted.to_string()]);
-        assert_eq!(events_of(&thread_steps[0]), [replied.to_string()]);
+        let (own, shared): (Vec<_>, Vec<_>) = top_faults
+            .into_iter()
+            .chain(thread_faults)
+            .partition(|step| matches!(step, Step::Down(_)));
+        assert_eq!(own, [Step::Down(fault("conversations.history", false))]);
+        assert!(shared.len() >= 2);
+        assert!(
+            shared
+                .iter()
+                .all(|step| *step == Step::Failing(fault("conversations.history", true)))
+        );
+        assert_eq!(testing::ids(&found.events), [posted.to_string()]);
+        assert_eq!(testing::ids(&answered.events), [replied.to_string()]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1036,8 +1092,7 @@ mod tests {
 
         let steps = steps(&mut thread, 2).await;
 
-        let down = "calling conversations.replies: HTTP 503, after 5 retries".to_owned();
-        assert_eq!(steps[0], Step::Down(down));
+        assert_eq!(steps[0], Step::Down(fault("conversations.replies", false)));
         assert_eq!(events_of(&steps[1]), [reply.to_string()]);
     }
 
@@ -1548,7 +1603,7 @@ mod tests {
         let polled = poller.poll(&SlackState::after(testing::ago(60))).await;
         let prompted = tokio::time::timeout(Duration::from_secs(60), poller.prompted()).await;
 
-        assert!(matches!(polled, Err(PollError::Down(_))));
+        assert!(matches!(polled, Err(PollError::Down { .. })));
         assert!(prompted.is_err());
     }
 
@@ -1567,10 +1622,9 @@ mod tests {
 
         let down = source.next().await.unwrap();
         let started = Instant::now();
-        let update = next_update(&mut source).await.unwrap();
+        let (_faults, update) = faults_until_update(&mut source).await;
 
-        let down_error = "calling conversations.history: HTTP 503, after 5 retries".to_owned();
-        assert_eq!(down, Step::Down(down_error));
+        assert_eq!(down, Step::Down(fault("conversations.history", false)));
         assert_eq!(testing::ids(&update.events), [posted.to_string()]);
         assert_eq!(started.elapsed(), rings::DEFAULT_SAFETY_NET * 3);
         assert_eq!(slack.take_calls().len(), 4);

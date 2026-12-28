@@ -117,9 +117,11 @@ impl SourceConfig {
         &self.settings
     }
 
-    /// Its `start_after`, as written, if it has one.
+    /// Its `start_after`, as written, if it has one: null leaves it out.
     pub fn start_after(&self) -> Option<&Value> {
-        self.settings.get("start_after")
+        self.settings
+            .get("start_after")
+            .filter(|start_after| !start_after.is_null())
     }
 
     /// Its settings read as `T`, as its type reads them.
@@ -298,6 +300,33 @@ sources:
         assert_eq!(
             config.defaults_of("file"),
             Some(&serde_json::json!({"delay": "30s"}))
+        );
+    }
+
+    #[test]
+    fn start_after_takes_null_as_left_out() {
+        let config = Config::parse(
+            "sources: [{start_after: null}, {start_after: ''}, {start_after: a}, {}]"
+                .replace('{', "{type: file, path: /var/log/app.jsonl, ")
+                .as_str(),
+            false,
+        )
+        .unwrap();
+
+        let starts: Vec<Option<&Value>> = config
+            .sources()
+            .iter()
+            .map(SourceConfig::start_after)
+            .collect();
+
+        assert_eq!(
+            starts,
+            [
+                None,
+                Some(&serde_json::json!("")),
+                Some(&serde_json::json!("a")),
+                None
+            ]
         );
     }
 

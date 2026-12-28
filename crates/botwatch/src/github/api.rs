@@ -411,7 +411,7 @@ impl Client {
         let response = http::send_within(request, &RateLimits, self.budget)
             .await
             .map_err(|error| match error {
-                HttpError::OutOfRetries(_) => GitHubError::Unavailable {
+                HttpError::OutOfRetries { .. } => GitHubError::Unavailable {
                     path: url.path().to_owned(),
                     error,
                 },

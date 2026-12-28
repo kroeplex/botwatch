@@ -321,9 +321,16 @@ fn apply_poll(state: &IamState, found: Found<'_>) -> Option<Update<IamState, Iam
     })
 }
 
-/// A failed call, as the source's failure.
-fn fail(error: IamError) -> SourceError {
-    SourceError::Failed(Box::new(error))
+/// `error` as a failed poll's: the API down, or else an error that fails the source.
+fn poll_error(error: IamError) -> PollError {
+    match error {
+        IamError::Unavailable { reach, .. } => PollError::Down {
+            error: Box::new(error),
+            reach,
+        },
+        IamError::Invalid(_) | IamError::Status { .. } => PollError::Refused(Box::new(error)),
+        IamError::Credentials(_) | IamError::Unsendable(_) => PollError::Fatal(Box::new(error)),
+    }
 }
 
 /// What a `gcp_iam` source reads: a resource's policy, or with a member, only that
@@ -345,8 +352,8 @@ impl Reading {
 
     /// The state a fresh source starts from: the policy's bindings as its first poll finds
     /// them, a silent baseline.
-    async fn baseline(self) -> Result<IamState, SourceError> {
-        let (bindings, _policy) = self.read().await.map_err(fail)?;
+    async fn baseline(self) -> Result<IamState, PollError> {
+        let (bindings, _policy) = self.read().await.map_err(poll_error)?;
 
         Ok(IamState {
             bindings,
@@ -375,11 +382,7 @@ impl Poller for IamPoller {
     type Event = IamEvent;
 
     async fn poll(&mut self, saved: &IamState) -> Result<Polled<IamState, IamEvent>, PollError> {
-        let (bindings, policy) = self
-            .0
-            .read()
-            .await
-            .map_err(|error| PollError::Fatal(Box::new(error)))?;
+        let (bindings, policy) = self.0.read().await.map_err(poll_error)?;
 
         let found = Found {
             resource: &self.0.resource,
@@ -523,7 +526,7 @@ impl GcpIamConfig {
 
         let source = Deferred::found_as_poll(
             start,
-            reading.baseline(),
+            move || reading.clone().baseline(),
             move |_start: &IamState| poller,
             pacing,
         );
@@ -547,6 +550,8 @@ impl TypedSourceType for GcpIamType {
     type Settings = GcpIamConfig;
 
     const KIND: &'static str = TYPE;
+
+    const USES_NETWORK: bool = true;
 
     fn build(
         &self,
@@ -572,7 +577,9 @@ mod tests {
 
     use crate::gcp_iam::api::PolicyBinding;
     use crate::gcp_iam::api::PolicyCondition;
+    use crate::network::Reach;
     use crate::source::ErasedStep;
+    use crate::source::Fault;
     use crate::source::Step;
 
     const ANSWERED: &str = "2026-08-01T16:00:00.000Z";
@@ -877,10 +884,46 @@ mod tests {
 
         let failed = source.next().await;
 
-        let Err(SourceError::Failed(error)) = failed else {
+        let Err(SourceError::Refused(error)) = failed else {
             panic!("not failed: {failed:?}");
         };
         assert_eq!(error.downcast_ref::<IamError>(), Some(&denied));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn watch_goes_down_and_on_polling_while_the_api_is_unavailable() {
+        let unavailable = IamError::Unavailable {
+            message: "projects/my-project: HTTP 503, after 5 retries".to_owned(),
+            reach: Reach::Reached,
+        };
+        let viewers = policy(
+            "BwYUo2lXcBc=",
+            &[("roles/viewer", &["user:alice@example.com"], None)],
+        );
+        let client = FakeIam::new(vec![
+            Err(unavailable.clone()),
+            viewers,
+            Err(unavailable.clone()),
+        ]);
+        let mut source = config(serde_json::json!({}))
+            .watch(
+                client,
+                None,
+                registry::Policy::Run {
+                    has_state_file: true,
+                },
+            )
+            .unwrap();
+
+        let unstarted = source.next().await.unwrap();
+        let start = update(source.next().await.unwrap());
+        source.saved();
+        let down = source.next().await.unwrap();
+
+        let fault = Fault::new(unavailable.to_string(), Reach::Reached);
+        assert_eq!(unstarted, Step::Down(fault.clone()));
+        assert_eq!(start.state["bindings"][0]["role"], "roles/viewer");
+        assert_eq!(down, Step::Down(fault));
     }
 
     #[test]

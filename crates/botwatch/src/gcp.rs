@@ -10,6 +10,7 @@ use reqwest::RequestBuilder;
 use serde::Deserialize;
 
 use crate::http::Response;
+use crate::network::Reach;
 use crate::time::Time;
 
 /// The header naming the project billed for a call.
@@ -28,9 +29,9 @@ pub enum CredentialsError {
     Missing(String),
 
     /// They couldn't be refreshed for a network failure, such as an unreachable token
-    /// endpoint.
-    #[error("credentials: {0}")]
-    Unreachable(String),
+    /// endpoint, having got as far as `reach`.
+    #[error("credentials: {reason}")]
+    Unreachable { reason: String, reach: Reach },
 
     /// They couldn't be refreshed otherwise, such as when the token endpoint rejected them.
     #[error("credentials: {0}")]

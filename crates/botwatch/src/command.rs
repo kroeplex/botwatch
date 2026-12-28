@@ -47,6 +47,7 @@ use crate::filter::FieldPath;
 use crate::filter::Filter;
 use crate::filter::IncludeRule;
 use crate::filter::Object;
+use crate::network::Reach;
 use crate::registry::Built;
 use crate::registry::Configs;
 use crate::registry::Policy;
@@ -60,6 +61,7 @@ use crate::settings::InvalidSetting;
 use crate::settings::LocalPath;
 use crate::source;
 use crate::source::BoxSource;
+use crate::source::Fault;
 use crate::source::Source;
 use crate::source::SourceError;
 use crate::source::Step;
@@ -1310,7 +1312,7 @@ impl Poller for CommandPoller {
 }
 
 /// How long a stream's start has to stay up to count as a success, which resets its backoff.
-const STAYED_UP: Duration = Duration::from_secs(60);
+const STAYED_UP: Duration = Duration::from_secs(5 * 60);
 
 /// How long a stream waits before its first restart; it doubles with each.
 const FIRST_BACKOFF: Duration = Duration::from_secs(1);
@@ -1619,11 +1621,14 @@ impl StreamSource {
                 self.choose(true)
                     .map_or(Step::Done, |update| self.deliver(update)),
             )
-        } else if is_failure && self.failures == DOWN_AFTER {
-            Some(Step::Down(describe_status(status)))
         } else if is_failure {
-            self.is_followed
-                .then(|| Step::Failing(describe_status(status)))
+            let fault = Fault::new(describe_status(status), Reach::Unknown);
+
+            Some(if self.failures == DOWN_AFTER {
+                Step::Down(fault)
+            } else {
+                Step::Failing(fault)
+            })
         } else {
             std::mem::take(&mut self.is_followed).then_some(Step::Up)
         };
@@ -1693,6 +1698,10 @@ impl StreamSource {
                 Some(Read::Lines(lines)) => {
                     let has_records = self.take_lines(lines);
                     let update = self.choose(false);
+
+                    if has_records {
+                        self.failures = 0;
+                    }
 
                     if has_records && std::mem::take(&mut self.is_followed) {
                         self.ready = update;
@@ -2285,6 +2294,34 @@ mod tests {
         }
 
         steps
+    }
+
+    /// A second start prints a record, and each after it fails.
+    #[tokio::test]
+    async fn watch_reports_a_stream_down_again_after_it_has_worked_for_a_record() {
+        let directory = tempfile::tempdir().unwrap();
+        let tries = directory.path().join("tries");
+        let script = format!(
+            r#"echo >> {tries}; [ "$(wc -l < {tries})" -ne 2 ] || echo '{{"id": "a"}}'; exit 3"#,
+            tries = tries.display()
+        );
+
+        let steps = steps_followed(&script, 6).await;
+
+        let kinds: Vec<&str> = steps
+            .iter()
+            .map(|step| match step {
+                Step::Failing(_) => "failing",
+                Step::Down(_) => "down",
+                Step::Up => "up",
+                Step::Update(_) => "update",
+                Step::Done => "done",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            ["failing", "up", "update", "failing", "failing", "down"]
+        );
     }
 
     #[tokio::test]

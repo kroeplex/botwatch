@@ -5,6 +5,7 @@
 
 pub mod time;
 pub mod duration;
+pub mod network;
 pub mod source;
 pub mod filter;
 pub mod pattern;

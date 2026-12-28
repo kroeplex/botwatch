@@ -30,6 +30,7 @@ use crate::filter::FieldPath;
 use crate::filter::Filter;
 use crate::filter::IncludeRule;
 use crate::filter::Object;
+use crate::network::Reach;
 use crate::pubsub::api::PubSubError;
 use crate::pubsub::api::ReceivedMessage;
 use crate::pubsub::engine::Engine;
@@ -491,7 +492,11 @@ enum Phase {
 
 /// A failed call, as the source's failure.
 fn fail(error: PubSubError) -> SourceError {
-    SourceError::Failed(Box::new(error))
+    if error.reach() == Reach::Reached {
+        SourceError::Refused(Box::new(error))
+    } else {
+        SourceError::Failed(Box::new(error))
+    }
 }
 
 /// A Pub/Sub source, as [`PubsubConfig::watch`] describes it.
@@ -639,22 +644,19 @@ impl PubsubSource {
     }
 
     async fn step(&mut self) -> Next<PubsubState, PubsubEvent> {
-        if let Some(update) = self.ready.take() {
-            return Ok(self.deliver(update));
-        }
-
-        match (self.phase, self.saved.clone()) {
-            (Phase::Starting, _) | (_, None) => self.start().await,
-            (Phase::Opening, Some(saved)) => {
+        match (self.ready.take(), self.phase, self.saved.clone()) {
+            (Some(update), _, _) => Ok(self.deliver(update)),
+            (None, Phase::Starting, _) | (None, _, None) => self.start().await,
+            (None, Phase::Opening, Some(saved)) => {
                 self.feed.open().await.map_err(fail)?;
                 self.opened = Time::now();
                 self.phase = Phase::Pulling;
 
                 self.pull_until_update(saved).await
             }
-            (Phase::Pulling, Some(saved)) if self.once => self.look(saved).await,
-            (Phase::Pulling, Some(saved)) => self.pull_until_update(saved).await,
-            (Phase::Ended, Some(_saved)) => Ok(Step::Done),
+            (None, Phase::Pulling, Some(saved)) if self.once => self.look(saved).await,
+            (None, Phase::Pulling, Some(saved)) => self.pull_until_update(saved).await,
+            (None, Phase::Ended, Some(_saved)) => Ok(Step::Done),
         }
     }
 }
@@ -780,6 +782,8 @@ impl TypedSourceType for PubsubType {
 
     const KIND: &'static str = TYPE;
 
+    const USES_NETWORK: bool = true;
+
     /// Checks the doorbell, and that no source shares its subscription, since they'd split its
     /// messages.
     fn check_config(&self, config: &Config) -> Result<(), ConfigError> {
@@ -843,6 +847,7 @@ mod tests {
 
     use std::sync::Arc;
 
+    use crate::pubsub::engine::Outage;
     use crate::pubsub::testing::FakePubSub;
     use crate::pubsub::testing::SUBSCRIPTION;
     use crate::pubsub::testing::TOPIC;
@@ -901,7 +906,9 @@ mod tests {
 
     fn failure(outcome: Result<ErasedStep, SourceError>) -> PubSubError {
         match outcome {
-            Err(SourceError::Failed(error)) => error.downcast_ref::<PubSubError>().unwrap().clone(),
+            Err(SourceError::Failed(error) | SourceError::Refused(error)) => {
+                error.downcast_ref::<PubSubError>().unwrap().clone()
+            }
             other => panic!("not a Pub/Sub failure: {other:?}"),
         }
     }
@@ -1297,11 +1304,15 @@ mod tests {
 
         let watching = tokio::spawn(async move { step(&mut source).await });
         tokio::time::sleep(engine::DOWN_AFTER + Duration::from_secs(5)).await;
-        let outage = outages.try_recv();
+        let outages: Vec<Outage> = std::iter::from_fn(|| outages.try_recv().ok()).collect();
         fake.state().failing = false;
         let recovered = watching.await.unwrap();
 
-        assert!(outage.is_ok());
+        assert!(
+            outages
+                .iter()
+                .any(|outage| matches!(outage, Outage::Source { .. }))
+        );
         assert_eq!(recovered, Step::Up);
     }
 
