@@ -1,7 +1,7 @@
 //! HTTP calls for the API clients, over reqwest on rustls: each response is read whole, rate
-//! limiting is waited out, the API failing is retried without limit or within a budget, and
-//! flaky errors a few times, by rules each service sets. A caller that counts its own failures
-//! makes single attempts instead.
+//! limiting is waited out, the API failing is retried within a budget, and flaky errors a few
+//! times, by rules each service sets. A caller that counts its own failures makes single
+//! attempts instead.
 
 use std::borrow::Cow;
 use std::time::Duration;
@@ -193,54 +193,41 @@ impl Default for Budget {
 /// How far a call's retries have got.
 #[derive(Debug)]
 struct Retries {
-    /// The wait before the next retry of rate limiting or a flaky error, and without a budget
-    /// of the API failing too, doubling with each retry up to [`MAX_BACKOFF`].
+    /// The wait before the next retry of rate limiting or a flaky error, doubling with each
+    /// retry up to [`MAX_BACKOFF`].
     backoff: Duration,
 
     flaky: u32,
-    budget: Option<Budget>,
+    budget: Budget,
 
     /// How many retries of the API failing it has made.
     failing: u32,
 }
 
 impl Retries {
-    /// Retries without limit.
-    fn new() -> Self {
-        Self {
-            backoff: INITIAL_BACKOFF,
-            flaky: 0,
-            budget: None,
-            failing: 0,
-        }
-    }
-
     /// Retries within `budget`.
     fn within(budget: Budget) -> Self {
         Self {
             backoff: budget.backoff,
             flaky: 0,
-            budget: Some(budget),
+            budget,
             failing: 0,
         }
     }
 
-    /// The wait before the next retry of the API failing: within a budget, its first wait,
-    /// doubled for each retry it has made, so that rate limiting can't stretch it, and
-    /// otherwise the call's backoff.
+    /// The wait before the next retry of the API failing: the budget's first wait, doubled for
+    /// each retry it has made, so that rate limiting can't stretch it.
     fn failing_backoff(&self) -> Duration {
-        self.budget.map_or(self.backoff, |budget| {
-            budget.backoff * 2u32.pow(self.failing)
-        })
+        self.budget.backoff * 2u32.pow(self.failing)
     }
 
     /// A retry of the API failing, as `reason` says, after `wait`, or giving up once the
     /// budget's retries are spent, this attempt having got as far as `reach`.
     fn spend(&mut self, wait: Duration, reason: String, reach: Reach) -> Verdict {
-        if self.budget.is_some() && self.failing >= MAX_RETRIES {
+        if self.failing >= MAX_RETRIES {
             Verdict::GiveUp { reason, reach }
         } else {
-            self.failing = self.failing.saturating_add(1);
+            self.failing += 1;
 
             Verdict::Retry { wait, reason }
         }
@@ -350,13 +337,9 @@ async fn send_with(
 }
 
 /// Sends `request` until it doesn't fail transiently, by `retry`'s rules, and returns the
-/// response, which may be an error response. Each retry is logged as a warning.
-pub async fn send(request: RequestBuilder, retry: &impl Retry) -> Result<Response, HttpError> {
-    send_with(request, retry, Retries::new()).await
-}
-
-/// Sends `request` as [`send`] does, but retries the API failing only within `budget`, and
-/// then fails, so that a caller can tell an outage. Rate limiting is still waited out.
+/// response, which may be an error response. The API failing is retried only within `budget`,
+/// and then fails, so that a caller can tell an outage, while rate limiting is waited out.
+/// Each retry is logged as a warning.
 pub async fn send_within(
     request: RequestBuilder,
     retry: &impl Retry,
@@ -442,7 +425,7 @@ mod tests {
 
     /// The waits before each retry of `statuses`, answered in turn, up to the first settled.
     fn waits(statuses: &[u16]) -> Vec<Option<Duration>> {
-        let mut retries = Retries::new();
+        let mut retries = Retries::within(Budget::default());
 
         statuses
             .iter()
@@ -476,7 +459,7 @@ mod tests {
 
     #[test]
     fn judge_doubles_the_backoff_up_to_its_cap() {
-        let waits = waits(&[503; 9]);
+        let waits = waits(&[429; 9]);
 
         let seconds: Vec<Option<Duration>> = [1, 2, 4, 8, 16, 32, 60, 60, 60]
             .into_iter()
@@ -493,7 +476,7 @@ mod tests {
 
     #[test]
     fn judge_retries_a_flaky_error_three_times_in_all() {
-        let waits = waits(&[401, 503, 401, 401, 401]);
+        let waits = waits(&[401, 429, 401, 401, 401]);
 
         let expected: Vec<Option<Duration>> = [Some(1), Some(2), Some(4), Some(8), None]
             .into_iter()
@@ -544,7 +527,7 @@ mod tests {
 
     #[test]
     fn judge_waits_as_long_as_retry_after_asks() {
-        let mut retries = Retries::new();
+        let mut retries = Retries::within(Budget::default());
 
         let limited = response(429, &[("retry-after", "7")]);
 
@@ -556,7 +539,7 @@ mod tests {
 
     #[test]
     fn judge_waits_at_least_the_backoff() {
-        let mut retries = Retries::new();
+        let mut retries = Retries::within(Budget::default());
         let unavailable = response(503, &[("retry-after", "0")]);
 
         assert_eq!(
@@ -605,7 +588,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn send_retries_until_the_server_answers() {
+    async fn send_within_retries_until_the_server_answers() {
         let server = server(&[
             ResponseTemplate::new(502),
             ResponseTemplate::new(429),
@@ -613,7 +596,7 @@ mod tests {
         ])
         .await;
 
-        let response = send(get(&server), &Hasty).await.unwrap();
+        let response = send_within(get(&server), &Hasty, budget(1)).await.unwrap();
 
         assert_eq!(response.status, StatusCode::OK);
         assert_eq!(response.text(), r#"{"id": 1296269}"#);
@@ -621,17 +604,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn send_returns_a_lasting_flaky_error() {
+    async fn send_within_returns_a_lasting_flaky_error() {
         let server = server(&vec![ResponseTemplate::new(401); 5]).await;
 
-        let response = send(get(&server), &Hasty).await.unwrap();
+        let response = send_within(get(&server), &Hasty, budget(1)).await.unwrap();
 
         assert_eq!(response.status, StatusCode::UNAUTHORIZED);
         assert_eq!(server.received_requests().await.unwrap().len(), 4);
     }
 
     #[tokio::test]
-    async fn send_retries_the_network_failing() {
+    async fn send_within_retries_the_network_failing() {
         let server = server(&[
             ResponseTemplate::new(200).set_delay(Duration::from_secs(5)),
             ResponseTemplate::new(200),
@@ -640,7 +623,7 @@ mod tests {
         let client = client(Duration::from_secs(5), Duration::from_millis(200)).unwrap();
         let request = client.get(format!("{}/api/repos/kroeplex/botwatch", server.uri()));
 
-        let response = send(request, &Hasty).await.unwrap();
+        let response = send_within(request, &Hasty, budget(1)).await.unwrap();
 
         assert_eq!(response.status, StatusCode::OK);
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
@@ -717,16 +700,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn send_refuses_a_malformed_url() {
+    async fn send_within_refuses_a_malformed_url() {
         let client = client(Duration::from_secs(5), Duration::from_secs(5)).unwrap();
 
-        let sent = send(client.get("ftp://api.github.com/rate_limit"), &Hasty).await;
+        let sent = send_within(
+            client.get("ftp://api.github.com/rate_limit"),
+            &Hasty,
+            budget(1),
+        )
+        .await;
 
         assert!(matches!(sent, Err(HttpError::Unsendable(_))));
     }
 
     #[tokio::test]
-    async fn send_refuses_a_redirect_loop() {
+    async fn send_within_refuses_a_redirect_loop() {
         let server = MockServer::start().await;
         let redirect =
             ResponseTemplate::new(302).insert_header("location", "/api/repos/kroeplex/botwatch");
@@ -737,7 +725,11 @@ mod tests {
             .await;
 
         // Bounded, so a loop that's retried fails the test rather than hanging it.
-        let sent = tokio::time::timeout(Duration::from_secs(5), send(get(&server), &Hasty)).await;
+        let sent = tokio::time::timeout(
+            Duration::from_secs(5),
+            send_within(get(&server), &Hasty, budget(1)),
+        )
+        .await;
 
         assert!(matches!(sent, Ok(Err(HttpError::Unsendable(error))) if error.is_redirect()));
     }
