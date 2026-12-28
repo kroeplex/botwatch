@@ -545,6 +545,7 @@ impl CommandConfig {
 
         let invocation = Invocation {
             key: self.key(),
+            program: self.argv[0].clone(),
             argv: self.argv.clone(),
             cwd,
             env: self.env.clone().unwrap_or_default(),
@@ -827,6 +828,9 @@ pub enum CommandEvent {
 pub(crate) struct Invocation {
     /// What each line it prints to stderr is logged under, such as its source's key.
     pub(crate) key: String,
+
+    /// What an error calls the program, such as its name.
+    pub(crate) program: String,
 
     pub(crate) argv: Vec<String>,
     pub(crate) cwd: PathBuf,
@@ -1244,7 +1248,7 @@ fn spawn(invocation: &Invocation, own: &[(&str, String)]) -> Result<Child, Comma
     tie_to_botwatch(&mut command);
 
     command.spawn().map_err(|error| CommandError::Spawn {
-        program: invocation.argv[0].clone(),
+        program: invocation.program.clone(),
         error,
     })
 }
@@ -1259,7 +1263,7 @@ fn start(
     let mut child = spawn(invocation, own)?;
 
     let stdout = child.stdout.take().ok_or_else(|| CommandError::Spawn {
-        program: invocation.argv[0].clone(),
+        program: invocation.program.clone(),
         error: std::io::Error::other("no stdout"),
     })?;
 
@@ -1294,7 +1298,7 @@ pub(crate) async fn run_command(
     forwarding.abort();
 
     let (outcome, output) = completed.map_err(|error| CommandError::Wait {
-        program: invocation.argv[0].clone(),
+        program: invocation.program.clone(),
         error,
     })?;
 
@@ -1600,7 +1604,7 @@ impl StreamSource {
 
         let status = running.command.child.wait().await.map_err(|error| {
             SourceError::Failed(Box::new(CommandError::Wait {
-                program: self.spec.invocation.argv[0].clone(),
+                program: self.spec.invocation.program.clone(),
                 error,
             }))
         })?;

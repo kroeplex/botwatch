@@ -594,10 +594,12 @@ environment of whatever starts botwatch.
 - **It runs when a run or a peek first needs the token,** once for all the sources of
   its type. If there are none, it doesn't run.
 - **When Slack or GitHub refuses the token,** as one that has expired, the command runs
-  again, and the run goes on with the new token. That works as often as tokens expire. If
-  it prints the same token again, or the new one is refused too, the source
-  [fails](events.md#botwatchsource_failed). So renew a token that you keep in a file
-  before it expires.
+  again at once, and the run goes on with the new token. That works as often as tokens
+  expire. If the command prints the same token again, or the new one is refused too, the
+  source [fails](events.md#botwatchsource_failed). GitHub gets a few more tries first,
+  since it sometimes refuses a good token for a moment.
+- **If you keep the token in a file,** it's best to renew it before it expires. A source
+  that polls in between can fail, and is then read again only in the next run.
 - **When the command fails,** its sources are reported
   [`botwatch.source_down`](events.md#botwatchsource_down), and it's tried again when they
   next poll. It fails if it exits with a status other than 0, prints no token or something

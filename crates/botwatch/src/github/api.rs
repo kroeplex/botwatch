@@ -363,10 +363,11 @@ fn read_list<T: DeserializeOwned>(content: &[u8]) -> Result<Vec<T>, serde_json::
 
 /// A client for the GitHub REST API, which every GitHub source of a run shares. Rate
 /// limiting is waited out, server errors, network errors and timeouts are retried within
-/// a budget, and then are a [`GitHubError::Unavailable`], and a 401 is retried a few
-/// times, each retry logged as a warning, and then with another token, if a command
-/// prints one. Any other error response is a [`GitHubError::Status`], except a 422 for a
-/// pull request's head (see [`Client::fetch_head`]).
+/// a budget, and then are a [`GitHubError::Unavailable`]. A call answered with a 401 is
+/// made again with another token, if a command prints one, and is otherwise retried a few
+/// times. Each retry is logged as a warning. Any other error response is a
+/// [`GitHubError::Status`], except a 422 for a pull request's head (see
+/// [`Client::fetch_head`]).
 pub struct Client {
     http: reqwest::Client,
     base_url: String,

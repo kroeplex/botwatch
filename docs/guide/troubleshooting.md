@@ -282,6 +282,9 @@ happened in between. The `error` says why:
 - `tokens.github: cannot start ghh: No such file or directory`\
   The [token command](../config.md#tokens) isn't on botwatch's `PATH`, or is misspelled.
   Try its full path.
+- `tokens.github: cannot start the command: No such file or directory`\
+  The same, for a command of a single word. botwatch doesn't name it, in case it's the
+  token itself. If it is, take it out: the config needs the command that prints it.
 - `…: HTTP 403: …`, on a pull request\
   The token lacks a permission, or is a fine-grained one, which can't read checks.
   [Use another kind](sources/github.md#get-a-token).
@@ -306,7 +309,7 @@ own network: without one, the error is `error sending request for url`.
 
 For Slack or GitHub, the service is failing, as in `HTTP 503, after 5 retries`, or the
 [command that prints its token](../config.md#tokens) is. The error then starts with the
-command's place in the config and its name:
+command's place in the config and its name, or `the command` if it's a single word:
 
 - `tokens.github: gh: exit status 1: no oauth token found for github.com`\
   The end is the last line that the command wrote to stderr. Run the command yourself, as

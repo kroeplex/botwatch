@@ -511,16 +511,22 @@ the one that a command prints, as the config's
 - **One token for a type.** The command first runs at the first call that
   needs the token. A lock is held while it runs, so calls that need a token
   meanwhile wait, and share what it prints.
-- **A refused token** is one that GitHub answers with a 401 that outlasts its
-  retries, or that Slack answers with `invalid_auth`, `not_authed`,
-  `token_expired`, `token_revoked` or `account_inactive`. The call then asks
-  for another. If the command has printed one since the refused token, the
-  call takes that. Otherwise the command runs again. So sources refused
-  together cost one run, and a call that was still waiting on its answer as
-  the token was replaced costs none.
-- **Giving up.** The refusal stands, and fails the source, if the command
-  prints the same token again, or the service also refuses one printed since
-  the call's first refusal. Such a token is as new as the command has.
+- **A refused token** is one that GitHub answers with a 401, or that Slack
+  answers with `invalid_auth`, `not_authed`, `token_expired`, `token_revoked`
+  or `account_inactive`. The call asks for another at once. If the command
+  has printed one since the refused token, the call takes that. Otherwise the
+  command runs again. So when it has a new one, the sources share that run,
+  and each makes one refused call at most. That matters to GitHub, which
+  turns away valid calls too after several with a bad token.
+- **Giving up.** A call stops asking once the command prints the same token
+  again, or the service also refuses one printed since the call's first
+  refusal. Such a token is as new as the command has. The same token printed
+  before that refusal, for another call, doesn't count, since the command may
+  have a new one by now.
+- **A brief refusal.** GitHub now and then refuses a valid token for a moment.
+  So once a call has stopped asking, it's made again, with the three retries
+  that a 401 gets. A refusal that lasts fails the source, as Slack's does
+  without them.
 - **A command that fails**, exiting non-zero, printing no usable token, or
   still running after 30s, is an outage, `PollError::Down`, since it often
   needs the network too: a laptop that wakes before its Wi-Fi does shouldn't
@@ -531,11 +537,12 @@ the one that a command prints, as the config's
   command source's does, since that takes an edit to put right.
 - **What it prints** is sent to the service and goes nowhere else. An error
   names the config's key, the program, what went wrong and the last line of
-  stderr. Only one line of printable ASCII without spaces is taken as a
-  token, so a message that a program prints to stdout by mistake isn't sent
-  to the service either. A config whose command isn't a list of strings is
-  refused without quoting it, since it may be a token pasted in the wrong
-  place.
+  stderr. It calls a program that's the whole command "the command", since a
+  list of one item may be a token, pasted where its command belongs. A config
+  whose command isn't a list of strings is refused without quoting it, for
+  the same reason. Only one line of printable ASCII without spaces is taken
+  as a token, so a message that a program prints to stdout by mistake isn't
+  sent to the service either.
 - **How it runs.** As a [command source's poll](#the-command-source) does
   (`run_command`), under the process supervisor.
 
@@ -1059,10 +1066,10 @@ GitHub source in a run on one client.
   errors, network errors and timeouts within its budget
   ([outages](#slack-and-github-outages)). It retries a 401, since GitHub now and then
   briefly rejects a valid token, but only three times, so a bad or revoked
-  token still fails, unless a command prints [another
-  one](#tokens-from-a-command). It follows redirects. Any other error is a
-  `GitHubError` that fails the source, with one exception. GitHub answers 422 for a pull
-  request's head ref until it has created the ref, a few seconds after the
+  token still fails. A command that prints the token is asked for [another
+  one](#tokens-from-a-command) first. It follows redirects. Any other error is
+  a `GitHubError` that fails the source, with one exception. GitHub answers
+  422 for a pull request's head ref until it has created the ref, a few seconds after the
   pull request opens, and also when no pull request has that number. So on a
   422 the client reads the pull request itself, which fails with a 404 for a
   missing one and gives a new one's head. A source added as its pull request

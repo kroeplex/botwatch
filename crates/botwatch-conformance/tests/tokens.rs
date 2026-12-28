@@ -3,6 +3,10 @@
 //! the environment, a token that expires partway through a run, a command that fails, and
 //! what it printed staying out of everything botwatch writes.
 
+use std::collections::BTreeSet;
+use std::fs::Permissions;
+use std::ops::RangeInclusive;
+use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -28,6 +32,9 @@ const RENEWED: &str = "test-token-2";
 const FROM_ENVIRONMENT: &str = "test-token-from-the-environment";
 
 const REPO: &str = "octo-org/octo-repo";
+
+/// The pull requests that the fake GitHub has.
+const PULLS: RangeInclusive<u64> = 26..=35;
 
 /// The source key of the GitHub source on pull request 26.
 const PULL_KEY: &str = "github:octo-org/octo-repo#26";
@@ -55,11 +62,43 @@ while [ "$i" -lt 90 ]; do
 done
 "#;
 
+/// Which calls a fake service accepts.
+struct Gate {
+    /// The one token it accepts.
+    accepted: String,
+
+    /// How many calls it has refused for their token.
+    refused: usize,
+
+    /// How many it refuses before it turns every call away, if it ever does.
+    limit: Option<usize>,
+}
+
+impl Gate {
+    /// What a call with the header `authorization` is answered in place of what it asks for,
+    /// if anything: `refusal`, or a 403 once the limit is past.
+    fn answer(&mut self, authorization: Option<&str>, refusal: &Response) -> Option<Response> {
+        let is_accepted = authorization == Some(format!("Bearer {}", self.accepted).as_str());
+
+        if !is_accepted {
+            self.refused += 1;
+        }
+
+        if self.limit.is_some_and(|limit| self.refused > limit) {
+            let locked_out = serde_json::json!({"message": "Maximum number of login attempts"});
+
+            Some(Response::json(&locked_out).with_status(403))
+        } else {
+            (!is_accepted).then(|| refusal.clone())
+        }
+    }
+}
+
 /// A fake service that accepts one token at a time, and refuses every other as its API
 /// does.
 struct Service {
     fake: Fake,
-    accepted: Arc<Mutex<String>>,
+    gate: Arc<Mutex<Gate>>,
     refusal: Response,
 }
 
@@ -68,31 +107,43 @@ impl Service {
     fn start(refusal: Response) -> Self {
         Self {
             fake: Fake::start(),
-            accepted: Arc::new(Mutex::new(TOKEN.to_owned())),
+            gate: Arc::new(Mutex::new(Gate {
+                accepted: TOKEN.to_owned(),
+                refused: 0,
+                limit: None,
+            })),
             refusal,
         }
     }
 
     /// Accepts `token` alone from now on, so that the one before it has expired.
     fn accept(&self, token: &str) {
-        token.clone_into(&mut self.accepted.lock().expect("no test thread panicked"));
+        let mut gate = self.gate.lock().expect("no test thread panicked");
+
+        token.clone_into(&mut gate.accepted);
+    }
+
+    /// Turns every call away, those with the accepted token too, once it has refused more
+    /// than `limit`.
+    fn lock_out_after(&self, limit: usize) {
+        self.gate.lock().expect("no test thread panicked").limit = Some(limit);
+    }
+
+    /// How many calls it has refused for their token.
+    fn refused(&self) -> usize {
+        self.gate.lock().expect("no test thread panicked").refused
     }
 
     /// Answers requests to `path` that carry the token it accepts with `response`.
     fn serve(&self, path: &str, response: Response) {
-        let accepted = Arc::clone(&self.accepted);
+        let gate = Arc::clone(&self.gate);
         let refusal = self.refusal.clone();
 
         self.fake.serve_with(path, move |request| {
-            let token = accepted.lock().expect("no test thread panicked").clone();
-            let is_accepted =
-                request.header("authorization") == Some(format!("Bearer {token}").as_str());
+            let mut gate = gate.lock().expect("no test thread panicked");
+            let turned_away = gate.answer(request.header("authorization"), &refusal);
 
-            std::future::ready(if is_accepted {
-                response.clone()
-            } else {
-                refusal.clone()
-            })
+            std::future::ready(turned_away.unwrap_or_else(|| response.clone()))
         });
     }
 
@@ -115,13 +166,17 @@ impl Service {
     }
 }
 
-/// A fake GitHub with the pull requests 26 and 27, with the harness's runs pointed at it.
+/// GitHub's answer to a token that it refuses.
+fn bad_credentials() -> Response {
+    Response::json(&serde_json::json!({"message": "Bad credentials"})).with_status(401)
+}
+
+/// A fake GitHub with the pull requests [`PULLS`], with the harness's runs pointed at it.
 struct GitHub(Service);
 
 impl GitHub {
     fn start(harness: &Harness) -> Self {
-        let bad_credentials = serde_json::json!({"message": "Bad credentials"});
-        let service = Service::start(Response::json(&bad_credentials).with_status(401));
+        let service = Service::start(bad_credentials());
 
         harness.set_env("BOTWATCH_GITHUB_API_URL", service.fake.url());
         harness.set_env("GITHUB_TOKEN", "");
@@ -142,7 +197,7 @@ impl GitHub {
             github.0.serve(&path, empty(name));
         }
 
-        for pull in [26, 27] {
+        for pull in PULLS {
             let head = format!("/repos/{REPO}/commits/refs/pull/{pull}/head");
 
             github.0.serve(&head, Response::text(HEAD));
@@ -165,8 +220,8 @@ impl GitHub {
         github
     }
 
-    /// Serves `comments`, as many minutes after 2026-08-01T16:00:00Z as each says, on both
-    /// pull requests, with GitHub's clock half an hour in.
+    /// Serves `comments`, as many minutes after 2026-08-01T16:00:00Z as each says, on every
+    /// pull request, with GitHub's clock half an hour in.
     fn serve_comments(&self, comments: &[u32]) {
         let comments: Vec<serde_json::Value> = comments
             .iter()
@@ -187,7 +242,7 @@ impl GitHub {
                 .with_header("date", "Sat, 01 Aug 2026 16:30:00 GMT"),
         );
 
-        for pull in [26, 27] {
+        for pull in PULLS {
             self.0.serve(
                 &format!("/repos/{REPO}/issues/{pull}/comments"),
                 Response::json(&serde_json::json!(comments)),
@@ -439,6 +494,92 @@ fn a_run_goes_on_through_every_token_that_expires_fetching_each_once() {
     });
 }
 
+/// GitHub turns every call away for a while, those with a good token too, once it has
+/// refused several.
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn sources_refused_together_go_on_before_github_locks_them_out() {
+    Harness::test(|harness| {
+        let github = GitHub::start(harness);
+        let sources: Vec<serde_json::Value> = PULLS.map(pull).collect();
+        let keys: BTreeSet<String> = PULLS
+            .map(|number| format!("github:{REPO}#{number}"))
+            .collect();
+
+        let mut watching = config::watching(&sources, config::AWAKE);
+        watching["tokens"] = serde_json::json!({"github": printing("github")});
+        watching["linger"] = serde_json::json!("2s");
+        harness.configure(&watching);
+        set_token(harness, "github", TOKEN);
+        let running = harness.start_watch(&[]);
+        process::wait_for("the sources to start", || {
+            keys.iter().all(|key| harness.has_state_for(key))
+        });
+
+        // One call each, which can already be on its way as the token expires.
+        github.0.lock_out_after(sources.len());
+        set_token(harness, "github", RENEWED);
+        github.serve_comments(&[20]);
+        github.0.accept(RENEWED);
+        let finished = running.wait();
+
+        finished.assert_code(0);
+        let records = finished.records();
+        let reporting: BTreeSet<String> = records
+            .iter()
+            .filter(|record| record.kind() == "github.comment_posted")
+            .map(|record| record.source.clone())
+            .collect();
+
+        assert_eq!(reporting, keys, "{records:?}");
+        assert_eq!(records.len(), keys.len(), "{records:?}");
+        assert_eq!(runs(harness, "github"), 2);
+    });
+}
+
+/// GitHub now and then briefly refuses a token that's good.
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn a_source_outlasts_a_brief_refusal_of_a_token_with_or_without_a_command() {
+    for tokens in [
+        serde_json::json!({"github": printing("github")}),
+        serde_json::json!({}),
+    ] {
+        Harness::test(|harness| {
+            let github = GitHub::start(harness);
+
+            harness.set_env("GITHUB_TOKEN", TOKEN);
+            set_token(harness, "github", TOKEN);
+            github.serve_comments(&[10]);
+            github.0.fake.serve_next(3, &bad_credentials());
+            configure(harness, &tokens, &[pull(26)], config::AWAKE);
+            let records = watch(harness).records();
+
+            assert_eq!(
+                record::kinds_and_sources(&records),
+                [("github.comment_posted", PULL_KEY)],
+                "{tokens}"
+            );
+        });
+    }
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn a_refused_token_from_the_environment_is_tried_four_times_in_all() {
+    Harness::test(|harness| {
+        let github = GitHub::start(harness);
+
+        harness.set_env("GITHUB_TOKEN", FROM_ENVIRONMENT);
+        configure(harness, &serde_json::json!({}), &[pull(26)], config::ASLEEP);
+        let records = watch(harness).records();
+        let error = only_error(&records, "botwatch.source_failed");
+
+        assert!(error.ends_with("HTTP 401: Bad credentials"), "{error}");
+        assert_eq!(github.0.refused(), 4);
+    });
+}
+
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn slack_goes_on_with_another_token_whichever_way_it_refuses_the_last() {
@@ -604,38 +745,55 @@ fn a_command_that_fails_to_renew_a_token_takes_its_source_down_until_it_does() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
-fn a_failing_command_runs_again_no_sooner_than_a_poll_and_not_for_each_source() {
+fn a_failing_command_runs_again_as_the_next_source_polls_and_not_for_each() {
     Harness::test(|harness| {
         let _github = GitHub::start(harness);
-        let sources: Vec<serde_json::Value> = (1..=6)
-            .map(|number| {
-                let mut source = pull(number);
-                source["poll_interval"] = serde_json::json!("1s");
+        let _slack = start_slack(harness, "invalid_auth");
 
-                source
-            })
-            .collect();
+        let polled = |mut source: serde_json::Value, interval: &str| {
+            source["poll_interval"] = serde_json::json!(interval);
 
-        // There's no `github-token` for it to print.
+            source
+        };
+
+        let sources = [
+            polled(pull(26), "1m"),
+            polled(pull(27), "1s"),
+            polled(pull(28), "1s"),
+            polled(pull(29), "1s"),
+            polled(conversation("C0123456789"), "1m"),
+            polled(conversation("C0123456780"), "1s"),
+            polled(conversation("C0123456781"), "1s"),
+            polled(conversation("C0123456782"), "1s"),
+        ];
+
+        // There's no token file for either to print.
         configure(
             harness,
-            &serde_json::json!({"github": printing("github")}),
+            &serde_json::json!({"github": printing("github"), "slack": printing("slack")}),
             &sources,
             "3s",
         );
         let finished = watch(harness);
         let records = finished.records();
         let polls = usize::try_from(finished.elapsed.as_secs()).expect("a short run") + 1;
-        let runs = runs(harness, "github");
 
-        assert_eq!(records.len(), 6, "{records:?}");
+        assert_eq!(records.len(), sources.len(), "{records:?}");
         assert!(
             records
                 .iter()
                 .all(|record| record.kind() == "botwatch.source_down"),
             "{records:?}"
         );
-        assert!((2..=polls).contains(&runs), "{runs} runs in {polls} polls");
+
+        for kind in ["github", "slack"] {
+            let runs = runs(harness, kind);
+
+            assert!(
+                (2..=polls).contains(&runs),
+                "{runs} runs for {kind} in {polls} polls"
+            );
+        }
     });
 }
 
@@ -710,6 +868,65 @@ fn what_a_command_prints_is_nowhere_in_what_botwatch_writes() {
 
             for written in [&finished.stdout, &finished.stderr, &state] {
                 assert!(!written.contains("leaked"), "{written}");
+            }
+        });
+    }
+}
+
+/// The one word may be a token, pasted where the command that prints it belongs.
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn a_command_of_one_word_is_named_nowhere_in_what_botwatch_writes() {
+    let pasted = "pasted-token";
+
+    for (script, kind, reason) in [
+        (None, "failed", "cannot start the command: "),
+        (Some("exit 3"), "down", "the command: exit status 3"),
+        (Some("exit 0"), "down", "the command: printed no token"),
+        (
+            Some("echo one; echo two"),
+            "down",
+            "the command: printed more than one line, not just a token",
+        ),
+        (
+            Some("echo please sign in"),
+            "down",
+            "the command: printed a space or another character that can't be in a token",
+        ),
+    ] {
+        Harness::test(|harness| {
+            let _github = GitHub::start(harness);
+
+            let command = script.map_or_else(
+                || pasted.to_owned(),
+                |script| {
+                    let program = harness.write(pasted, &format!("#!/bin/sh\n{script}\n"));
+                    std::fs::set_permissions(&program, Permissions::from_mode(0o755))
+                        .expect("making the program executable");
+
+                    program.to_string_lossy().into_owned()
+                },
+            );
+
+            harness.set_env("BOTWATCH_LOG", "trace");
+            configure(
+                harness,
+                &serde_json::json!({"github": [command]}),
+                &[pull(26)],
+                config::ASLEEP,
+            );
+            let finished = watch(harness);
+            let records = finished.records();
+            let error = only_error(&records, &format!("botwatch.source_{kind}"));
+            let state = std::fs::read_to_string(harness.path(STATE)).unwrap_or_default();
+
+            assert!(
+                error.starts_with(&format!("tokens.github: {reason}")),
+                "{error}"
+            );
+
+            for written in [&finished.stdout, &finished.stderr, &state] {
+                assert!(!written.contains(pasted), "{written}");
             }
         });
     }

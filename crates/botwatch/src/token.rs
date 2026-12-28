@@ -4,6 +4,7 @@
 //! goes into a call's `Authorization` alone: never into an error, a log or an event.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -55,6 +56,15 @@ impl TokenCommand {
                 ))
             })
     }
+
+    /// What an error calls its program: its name, unless that's the whole command, since it
+    /// may then be a token, pasted where its command belongs.
+    fn program(&self) -> &str {
+        match self.0.as_slice() {
+            [program, _, ..] => program,
+            _ => "the command",
+        }
+    }
 }
 
 /// The commands a config's `tokens` gives, by the type whose token each prints.
@@ -97,8 +107,8 @@ pub(crate) fn needs<S>(configs: &Configs<S>) -> Needs {
         .collect()
 }
 
-/// Why a command gave no token to use, naming the config's key and the command's program,
-/// and never what it printed to stdout.
+/// Why a command gave no token to use, naming the config's key, and the command's program
+/// if it has arguments too, and never what it printed to stdout.
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum TokenError {
     /// The command ran, and failed or printed no usable token.
@@ -184,13 +194,38 @@ pub struct Printed {
 }
 
 impl Printed {
+    /// The token of the type `kind` that `command` prints, run in `directory` under
+    /// `supervisor`, and again no sooner than `retry_after` after it fails.
+    fn new(
+        kind: &str,
+        command: &TokenCommand,
+        directory: &Path,
+        supervisor: &Supervisor,
+        retry_after: Duration,
+    ) -> Self {
+        Self {
+            invocation: Invocation {
+                key: format!("{KEY}.{kind}"),
+                program: command.program().to_owned(),
+                argv: command.0.clone(),
+                cwd: directory.to_path_buf(),
+                env: BTreeMap::new(),
+                timeout: TIMEOUT,
+                max_output: command::DEFAULT_MAX_OUTPUT,
+            },
+            supervisor: supervisor.clone(),
+            retry_after,
+            last: Mutex::default(),
+        }
+    }
+
     /// Runs the command.
     async fn run(&self) -> Result<Arc<str>, TokenError> {
-        let Invocation { key, argv, .. } = &self.invocation;
+        let Invocation { key, program, .. } = &self.invocation;
 
         let unprinted = |reason: String| TokenError::Unprinted {
             key: key.clone(),
-            program: argv[0].clone(),
+            program: program.clone(),
             reason,
         };
 
@@ -207,14 +242,17 @@ impl Printed {
         read_token(&output).map_err(|reason| unprinted(reason.to_owned()))
     }
 
-    /// Fetches the token to call with: the last one printed, unless it's `refused`, the
-    /// one the service refused, and otherwise what the command prints now, which can be
-    /// the same one again.
-    async fn fetch(&self, refused: Option<&Token>) -> Result<Token, TokenError> {
+    /// Fetches the token to call with, given the one that the service `refused` the call,
+    /// if it has, and when it first did: the last one printed, unless that's the refused
+    /// one from before then, and otherwise what the command prints now, which can be the
+    /// same one again.
+    async fn fetch(&self, refused: Option<(&Token, Instant)>) -> Result<Token, TokenError> {
         let mut last = self.last.lock().await;
 
         let is_shared = |ended: &Ended| match &ended.printed {
-            Ok(_) => refused.is_none_or(|refused| refused.printed_at < ended.at),
+            Ok(text) => refused.is_none_or(|(refused, refused_at)| {
+                *text != refused.text || ended.at >= refused_at
+            }),
             Err(_) => ended.at.elapsed() < self.retry_after,
         };
 
@@ -248,7 +286,7 @@ impl Printed {
         let next = if refused.printed_at >= refused_at {
             None
         } else {
-            Some(self.fetch(Some(refused)).await?)
+            Some(self.fetch(Some((refused, refused_at))).await?)
         };
 
         Ok(next.filter(|next| next.text != refused.text))
@@ -262,12 +300,19 @@ impl Printed {
         budget: Budget,
         is_refused: fn(&Response) -> bool,
     ) -> Result<Response, CallError> {
+        let authorize = |token: &Token| {
+            request
+                .try_clone()
+                .map(|copy| copy.bearer_auth(&token.text))
+                .ok_or(HttpError::Unrepeatable)
+        };
+
         let mut token = self.fetch(None).await?;
         let mut refused_at = None;
 
         loop {
-            let copy = request.try_clone().ok_or(HttpError::Unrepeatable)?;
-            let response = http::send_within(copy.bearer_auth(&token.text), retry, budget).await?;
+            let response =
+                http::send_without_flaky_retries(authorize(&token)?, retry, budget).await?;
 
             let next = if is_refused(&response) {
                 let refused_at = *refused_at.get_or_insert_with(Instant::now);
@@ -279,6 +324,12 @@ impl Printed {
 
             match next {
                 Some(next) => token = next,
+
+                // The command has nothing better, so this may be one of the service's brief
+                // refusals of a token that's good.
+                None if retry.is_flaky(&response) => {
+                    break Ok(http::send_within(authorize(&token)?, retry, budget).await?);
+                }
                 None => break Ok(response),
             }
         }
@@ -307,19 +358,13 @@ impl Tokens {
         services: &Services,
     ) -> Result<Self, ConfigError> {
         let tokens = match &configs.token_command {
-            Some(TokenCommand(argv)) => Self::Printed(Box::new(Printed {
-                invocation: Invocation {
-                    key: format!("{KEY}.{kind}"),
-                    argv: argv.clone(),
-                    cwd: configs.directory.clone(),
-                    env: BTreeMap::new(),
-                    timeout: TIMEOUT,
-                    max_output: command::DEFAULT_MAX_OUTPUT,
-                },
-                supervisor: Supervisor::among(services, kind)?.clone(),
+            Some(command) => Self::Printed(Box::new(Printed::new(
+                kind,
+                command,
+                &configs.directory,
+                Supervisor::among(services, kind)?,
                 retry_after,
-                last: Mutex::default(),
-            })),
+            ))),
             None => Self::Fixed(fixed.to_owned()),
         };
 
@@ -327,9 +372,10 @@ impl Tokens {
     }
 
     /// Sends `request` with the token, as [`http::send_within`] does. If `is_refused`
-    /// says the response refuses a token that a command printed, the command runs again,
-    /// and the request is sent with the token it prints then; the response is the refusal
-    /// if that's the same token, or is refused too.
+    /// says the response refuses a token that a command printed, the command runs again at
+    /// once, and the request is sent with the token it prints then. If that's the same
+    /// token, or is refused too, the request is retried as `retry` has it, and the response
+    /// is the refusal if that lasts.
     pub(crate) async fn send(
         &self,
         request: RequestBuilder,
@@ -350,7 +396,8 @@ impl Tokens {
 mod tests {
     use super::*;
 
-    use std::path::Path;
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
 
     use reqwest::StatusCode;
     use wiremock::Mock;
@@ -369,31 +416,32 @@ mod tests {
 
     impl Retry for Rules {}
 
-    /// A token that `script` prints, run by `sh` in `directory`.
+    /// The token that `command` prints, run in `directory`.
+    fn printed_by(directory: &Path, command: &[&str]) -> Printed {
+        let command = TokenCommand(command.iter().map(|part| (*part).to_owned()).collect());
+
+        Printed::new(
+            "github",
+            &command,
+            directory,
+            &Supervisor::default(),
+            RETRY_AFTER,
+        )
+    }
+
+    /// The token that `script` prints, run by `sh` in `directory`.
     fn printed(directory: &Path, script: &str) -> Printed {
-        Printed {
-            invocation: Invocation {
-                key: "tokens.github".to_owned(),
-                argv: ["sh", "-c", script].map(str::to_owned).to_vec(),
-                cwd: directory.to_path_buf(),
-                env: BTreeMap::new(),
-                timeout: TIMEOUT,
-                max_output: command::DEFAULT_MAX_OUTPUT,
-            },
-            supervisor: Supervisor::default(),
-            retry_after: RETRY_AFTER,
-            last: Mutex::default(),
-        }
+        printed_by(directory, &["sh", "-c", script])
     }
 
     /// A server that accepts calls with `token` alone, refusing others with a 401, which
-    /// one with `token-1` gets after half a second.
-    async fn accepting(token: &str) -> MockServer {
+    /// one with `token-1` gets after `wait`.
+    async fn accepting(token: &str, wait: Duration) -> MockServer {
         let server = MockServer::start().await;
 
-        for (carried, status, delay) in [(token, 200, 0), ("token-1", 401, 500)] {
+        for (carried, status, delay) in [(token, 200, Duration::ZERO), ("token-1", 401, wait)] {
             Mock::given(matchers::bearer_token(carried))
-                .respond_with(ResponseTemplate::new(status).set_delay(Duration::from_millis(delay)))
+                .respond_with(ResponseTemplate::new(status).set_delay(delay))
                 .with_priority(1)
                 .mount(&server)
                 .await;
@@ -430,19 +478,30 @@ mod tests {
         );
     }
 
-    /// The clock is paused, so it moves on to the timeout at once.
+    /// The clock is paused, so it moves on to the timeout at once. A program that's the
+    /// whole command goes unnamed.
     #[tokio::test(start_paused = true)]
     async fn fetch_is_an_outage_for_a_command_still_running_after_30_seconds() {
         let directory = tempfile::tempdir().unwrap();
-        let printed = printed(directory.path(), "echo token-1; exec sleep 60");
+        let program = directory.path().join("ghp_16C7e42F");
+        let script = "echo token-1; exec sleep 60";
 
-        let error = printed.fetch(None).await.err().unwrap();
+        std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&program, Permissions::from_mode(0o755)).unwrap();
 
-        assert!(error.is_outage());
-        assert_eq!(
-            error.to_string(),
-            "tokens.github: sh: still running after 30s"
-        );
+        for (command, name) in [
+            (["sh", "-c", script].as_slice(), "sh"),
+            (&[program.to_str().unwrap()], "the command"),
+        ] {
+            let printed = printed_by(directory.path(), command);
+            let error = printed.fetch(None).await.err().unwrap();
+
+            assert!(error.is_outage());
+            assert_eq!(
+                error.to_string(),
+                format!("tokens.github: {name}: still running after 30s")
+            );
+        }
     }
 
     /// While a call waits on its answer, the token it was made with can be replaced for
@@ -451,16 +510,42 @@ mod tests {
     async fn send_goes_past_a_replacement_that_expired_while_it_waited() {
         let directory = tempfile::tempdir().unwrap();
         let printed = printed(directory.path(), COUNTING);
-        let server = accepting("token-3").await;
-        let first = printed.fetch(None).await.ok().unwrap();
+        let slow = accepting("token-3", Duration::from_millis(500)).await;
+        let prompt = accepting("token-2", Duration::ZERO).await;
 
-        let (status, second) = tokio::join!(call(&printed, &server), async {
+        let (status, other) = tokio::join!(call(&printed, &slow), async {
             tokio::time::sleep(Duration::from_millis(100)).await;
 
-            printed.fetch(Some(&first)).await
+            call(&printed, &prompt).await
         });
 
-        assert_eq!(&*second.ok().unwrap().text, "token-2");
+        assert_eq!(other.unwrap(), 200);
+        assert_eq!(status.unwrap(), 200);
+    }
+
+    /// While a call waits on its answer, the command can print the same token again for
+    /// another call, which gives up, and only then have a new one, as with a file that's
+    /// renewed late.
+    #[tokio::test]
+    async fn send_asks_for_a_token_printed_since_its_own_refusal() {
+        let directory = tempfile::tempdir().unwrap();
+        let token = directory.path().join("token");
+        let printed = printed(directory.path(), "cat token");
+        let slow = accepting("token-2", Duration::from_millis(500)).await;
+        let prompt = accepting("token-2", Duration::ZERO).await;
+
+        std::fs::write(&token, "token-1").unwrap();
+
+        let (status, other) = tokio::join!(call(&printed, &slow), async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+
+            let other = call(&printed, &prompt).await;
+            std::fs::write(&token, "token-2").unwrap();
+
+            other
+        });
+
+        assert_eq!(other.unwrap(), 401);
         assert_eq!(status.unwrap(), 200);
     }
 
@@ -468,7 +553,7 @@ mod tests {
     async fn send_gives_up_on_a_service_that_refuses_a_token_just_printed() {
         let directory = tempfile::tempdir().unwrap();
         let printed = printed(directory.path(), COUNTING);
-        let server = accepting("token-of-no-one").await;
+        let server = accepting("token-of-no-one", Duration::ZERO).await;
 
         let status = call(&printed, &server).await.unwrap();
 
