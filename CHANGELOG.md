@@ -9,6 +9,37 @@
 
 ## [Unreleased]
 
+### What's new
+
+#### Hear at once when a source breaks
+
+When something botwatch watches stops working, such as a Slack channel the bot was
+removed from, your agent is now woken to hear of it. Before, that could take hours, and
+until then it looked like a quiet day. An outage wakes the agent only once it has lasted
+half an hour, and a source that stays broken doesn't end one run after another.
+[When a source breaks](docs/guide/runs.md#when-a-source-breaks) has the details, and says
+how to check a fix.
+
+### Deployment notes
+
+#### A source's failure can end a run
+
+With `--state`, a `botwatch.source_failed` or `botwatch.source_down` record can now have
+`"wake":true`, and end the run after its `linger`. If a source is broken when you
+upgrade, the first run says so and ends early. A loop that looks for these records itself
+goes on working. It can now leave out those with `"wake":false`, and a short
+`quiet_timeout` is no longer needed to hear of a failure in time. Update the instructions
+you gave your agent from [the guide's](docs/guide/agent-loop.md#claude-code). Without
+`--state`, nothing changes.
+
+#### Going back to an earlier 1.0 beta
+
+While a source is broken, and for up to an hour after it last woke the agent, the state
+file has a `failures` field, which earlier versions refuse with exit status 2. To go
+back, fix or remove the broken sources first, and do a run once the hour is over. Or stop
+the runs, and delete `failures` and everything under it from the state file. That loses
+no events.
+
 ## <span id="1-0-0-beta-4" /> [1.0.0-beta.4](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.3...1.0.0-beta.4) - 2026-12-20
 
 ### Changes
