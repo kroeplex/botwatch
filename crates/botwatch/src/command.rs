@@ -543,19 +543,24 @@ impl CommandConfig {
         let default_id_field = || FieldPath::parse(DEFAULT_ID_FIELD).expect("`id` is a field path");
         let id_field = self.id_field.clone().unwrap_or_else(default_id_field);
 
-        Spec {
+        let invocation = Invocation {
             key: self.key(),
+            program: self.argv[0].clone(),
             argv: self.argv.clone(),
+            cwd,
+            env: self.env.clone().unwrap_or_default(),
+            timeout: self.timeout.map_or(DEFAULT_TIMEOUT, |timeout| timeout.0),
+            max_output: self.max_output.map_or(DEFAULT_MAX_OUTPUT, NonZeroU64::get),
+        };
+
+        Spec {
+            invocation,
             format: self.format(),
             id_field,
             filter: Filter {
                 include: self.include.clone().unwrap_or_default(),
                 fields: self.fields.clone(),
             },
-            cwd,
-            env: self.env.clone().unwrap_or_default(),
-            timeout: self.timeout.map_or(DEFAULT_TIMEOUT, |timeout| timeout.0),
-            max_output: self.max_output.map_or(DEFAULT_MAX_OUTPUT, NonZeroU64::get),
             max_line: self.max_line.map_or(DEFAULT_MAX_LINE, NonZeroU64::get),
         }
     }
@@ -818,18 +823,35 @@ pub enum CommandEvent {
     },
 }
 
-/// What a poll runs, and how it reads it.
+/// What to run, without a shell, and how far to let it go.
+#[derive(Clone, Debug)]
+pub(crate) struct Invocation {
+    /// What each line it prints to stderr is logged under, such as its source's key.
+    pub(crate) key: String,
+
+    /// What an error calls the program, such as its name.
+    pub(crate) program: String,
+
+    pub(crate) argv: Vec<String>,
+    pub(crate) cwd: PathBuf,
+
+    /// Variables merged over botwatch's own environment.
+    pub(crate) env: BTreeMap<String, String>,
+
+    /// How long a run to completion may take before it's stopped.
+    pub(crate) timeout: Duration,
+
+    /// The most a run to completion may print to stdout, in bytes, before it's stopped.
+    pub(crate) max_output: u64,
+}
+
+/// What a source runs, and how it reads it.
 #[derive(Clone, Debug)]
 struct Spec {
-    key: String,
-    argv: Vec<String>,
+    invocation: Invocation,
     format: Format,
     id_field: FieldPath,
     filter: Filter,
-    cwd: PathBuf,
-    env: BTreeMap<String, String>,
-    timeout: Duration,
-    max_output: u64,
     max_line: u64,
 }
 
@@ -866,7 +888,7 @@ fn list_included(spec: &Spec, output: &str) -> Vec<(String, Object)> {
         match parse_record(spec, line) {
             Ok((id, Some(record))) if seen.insert(id.clone()) => included.push((id, record)),
             Ok(_) => {}
-            Err(error) => tracing::warn!("{}: skipped a line: {error}", spec.key),
+            Err(error) => tracing::warn!("{}: skipped a line: {error}", spec.invocation.key),
         }
     }
 
@@ -1064,11 +1086,15 @@ async fn read_output(
     Ok(fits.then_some(output))
 }
 
-/// Runs `process` to completion within `spec.timeout`, reading at most `spec.max_output` bytes
-/// of its stdout, and stops it if it outlasts the timeout or prints too much.
-async fn complete(process: &mut Process, spec: &Spec) -> std::io::Result<(Outcome, Vec<u8>)> {
+/// Runs `process` to completion within the invocation's `timeout`, reading at most its
+/// `max_output` bytes of stdout, and stops it if it outlasts the timeout or prints too
+/// much.
+async fn complete(
+    process: &mut Process,
+    invocation: &Invocation,
+) -> std::io::Result<(Outcome, Vec<u8>)> {
     let running = async {
-        let output = read_output(&mut process.stdout, spec.max_output).await?;
+        let output = read_output(&mut process.stdout, invocation.max_output).await?;
 
         let completed = match output {
             Some(output) => Some((process.child.wait().await?, output)),
@@ -1078,7 +1104,7 @@ async fn complete(process: &mut Process, spec: &Spec) -> std::io::Result<(Outcom
         Ok::<_, std::io::Error>(completed)
     };
 
-    let finished = tokio::time::timeout(spec.timeout, running).await;
+    let finished = tokio::time::timeout(invocation.timeout, running).await;
 
     let completed = match finished {
         Ok(Ok(Some((status, output)))) => (Outcome::Exited(status), output),
@@ -1133,12 +1159,18 @@ fn describe_status(status: ExitStatus) -> String {
 
 /// Why a run failed, with the last line it printed to stderr, if any; or `None` for one that
 /// succeeded.
-fn describe_outcome(outcome: &Outcome, spec: &Spec, last_error: Option<String>) -> Option<String> {
+fn describe_outcome(
+    outcome: &Outcome,
+    invocation: &Invocation,
+    last_error: Option<String>,
+) -> Option<String> {
     let reason = match outcome {
         Outcome::Exited(status) if status.success() => None,
         Outcome::Exited(status) => Some(describe_status(*status)),
-        Outcome::TimedOut => Some(format!("still running after {}", Span(spec.timeout))),
-        Outcome::TooMuchOutput => Some(format!("printed more than {} bytes", spec.max_output)),
+        Outcome::TimedOut => Some(format!("still running after {}", Span(invocation.timeout))),
+        Outcome::TooMuchOutput => {
+            Some(format!("printed more than {} bytes", invocation.max_output))
+        }
     };
 
     reason.map(|reason| match last_error {
@@ -1192,12 +1224,12 @@ fn tie_to_botwatch(command: &mut Command) {
 /// `/dev/null`, and botwatch's environment with `env` merged over it and `own` set among
 /// botwatch's own variables, such as `BOTWATCH_CURSOR`. On Linux, it's sent SIGTERM if
 /// botwatch dies.
-fn spawn(spec: &Spec, own: &[(&str, String)]) -> Result<Child, CommandError> {
-    let mut command = Command::new(&spec.argv[0]);
+fn spawn(invocation: &Invocation, own: &[(&str, String)]) -> Result<Child, CommandError> {
+    let mut command = Command::new(&invocation.argv[0]);
     command
-        .args(&spec.argv[1..])
-        .current_dir(&spec.cwd)
-        .envs(&spec.env)
+        .args(&invocation.argv[1..])
+        .current_dir(&invocation.cwd)
+        .envs(&invocation.env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1216,7 +1248,7 @@ fn spawn(spec: &Spec, own: &[(&str, String)]) -> Result<Child, CommandError> {
     tie_to_botwatch(&mut command);
 
     command.spawn().map_err(|error| CommandError::Spawn {
-        program: spec.argv[0].clone(),
+        program: invocation.program.clone(),
         error,
     })
 }
@@ -1224,19 +1256,19 @@ fn spawn(spec: &Spec, own: &[(&str, String)]) -> Result<Child, CommandError> {
 /// Starts the command as [`spawn`] does, forwarding its stderr from a task of its own, which
 /// keeps in `last_error` the last line that isn't blank.
 fn start(
-    spec: &Spec,
+    invocation: &Invocation,
     own: &[(&str, String)],
     last_error: &Arc<Mutex<Option<String>>>,
 ) -> Result<Process, CommandError> {
-    let mut child = spawn(spec, own)?;
+    let mut child = spawn(invocation, own)?;
 
     let stdout = child.stdout.take().ok_or_else(|| CommandError::Spawn {
-        program: spec.argv[0].clone(),
+        program: invocation.program.clone(),
         error: std::io::Error::other("no stdout"),
     })?;
 
     let stderr = child.stderr.take();
-    let key = spec.key.clone();
+    let key = invocation.key.clone();
     let last_error = Arc::clone(last_error);
 
     let forwarding = tokio::spawn(async move {
@@ -1249,11 +1281,14 @@ fn start(
 /// Runs the command to completion under `supervisor`, returning its output, decoded as UTF-8
 /// with replacement. Fails with [`CommandError::Failed`] for a run that exits non-zero,
 /// outlasts its timeout or prints more than `max_output`, stopping it if it's still going.
-async fn run_command(spec: &Spec, supervisor: &Supervisor) -> Result<String, CommandError> {
+pub(crate) async fn run_command(
+    invocation: &Invocation,
+    supervisor: &Supervisor,
+) -> Result<String, CommandError> {
     let last_error = Arc::new(Mutex::new(None));
-    let mut command = Supervised::new(start(spec, &[], &last_error)?, supervisor);
+    let mut command = Supervised::new(start(invocation, &[], &last_error)?, supervisor);
 
-    let completed = complete(&mut command, spec).await;
+    let completed = complete(&mut command, invocation).await;
 
     // Whatever the command left in its group is stopped, so stderr closes, unless something
     // that left the group holds it open, which gets the grace.
@@ -1263,13 +1298,13 @@ async fn run_command(spec: &Spec, supervisor: &Supervisor) -> Result<String, Com
     forwarding.abort();
 
     let (outcome, output) = completed.map_err(|error| CommandError::Wait {
-        program: spec.argv[0].clone(),
+        program: invocation.program.clone(),
         error,
     })?;
 
     let last_error = last_error.lock().ok().and_then(|last| last.clone());
 
-    match describe_outcome(&outcome, spec, last_error) {
+    match describe_outcome(&outcome, invocation, last_error) {
         Some(failure) => Err(CommandError::Failed(failure)),
         None => Ok(String::from_utf8_lossy(&output).into_owned()),
     }
@@ -1290,13 +1325,12 @@ impl Poller for CommandPoller {
         &mut self,
         saved: &CommandState,
     ) -> Result<Polled<CommandState, CommandEvent>, PollError> {
-        let output =
-            run_command(&self.spec, &self.supervisor)
-                .await
-                .map_err(|error| match error {
-                    CommandError::Failed(_) => PollError::Transient(Box::new(error)),
-                    _ => PollError::Fatal(Box::new(error)),
-                })?;
+        let output = run_command(&self.spec.invocation, &self.supervisor)
+            .await
+            .map_err(|error| match error {
+                CommandError::Failed(_) => PollError::Transient(Box::new(error)),
+                _ => PollError::Fatal(Box::new(error)),
+            })?;
 
         let now = Time::now();
 
@@ -1364,7 +1398,7 @@ fn start_stream(
         own.push(("BOTWATCH_ONCE", "1".to_owned()));
     }
 
-    let process = start(spec, &own, &Arc::default())?;
+    let process = start(&spec.invocation, &own, &Arc::default())?;
 
     Ok(Running {
         command: Supervised::new(process, supervisor),
@@ -1386,7 +1420,7 @@ fn split_lines(running: &mut Running, data: &[u8], spec: &Spec) -> Vec<String> {
             if running.is_overlong {
                 tracing::warn!(
                     "{}: skipped a line longer than {} bytes",
-                    spec.key,
+                    spec.invocation.key,
                     spec.max_line
                 );
             } else {
@@ -1499,7 +1533,9 @@ impl StreamSource {
 
                     self.read_cursor = Some(id);
                 }
-                Err(error) => tracing::warn!("{}: skipped a line: {error}", self.spec.key),
+                Err(error) => {
+                    tracing::warn!("{}: skipped a line: {error}", self.spec.invocation.key)
+                }
             }
         }
     }
@@ -1568,7 +1604,7 @@ impl StreamSource {
 
         let status = running.command.child.wait().await.map_err(|error| {
             SourceError::Failed(Box::new(CommandError::Wait {
-                program: self.spec.argv[0].clone(),
+                program: self.spec.invocation.program.clone(),
                 error,
             }))
         })?;
@@ -1596,7 +1632,7 @@ impl StreamSource {
         self.failures = if is_failure { self.failures + 1 } else { 0 };
 
         if is_failure {
-            tracing::warn!("{}: {}", self.spec.key, describe_status(status));
+            tracing::warn!("{}: {}", self.spec.invocation.key, describe_status(status));
         }
 
         let step = if self.pacing.once {
@@ -1714,13 +1750,7 @@ impl TypedSourceType for CommandType {
         policy: Policy,
         services: &Services,
     ) -> Result<Built, ConfigError> {
-        let supervisor: &Supervisor =
-            services
-                .get(supervisor::SERVICE)
-                .ok_or_else(|| ConfigError::Type {
-                    kind: TYPE.to_owned(),
-                    error: "the process supervisor isn't started".into(),
-                })?;
+        let supervisor = Supervisor::among(services, TYPE)?;
 
         Built::of(&configs.sources, &stored, |config, state| {
             config.watch(state, policy, &configs.directory, supervisor)
@@ -2258,6 +2288,7 @@ mod tests {
         let configs = Configs {
             sources: vec![source.clone()],
             defaults: Some(serde_json::json!({"quiet_after": "3d"})),
+            token_command: None,
             directory: directory.path().canonicalize().unwrap(),
         };
 
@@ -2310,6 +2341,7 @@ mod tests {
         let configs = Configs {
             sources: vec![source],
             defaults: None,
+            token_command: None,
             directory: "/home/me".into(),
         };
 

@@ -1,6 +1,7 @@
 //! The Slack Web API over HTTP, at Slack's base URL or a test's, called with a bot or user
-//! token. Rate limiting is waited out, honouring `Retry-After`, and server errors, Slack's
-//! own codes for failing, network errors and timeouts are retried within a budget.
+//! token, and with another once Slack refuses one that a command printed. Rate limiting is
+//! waited out, honouring `Retry-After`, and server errors, Slack's own codes for failing,
+//! network errors and timeouts are retried within a budget.
 
 use std::time::Duration;
 
@@ -18,6 +19,8 @@ use crate::slack::api::Method;
 use crate::slack::api::Params;
 use crate::slack::api::SlackApi;
 use crate::slack::api::SlackError;
+use crate::token::CallError;
+use crate::token::Tokens;
 
 /// The Web API's base URL, unless a test gives its own.
 pub const BASE_URL: &str = "https://slack.com/api/";
@@ -31,6 +34,17 @@ const FAILING: [&str; 3] = ["fatal_error", "internal_error", "service_unavailabl
 
 /// The code of an `ok: false` answer that says the call is rate limited.
 const RATE_LIMITED: &str = "ratelimited";
+
+/// The codes of an `ok: false` answer that refuse the call's token, as one that has
+/// expired, been revoked or belongs to an account that's gone, which another token may
+/// put right.
+const REFUSED: [&str; 5] = [
+    "account_inactive",
+    "invalid_auth",
+    "not_authed",
+    "token_expired",
+    "token_revoked",
+];
 
 /// Whether an answer is `ok`, and if not, why.
 #[derive(Deserialize)]
@@ -46,6 +60,11 @@ fn error_code(response: &Response) -> Option<String> {
     let answered: Answered = serde_json::from_slice(&response.body).ok()?;
 
     (!answered.ok).then_some(answered.error)
+}
+
+/// Whether `response` refuses the call's token.
+fn is_refused(response: &Response) -> bool {
+    error_code(response).is_some_and(|code| REFUSED.contains(&code.as_str()))
 }
 
 /// Slack's rules for retrying, as 0.x's: rate limiting and server errors, after Slack's
@@ -85,18 +104,18 @@ impl Retry for Rules {
 pub struct WebApi {
     http: reqwest::Client,
     base_url: String,
-    token: String,
+    tokens: Tokens,
     budget: Budget,
 }
 
 impl WebApi {
-    /// The API at `base_url`, or else Slack's own, called with `token`, each call retrying
-    /// the API failing within `budget`.
-    pub fn new(token: &str, base_url: Option<&str>, budget: Budget) -> Result<Self, HttpError> {
+    /// The API at `base_url`, or else Slack's own, called with a token of `tokens`, each
+    /// call retrying the API failing within `budget`.
+    pub fn new(tokens: Tokens, base_url: Option<&str>, budget: Budget) -> Result<Self, HttpError> {
         Ok(Self {
             http: http::client(TIMEOUT, TIMEOUT)?,
             base_url: base_url.unwrap_or(BASE_URL).to_owned(),
-            token: token.to_owned(),
+            tokens,
             budget,
         })
     }
@@ -107,14 +126,18 @@ impl WebApi {
         let request = self
             .http
             .get(http::join(&self.base_url, name))
-            .bearer_auth(&self.token)
             .query(&params);
 
-        let response = http::send_within(request, &Rules, self.budget)
+        let response = self
+            .tokens
+            .send(request, &Rules, self.budget, is_refused)
             .await
-            .map_err(|error| SlackError::Http {
-                method: name,
-                error,
+            .map_err(|error| match error {
+                CallError::Token(error) => SlackError::Token(error),
+                CallError::Http(error) => SlackError::Http {
+                    method: name,
+                    error,
+                },
             })?;
 
         if !response.status.is_success() {
@@ -155,13 +178,17 @@ mod tests {
         ]
     }
 
+    fn fixed() -> Tokens {
+        Tokens::Fixed("xoxb-test".to_owned())
+    }
+
     /// The API at `server`, retrying after a millisecond, doubling.
     fn hasty(server: &MockServer) -> WebApi {
         let budget = Budget {
             backoff: Duration::from_millis(1),
         };
 
-        WebApi::new("xoxb-test", Some(&server.uri()), budget).unwrap()
+        WebApi::new(fixed(), Some(&server.uri()), budget).unwrap()
     }
 
     /// Answers `conversations.history` with `answer` `times` times, and then with an empty
@@ -196,7 +223,7 @@ mod tests {
             .await;
 
         let api = WebApi::new(
-            "xoxb-test",
+            fixed(),
             Some(&format!("{}/slack", server.uri())),
             Budget::default(),
         )
@@ -221,7 +248,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let api = WebApi::new("xoxb-test", Some(&server.uri()), Budget::default()).unwrap();
+        let api = WebApi::new(fixed(), Some(&server.uri()), Budget::default()).unwrap();
 
         let missing = api.call(Method::History, params()).await.unwrap_err();
         let garbled = api.call(Method::Replies, params()).await.unwrap_err();
@@ -324,7 +351,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let api = WebApi::new("xoxb-test", Some(&server.uri()), Budget::default()).unwrap();
+        let api = WebApi::new(fixed(), Some(&server.uri()), Budget::default()).unwrap();
 
         let started = std::time::Instant::now();
         let answered = api.call(Method::History, params()).await.unwrap();

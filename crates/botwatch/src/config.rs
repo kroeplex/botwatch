@@ -21,6 +21,8 @@ use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::source::BoxError;
 use crate::source::SourceError;
+use crate::token;
+use crate::token::TokenCommands;
 use crate::yaml;
 use crate::yaml::YamlError;
 
@@ -167,6 +169,10 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ack: Option<Ack>,
 
+    /// The commands that print the types' tokens, by `type`, as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<Value>,
+
     /// Settings for every source of a type, by `type`, each as written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defaults: Option<Map<String, Value>>,
@@ -214,6 +220,13 @@ impl Config {
             sources: Some(sources),
             ..self.clone()
         }
+    }
+
+    /// The commands that print the types' tokens, by `type`, for the types that have one.
+    pub fn token_commands(&self) -> Result<TokenCommands, InvalidSetting> {
+        self.tokens
+            .as_ref()
+            .map_or_else(|| Ok(TokenCommands::new()), token::read_commands)
     }
 
     /// The defaults the config gives every source of the type `kind`, as written, if any.

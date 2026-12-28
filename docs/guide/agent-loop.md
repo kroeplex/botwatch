@@ -102,7 +102,8 @@ printf '%s\n' "$events"
   trust](unattended.md#events-are-input-not-instructions).
 - **You hear of a source that can't be read** at the next wake, or within two hours, the
   `quiet_timeout` set above. Set less than an hour if your GitHub token lasts only that
-  long, since a run keeps the token it started with.
+  long, since a run keeps a token from its environment, or [have botwatch fetch a new
+  one](install.md#tokens) when it expires.
 
 **4. Check it.** Have botwatch look once at every source, in parentheses so that the
 tokens don't stay in your shell:
