@@ -16,6 +16,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use crate::config::ConfigError;
 use crate::service::Needs;
 use crate::service::Service;
 use crate::service::ServiceType;
@@ -150,14 +151,26 @@ pub(super) async fn stop(processes: &mut [Process]) -> std::io::Result<()> {
     reaped
 }
 
-/// The process supervisor, shared by the command sources it serves: it holds the commands
-/// they've left running, sent SIGTERM, to finish stopping as it closes.
+/// The process supervisor, shared by the sources it serves: it holds the commands they've
+/// left running, sent SIGTERM, to finish stopping as it closes.
 #[derive(Clone, Default)]
 pub struct Supervisor {
     adopted: Arc<Mutex<Vec<Process>>>,
 }
 
 impl Supervisor {
+    /// The run's supervisor, among its started `services`, for the type `kind`, which
+    /// needs it.
+    pub(crate) fn among<'services>(
+        services: &'services Services,
+        kind: &str,
+    ) -> Result<&'services Self, ConfigError> {
+        services.get(SERVICE).ok_or_else(|| ConfigError::Type {
+            kind: kind.to_owned(),
+            error: "the process supervisor isn't started".into(),
+        })
+    }
+
     /// Takes over `process`, a command its source has let go of, sending its group SIGTERM at
     /// once, unless it was sent it already, and reaping it as it closes.
     fn adopt(&self, mut process: Process) {

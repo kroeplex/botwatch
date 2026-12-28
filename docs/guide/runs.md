@@ -44,7 +44,8 @@ read. The timeout is there for two reasons:
 
 If you need neither, run botwatch again without waking the agent, as
 [`wait.sh`](agent-loop.md#write-the-wait) does. The default is 20 minutes. A few hours
-is fine, but don't set days: a run keeps the config and the tokens it started with.
+is fine, but don't set days: a run keeps the config it started with, and any token from
+its environment.
 
 **To look once and carry on,** set `quiet_timeout: 10s`. The run prints everything
 that's new and exits. [`botwatch peek`](../cli.md#peek) is quicker, but stops at the

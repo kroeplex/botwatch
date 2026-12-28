@@ -15,7 +15,7 @@ pub enum Reach {
     /// No connection could be made, as on a machine that's offline.
     Unconnected,
 
-    /// There's no telling, as for a command.
+    /// There's no telling, as for a command, or a call with no token to make it with.
     Unknown,
 }
 
@@ -72,11 +72,10 @@ impl Network {
     }
 
     /// Takes in how far the last try of the source `key` got, if it's one that uses the
-    /// network and there's telling.
+    /// network. It replaces what the try before showed, even if there's no telling, so that a
+    /// source that has come to fail for another reason doesn't keep the machine offline.
     pub fn note(&mut self, key: &str, reach: Reach, now: Instant) {
-        if reach != Reach::Unknown
-            && let Some(last) = self.tries.get_mut(key)
-        {
+        if let Some(last) = self.tries.get_mut(key) {
             *last = reach;
             self.settle(now);
         }
@@ -144,6 +143,19 @@ mod tests {
 
         assert!(alone);
         assert!(!network.is_offline());
+    }
+
+    /// As when the command that prints a source's token fails once the machine is back online.
+    #[test]
+    fn is_offline_goes_by_no_try_before_the_last() {
+        let start = Instant::now();
+        let mut network = network(&[GITHUB], start);
+
+        network.note(GITHUB, Reach::Unconnected, start);
+        network.note(GITHUB, Reach::Unknown, start + MINUTE);
+
+        assert!(!network.is_offline());
+        assert_eq!(network.online_for(start + 5 * MINUTE), 4 * MINUTE);
     }
 
     #[test]

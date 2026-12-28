@@ -724,7 +724,7 @@ arriving again. Nothing is missed: the source carries on from where it was.
 
 | Source | Reported when |
 | --- | --- |
-| Slack, GitHub | The API keeps failing through five retries, over about 30 seconds. Rate limiting isn't an outage: it's waited out. |
+| Slack, GitHub | The API keeps failing through five retries, over about 30 seconds, or [the command that prints the token](config.md#tokens) fails. Rate limiting isn't an outage: it's waited out. |
 | Pub/Sub | The subscription can't be opened for 10 seconds, or pulls fail for 30. |
 | Command | It fails three times in a row. |
 

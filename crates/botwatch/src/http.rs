@@ -365,6 +365,21 @@ pub async fn send_within(
     send_with(request, retry, Retries::within(budget)).await
 }
 
+/// Sends `request` as [`send_within`] does, but returns a flaky error at once, for a caller
+/// with something better to try first than the same request again.
+pub async fn send_without_flaky_retries(
+    request: RequestBuilder,
+    retry: &impl Retry,
+    budget: Budget,
+) -> Result<Response, HttpError> {
+    let retries = Retries {
+        flaky: MAX_FLAKY_RETRIES,
+        ..Retries::within(budget)
+    };
+
+    send_with(request, retry, retries).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

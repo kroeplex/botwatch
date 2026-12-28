@@ -103,6 +103,26 @@ Files, git refs and commands need no token. Each of the others has a page that
 says what to create and which permissions to give it: [Slack](sources/slack.md),
 [GitHub](sources/github.md) and [Google Cloud](sources/google-cloud.md).
 
+botwatch reads the Slack and GitHub tokens from its environment, in `SLACK_TOKEN` and
+`GITHUB_TOKEN`. Or the config can name a command that prints each one:
+
+```yaml
+tokens:
+  github: [gh, auth, token]
+  slack: [cat, /home/me/.config/my-agent/slack-token]
+```
+
+That's worth doing in two cases:
+
+- **The token expires,** as a GitHub App's does after an hour. When GitHub or Slack
+  refuses it, botwatch runs the command again and carries on with the new one.
+- **You'd rather not have it in the environment** of whatever starts botwatch, where every
+  program started from there can read it.
+
+It doesn't hide the token from an agent that can run the same command. [Keep the tokens
+out of its reach](unattended.md#give-it-less-to-misuse) as well. The
+[reference](../config.md#tokens) has the details.
+
 ## Upgrade
 
 Each [release](https://github.com/kroeplex/botwatch/releases) links to its changelog. Read

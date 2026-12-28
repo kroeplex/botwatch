@@ -1545,6 +1545,7 @@ doorbell:
         let configs = || Configs {
             sources: vec![config(serde_json::json!({}))],
             defaults: None,
+            token_command: None,
             directory: "/home/me".into(),
         };
         let build = |policy| {

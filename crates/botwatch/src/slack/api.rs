@@ -19,6 +19,7 @@ use crate::network::Reach;
 use crate::slack::ts::Ts;
 use crate::source;
 use crate::time::Time;
+use crate::token::TokenError;
 
 /// The most messages a page asks for: as many as Slack gives.
 const PAGE_SIZE: &str = "200";
@@ -76,6 +77,10 @@ pub enum SlackError {
         error: HttpError,
     },
 
+    /// There's no token to call Slack with.
+    #[error(transparent)]
+    Token(#[from] TokenError),
+
     /// Slack answered with an error status that isn't retried, such as 404.
     #[error("{method}: HTTP {status}")]
     Status { method: &'static str, status: u16 },
@@ -87,23 +92,27 @@ pub enum SlackError {
 }
 
 impl SlackError {
-    /// Whether Slack is down, as a call whose retries ran out finds, so that a source polls
-    /// again rather than failing.
+    /// Whether Slack is down, as a call whose retries ran out finds, or the command that
+    /// prints its token is failing, so that a source polls again rather than failing.
     pub fn is_outage(&self) -> bool {
-        matches!(
-            self,
+        match self {
             Self::Http {
                 error: HttpError::OutOfRetries { .. },
                 ..
-            } | Self::SharedOutage { .. }
-        )
+            }
+            | Self::SharedOutage { .. } => true,
+            Self::Token(error) => error.is_outage(),
+            _ => false,
+        }
     }
 
-    /// How far the call got on the network.
+    /// How far the call got on the network. A command that prints no token says nothing of
+    /// it.
     pub fn reach(&self) -> Reach {
         match self {
             Self::Http { error, .. } => error.reach(),
             Self::SharedOutage { reach, .. } => *reach,
+            Self::Token(_) => Reach::Unknown,
             Self::Answered { .. }
             | Self::Malformed { .. }
             | Self::NoFirstMessage { .. }

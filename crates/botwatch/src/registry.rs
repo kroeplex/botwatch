@@ -30,6 +30,8 @@ use crate::service::Services;
 use crate::settings::InvalidSetting;
 use crate::source::BoxSource;
 use crate::source::SourceError;
+use crate::token;
+use crate::token::TokenCommand;
 
 /// A configured source, as the run tracks it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -86,6 +88,9 @@ pub struct Configs<S = SourceConfig> {
 
     /// The type's defaults, as written, if the config gives any.
     pub defaults: Option<Value>,
+
+    /// The command that prints the type's token, if the config gives one.
+    pub token_command: Option<TokenCommand>,
 
     /// The config file's directory, where a command runs unless it sets its own.
     pub directory: PathBuf,
@@ -214,6 +219,12 @@ pub trait SourceType: Send + Sync {
         Ok(())
     }
 
+    /// Whether this type's sources read a token, which a config's `tokens` can name a
+    /// command for: no, unless it says.
+    fn reads_token(&self) -> bool {
+        false
+    }
+
     /// The services this type's sources need, such as the Pub/Sub engine.
     fn needs(&self, configs: &Configs) -> Needs;
 
@@ -248,6 +259,12 @@ pub trait TypedSourceType: Send + Sync {
         Ok(())
     }
 
+    /// Whether its sources read a token, which a config's `tokens` can name a command
+    /// for: no, unless it says.
+    fn reads_token(&self) -> bool {
+        false
+    }
+
     /// The services its sources need, such as the Pub/Sub engine: none, unless it says.
     fn needs(&self, _configs: &Configs<Self::Settings>) -> Needs {
         Needs::new()
@@ -277,6 +294,7 @@ fn running<S: SourceSettings>(configs: &Configs) -> Result<Configs<S>, ConfigErr
     Ok(Configs {
         sources: sources?,
         defaults: configs.defaults.clone(),
+        token_command: configs.token_command.clone(),
         directory: configs.directory.clone(),
     })
 }
@@ -309,6 +327,10 @@ impl<T: TypedSourceType> SourceType for T {
 
     fn check_config(&self, config: &Config) -> Result<(), ConfigError> {
         TypedSourceType::check_config(self, config)
+    }
+
+    fn reads_token(&self) -> bool {
+        TypedSourceType::reads_token(self)
     }
 
     // A config the registry starts is checked first, so its sources read; one that doesn't
@@ -445,10 +467,21 @@ impl Registry {
             .collect()
     }
 
-    /// Checks `config` against the registered types: each type's defaults, each source's
-    /// settings, what each type reads from the config beyond them, such as the doorbell,
-    /// and no source watched twice.
+    /// The types whose sources read a token, in the order of their names.
+    fn token_types(&self) -> Vec<&'static str> {
+        self.types
+            .values()
+            .filter(|source_type| source_type.reads_token())
+            .map(|source_type| source_type.kind())
+            .collect()
+    }
+
+    /// Checks `config` against the registered types: each type's token command and
+    /// defaults, each source's settings, what each type reads from the config beyond
+    /// them, such as the doorbell, and no source watched twice.
     pub fn check(&self, config: &Config) -> Result<(), ConfigError> {
+        token::check_kinds(&config.token_commands()?, &self.token_types())?;
+
         for (kind, defaults) in config.defaults.iter().flatten() {
             self.source_type(kind)?.check_defaults(defaults)?;
         }
@@ -560,14 +593,15 @@ impl Registry {
         Ok(config.with_sources(kept))
     }
 
-    /// `config`'s sources by type, each with its type, its defaults and `directory`, in the
-    /// order of the types' names.
+    /// `config`'s sources by type, each with its type, its defaults, its token command and
+    /// `directory`, in the order of the types' names.
     fn by_type(
         &self,
         config: &Config,
         directory: &Path,
     ) -> Result<Vec<(&dyn SourceType, Configs)>, ConfigError> {
         let mut by_type: BTreeMap<&str, Vec<SourceConfig>> = BTreeMap::new();
+        let token_commands = config.token_commands()?;
 
         for source in config.sources() {
             by_type
@@ -582,6 +616,7 @@ impl Registry {
                 let configs = Configs {
                     sources,
                     defaults: config.defaults_of(kind).cloned(),
+                    token_command: token_commands.get(kind).cloned(),
                     directory: directory.to_path_buf(),
                 };
 
