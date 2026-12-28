@@ -21,6 +21,14 @@ botwatch, compare it with [the
 guide's](docs/guide/agent-loop.md#a-shell-script-around-any-agent): when the agent fails,
 it gets the same events again.
 
+#### Tokens from a command
+
+The config's new `tokens` setting names a command that prints your Slack or GitHub token,
+such as `gh auth token`. Use it if a token expires while botwatch is waiting, as a GitHub
+App's does after an hour: botwatch runs the command again and carries on. It also keeps the
+token out of the environment of whatever starts botwatch. [The
+guide](docs/guide/install.md#tokens) shows how.
+
 ## <span id="1-0-0-beta-4" /> [1.0.0-beta.4](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.3...1.0.0-beta.4) - 2026-12-20
 
 ### Changes
