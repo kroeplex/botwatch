@@ -252,8 +252,8 @@ sources:
   can still match.
 - A field that an event is missing doesn't match. So `{unless: {user: U0456ABC}}` skips an
   app's post that has no `user`, and the file source above reports a record that has no
-  `type`. On GitHub, some types of event never have a `user` or `text`, and [a rule that
-  names one leaves those alone](#github).
+  `type`. On GitHub, some types of event never have a `user` or `text`, and [a rule can
+  leave those alone](#github).
 - An `unless` can't be empty, or hold an `unless` of its own.
 - An `include` rule can't match a record's own field called `unless`. It can match one
   inside it, such as `unless.reason`.
@@ -365,11 +365,15 @@ An `exclude` rule can set:
 | `text` | A [pattern](#patterns), found anywhere in a comment's or review's body, or in a new head commit's message. A review with no body matches when all of its comments do. In an [`unless`](#unless), a review matches when its body or any of its comments does. |
 
 A `github.checks_concluded` event has neither user nor text, and a
-`github.state_changed` event has no text. A rule leaves alone any event whose type
-lacks a field it names, in its `unless` or outside it. So
-`{unless: {text: '@octo-agent'}}` skips comments, reviews and pushes that don't
-mention the agent, and never a merge. A rule that names one of those types with a
+`github.state_changed` event has no text. A rule that names one of those types with a
 field it lacks fails the config.
+
+A rule leaves alone any event whose type lacks a field it names, in its `unless` too. So
+`{unless: {text: '@octo-agent'}}` skips comments, reviews and pushes that don't mention
+the agent, and never a merge. An exception that sets a `type` is about that type only,
+and doesn't hold the rule back from others. So
+`{user: octocat, unless: {type: github.comment_posted, text: urgent}}` skips everything
+octocat does, merges too, but the comments that say "urgent".
 
 ## file
 

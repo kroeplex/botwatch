@@ -52,6 +52,14 @@ impl ExcludeFields {
             None
         }
     }
+
+    /// Whether these can be judged of an event of the type `kind`. Those that set another
+    /// type can: they don't match. Otherwise, the type has to have each field set here.
+    fn can_judge(&self, kind: EventType) -> bool {
+        let is_about_another = self.kind.is_some_and(|own| own != kind);
+
+        is_about_another || self.lacking(kind).is_none()
+    }
 }
 
 impl RuleFields for ExcludeFields {
@@ -134,17 +142,18 @@ impl ExcludeFields {
 pub type ExcludeRule = Rule<ExcludeFields>;
 
 impl ExcludeRule {
-    /// Whether events of the type `kind` have every field it names, those in its `unless`
-    /// included.
+    /// Whether its own fields, and each of its exceptions, can be judged of an event of the
+    /// type `kind`.
     fn applies_to(&self, kind: EventType) -> bool {
         std::iter::once(&self.fields)
             .chain(self.exceptions())
-            .all(|fields| fields.lacking(kind).is_none())
+            .all(|fields| fields.can_judge(kind))
     }
 
-    /// Whether the rule matches `event`. It never matches one whose type lacks a field it
-    /// names: an exception on that field could never apply, so the rule leaves such events
-    /// alone.
+    /// Whether the rule matches `event`. It leaves alone an event whose type lacks a field
+    /// that it names, or that an exception does without naming a type: whoever wrote "unless
+    /// it mentions me" may not have thought of a merge, which has no text. An exception that
+    /// names its type says which events it's about, and leaves the rest to the rule.
     pub fn matches(&self, event: &GitHubEvent) -> bool {
         self.applies_to(event.kind())
             && self.fields.matches(event, is_throughout)
@@ -325,12 +334,44 @@ mod tests {
     #[test]
     fn matches_nothing_of_a_type_without_a_field_any_exception_in_a_list_names() {
         let listed = rule("{unless: [{user: monalisa}, {text: '@octo-agent'}]}");
-        let typed = rule("{user: hubot, unless: {type: github.comment_posted, text: urgent}}");
 
         assert!(!listed.matches(&merged("hubot")));
         assert!(listed.matches(&comment("hubot", "Shipping it")));
-        assert!(!typed.matches(&merged("hubot")));
-        assert!(typed.matches(&pushed("hubot", "urgent fix")));
+    }
+
+    #[test]
+    fn matches_other_types_whatever_an_exception_that_names_its_type_says() {
+        let not_urgent = rule("{user: hubot, unless: {type: github.comment_posted, text: urgent}}");
+
+        assert!(!not_urgent.matches(&comment("hubot", "urgent: the build is broken")));
+        assert!(not_urgent.matches(&comment("hubot", "Coverage is up")));
+        assert!(not_urgent.matches(&merged("hubot")));
+        assert!(not_urgent.matches(&pushed("hubot", "urgent fix")));
+
+        // The rule itself names a user, which checks don't have.
+        assert!(!not_urgent.matches(&concluded()));
+
+        let only_her_comments = rule("{unless: {type: github.comment_posted, user: monalisa}}");
+
+        assert!(!only_her_comments.matches(&comment("monalisa", "Shipping it")));
+        assert!(only_her_comments.matches(&merged("monalisa")));
+        assert!(only_her_comments.matches(&concluded()));
+    }
+
+    #[test]
+    fn matches_judges_each_exception_in_a_list_by_its_own_type() {
+        let mixed =
+            rule("{unless: [{type: github.comment_posted, text: urgent}, {user: monalisa}]}");
+        let untyped_text =
+            rule("{unless: [{type: github.comment_posted, user: monalisa}, {text: urgent}]}");
+
+        // Neither exception matches hubot's merge, and both can be judged of it.
+        assert!(mixed.matches(&merged("hubot")));
+        assert!(!mixed.matches(&merged("monalisa")));
+
+        // One without a type names a field that these lack.
+        assert!(!mixed.matches(&concluded()));
+        assert!(!untyped_text.matches(&merged("hubot")));
     }
 
     #[test]

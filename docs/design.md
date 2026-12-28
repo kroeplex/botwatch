@@ -1562,8 +1562,11 @@ matches any `exclude` rule.
   reporting it: a rule's `text` matches one with no body, such as a lone reply
   on the diff, when every one of its comments does, and an exception's when its
   body or any of its comments does. A rule matches no event whose type lacks a
-  field that it, or any of its exceptions, names: "unless it mentions me" can't
-  be judged of a merge, which has no text, so the merge is reported.
+  field that it names, or that an exception without a `type` does: "unless it
+  mentions me" can't be judged of a merge, which has no text, so the merge is
+  reported. An exception with a `type` is judged only of events of that type,
+  and matches no other, so it never keeps the rule from applying. Each in a
+  list is taken on its own.
 - A rule or an exception with no field set, or for GitHub, with one that its
   `type` lacks, or for an exception, its rule's `type`, fails the config. Git
   and `gcp_iam` sources take no rules.

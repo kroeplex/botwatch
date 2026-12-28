@@ -941,6 +941,41 @@ fn github_reports_a_review_when_any_of_its_comments_matches_an_unless() {
     });
 }
 
+/// The exception names comments, so it's only about them, though a merge has no text.
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn github_skips_a_persons_other_events_when_an_unless_is_about_their_comments() {
+    Harness::test(|harness| {
+        let mut pull = Pull::opened();
+        pull.now = 120;
+        pull.comments.extend([
+            comment(1001, 30, "octocat", "Nice."),
+            comment(1002, 40, "octocat", "This one's urgent."),
+        ]);
+        pull.reviews.push(submitted(
+            &pending_review(2001, "octocat"),
+            50,
+            "COMMENTED",
+            "Nothing urgent.",
+        ));
+        pull.issue_events.extend([
+            issue_event(4001, 60, "closed", "octocat"),
+            issue_event(4002, 70, "reopened", "monalisa"),
+        ]);
+
+        let kept = ids_kept(
+            harness,
+            &pull,
+            serde_json::json!([{
+                "user": "octocat",
+                "unless": {"type": "github.comment_posted", "text": "urgent"},
+            }]),
+        );
+
+        assert_eq!(kept, ["comment-1002", "event-4002"]);
+    });
+}
+
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn github_refuses_an_unless_with_a_field_its_rules_type_lacks() {
