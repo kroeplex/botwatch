@@ -1,6 +1,8 @@
 //! The Slack poller, which polls a conversation's top level or one thread, reading the shared
 //! page wherever it can, and the source that starts it just after Slack's newest message.
-//! Slack being down fails a poll, or a start, which the driver reports and tries again.
+//! Slack being down fails a poll, or a start, which the driver reports and tries again. A
+//! top level that follows threads starts a source for each it finds a reply in, and speaks
+//! for them all when Slack is down.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -17,13 +19,18 @@ use crate::driver::Polled;
 use crate::driver::Poller;
 use crate::pubsub::rings::Listener;
 use crate::pubsub::rings::Ring;
+use crate::slack;
 use crate::slack::api::Client;
 use crate::slack::api::Message;
+use crate::slack::api::Method;
 use crate::slack::api::RecentHistory;
 use crate::slack::api::SlackError;
+use crate::slack::api::ThreadReplies;
 use crate::slack::events::SlackEvent;
 use crate::slack::exclude;
 use crate::slack::exclude::ExcludeRule;
+use crate::slack::follow::Followed;
+use crate::slack::follow::Following;
 use crate::slack::pacing;
 use crate::slack::state;
 use crate::slack::state::Folding;
@@ -31,10 +38,14 @@ use crate::slack::state::SlackState;
 use crate::slack::threads;
 use crate::slack::threads::Checked;
 use crate::slack::threads::Discovery;
+use crate::slack::threads::Found;
 use crate::slack::threads::Records;
 use crate::slack::threads::Shown;
 use crate::slack::ts::Ts;
+use crate::source;
 use crate::source::BoxError;
+use crate::source::Changes;
+use crate::source::Started;
 use crate::time::Time;
 
 /// `error` as a failed poll's: Slack down, as the poll that found it or as an outage another
@@ -64,34 +75,75 @@ pub struct Watch {
 
     pub exclude: Vec<ExcludeRule>,
 
-    /// For a top level that discovers threads, the threads with sources of their own, and
-    /// its seeds.
+    /// For a top level that discovers or follows threads, the threads with sources of their
+    /// own, and its seeds.
     pub discovery: Option<Discovery>,
+
+    /// For a top level that follows threads, and for the source of a thread it follows, what
+    /// they share.
+    pub following: Option<Arc<Following>>,
+
+    /// For a top level that follows threads, those it goes on following as it starts, each
+    /// from its source's state.
+    pub followed: BTreeMap<Ts, SlackState>,
 
     /// Its doorbell's listener for its view, if it has one.
     pub doorbell: Option<Listener>,
 }
 
-/// What thread discovery makes of a poll from `saved`: its announcements, and the records
-/// after them. A source that doesn't discover threads makes none, and keeps its records.
+impl Watch {
+    /// What a top level that follows threads shares with their sources, if it's one.
+    fn as_follower(&self) -> Option<&Arc<Following>> {
+        self.following
+            .as_ref()
+            .filter(|_following| self.thread_ts.is_none())
+    }
+
+    /// The thread and what its source shares with the top level that follows it, if it's one
+    /// that's followed.
+    fn as_followed(&self) -> Option<(Ts, &Arc<Following>)> {
+        self.thread_ts.zip(self.following.as_ref())
+    }
+}
+
+/// What one poll read.
+struct Read {
+    /// The messages after the poll's starting position, and those it read again for an edit.
+    messages: Vec<Message>,
+
+    /// The shared page: nothing, for a thread out of view of it.
+    recent: Arc<RecentHistory>,
+
+    /// For a thread, its first message, if the poll saw it.
+    first: Option<Message>,
+}
+
+/// What thread discovery makes of a poll from `saved`: the threads it finds, and the records
+/// after them. A source that doesn't discover threads finds none, and keeps its records.
 fn discover(
     watch: &Watch,
     saved: &SlackState,
     messages: &[Message],
     recent: &RecentHistory,
     checked: &BTreeMap<Ts, Checked>,
-) -> (Vec<SlackEvent>, Records) {
+) -> (Vec<Found>, Records) {
     match &watch.discovery {
         Some(discovery) => {
+            let followed = watch
+                .as_follower()
+                .map(|following| following.threads())
+                .unwrap_or_default();
+
+            let watched = &discovery.watched | &followed;
+
             let shown = Shown {
                 recent,
-                conversation: &watch.conversation,
                 after: saved.after,
                 new_messages: messages
                     .iter()
                     .filter(|message| message.ts > saved.after)
                     .collect(),
-                watched: &discovery.watched,
+                watched: &watched,
                 checked,
             };
 
@@ -246,10 +298,30 @@ pub struct SlackPoller {
     replies_fetched_at: Option<Time>,
 
     ringing: Ringing,
+
+    /// The sources of followed threads to start and to end with its next update. A source can't
+    /// be shared between threads, so what awaits a call borrows the poller mutably.
+    changes: Changes<SlackState>,
+
+    /// Whether it has said that it follows as many threads as it may.
+    is_limit_logged: bool,
 }
 
 impl SlackPoller {
+    /// The poller of `watch`. A top level that follows threads starts with the sources of
+    /// those it goes on following.
     fn new(watch: Arc<Watch>) -> Self {
+        let started = watch
+            .as_follower()
+            .into_iter()
+            .flat_map(|following| {
+                watch
+                    .followed
+                    .iter()
+                    .map(|(thread_ts, state)| follow(&watch, following, *thread_ts, state.clone()))
+            })
+            .collect();
+
         Self {
             interval: watch.pacing.poll_interval,
             watch,
@@ -257,6 +329,11 @@ impl SlackPoller {
             replies_at: None,
             replies_fetched_at: None,
             ringing: Ringing::default(),
+            changes: Changes {
+                started,
+                ended: Vec::new(),
+            },
+            is_limit_logged: false,
         }
     }
 
@@ -465,7 +542,7 @@ impl SlackPoller {
     /// The top level's messages after `saved.after`, read straight from `recent` when it
     /// reaches back far enough, and those in `saved.reported` that `recent` shows.
     async fn read_top_level(
-        &self,
+        &mut self,
         saved: &SlackState,
         recent: &RecentHistory,
         edits: &[Ts],
@@ -507,16 +584,16 @@ impl SlackPoller {
     }
 
     /// A thread's replies after `saved.after`, and those in its `reported`, by one
-    /// `conversations.replies` call from the oldest reported, inclusively. It calls when
-    /// `recent` doesn't show the thread's first message without a reply after `after`, and,
-    /// while anything is reported, when it hasn't called within its poll interval, which
-    /// catches an edit.
+    /// `conversations.replies` call from the oldest reported, inclusively, with its first
+    /// message. It calls when `recent` doesn't show that message without a reply after
+    /// `after`, and, while anything is reported, when it hasn't called within its poll
+    /// interval, which catches an edit.
     async fn read_thread(
         &mut self,
         saved: &SlackState,
         recent: &RecentHistory,
         thread_ts: Ts,
-    ) -> Result<Vec<Message>, SlackError> {
+    ) -> Result<ThreadReplies, SlackError> {
         let now = Instant::now();
         let safety_net = self.watch.pacing.poll_interval;
 
@@ -529,7 +606,7 @@ impl SlackPoller {
                 .replies_at
                 .is_none_or(|at| now.duration_since(at) >= safety_net);
 
-        let messages = if has_new || checks_edits {
+        let thread = if has_new || checks_edits {
             self.replies_at = Some(now);
             self.replies_fetched_at = Some(Time::now());
 
@@ -546,30 +623,55 @@ impl SlackPoller {
                 )
                 .await?
         } else {
-            Vec::new()
+            ThreadReplies {
+                first: recent.find(thread_ts).cloned(),
+                replies: Vec::new(),
+            }
         };
 
-        Ok(messages)
+        Ok(thread)
     }
 
-    /// One poll's messages, those after `saved.after` and those in its `reported` that it
-    /// read, and the shared page it read: nothing, for a thread out of view of it.
+    /// The shared page. An outage of it that a followed thread's source finds is still the
+    /// top level's to report.
+    async fn read_recent(
+        &mut self,
+        fetched_after: Option<Instant>,
+    ) -> Result<Arc<RecentHistory>, SlackError> {
+        let Watch {
+            client,
+            conversation,
+            ..
+        } = &*self.watch;
+
+        // The sources reading one page see the same activity, so they poll in near step, and
+        // half an interval is enough for them to share each call.
+        let max_age = self.max_age();
+
+        if self.watch.as_followed().is_some() {
+            client
+                .fetch_recent_history_unreported(conversation, max_age, fetched_after)
+                .await
+        } else {
+            client
+                .fetch_recent_history(conversation, max_age, fetched_after)
+                .await
+        }
+    }
+
+    /// What one poll reads: the messages after `saved.after`, those in its `reported` that it
+    /// sees again, and the shared page.
     async fn read(
         &mut self,
         saved: &SlackState,
         is_rung: bool,
         started: Instant,
-    ) -> Result<(Vec<Message>, Arc<RecentHistory>), SlackError> {
+    ) -> Result<Read, SlackError> {
         let is_direct = is_rung && self.watch.thread_ts.is_some();
         let fetched_after = self.fetched_after(is_rung, started);
 
         let recent = if self.is_in_view && !is_direct {
-            // The sources reading one page see the same activity, so they poll in near step,
-            // and half an interval is enough for them to share each call.
-            self.watch
-                .client
-                .fetch_recent_history(&self.watch.conversation, self.max_age(), fetched_after)
-                .await?
+            self.read_recent(fetched_after).await?
         } else {
             Arc::new(RecentHistory::OUT_OF_VIEW)
         };
@@ -579,18 +681,25 @@ impl SlackPoller {
             _ => Vec::new(),
         };
 
-        let messages = match self.watch.thread_ts {
-            None => self.read_top_level(saved, &recent, &edits).await?,
+        let thread = match self.watch.thread_ts {
+            None => ThreadReplies {
+                first: None,
+                replies: self.read_top_level(saved, &recent, &edits).await?,
+            },
             Some(thread_ts) => self.read_thread(saved, &recent, thread_ts).await?,
         };
 
-        Ok((messages, recent))
+        Ok(Read {
+            messages: thread.replies,
+            recent,
+            first: thread.first,
+        })
     }
 
     /// Checks each seed still unchecked that `recent`, the poll's page, finds off it, with
     /// one `conversations.replies` call each.
     async fn check_threads(
-        &self,
+        &mut self,
         saved: &SlackState,
         recent: &RecentHistory,
         started: Instant,
@@ -612,14 +721,79 @@ impl SlackPoller {
         threads::check(&self.watch.client, &self.watch.conversation, &sinces).await
     }
 
+    /// Starts a source for each thread `found`, from the position its announcement would
+    /// give, unless it's one to leave alone, and makes room for them, as of `recent`, the
+    /// poll's page. Returns `state`, the poll's, with a record for each thread dropped, to be
+    /// checked once for a reply posted since its source last read it.
+    fn follow_found(
+        &mut self,
+        following: &Arc<Following>,
+        found: Vec<Found>,
+        recent: &RecentHistory,
+        mut state: SlackState,
+    ) -> SlackState {
+        let watch = Arc::clone(&self.watch);
+        let conversation = &watch.conversation;
+
+        for found in found {
+            let thread_ts = found.first.ts;
+
+            // One poll can find a thread twice, by the page and by a call made since, first
+            // from the earlier position.
+            if following.threads().contains(&thread_ts) {
+                continue;
+            }
+
+            if following.leaves_alone(&found.first, conversation) {
+                if let Some(listener) = &watch.doorbell {
+                    listener.acknowledge_thread(thread_ts);
+                }
+            } else {
+                let start = SlackState::after(found.since);
+
+                self.changes
+                    .started
+                    .push(follow(&watch, following, thread_ts, start));
+            }
+        }
+
+        // A peek's sources each make one look, which dropping one could cut short.
+        let crowded_out = if watch.pacing.once {
+            Vec::new()
+        } else {
+            following.find_crowded_out(|thread_ts| threads::is_off_page(recent, thread_ts))
+        };
+
+        if !crowded_out.is_empty() && !self.is_limit_logged {
+            tracing::warn!(
+                "slack:{conversation}: more followed threads than its limit are off the \
+                 newest page, so it drops those quiet for longest"
+            );
+
+            self.is_limit_logged = true;
+        }
+
+        for (thread_ts, newest) in crowded_out {
+            following.end(conversation, thread_ts);
+
+            state.threads.insert(thread_ts, newest);
+            state.unchecked.insert(thread_ts);
+            self.changes
+                .ended
+                .push(slack::key(conversation, Some(thread_ts)));
+        }
+
+        state
+    }
+
     /// Folds a poll into `saved`, returning its events, after its exclude rules, and the
     /// state after them, and taking its pace from what it saw. A top level that discovers
     /// threads compares its records against the page, the poll's new messages and the threads
-    /// it `checked`, and its announcements follow the poll's other events. A page that shows
-    /// messages settles every seed still unchecked. Messages too old to edit are dropped as of
-    /// when what the poll compared them against was fetched: for the top level, the shared
-    /// page, which can be older than the poll; for a thread, its last replies call, which the
-    /// poll can skip.
+    /// it `checked`, and announces those it finds after the poll's other events, or follows
+    /// them. A page that shows messages settles every seed still unchecked. Messages too old
+    /// to edit are dropped as of when what the poll compared them against was fetched: for the
+    /// top level, the shared page, which can be older than the poll; for a thread, its last
+    /// replies call, which the poll can skip.
     fn apply(
         &mut self,
         saved: &SlackState,
@@ -641,7 +815,7 @@ impl SlackPoller {
         };
 
         let folded = state::fold(saved, messages, folding);
-        let (announcements, threads) = discover(&watch, saved, messages, recent, checked);
+        let (found, threads) = discover(&watch, saved, messages, recent, checked);
 
         let unchecked = if recent.messages.is_empty() {
             saved.unchecked.clone()
@@ -653,6 +827,20 @@ impl SlackPoller {
             threads,
             unchecked,
             ..folded.state
+        };
+
+        let (announcements, state) = match watch.as_follower() {
+            Some(following) => (
+                Vec::new(),
+                self.follow_found(following, found, recent, state),
+            ),
+            None => (
+                found
+                    .into_iter()
+                    .map(|found| found.announce(&watch.conversation))
+                    .collect(),
+                state,
+            ),
         };
 
         self.is_in_view = self.is_in_view && pacing::stays_in_view(recent, watch.thread_ts);
@@ -674,6 +862,30 @@ impl SlackPoller {
         }
     }
 
+    /// Ends itself, as the source of `thread_ts`, a thread followed as `following` says that
+    /// it finds is gone, or is one to leave alone: the run forgets it, and it reports nothing
+    /// more. The top level takes the thread for one it has never seen, and passes over the
+    /// replies there so far.
+    fn leave(
+        &mut self,
+        following: &Following,
+        thread_ts: Ts,
+        saved: &SlackState,
+    ) -> Polled<SlackState, SlackEvent> {
+        let conversation = &self.watch.conversation;
+
+        following.end(conversation, thread_ts);
+        self.changes
+            .ended
+            .push(slack::key(conversation, Some(thread_ts)));
+
+        Polled {
+            state: saved.clone(),
+            events: Vec::new(),
+            active_at: None,
+        }
+    }
+
     /// Polls once from `saved`, which the run has saved, so that the rings it answers are
     /// acknowledged first.
     async fn poll_once(
@@ -687,13 +899,23 @@ impl SlackPoller {
         let started = Instant::now();
         let is_rung = self.ringing.is_prompted;
 
-        let (messages, recent) = self.read(saved, is_rung, started).await?;
+        let watch = Arc::clone(&self.watch);
+
+        let Read {
+            messages,
+            recent,
+            first,
+        } = self.read(saved, is_rung, started).await?;
+
+        if let Some((thread_ts, following)) = watch.as_followed()
+            && first.is_some_and(|first| following.leaves_alone(&first, &watch.conversation))
+        {
+            return Ok(self.leave(following, thread_ts, saved));
+        }
 
         if !is_rung {
             self.warn_of_missed_rings(saved, &messages);
         }
-
-        let watch = Arc::clone(&self.watch);
 
         let messages = match (&watch.doorbell, is_rung) {
             (Some(listener), true) => self.cut_at_skipped(listener, saved, messages, started),
@@ -714,6 +936,65 @@ impl SlackPoller {
         self.ringing.checked = checked;
 
         Ok(polled)
+    }
+
+    /// What `polled`, a poll from `saved` of the followed thread `thread_ts`, comes to: noted
+    /// in `following` for its top level, which reports Slack down for all the threads it
+    /// follows, so this source never does. A thread that's gone ends it.
+    fn settle_followed(
+        &mut self,
+        following: &Following,
+        thread_ts: Ts,
+        saved: &SlackState,
+        polled: Result<Polled<SlackState, SlackEvent>, SlackError>,
+    ) -> Result<Polled<SlackState, SlackEvent>, PollError> {
+        match polled {
+            Ok(polled) => {
+                following.read(thread_ts, polled.state.after);
+
+                Ok(polled)
+            }
+            Err(error) if error.is_thread_gone() => {
+                tracing::warn!(
+                    "slack:{}/{thread_ts}: the thread is gone, so it's no longer followed",
+                    self.watch.conversation
+                );
+
+                Ok(self.leave(following, thread_ts, saved))
+            }
+            Err(error) if error.is_outage() => {
+                // The top level reads the shared page too, so it finds an outage of that itself.
+                if error.is_of(Method::Replies) {
+                    following.note_outage(thread_ts, source::chain(&error));
+                }
+
+                Err(PollError::SharedDown(Box::new(error)))
+            }
+            Err(error) => {
+                following.fail(thread_ts);
+
+                Err(poll_error(error))
+            }
+        }
+    }
+
+    /// What `polled`, a poll from `saved` of a top level that follows threads as `following`
+    /// says, comes to: one that found nothing to deliver while Slack is down for the threads'
+    /// own reads fails as they do, so that the outage is reported, once, and as this source's.
+    fn settle_follower(
+        &self,
+        following: &Following,
+        saved: &SlackState,
+        polled: Result<Polled<SlackState, SlackEvent>, SlackError>,
+    ) -> Result<Polled<SlackState, SlackEvent>, PollError> {
+        let polled = polled.map_err(poll_error)?;
+
+        let is_idle = polled.events.is_empty() && polled.state == *saved && self.changes.is_empty();
+
+        match following.outage().filter(|_reason| is_idle) {
+            Some(reason) => Err(PollError::Down(reason.into())),
+            None => Ok(polled),
+        }
     }
 }
 
@@ -737,7 +1018,19 @@ impl Poller for SlackPoller {
             self.ringing.ended_at = Some(ended);
         }
 
-        polled.map_err(poll_error)
+        let watch = Arc::clone(&self.watch);
+
+        match (watch.as_followed(), watch.as_follower()) {
+            (Some((thread_ts, following)), _) => {
+                self.settle_followed(following, thread_ts, saved, polled)
+            }
+            (None, Some(following)) => self.settle_follower(following, saved, polled),
+            (None, None) => polled.map_err(poll_error),
+        }
+    }
+
+    fn changes(&mut self) -> Changes<SlackState> {
+        std::mem::take(&mut self.changes)
     }
 
     /// Acknowledges the rings that the update just saved answers, as 0.x's listener does once
@@ -847,6 +1140,44 @@ pub fn source(watch: Watch, start: Option<SlackState>) -> Deferred<SlackPoller> 
     Deferred::retrying(start, find, poller, pacing)
 }
 
+/// The source of the thread `thread_ts` that `top`, a top level, follows as `following` says,
+/// from `state` on, with the top level's own settings.
+fn follow(
+    top: &Watch,
+    following: &Arc<Following>,
+    thread_ts: Ts,
+    state: SlackState,
+) -> Started<SlackState> {
+    let (is_over, doorbell) = following.start(&top.conversation, thread_ts);
+
+    let watch = Watch {
+        client: Arc::clone(&top.client),
+        conversation: top.conversation.clone(),
+        thread_ts: Some(thread_ts),
+        pacing: top.pacing,
+        edit_window: top.edit_window,
+        exclude: top.exclude.clone(),
+        discovery: None,
+        following: Some(Arc::clone(following)),
+        followed: BTreeMap::new(),
+        doorbell,
+    };
+
+    let key = slack::key(&top.conversation, Some(thread_ts));
+
+    let source = Followed {
+        key: key.clone(),
+        source: source(watch, Some(state.clone())),
+        is_over,
+    };
+
+    Started {
+        key,
+        state,
+        source: source::erase(slack::TYPE, source),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -859,6 +1190,7 @@ mod tests {
     use crate::pubsub::testing::FakePubSub;
     use crate::slack::api::Method;
     use crate::slack::api::SlackApi;
+    use crate::slack::follow::FollowThreads;
     use crate::slack::testing;
     use crate::slack::testing::CONVERSATION;
     use crate::slack::testing::Call;
@@ -896,6 +1228,8 @@ mod tests {
             edit_window: Duration::from_secs(15 * 60),
             exclude: Vec::new(),
             discovery,
+            following: None,
+            followed: BTreeMap::new(),
             doorbell: None,
         }
     }
@@ -1433,6 +1767,266 @@ mod tests {
         );
 
         (pubsub, ring_source)
+    }
+
+    /// A top level on `client` that follows threads as `settings` say, from `after`, and goes
+    /// on following each of `followed`, a thread and the newest message read in it.
+    fn follower(
+        client: &Arc<Client>,
+        settings: serde_json::Value,
+        after: Ts,
+        followed: &[(Ts, Ts)],
+    ) -> Deferred<SlackPoller> {
+        let settings: FollowThreads = serde_json::from_value(settings).unwrap();
+
+        source(
+            Watch {
+                following: Some(Arc::new(Following::new(&settings, None))),
+                followed: followed
+                    .iter()
+                    .map(|(thread_ts, after)| (*thread_ts, SlackState::after(*after)))
+                    .collect(),
+                ..watch(client, None, discovering(&[], &[]))
+            },
+            Some(SlackState::after(after)),
+        )
+    }
+
+    /// The `id` of each event in the followed thread's next update, saved as a run saves it,
+    /// or `None` once it's over, or if none comes within [`NOTHING_FOR`].
+    async fn next_ids(thread: &mut Started<SlackState>) -> Option<Vec<String>> {
+        let step = tokio::time::timeout(NOTHING_FOR, thread.source.next())
+            .await
+            .ok()?;
+
+        match step.unwrap() {
+            Step::Update(update) => {
+                thread.source.saved();
+
+                let ids = update.events.iter().map(|event| event["id"].as_str());
+
+                Some(ids.map(|id| id.unwrap().to_owned()).collect())
+            }
+            Step::Done => None,
+            other => panic!("neither an update nor over: {other:?}"),
+        }
+    }
+
+    fn key_of(thread_ts: Ts) -> String {
+        slack::key(CONVERSATION, Some(thread_ts))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_follows_a_thread_from_where_its_announcement_would_start() {
+        let (fake, client) = fake(200);
+        let (thread_ts, old) = (testing::ago(3600), testing::ago(3500));
+        fake.post(thread_ts, None, USER, "deploy?");
+        fake.post(old, Some(thread_ts), USER, "on it");
+        let mut top = follower(&client, serde_json::json!({}), thread_ts, &[]);
+        next_update(&mut top).await.unwrap();
+        next_update(&mut top).await.unwrap();
+        let replies = [testing::ago(20), testing::ago(10)];
+        for reply in replies {
+            fake.post(reply, Some(thread_ts), USER, "done");
+        }
+
+        let update = next_update(&mut top).await.unwrap();
+        let mut started = top.changes().started;
+        let start = next_ids(&mut started[0]).await;
+        let read = next_ids(&mut started[0]).await;
+        let after = next_update(&mut top).await;
+
+        assert!(update.events.is_empty());
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0].key, key_of(thread_ts));
+        assert_eq!(started[0].state, SlackState::after(old));
+        assert_eq!(start, Some(Vec::new()));
+        assert_eq!(read, Some(replies.map(|reply| reply.to_string()).to_vec()));
+        assert!(after.is_none_or(|update| update.events.is_empty()));
+        assert!(top.changes().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_follows_a_thread_once_that_a_poll_shows_with_two_newest_replies() {
+        let (fake, client) = fake(2);
+        let before = testing::ago(3600);
+        let (first, second, third) = (testing::ago(50), testing::ago(40), testing::ago(30));
+        fake.post(before, None, USER, "deploy?");
+        let mut top = follower(&client, serde_json::json!({}), before, &[]);
+        next_update(&mut top).await.unwrap();
+        for ts in [first, second, third] {
+            fake.post(ts, None, USER, "deployed");
+        }
+        fake.post(testing::ago(20), Some(second), USER, "thanks");
+
+        // The poll shares this page, and reads the messages it lacks after one more reply.
+        client
+            .fetch_recent_history(CONVERSATION, Duration::from_secs(15), None)
+            .await
+            .unwrap();
+        fake.post(testing::ago(10), Some(second), USER, "well done");
+        next_update(&mut top).await.unwrap();
+        let started = top.changes().started;
+
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0].state, SlackState::after(second));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_drops_the_quietest_past_the_limit_and_follows_it_again_for_a_late_reply() {
+        let (fake, client) = fake(2);
+        let (quieter, livelier) = (testing::ago(3600), testing::ago(3500));
+        let (quieter_after, livelier_after) = (testing::ago(3400), testing::ago(3300));
+        let newest = testing::ago(3100);
+        fake.post(quieter, None, USER, "deploy?");
+        fake.post(livelier, None, USER, "lunch?");
+        fake.post(quieter_after, Some(quieter), USER, "on it");
+        fake.post(livelier_after, Some(livelier), USER, "at noon");
+        fake.post(testing::ago(3200), None, USER, "coffee?");
+        fake.post(newest, None, USER, "tea?");
+        let mut top = follower(
+            &client,
+            serde_json::json!({"limit": 1}),
+            newest,
+            &[(quieter, quieter_after), (livelier, livelier_after)],
+        );
+        next_update(&mut top).await.unwrap();
+        let mut followed = top.changes().started;
+
+        // Each source starts, and reads its thread once.
+        for thread in &mut followed {
+            next_ids(thread).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(1), thread.source.next())
+                .await
+                .unwrap_err();
+        }
+        fake.post(testing::ago(5), Some(quieter), USER, "done");
+        let dropped = next_update(&mut top).await.unwrap();
+        let ended = top.changes().ended;
+        let is_over = matches!(followed[0].source.next().await, Ok(Step::Done));
+        next_update(&mut top).await.unwrap();
+        let again = top.changes().started;
+
+        assert_eq!(ended, [key_of(quieter)]);
+        assert_eq!(dropped.state.threads.get(&quieter), Some(&quieter_after));
+        assert!(is_over);
+        assert_eq!(again[0].key, key_of(quieter));
+        assert_eq!(again[0].state, SlackState::after(quieter_after));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_ends_a_followed_thread_thats_deleted_without_an_event() {
+        let (fake, client) = fake(200);
+        let (thread_ts, reply) = (testing::ago(3600), testing::ago(3500));
+        fake.post(thread_ts, None, USER, "deploy?");
+        fake.post(reply, Some(thread_ts), USER, "on it");
+        let mut top = follower(
+            &client,
+            serde_json::json!({}),
+            thread_ts,
+            &[(thread_ts, reply)],
+        );
+        next_update(&mut top).await.unwrap();
+        let mut thread = top.changes().started.remove(0);
+        next_ids(&mut thread).await.unwrap();
+        fake.delete_thread(thread_ts);
+
+        let left = next_ids(&mut thread).await;
+        let ended = thread.source.changes().ended;
+        let after = next_ids(&mut thread).await;
+        let found = next_update(&mut top).await;
+
+        assert_eq!(left, Some(Vec::new()));
+        assert_eq!(ended, [key_of(thread_ts)]);
+        assert_eq!(after, None);
+        assert!(found.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_leaves_an_excluded_thread_alone_and_ends_one_followed_before() {
+        let (fake, client) = fake(200);
+        let (thread_ts, followed_ts) = (testing::ago(3600), testing::ago(3500));
+        let followed_after = testing::ago(3400);
+        fake.post(thread_ts, None, "U0STANDUP", "standup");
+        fake.post(followed_ts, None, "U0STANDUP", "standup");
+        fake.post(followed_after, Some(followed_ts), USER, "here");
+        let mut top = follower(
+            &client,
+            serde_json::json!({"exclude": [{"user": "U0STANDUP"}]}),
+            followed_ts,
+            &[(followed_ts, followed_after)],
+        );
+        next_update(&mut top).await.unwrap();
+        let mut thread = top.changes().started.remove(0);
+        next_ids(&mut thread).await.unwrap();
+        fake.post(testing::ago(10), Some(thread_ts), USER, "here too");
+        fake.post(testing::ago(5), Some(followed_ts), USER, "me too");
+
+        let left = next_ids(&mut thread).await;
+        let ended = thread.source.changes().ended;
+        let mut events = 0;
+        let mut started = 0;
+        while let Some(update) = next_update(&mut top).await {
+            events += update.events.len();
+            started += top.changes().started.len();
+        }
+
+        assert_eq!(left, Some(Vec::new()));
+        assert_eq!(ended, [key_of(followed_ts)]);
+        assert_eq!((events, started), (0, 0));
+    }
+
+    /// A top level following one thread with a new reply, both sources started, and the reply.
+    async fn follow_one(
+        fake: &FakeSlack,
+        client: &Arc<Client>,
+    ) -> (Deferred<SlackPoller>, Started<SlackState>, Ts) {
+        let (thread_ts, after) = (testing::ago(3600), testing::ago(3500));
+        let reply = testing::ago(5);
+        fake.post(thread_ts, None, USER, "deploy?");
+        fake.post(after, Some(thread_ts), USER, "on it");
+        let followed = [(thread_ts, after)];
+        let mut top = follower(client, serde_json::json!({}), thread_ts, &followed);
+        next_update(&mut top).await.unwrap();
+        let mut thread = top.changes().started.remove(0);
+        next_ids(&mut thread).await.unwrap();
+        fake.post(reply, Some(thread_ts), USER, "done");
+
+        (top, thread, reply)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_reports_the_page_down_for_a_followed_thread_that_finds_it_first() {
+        let (fake, client) = fake(200);
+        let (mut top, mut thread, reply) = follow_one(&fake, &client).await;
+        fake.fail(2);
+
+        let (read, down) = tokio::join!(next_ids(&mut thread), top.next());
+
+        assert_eq!(
+            down.unwrap(),
+            Step::Down("calling conversations.history: HTTP 503, after 5 retries".to_owned())
+        );
+        assert_eq!(read, Some(vec![reply.to_string()]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_reports_a_followed_threads_own_replies_down_as_the_top_levels() {
+        let (fake, client) = fake(200);
+        let (mut top, mut thread, reply) = follow_one(&fake, &client).await;
+        client
+            .fetch_recent_history(CONVERSATION, Duration::from_secs(15), None)
+            .await
+            .unwrap();
+        fake.fail(1);
+
+        let (read, down) = tokio::join!(next_ids(&mut thread), top.next());
+
+        assert_eq!(
+            down.unwrap(),
+            Step::Down("calling conversations.replies: HTTP 503, after 5 retries".to_owned())
+        );
+        assert_eq!(read, Some(vec![reply.to_string()]));
     }
 
     /// A doorbell on a fake subscription, and the fake.

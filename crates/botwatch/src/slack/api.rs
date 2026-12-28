@@ -86,6 +86,16 @@ pub enum SlackError {
 }
 
 impl SlackError {
+    /// Whether it says that the thread asked for is gone, as once it's deleted.
+    pub fn is_thread_gone(&self) -> bool {
+        matches!(self, Self::Answered { error, .. } if error == "thread_not_found")
+    }
+
+    /// Whether it's a call of `method` that couldn't be made.
+    pub fn is_of(&self, method: Method) -> bool {
+        matches!(self, Self::Http { method: called, .. } if *called == method.as_str())
+    }
+
     /// Whether Slack is down, as a call whose retries ran out finds, so that a source polls
     /// again rather than failing.
     pub fn is_outage(&self) -> bool {
@@ -236,6 +246,16 @@ pub struct ThreadStart {
     pub replies: Vec<Message>,
 }
 
+/// What `conversations.replies` shows of a thread from a position on.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ThreadReplies {
+    /// The thread's first message, which Slack puts atop every page.
+    pub first: Option<Message>,
+
+    /// Oldest first.
+    pub replies: Vec<Message>,
+}
+
 /// A conversation's newest page, as last fetched.
 struct Cached {
     /// When its fetch began.
@@ -251,6 +271,9 @@ struct Failed {
 
     /// Why it failed.
     reason: String,
+
+    /// Whether a source that reports its outages has been told of this one.
+    is_reported: bool,
 }
 
 /// A conversation's newest page, as last fetched, and the fetch that an outage last failed,
@@ -357,15 +380,15 @@ impl Client {
         self.fetch_messages(Method::History, params).await
     }
 
-    /// A thread's replies after `oldest`, or from it when `is_inclusive`, oldest first,
-    /// without the first message Slack puts atop every page.
+    /// A thread's replies after `oldest`, or from it when `is_inclusive`, and apart from
+    /// them, its first message.
     pub async fn fetch_replies(
         &self,
         conversation: &str,
         thread_ts: Ts,
         oldest: Ts,
         is_inclusive: bool,
-    ) -> Result<Vec<Message>, SlackError> {
+    ) -> Result<ThreadReplies, SlackError> {
         let mut params = vec![
             ("channel", conversation.to_owned()),
             ("ts", thread_ts.to_string()),
@@ -378,10 +401,14 @@ impl Client {
 
         let messages = self.fetch_messages(Method::Replies, params).await?;
 
-        Ok(messages
+        let (firsts, replies): (Vec<Message>, Vec<Message>) = messages
             .into_iter()
-            .filter(|message| message.ts != thread_ts)
-            .collect())
+            .partition(|message| message.ts == thread_ts);
+
+        Ok(ThreadReplies {
+            first: firsts.into_iter().next(),
+            replies,
+        })
     }
 
     /// A thread's first message and its replies after `oldest`, from one
@@ -402,7 +429,7 @@ impl Client {
 
         let messages = match self.fetch_page(Method::Replies, params).await {
             Ok(page) => combine(vec![page.messages]),
-            Err(SlackError::Answered { error, .. }) if error == "thread_not_found" => Vec::new(),
+            Err(error) if error.is_thread_gone() => Vec::new(),
             Err(error) => return Err(error),
         };
 
@@ -453,12 +480,13 @@ impl Client {
     }
 
     /// Fetches `conversation`'s newest page into `recent`, which records an outage that
-    /// fails it until a fetch succeeds. A fetch that fails during one already recorded is
-    /// that outage's, which a source has reported.
+    /// fails it until a fetch succeeds. The outage is the news of the first caller to find
+    /// it that `is_reporting`, and shared by every other.
     async fn refetch(
         &self,
         recent: &mut Recent,
         conversation: &str,
+        is_reporting: bool,
     ) -> Result<Arc<RecentHistory>, SlackError> {
         let began = Instant::now();
 
@@ -473,33 +501,36 @@ impl Client {
             }
             Err(error) if error.is_outage() => {
                 let reason = source::chain(&error);
-                let failed = Failed {
+                let was_reported = recent
+                    .failed
+                    .as_ref()
+                    .is_some_and(|failed| failed.is_reported);
+
+                recent.failed = Some(Failed {
                     began,
                     reason: reason.clone(),
-                };
+                    is_reported: was_reported || is_reporting,
+                });
 
-                if recent.failed.replace(failed).is_some() {
-                    Err(SlackError::SharedOutage { reason })
-                } else {
+                if is_reporting && !was_reported {
                     Err(error)
+                } else {
+                    Err(SlackError::SharedOutage { reason })
                 }
             }
             Err(error) => Err(error),
         }
     }
 
-    /// The conversation's newest top-level messages, fetched at most once per `max_age`
-    /// however many sources ask, and, given `fetched_after`, by a fetch that began no
-    /// earlier, as a doorbell's poll asks. The sources watching one conversation and its
-    /// threads share this one call: a thread's first message carries `latest_reply`, so a
-    /// thread with no new replies costs no call of its own. They share an outage of the page
-    /// likewise: only the fetch that finds one fails with its own error, and every other
-    /// caller, until a fetch succeeds, with [`SlackError::SharedOutage`].
-    pub async fn fetch_recent_history(
+    /// As [`Self::fetch_recent_history`], for a caller that reports the outages it finds if
+    /// `is_reporting`. One that does shares no outage that nobody has reported: it tries for
+    /// itself, and so finds it.
+    async fn share_recent_history(
         &self,
         conversation: &str,
         max_age: Duration,
         fetched_after: Option<Instant>,
+        is_reporting: bool,
     ) -> Result<Arc<RecentHistory>, SlackError> {
         // Judged from when the caller asked, so that callers queued behind a slow fetch share
         // it rather than each fetching again.
@@ -522,14 +553,45 @@ impl Client {
         let failed = recent
             .failed
             .as_ref()
+            .filter(|failed| failed.is_reported || !is_reporting)
             .filter(|failed| is_recent(failed.began))
             .map(|failed| failed.reason.clone());
 
         match (fresh, failed) {
             (Some(history), _) => Ok(history),
             (None, Some(reason)) => Err(SlackError::SharedOutage { reason }),
-            (None, None) => self.refetch(&mut recent, conversation).await,
+            (None, None) => self.refetch(&mut recent, conversation, is_reporting).await,
         }
+    }
+
+    /// The conversation's newest top-level messages, fetched at most once per `max_age`
+    /// however many sources ask, and, given `fetched_after`, by a fetch that began no
+    /// earlier, as a doorbell's poll asks. The sources watching one conversation and its
+    /// threads share this one call: a thread's first message carries `latest_reply`, so a
+    /// thread with no new replies costs no call of its own. They share an outage of the page
+    /// likewise: only the fetch that finds one fails with its own error, and every other
+    /// caller, until a fetch succeeds, with [`SlackError::SharedOutage`].
+    pub async fn fetch_recent_history(
+        &self,
+        conversation: &str,
+        max_age: Duration,
+        fetched_after: Option<Instant>,
+    ) -> Result<Arc<RecentHistory>, SlackError> {
+        self.share_recent_history(conversation, max_age, fetched_after, true)
+            .await
+    }
+
+    /// As [`Self::fetch_recent_history`], for a source whose outages are another's to report:
+    /// one it finds fails it with [`SlackError::SharedOutage`] too, and stays the news of the
+    /// next caller that reports its own.
+    pub async fn fetch_recent_history_unreported(
+        &self,
+        conversation: &str,
+        max_age: Duration,
+        fetched_after: Option<Instant>,
+    ) -> Result<Arc<RecentHistory>, SlackError> {
+        self.share_recent_history(conversation, max_age, fetched_after, false)
+            .await
     }
 
     /// One top-level message, by its `ts`, or `None` if it's gone, as a doorbell's poll reads
@@ -658,7 +720,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetch_replies_omits_the_first_message_and_can_be_inclusive() {
+    async fn fetch_replies_sets_the_first_message_apart_and_can_be_inclusive() {
         let (client, fake) = client();
         let thread_ts = testing::ts("1785600000.000100");
         fake.post(thread_ts, None, USER, "deploy?");
@@ -694,8 +756,12 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(tss(&after), ["1785600002.000000"]);
-        assert_eq!(tss(&from), ["1785600001.000000", "1785600002.000000"]);
+        assert_eq!(tss(&after.replies), ["1785600002.000000"]);
+        assert_eq!(
+            tss(&from.replies),
+            ["1785600001.000000", "1785600002.000000"]
+        );
+        assert_eq!(after.first.unwrap().text, "deploy?");
     }
 
     #[tokio::test]
@@ -761,6 +827,28 @@ mod tests {
         assert_eq!(fake.take_calls().len(), 3);
         assert!(first.is_complete);
         assert!(first.fetched_at.is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fetch_recent_history_reports_an_outage_that_was_found_unreported() {
+        let (client, fake) = client();
+        let max_age = Duration::from_secs(15);
+        fake.fail(2);
+
+        let unreported = client
+            .fetch_recent_history_unreported(CONVERSATION, max_age, None)
+            .await;
+        let reported = client
+            .fetch_recent_history(CONVERSATION, max_age, None)
+            .await;
+        let shared = client
+            .fetch_recent_history(CONVERSATION, max_age, None)
+            .await;
+
+        assert!(matches!(unreported, Err(SlackError::SharedOutage { .. })));
+        assert!(matches!(reported, Err(SlackError::Http { .. })));
+        assert!(matches!(shared, Err(SlackError::SharedOutage { .. })));
+        assert_eq!(fake.take_calls().len(), 2);
     }
 
     #[tokio::test(start_paused = true)]

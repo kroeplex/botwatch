@@ -15,6 +15,7 @@ pub(crate) mod testing;
 mod pacing;
 mod threads;
 pub mod state;
+pub mod follow;
 mod poller;
 
 use std::collections::BTreeMap;
@@ -47,12 +48,15 @@ use crate::settings::InvalidSetting;
 use crate::slack::api::Client;
 use crate::slack::api::SlackApi;
 use crate::slack::exclude::ExcludeRule;
+use crate::slack::follow::FollowThreads;
+use crate::slack::follow::Following;
 use crate::slack::poller::Watch;
 use crate::slack::state::SlackState;
 use crate::slack::threads::Discovery;
 use crate::slack::threads::Records;
 use crate::slack::ts::Ts;
 use crate::source;
+use crate::time::Time;
 
 /// The source type, as a config's `type` and a state's.
 pub const TYPE: &str = "slack";
@@ -76,6 +80,15 @@ static CONVERSATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[A-Z0-9]+
 /// A thread source's key, naming its conversation and its thread's first message.
 static THREAD_KEY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\Aslack:([A-Z0-9]+)/([0-9]{10}\.[0-9]{6})\z").unwrap());
+
+/// The key of a source on `conversation`'s top level, `slack:<conversation>`, or for a
+/// thread, `slack:<conversation>/<thread_ts>`.
+pub fn key(conversation: &str, thread_ts: Option<Ts>) -> String {
+    match thread_ts {
+        Some(thread_ts) => format!("{TYPE}:{conversation}/{thread_ts}"),
+        None => format!("{TYPE}:{conversation}"),
+    }
+}
 
 /// Settings for every Slack source.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -156,9 +169,22 @@ pub struct SlackConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discover_threads: Option<bool>,
 
+    /// For a top level: also watch each of the conversation's threads that gets a reply and
+    /// has no source of its own, until it goes quiet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_threads: Option<FollowThreads>,
+
     /// How long it can go without events before it's reported as `botwatch.source_quiet`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_after: Option<Span>,
+}
+
+/// The conversation and the thread that `key` names, if it's a thread source's.
+fn parse_thread_key(key: &str) -> Option<(String, Ts)> {
+    let captures = THREAD_KEY.captures(key)?;
+    let thread_ts = Ts::parse(&captures[2]).ok()?;
+
+    Some((captures[1].to_owned(), thread_ts))
 }
 
 /// The rules of `defaults` ahead of those of `own`, or `None` if neither has any.
@@ -179,13 +205,8 @@ fn duration_or(span: Option<Span>, default: Duration) -> Duration {
 impl SourceSettings for SlackConfig {
     type Defaults = SlackDefaults;
 
-    /// The source's key, `slack:<conversation>`, or for a thread,
-    /// `slack:<conversation>/<thread_ts>`.
     fn key(&self) -> String {
-        match self.thread_ts {
-            Some(thread_ts) => format!("{TYPE}:{}/{thread_ts}", self.conversation),
-            None => format!("{TYPE}:{}", self.conversation),
-        }
+        key(&self.conversation, self.thread_ts)
     }
 
     /// How long it can go quiet before it's reported, if ever.
@@ -194,7 +215,7 @@ impl SourceSettings for SlackConfig {
     }
 
     /// Checks the settings serde can't: a conversation ID, positive poll intervals, a
-    /// `quiet_after` in range, and thread discovery only on a top level.
+    /// `quiet_after` in range, and only on a top level, either thread discovery or following.
     fn check(&self) -> Result<(), InvalidSetting> {
         if !CONVERSATION.is_match(&self.conversation) {
             return Err(InvalidSetting(format!(
@@ -209,6 +230,24 @@ impl SourceSettings for SlackConfig {
             ));
         }
 
+        if self.thread_ts.is_some() && self.follow_threads.is_some() {
+            return Err(InvalidSetting(
+                "only a conversation's top level follows threads".to_owned(),
+            ));
+        }
+
+        if self.follow_threads.is_some() && self.discover_threads == Some(true) {
+            return Err(InvalidSetting(
+                "set discover_threads or follow_threads, not both: a source that follows threads \
+                 announces none"
+                    .to_owned(),
+            ));
+        }
+
+        if let Some(follow_threads) = &self.follow_threads {
+            follow_threads.check()?;
+        }
+
         settings::check_positive("poll_interval", self.poll_interval)?;
         settings::check_positive("active_poll_interval", self.active_poll_interval)?;
         settings::check_quiet_after(self.quiet_after)
@@ -216,9 +255,11 @@ impl SourceSettings for SlackConfig {
 
     /// This source as it runs: with the default exclude rules ahead of its own, and each other
     /// setting it leaves unset that `defaults` gives. A default `discover_threads` applies to
-    /// top levels only, and a default `quiet_after` to threads only.
+    /// top levels only, but for those that follow threads, and a default `quiet_after` to
+    /// threads only.
     fn resolve(&self, defaults: &SlackDefaults) -> Self {
         let is_thread = self.thread_ts.is_some();
+        let may_discover = !is_thread && self.follow_threads.is_none();
 
         Self {
             poll_interval: self.poll_interval.or(defaults.poll_interval),
@@ -228,7 +269,7 @@ impl SourceSettings for SlackConfig {
             exclude: chain_rules(defaults.exclude.as_ref(), self.exclude.as_ref()),
             discover_threads: self
                 .discover_threads
-                .or(defaults.discover_threads.filter(|_| !is_thread)),
+                .or(defaults.discover_threads.filter(|_| may_discover)),
             quiet_after: self
                 .quiet_after
                 .or(defaults.quiet_after.filter(|_| is_thread)),
@@ -241,6 +282,20 @@ impl SlackConfig {
     /// Whether it's a top level that discovers threads.
     pub fn discovers_threads(&self) -> bool {
         self.thread_ts.is_none() && self.discover_threads == Some(true)
+    }
+
+    /// Whether it's a top level that follows threads, `key` being one of its conversation's.
+    pub fn follows(&self, key: &str) -> bool {
+        let is_own = parse_thread_key(key)
+            .is_some_and(|(conversation, _thread_ts)| conversation == self.conversation);
+
+        self.follow_threads.is_some() && is_own
+    }
+
+    /// Whether it's a top level that finds replies in threads no source watches, to announce
+    /// or to follow.
+    fn finds_threads(&self) -> bool {
+        self.discovers_threads() || self.follow_threads.is_some()
     }
 
     /// How its driver paces it.
@@ -264,49 +319,52 @@ impl SlackConfig {
     }
 }
 
-/// A removed thread source's stored position, which seeds its conversation's discovering
-/// top level.
-struct Removed {
+/// The stored state of a thread that no configured source watches: one removed from the
+/// config, whose position seeds its conversation's discovering top level, or one followed,
+/// which its conversation's top level goes on following.
+#[derive(Clone)]
+struct Unconfigured {
     key: String,
     conversation: String,
     thread_ts: Ts,
-    after: Ts,
+    state: SlackState,
 }
 
-/// The thread sources in `stored` that `configured` no longer has, with their positions.
-fn find_removed(stored: &BTreeMap<String, Value>, configured: &BTreeSet<String>) -> Vec<Removed> {
+/// The threads in `stored` that `configured` doesn't have, with their states.
+fn find_unconfigured(
+    stored: &BTreeMap<String, Value>,
+    configured: &BTreeSet<String>,
+) -> Vec<Unconfigured> {
     stored
         .iter()
         .filter(|(key, _state)| !configured.contains(*key))
         .filter_map(|(key, state)| {
-            let captures = THREAD_KEY.captures(key)?;
-            let thread_ts = Ts::parse(&captures[2]).ok()?;
+            let (conversation, thread_ts) = parse_thread_key(key)?;
             let state: SlackState = source::untag_state(TYPE, Some(state)).ok()??;
 
-            Some(Removed {
+            Some(Unconfigured {
                 key: key.clone(),
-                conversation: captures[1].to_owned(),
+                conversation,
                 thread_ts,
-                after: state.after,
+                state,
             })
         })
         .collect()
 }
 
-/// The thread discovery of `config`, a top level that discovers threads, among `configs`:
-/// the threads with sources of their own on its conversation, and those just removed, as
-/// seeds.
-fn discovery(config: &SlackConfig, configs: &[SlackConfig], removed: &[Removed]) -> Discovery {
+/// The thread discovery of `config`, a top level that announces or follows threads, among
+/// `configs`: the threads with sources of their own on its conversation, and as seeds,
+/// `dropped`, threads whose sources are gone.
+fn discovery(config: &SlackConfig, configs: &[SlackConfig], dropped: &[Unconfigured]) -> Discovery {
     let watched = configs
         .iter()
         .filter(|other| other.conversation == config.conversation)
         .filter_map(|other| other.thread_ts)
         .collect();
 
-    let seeds: Records = removed
+    let seeds: Records = dropped
         .iter()
-        .filter(|removed| removed.conversation == config.conversation)
-        .map(|removed| (removed.thread_ts, removed.after))
+        .map(|dropped| (dropped.thread_ts, dropped.state.after))
         .collect();
 
     Discovery { watched, seeds }
@@ -326,9 +384,11 @@ impl SlackType {
 
     /// Builds the sources `configs` describe, each resolved, from `stored`, the stored Slack
     /// states by key, for `policy`: one look each for a peek. Each listens on `doorbell`, if
-    /// given, for its view. A top level that discovers threads skips its conversation's
-    /// watched threads, and starts from the positions of the threads just removed, whose
-    /// states are kept until it has saved its starting checkpoint.
+    /// given, for its view. A top level that discovers or follows threads skips its
+    /// conversation's watched threads. One that follows them goes on with each thread no
+    /// longer configured, or followed before, that isn't quiet yet. From every other, or all
+    /// of them if it only discovers, it takes the position to look for replies after. All
+    /// their states are kept until it has saved its starting checkpoint.
     pub fn sources(
         &self,
         configs: &[SlackConfig],
@@ -339,24 +399,41 @@ impl SlackType {
         let once = policy == Policy::Peek;
         let client = Arc::new(Client::new(Arc::clone(&self.api)));
         let configured: BTreeSet<String> = configs.iter().map(SlackConfig::key).collect();
-        let removed = find_removed(stored, &configured);
+        let unconfigured = find_unconfigured(stored, &configured);
+        let now = Time::now();
         let mut built = Built::default();
 
         for config in configs {
             let key = config.key();
 
-            let discovery = config
-                .discovers_threads()
-                .then(|| discovery(config, configs, &removed));
+            let own: Vec<Unconfigured> = unconfigured
+                .iter()
+                .filter(|thread| {
+                    config.finds_threads() && thread.conversation == config.conversation
+                })
+                .cloned()
+                .collect();
 
-            if discovery.is_some() {
-                built.keep.extend(
-                    removed
-                        .iter()
-                        .filter(|removed| removed.conversation == config.conversation)
-                        .map(|removed| (removed.key.clone(), key.clone())),
-                );
-            }
+            built
+                .keep
+                .extend(own.iter().map(|thread| (thread.key.clone(), key.clone())));
+
+            let (followed, dropped): (Vec<Unconfigured>, Vec<Unconfigured>) =
+                own.into_iter().partition(|thread| {
+                    config
+                        .follow_threads
+                        .as_ref()
+                        .is_some_and(|follow| !follow.is_quiet(thread.state.after, now))
+                });
+
+            let discovery = config
+                .finds_threads()
+                .then(|| discovery(config, configs, &dropped));
+
+            let following = config
+                .follow_threads
+                .as_ref()
+                .map(|follow| Arc::new(Following::new(follow, doorbell.cloned())));
 
             let saved: Option<SlackState> =
                 source::untag_state(TYPE, stored.get(&key)).map_err(|error| {
@@ -370,7 +447,7 @@ impl SlackType {
                 ring_source.listen(
                     &config.conversation,
                     config.thread_ts,
-                    config.discovers_threads(),
+                    config.finds_threads(),
                 )
             });
 
@@ -383,6 +460,11 @@ impl SlackType {
                 edit_window: duration_or(config.edit_window, DEFAULT_EDIT_WINDOW),
                 exclude: config.exclude.clone().unwrap_or_default(),
                 discovery,
+                following,
+                followed: followed
+                    .into_iter()
+                    .map(|thread| (thread.thread_ts, thread.state))
+                    .collect(),
             };
 
             let start = saved.or_else(|| config.start_after.map(SlackState::after));
@@ -417,6 +499,7 @@ impl TypedSourceType for SlackType {
 mod tests {
     use super::*;
 
+    use crate::slack::testing;
     use crate::slack::testing::FakeSlack;
     use crate::source::Step;
     use crate::source::Update;
@@ -463,6 +546,59 @@ mod tests {
         assert!(discovering_thread.check().is_err());
         assert!(zero.check().is_err());
         assert!(fine.check().is_ok());
+    }
+
+    #[test]
+    fn check_refuses_follow_threads_on_a_thread_beside_discovery_or_out_of_range() {
+        let following = |follow_threads: serde_json::Value| {
+            config(serde_json::json!({
+                "conversation": "C0123456789",
+                "follow_threads": follow_threads,
+            }))
+        };
+        let thread = config(serde_json::json!({
+            "conversation": "C0123456789",
+            "thread_ts": "1785600000.000200",
+            "follow_threads": {},
+        }));
+        let both = config(serde_json::json!({
+            "conversation": "C0123456789",
+            "discover_threads": true,
+            "follow_threads": {},
+        }));
+
+        let error = both.check().unwrap_err().to_string();
+
+        assert!(error.contains("discover_threads"), "{error}");
+        assert!(error.contains("follow_threads"), "{error}");
+        assert!(thread.check().is_err());
+        assert!(
+            following(serde_json::json!({"quiet_after": "0s"}))
+                .check()
+                .is_err()
+        );
+        assert!(following(serde_json::json!({"limit": 0})).check().is_err());
+        assert!(following(serde_json::json!({})).check().is_ok());
+        assert!(
+            following(serde_json::json!({"quiet_after": "7d", "limit": 1}))
+                .check()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn resolve_leaves_default_discovery_out_of_a_source_that_follows_threads() {
+        let defaults: SlackDefaults =
+            serde_json::from_value(serde_json::json!({"discover_threads": true})).unwrap();
+        let top = config(serde_json::json!({
+            "conversation": "C0123456789",
+            "follow_threads": {},
+        }));
+
+        let running = top.resolve(&defaults);
+
+        assert!(running.check().is_ok());
+        assert!(!running.discovers_threads());
     }
 
     #[test]
@@ -599,6 +735,63 @@ mod tests {
                 "after": "1785600400.000000",
                 "threads": {"1785600100.000000": "1785600150.000000"},
                 "unchecked": ["1785600100.000000"],
+            })))
+        );
+    }
+
+    #[tokio::test]
+    async fn build_sources_goes_on_following_threads_but_for_the_quiet_and_the_configured() {
+        let top = config(serde_json::json!({
+            "conversation": "C0123456789",
+            "follow_threads": {"quiet_after": "1d"},
+        }));
+        let configured_ts = testing::ago(3 * 86_400);
+        let (lively_ts, lively_after) = (testing::ago(2 * 86_400), testing::ago(3600));
+        let (quiet_ts, quiet_after) = (testing::ago(4 * 86_400), testing::ago(2 * 86_400));
+        let configured = config(serde_json::json!({
+            "conversation": "C0123456789",
+            "thread_ts": configured_ts,
+        }));
+        let state = |after: Ts| serde_json::json!({"type": "slack", "after": after});
+        let stored = BTreeMap::from([
+            ("slack:C0123456789".to_owned(), state(lively_ts)),
+            (key("C0123456789", Some(configured_ts)), state(lively_after)),
+            (key("C0123456789", Some(lively_ts)), state(lively_after)),
+            (key("C0123456789", Some(quiet_ts)), state(quiet_after)),
+        ]);
+
+        let mut built = slack_type()
+            .sources(
+                &[top, configured],
+                &stored,
+                Policy::Run {
+                    has_state_file: true,
+                },
+                None,
+            )
+            .unwrap();
+        let (_key, top) = &mut built.sources[0];
+        let start = top.next().await.unwrap();
+        let started = top.changes().started;
+
+        let keys: Vec<&str> = started.iter().map(|started| started.key.as_str()).collect();
+        assert_eq!(built.sources.len(), 2);
+        assert_eq!(
+            built.keep.keys().cloned().collect::<BTreeSet<String>>(),
+            BTreeSet::from([
+                key("C0123456789", Some(lively_ts)),
+                key("C0123456789", Some(quiet_ts)),
+            ])
+        );
+        assert_eq!(keys, [key("C0123456789", Some(lively_ts))]);
+        assert_eq!(started[0].state, state(lively_after));
+        assert_eq!(
+            start,
+            Step::Update(Update::checkpoint(serde_json::json!({
+                "type": "slack",
+                "after": lively_ts,
+                "threads": {quiet_ts.to_string(): quiet_after},
+                "unchecked": [quiet_ts],
             })))
         );
     }

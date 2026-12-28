@@ -307,6 +307,16 @@ impl FakeSlack {
         }
     }
 
+    /// Deletes the thread that the message at `thread_ts` starts, replies and all.
+    pub fn delete_thread(&self, thread_ts: Ts) {
+        let mut conversation = self.conversation();
+
+        conversation
+            .history
+            .retain(|message| message.ts != thread_ts);
+        conversation.replies.remove(&thread_ts);
+    }
+
     /// Fails the next `calls` calls as a call does once Slack has been down through its
     /// retries.
     pub fn fail(&self, calls: usize) {

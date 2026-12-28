@@ -89,7 +89,7 @@ pub struct Folding<'poll> {
 }
 
 /// `message` as an event carries it.
-fn fields(message: &Message, conversation: &str) -> MessageFields {
+pub fn fields(message: &Message, conversation: &str) -> MessageFields {
     MessageFields {
         conversation: conversation.to_owned(),
         ts: message.ts,

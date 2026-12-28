@@ -18,6 +18,7 @@ use crate::health::testing::Left;
 use crate::health::testing::POLL_INTERVAL;
 use crate::health::testing::World;
 use crate::record;
+use crate::spec::chance::Chance;
 
 /// How many cases there are, each from its own seed.
 const CASES: u64 = 30;
@@ -30,30 +31,6 @@ const KEYS: [&str; 2] = ["test:alerts", "test:deploys"];
 const MINUTE: Duration = Duration::from_secs(60);
 
 const HOUR: Duration = Duration::from_secs(3600);
-
-/// Choices that follow from a seed, by SplitMix64.
-struct Chance(u64);
-
-impl Chance {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-
-        let mixed = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-
-        mixed ^ (mixed >> 31)
-    }
-
-    /// One of `choices`.
-    fn pick<T: Copy>(&mut self, choices: &[T]) -> T {
-        choices[usize::try_from(self.next() % choices.len() as u64).expect("a small index")]
-    }
-
-    /// Up to `limit`, to the second.
-    fn within(&mut self, limit: Duration) -> Duration {
-        Duration::from_secs(self.next() % limit.as_secs().max(1))
-    }
-}
 
 /// How often each source has broken, going from working to broken, by key. An error says which
 /// time it is, so that a record says what it's about.
@@ -224,7 +201,7 @@ async fn check_heard(seed: u64, world: &mut World, key: &'static str, condition:
 /// Runs the case of `seed`, and returns how often sources broke, and how often they woke the
 /// caller.
 async fn check_case(seed: u64) -> (u64, usize) {
-    let mut chance = Chance(seed);
+    let mut chance = Chance::new(seed);
     let mut world = World::new(&KEYS);
     let mut breaks = Breaks::new();
     let mut working: BTreeMap<&str, bool> = KEYS.into_iter().map(|key| (key, true)).collect();
