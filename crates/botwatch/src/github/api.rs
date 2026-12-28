@@ -1,7 +1,8 @@
 //! A thin client for the parts of the GitHub REST API that a GitHub source reads. It keeps
 //! each page's `ETag` and asks for it again conditionally, so a poll that finds nothing
 //! changed is answered with 304s, which GitHub doesn't count against its rate limit. It waits
-//! out rate limiting, and retries GitHub failing within a budget.
+//! out rate limiting, retries GitHub failing within a budget, and calls with another token once
+//! GitHub refuses one that a command printed.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -14,7 +15,6 @@ use chrono::Utc;
 use reqwest::StatusCode;
 use reqwest::Url;
 use reqwest::header::ACCEPT;
-use reqwest::header::AUTHORIZATION;
 use reqwest::header::DATE;
 use reqwest::header::ETAG;
 use reqwest::header::IF_NONE_MATCH;
@@ -28,6 +28,9 @@ use crate::http::HttpError;
 use crate::http::Response;
 use crate::http::Retry;
 use crate::time::Time;
+use crate::token::CallError;
+use crate::token::TokenError;
+use crate::token::Tokens;
 
 /// The REST API's base URL, unless the client is given another.
 pub const BASE_URL: &str = "https://api.github.com/";
@@ -68,6 +71,10 @@ pub enum GitHubError {
         error: HttpError,
     },
 
+    /// There's no token to call GitHub with.
+    #[error(transparent)]
+    Token(#[from] TokenError),
+
     /// The API's base URL, with a path, isn't a URL.
     #[error("not a URL: {0}")]
     BadUrl(String),
@@ -87,10 +94,14 @@ pub enum GitHubError {
 }
 
 impl GitHubError {
-    /// Whether GitHub is down, as a call whose retries ran out finds, so that a source polls
-    /// again rather than failing.
+    /// Whether GitHub is down, as a call whose retries ran out finds, or the command that
+    /// prints its token is failing, so that a source polls again rather than failing.
     pub fn is_outage(&self) -> bool {
-        matches!(self, Self::Unavailable { .. })
+        match self {
+            Self::Unavailable { .. } => true,
+            Self::Token(error) => error.is_outage(),
+            _ => false,
+        }
     }
 }
 
@@ -298,7 +309,7 @@ impl Retry for RateLimits {
     }
 
     fn is_flaky(&self, response: &Response) -> bool {
-        response.status == StatusCode::UNAUTHORIZED
+        is_refused(response)
     }
 
     /// At least the backoff: GitHub's `Retry-After` when it gave one, or else on a rate limit,
@@ -317,6 +328,11 @@ impl Retry for RateLimits {
             backoff
         }
     }
+}
+
+/// Whether `response` refuses the call's token, as a bad or expired one.
+fn is_refused(response: &Response) -> bool {
+    response.status == StatusCode::UNAUTHORIZED
 }
 
 /// A list page's response, as last read.
@@ -345,24 +361,28 @@ fn read_list<T: DeserializeOwned>(content: &[u8]) -> Result<Vec<T>, serde_json::
     serde_json::from_slice(content)
 }
 
-/// A client for the GitHub REST API, for one token, which every GitHub source of a run
-/// shares. Rate limiting is waited out, server errors, network errors and timeouts are retried
-/// within a budget, and then are a [`GitHubError::Unavailable`], and a 401 is retried a few
-/// times, each retry logged as a warning. Any other error response is a
-/// [`GitHubError::Status`], except a 422 for a pull request's head (see
+/// A client for the GitHub REST API, which every GitHub source of a run shares. Rate limiting
+/// is waited out, server errors, network errors and timeouts are retried within a budget, and
+/// then are a [`GitHubError::Unavailable`], and a 401 is retried a few times, each retry logged
+/// as a warning, and then with another token, if a command prints one. Any other error response
+/// is a [`GitHubError::Status`], except a 422 for a pull request's head (see
 /// [`Client::fetch_head`]).
 pub struct Client {
     http: reqwest::Client,
     base_url: String,
-    token: String,
+    tokens: Tokens,
     budget: Budget,
     cache: Mutex<Cache>,
 }
 
 impl Client {
-    /// A client authorized by `token`, calling the API at `base_url`, or else GitHub's, each
+    /// A client calling the API at `base_url`, or else GitHub's, with a token of `tokens`, each
     /// call retrying GitHub failing within `budget`.
-    pub fn new(token: &str, base_url: Option<&str>, budget: Budget) -> Result<Self, GitHubError> {
+    pub fn new(
+        tokens: Tokens,
+        base_url: Option<&str>,
+        budget: Budget,
+    ) -> Result<Self, GitHubError> {
         let base_url = base_url.unwrap_or(BASE_URL);
 
         Url::parse(base_url).map_err(|_| GitHubError::BadUrl(base_url.to_owned()))?;
@@ -370,7 +390,7 @@ impl Client {
         Ok(Self {
             http: http::client(TIMEOUT, TIMEOUT)?,
             base_url: base_url.to_owned(),
-            token: token.to_owned(),
+            tokens,
             budget,
             cache: Mutex::new(BTreeMap::new()),
         })
@@ -401,21 +421,23 @@ impl Client {
             .http
             .get(url.clone())
             .header(ACCEPT, accept)
-            .header(AUTHORIZATION, format!("Bearer {}", self.token))
             .header("X-GitHub-Api-Version", API_VERSION);
 
         if let Some(etag) = etag {
             request = request.header(IF_NONE_MATCH, etag);
         }
 
-        let response = http::send_within(request, &RateLimits, self.budget)
+        let response = self
+            .tokens
+            .send(request, &RateLimits, self.budget, is_refused)
             .await
             .map_err(|error| match error {
-                HttpError::OutOfRetries(_) => GitHubError::Unavailable {
+                CallError::Token(error) => GitHubError::Token(error),
+                CallError::Http(error @ HttpError::OutOfRetries(_)) => GitHubError::Unavailable {
                     path: url.path().to_owned(),
                     error,
                 },
-                error => GitHubError::Http(error),
+                CallError::Http(error) => GitHubError::Http(error),
             })?;
 
         if response.status.is_client_error() || response.status.is_server_error() {
@@ -701,6 +723,10 @@ mod tests {
     use crate::github::fake::FakeGitHub;
     use crate::source;
 
+    fn fixed() -> Tokens {
+        Tokens::Fixed("ghp-test".to_owned())
+    }
+
     fn response(status: u16, headers: &[(&'static str, &'static str)], body: &str) -> Response {
         let mut map = HeaderMap::new();
 
@@ -946,7 +972,7 @@ mod tests {
                 .await;
         }
 
-        let client = Client::new("ghp-test", Some(&server.uri()), Budget::default()).unwrap();
+        let client = Client::new(fixed(), Some(&server.uri()), Budget::default()).unwrap();
 
         let reviews = client.fetch_reviews(fake::REPO, fake::PULL).await.unwrap();
 
@@ -1000,7 +1026,7 @@ mod tests {
             .await;
 
         let client = Client::new(
-            "ghp-test",
+            fixed(),
             Some(&format!("{}/api/v3/", server.uri())),
             Budget::default(),
         )

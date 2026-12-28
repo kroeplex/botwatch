@@ -33,7 +33,8 @@ Check a file, and see the settings each source ends up with, using
 A config is YAML 1.2, which JSON is part of. It must hold a mapping: an empty file
 fails to load, and `{}` loads as a config with no sources. A key that isn't on this
 page fails the config, and so does a duplicate key in YAML. An optional key set to
-`null` counts as left out, except for a command's `env` and a type under `defaults`.
+`null` counts as left out, except for a command's `env` and a type under `tokens` or
+`defaults`.
 
 A run reads the config once, as it starts, so an edit takes effect with the next
 run.
@@ -103,6 +104,7 @@ full. A file whose name ends in `.json` stays JSON. If you want to keep your com
 | `quiet_timeout` | duration | `20m` | How long a run waits for something to happen before it exits with nothing. More than zero, and [a few hours at most](guide/runs.md#the-quiet-timeout-is-a-heartbeat). |
 | `linger` | duration | `5s` | How much longer a run collects after the first event. `0s` exits at once. |
 | `ack` | `explicit` or `exit` | `explicit` | What acknowledges output, so that it isn't written again: the next run's [`--ack`](cli.md#run), or this run ending normally. |
+| `tokens` | mapping | none | The commands that print the tokens for Slack and GitHub. See [`tokens`](#tokens). |
 | `defaults` | mapping | none | Settings for every source of a type. See [`defaults`](#defaults). |
 | `doorbell` | mapping | none | Wakes Slack sources within seconds. See [`doorbell`](#doorbell). |
 | `sources` | list | none | What to watch: one mapping per source, each with a `type`. With none, a run waits out its `quiet_timeout`. |
@@ -238,9 +240,10 @@ sources:
 **Key:** `slack:C0123456789`, or `slack:C0123456789/1785600000.000200` for a
 thread.
 
-**Needs:** `SLACK_TOKEN`, with the scope for each kind of conversation you watch:
-`channels:history`, `groups:history`, `im:history` or `mpim:history`. A bot token
-reads only the conversations the bot is in.
+**Needs:** a token, in `SLACK_TOKEN` or from [a command](#tokens), with the scope for
+each kind of conversation you watch: `channels:history`, `groups:history`,
+`im:history` or `mpim:history`. A bot token reads only the conversations the bot is
+in.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -302,11 +305,11 @@ sources:
 
 **Key:** `github:octo-org/octo-repo#26`
 
-**Needs:** `GITHUB_TOKEN`, able to read the repository's contents, pull requests,
-checks and commit statuses. For a private repository, use a classic personal
-access token with the `repo` scope, or a GitHub App's token. Don't use a
-fine-grained personal access token: GitHub doesn't let one read checks, and the
-source fails without them.
+**Needs:** a token, in `GITHUB_TOKEN` or from [a command](#tokens), able to read the
+repository's contents, pull requests, checks and commit statuses. For a private
+repository, use a classic personal access token with the `repo` scope, or a GitHub
+App's token. Don't use a fine-grained personal access token: GitHub doesn't let one
+read checks, and the source fails without them.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -491,7 +494,8 @@ sources:
 **Key:** `command:deploy-status`
 
 **Needs:** whatever the command needs. It runs as you, with botwatch's
-environment, tokens included.
+environment, so with any token that's in there. A token that [a command
+prints](#tokens) isn't.
 
 > [!WARNING]
 > Anyone who can edit the config can run any program as you. Protect it as you
@@ -565,6 +569,48 @@ botwatch's, with the source's key in front of each line.
 
 **When the run ends,** the command and everything it started in its process group
 get SIGTERM, then SIGKILL after 3 seconds.
+
+## tokens
+
+The command that prints the token for Slack sources, and the one for GitHub sources.
+
+```yaml
+tokens:
+  github: [gh, auth, token]
+  slack: [cat, /home/me/.config/my-agent/slack-token]
+```
+
+Each is a list of strings: the program, then its arguments, run without a shell.
+You can give one and not the other. Without a command, botwatch reads the token from
+[`SLACK_TOKEN` or `GITHUB_TOKEN`](cli.md#environment). With one, it ignores that
+variable.
+
+Use a command when a token can expire before a run ends, or to keep the token out of the
+environment of whatever starts botwatch.
+
+- **It prints the token,** on one line of stdout, and nothing else there. Spaces and
+  newlines around it don't matter. botwatch never repeats what it prints, even in an
+  error. It does repeat stderr, so nothing secret belongs there.
+- **It runs when a run or a peek first needs the token,** once for all the sources of
+  its type. If there are none, it doesn't run.
+- **When Slack or GitHub refuses the token,** as one that has expired, the command runs
+  again, and the run goes on with the new token. That works as often as tokens expire. If
+  it prints the same token again, or the new one is refused too, the source
+  [fails](events.md#botwatchsource_failed). So renew a token that you keep in a file
+  before it expires.
+- **When the command fails,** its sources are reported
+  [`botwatch.source_down`](events.md#botwatchsource_down), and it's tried again when they
+  next poll. It fails if it exits with a status other than 0, prints no token or something
+  that can't be one, or is still running after 30 seconds. If it can't be started,
+  such as when its name is misspelled, its sources fail instead.
+- **It runs as [a source's command](#command) does:** as you, in the config's directory,
+  with botwatch's environment, and it's stopped when the run ends.
+
+> [!WARNING]
+> This doesn't keep the token from an agent that can run the same command, or read the
+> same file. [Give it less to misuse](guide/unattended.md#give-it-less-to-misuse) says
+> what does. And as with any command here, whoever can edit the config can run any
+> program as you.
 
 ## defaults
 

@@ -2283,6 +2283,7 @@ mod tests {
         let configs = Configs {
             sources: vec![source.clone()],
             defaults: Some(serde_json::json!({"quiet_after": "3d"})),
+            token_command: None,
             directory: directory.path().canonicalize().unwrap(),
         };
 
@@ -2335,6 +2336,7 @@ mod tests {
         let configs = Configs {
             sources: vec![source],
             defaults: None,
+            token_command: None,
             directory: "/home/me".into(),
         };
 

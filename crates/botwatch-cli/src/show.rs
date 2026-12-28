@@ -268,6 +268,26 @@ fn full_defaults(config: &Config) -> Value {
     Value::Object(types)
 }
 
+/// The command that prints the token of the type `kind`, as the config writes it, if it gives
+/// one.
+fn token_command<'config>(config: &'config Config, kind: &str) -> Option<&'config Value> {
+    config.tokens.as_ref()?.get(kind)
+}
+
+/// The config's token commands, by each type that reads a token, as `show --json` writes them.
+fn full_tokens(config: &Config) -> Value {
+    let commands: Map<String, Value> = types::TOKENS
+        .iter()
+        .map(|(kind, _variable)| {
+            let command = token_command(config, kind).cloned().unwrap_or_default();
+
+            ((*kind).to_owned(), command)
+        })
+        .collect();
+
+    Value::Object(commands)
+}
+
 /// The keys in `state` that are no longer configured, sorted.
 fn unconfigured(listed: &[Listed], state: &StateFile) -> Vec<String> {
     state
@@ -296,6 +316,7 @@ fn shown(config: &Config, listed: &[Listed], state: &StateFile) -> Value {
         "quiet_timeout": Span(config.quiet_timeout()).to_string(),
         "linger": Span(config.linger()).to_string(),
         "ack": config.ack(),
+        "tokens": full_tokens(config),
         "defaults": full_defaults(config),
         "doorbell": rings::doorbell(config).ok().flatten().as_ref().map(full_doorbell),
         "sources": sources,
@@ -569,6 +590,12 @@ fn table(
         Span(config.quiet_timeout()),
         Span(config.linger())
     )];
+
+    for (kind, _variable) in types::TOKENS {
+        if let Some(command) = token_command(config, kind) {
+            lines.push(format!("token for {kind} from {}", python_json(command)));
+        }
+    }
 
     let written = config
         .defaults
