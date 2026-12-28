@@ -21,7 +21,7 @@ $ scripts/docs           # build the site and check every link
    | A command, a flag or an environment variable | [`cli.md`](cli.md) |
    | How soon each source notices something | [`runs.md`](guide/runs.md#how-soon-you-hear-about-something) |
    | How it works inside | [`design.md`](design.md) |
-   | Anything people must change when they upgrade | A `### Deployment notes` section under Unreleased in [`CHANGELOG.md`](https://github.com/kroeplex/botwatch/blob/HEAD/CHANGELOG.md) |
+   | What's worth knowing, or changing, when you upgrade | The changelog's [release notes](#release-notes) |
 
 2. **Look for what leans on it.** Search by its name and by its old value, and for
    something new, by the name of its nearest sibling:
@@ -39,10 +39,32 @@ delete what's wrong. A short page is better than a misleading one.
 The guide says when and why to use something, and leaves names and numbers to the
 reference. Keep it that way, and most changes won't reach it.
 
+## Release notes
+
+People read the
+[changelog](https://github.com/kroeplex/botwatch/blob/HEAD/CHANGELOG.md) when they
+upgrade, to see what they could use and what they have to change. A release lists its
+pull requests' titles under `### Changes` by itself. For a new feature, or a change that
+people will notice, add the rest by hand under `## [Unreleased]`, in the same pull
+request:
+
+- **`### What's new`** says what someone can do now that they couldn't before, and when
+  it's worth using. Two or three sentences do, with a link to the guide for how. Don't
+  repeat the guide.
+- **`### Deployment notes`** says what to change in an existing setup, and what will behave
+  differently if nothing is changed. Show the old way and the new one here, since the guide
+  only describes the current version.
+
+Give each feature or step a `####` heading of its own. Link with paths from the top of the
+repository, such as `docs/guide/runs.md`: a release links to the changelog at its own tag,
+and from there they open that release's docs. A fix or an internal change needs a
+deployment note only if there's something to do, or if a working setup will behave
+differently.
+
 ## What's checked for you
 
 - **Links** between these pages and to this repository's files, with their anchors, by
-  `scripts/docs`. It doesn't follow links to other sites. A file outside this directory,
+  `scripts/docs`, and those in the README and the changelog. It doesn't follow links to other sites. A file outside this directory,
   or in `issues/`, isn't on the site, so link to it by its full GitHub address.
 - **Every config,** by the conformance suite, which fails if botwatch refuses a `yaml`
   block. So show a key inside its source, or under `defaults`.
