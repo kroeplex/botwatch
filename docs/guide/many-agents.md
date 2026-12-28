@@ -96,8 +96,22 @@ person has looked.
 Two agents that hear the same question will both answer it. Decide in advance who
 has what, such as an agent per repository or per Slack channel.
 
-For a busy Slack channel, let one agent watch the channel, with
-[`discover_threads`](watch-set.md#let-threads-come-and-go), and hand each thread to
+**In a shared Slack channel,** each agent can
+[follow the threads](watch-set.md#let-threads-come-and-go) that are its own. If agents
+start the threads they work in, have each leave the others' threads alone, by the mark on
+the first message:
+
+```yaml
+sources:
+  - type: slack
+    conversation: C0123456789
+    follow_threads:
+      exclude:
+        - {bot_id: B0123BOT, text: '^\[reviewer\]'}  # reviewer's threads
+```
+
+**If people start the threads,** let one agent watch the channel, with
+[`discover_threads`](watch-set.md#choose-which-threads-to-join), and hand each thread to
 another. It should pass on the event's `since` too. The other agent adds the thread
 with that as its `--start-after`, or it misses what was said before it got there. The
 first agent goes on hearing of new replies there, so have it note which threads it has

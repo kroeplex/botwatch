@@ -115,7 +115,8 @@ Deleted messages and reactions aren't reported.
 
 ### slack.message_posted
 
-Someone posted a message, or a reply in a watched thread.
+Someone posted a message, or a reply in a thread that's watched or
+[followed](config.md#follow_threads). A reply's `source` is the thread's own key.
 
 ```json
 {
@@ -729,14 +730,15 @@ arriving again. Nothing is missed: the source carries on from where it was.
 | Command | It fails three times in a row. |
 
 Slack sources on one conversation share calls, so their outage is reported once,
-under one of them. A `gcp_iam` source retries without reporting, and says so on
-stderr.
+under one of them. A [followed thread](config.md#follow_threads) never has a failure of
+its own: an outage is reported for the conversation, and anything else only on stderr.
+A `gcp_iam` source retries without reporting, and says so on stderr.
 
 ### botwatch.doorbell_failed
 
 The [doorbell](config.md#doorbell) is down. Slack sources go back to polling at
 their own pace, so messages arrive later. [Replies in old
-threads](config.md#slack) aren't announced meanwhile. Its record's `source` is
+threads](config.md#slack) aren't noticed meanwhile. Its record's `source` is
 `botwatch:doorbell`.
 
 ```json
@@ -757,7 +759,8 @@ threads](config.md#slack) aren't announced meanwhile. Its record's `source` is
 
 A source has had no events for its [`quiet_after`](config.md#quiet_after). It's
 written only at the end of a run that something else woke, and is repeated until
-you acknowledge it.
+you acknowledge it. A [followed thread](config.md#follow_threads) is dropped instead,
+without a record.
 
 ```json
 {

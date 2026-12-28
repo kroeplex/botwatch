@@ -20,6 +20,14 @@ half an hour, and a source that stays broken doesn't end one run after another.
 [When a source breaks](docs/guide/runs.md#when-a-source-breaks) has the details, and says
 how to check a fix.
 
+#### Follow a Slack channel's threads
+
+With `follow_threads` on a Slack channel, your agent hears the replies in its threads
+without adding each one. botwatch starts watching a thread when someone replies in it, and
+stops when it's gone quiet. Use it wherever your agent added every thread it was told of.
+[Let threads come and go](docs/guide/watch-set.md#let-threads-come-and-go) shows how to set
+it up, and when to have the agent choose its threads instead.
+
 ### Deployment notes
 
 #### A source's failure can end a run
@@ -32,6 +40,21 @@ goes on working. It can now leave out those with `"wake":false`, and a short
 you gave your agent from [the guide's](docs/guide/agent-loop.md#claude-code). Without
 `--state`, nothing changes.
 
+#### Moving from `discover_threads` to `follow_threads`
+
+Nothing changes unless you ask for it. If your agent answers each `slack.thread_active` by
+adding the thread, botwatch can now do that:
+
+1. In the config, replace `discover_threads: true` with `follow_threads: {}` on the channel's
+   source. The two can't be used together. If `discover_threads` is under `defaults`, it can
+   stay there for your other channels.
+2. In your agent's instructions, take out what to do about `slack.thread_active`, and about
+   `botwatch.source_quiet` for a thread. Take out adding a thread before replying in it, too,
+   if you exclude the agent's own messages.
+3. Threads already in the config stay there, with their own settings. To have botwatch look
+   after those too, remove them with `botwatch remove`. The next run follows them from where
+   they were, apart from any that have been quiet for a week.
+
 #### Going back to an earlier 1.0 beta
 
 While a source is broken, and for up to an hour after it last woke the agent, the state
@@ -39,6 +62,10 @@ file has a `failures` field, which earlier versions refuse with exit status 2. T
 back, fix or remove the broken sources first, and do a run once the hour is over. Or stop
 the runs, and delete `failures` and everything under it from the state file. That loses
 no events.
+
+Earlier versions also refuse a config with `follow_threads`. Take it out before you go back.
+The followed threads are then no longer watched, but events you haven't acknowledged are
+kept.
 
 ## <span id="1-0-0-beta-4" /> [1.0.0-beta.4](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.3...1.0.0-beta.4) - 2026-12-20
 

@@ -198,8 +198,30 @@ channel's source, not the thread's.
 
 ## Replies in threads you don't watch
 
-You can't list every thread in advance. Let the channel's source tell you which
-ones are alive:
+You can't list every thread in advance. Let the channel's source follow them:
+
+```yaml
+sources:
+  - type: slack
+    conversation: C0123456789
+    follow_threads: {}
+```
+
+When someone replies in a thread that has no source, botwatch starts watching it, in the
+same run. The reply arrives as an ordinary `slack.message_posted`, and so do those after
+it. Once the thread has been quiet for a week, botwatch drops it. [Let threads come and
+go](../watch-set.md#let-threads-come-and-go) says how to set that up for your channel.
+
+> [!NOTE]
+> **Old threads stay hidden.** If a thread's first message is no longer among the
+> channel's newest 200, a reply doesn't start or restart following it, unless you have a
+> [doorbell](#the-doorbell). Threads already followed aren't affected. Give a long-lived
+> thread a source of its own.
+
+### Hear of a thread before joining it
+
+If only some threads are your agent's business, it can choose. Use `discover_threads`
+instead:
 
 ```yaml
 sources:
@@ -208,7 +230,7 @@ sources:
     discover_threads: true
 ```
 
-When someone replies in a thread that has no source, you get this:
+When someone replies in a thread that has no source, you get this in place of the reply:
 
 ```console
 $ botwatch --config watch.yaml --state state.yaml | jq .event
@@ -229,17 +251,12 @@ $ botwatch --config watch.yaml --state state.yaml | jq .event
 
 The `user` and `text` are from the thread's **first** message, so that your agent
 can judge whether it cares. To hear the replies, it adds the thread, starting from
-`since`. [Let threads come and go](../watch-set.md#let-threads-come-and-go) follows one
-from here until it goes quiet and is dropped again.
+`since`. [Choose which threads to join](../watch-set.md#choose-which-threads-to-join)
+follows one from here until it goes quiet and is dropped again.
 
-Two things to know:
-
-- **Your agent's own replies count.** `exclude` doesn't apply to
-  `slack.thread_active`, so an agent that replies in an unwatched thread wakes
-  itself. Have it add the thread before it replies.
-- **Old threads stay hidden.** If a thread's first message is no longer among the
-  channel's newest 200, a reply in it isn't noticed, unless you have a
-  [doorbell](#the-doorbell). Give a long-lived thread a source of its own.
+**Your agent's own replies count.** `exclude` doesn't apply to `slack.thread_active`, so
+an agent that replies in an unwatched thread wakes itself. Have it add the thread before
+it replies. Old threads stay hidden here too.
 
 ## How often it polls, and Slack's rate limit
 
@@ -249,7 +266,8 @@ Any message or reply speeds a conversation up, even one you exclude. All of a
 run's sources on one conversation share each look, so ten quiet threads cost no more
 than one. [Two kinds of thread cost more](../../config.md#slack): one with a reply from
 the last 15 minutes, and one that started before the channel's newest 200 messages.
-In a busy channel, most threads are soon one or the other.
+In a busy channel, most threads are soon one or the other. `follow_threads` limits itself
+to [ten of the second kind](../../config.md#follow_threads), unless you say otherwise.
 
 Slack allows an app about 50 calls a minute to read history in one workspace. That
 allowance covers every process that uses the app's token:

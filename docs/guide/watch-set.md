@@ -9,7 +9,7 @@ check each change before saving it, so a typo can't break the config. The
 ## Add, remove, show
 
 ```console
-$ botwatch add --config watch.yaml slack C0123456789 --discover-threads
+$ botwatch add --config watch.yaml slack C0123456789
 added slack:C0123456789
 $ botwatch add --config watch.yaml github \
     https://github.com/octo-org/octo-repo/pull/26
@@ -32,7 +32,7 @@ had something to say:
 ```console
 $ botwatch show --config watch.yaml --state state.yaml
 quiet_timeout 55m, linger 5s, ack explicit
-  slack:C0123456789                    every 30s, 10s while active, edits within 15m, discovers threads  after 2026-08-05 20:00:00 UTC, 1 thread recorded, quiet since 2026-08-05 20:00:07 UTC
+  slack:C0123456789                    every 30s, 10s while active, edits within 15m  after 2026-08-05 20:00:00 UTC, quiet since 2026-08-05 20:00:07 UTC
   slack:C0123456789/1785600000.000200  every 30s, 10s while active, edits within 15m  after 2026-08-01 16:02:03 UTC, quiet since 2026-08-01 16:02:05 UTC
   github:octo-org/octo-repo#26         every 1m  after 2026-08-05 18:20:41 UTC, quiet since 2026-08-05 18:20:46 UTC
 no events awaiting acknowledgement
@@ -94,10 +94,50 @@ quiet. A source's own setting wins over a default, except that `exclude` rules
 
 ## Let threads come and go
 
-A busy Slack channel has more threads than an agent should watch. With
-`discover_threads` on the channel and `quiet_after` in the defaults, botwatch says
-when to pick a thread up and when to drop it. It never changes the config itself.
-The agent does that.
+You can't list a Slack channel's threads in advance. With `follow_threads`, you don't
+have to. When someone replies in a thread, botwatch starts watching it, and once the
+thread has been quiet for a week, it stops:
+
+```yaml
+sources:
+  - type: slack
+    conversation: C0123456789
+    follow_threads: {}
+```
+
+Your agent hears each reply, and has nothing to look after. Its own replies don't wake
+it, as long as it [excludes them](sources/slack.md#dont-wake-yourself). botwatch doesn't
+change the config. To see which threads it's following, use `show` with `--state`:
+
+```console
+$ botwatch show --config watch.yaml --state state.yaml
+quiet_timeout 55m, linger 5s, ack explicit
+  slack:C0123456789                    every 30s, 10s while active, edits within 15m, follows threads  after 2026-08-05 20:00:00 UTC, quiet since 2026-08-05 20:00:07 UTC
+  slack:C0123456789/1785600000.000200  followed  after 2026-08-01 16:02:03 UTC
+no events awaiting acknowledgement
+```
+
+Two settings are worth a thought:
+
+- **`quiet_after`,** a week by default. A reply brings a dropped thread back, but only while
+  the thread's first message is among the channel's newest 200, unless you have a
+  [doorbell](sources/slack.md#the-doorbell). In a busy channel, make it longer than the
+  longest silence you'd want to hear the end of.
+- **`exclude`,** for threads to leave alone, such as a daily standup's, or
+  [another agent's](many-agents.md#give-each-conversation-one-owner). It looks at a
+  thread's first message.
+
+[The reference](../config.md#follow_threads) has the rest. A thread that must never be
+dropped can have a source of its own, as above.
+
+**When not to.** Your agent is woken for every thread in the channel. If most of them
+aren't its business, let it choose.
+
+### Choose which threads to join
+
+With `discover_threads` on the channel and `quiet_after` in the defaults, botwatch says
+when a thread comes alive and when it has gone quiet. The agent decides what to do, and
+changes the config itself.
 
 ![A thread goes round between two states. While it isn't watched, a reply prints slack.thread_active, and the agent runs botwatch add. While it's watched, three days with no reply prints botwatch.source_quiet, and the agent runs botwatch remove.](../images/thread-life.svg)
 

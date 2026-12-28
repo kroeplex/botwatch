@@ -119,7 +119,9 @@ Two cases need more than that:
 
 - **A reply in a thread it doesn't watch** still wakes it if the channel has
   `discover_threads`, whose reports ignore `exclude`. Have it
-  [add the thread](watch-set.md#let-threads-come-and-go) before it answers there.
+  [add the thread](watch-set.md#choose-which-threads-to-join) before it answers there, or
+  use [`follow_threads`](watch-set.md#let-threads-come-and-go) instead, which does skip
+  its messages.
 - **It shares its account,** with [you](sources/slack.md#dont-wake-yourself) or with
   [another agent](many-agents.md#agents-that-post-through-one-bot-account). Then it
   has to mark its messages.
@@ -157,8 +159,10 @@ came from another state file, or isn't a `seq`.
 
 ## A reply in a Slack thread never arrived
 
-A source on a Slack channel reports its top level only. Watch the thread itself, from
-its first message, and start a new run:
+A source on a Slack channel reports its top level only, unless it has
+[`follow_threads`](watch-set.md#let-threads-come-and-go), which gets you the replies from
+now on. For those you've missed, watch the thread itself, from its first message, and
+start a new run:
 
 ```console
 $ botwatch add --config watch.yaml slack C0123456789 \
@@ -166,13 +170,12 @@ $ botwatch add --config watch.yaml slack C0123456789 \
 added slack:C0123456789/1785600000.000200
 ```
 
-That prints the replies you've missed as well. Or set `discover_threads: true` on the
-channel, and botwatch [tells you when a thread comes alive](watch-set.md#let-threads-come-and-go).
-
-**You have that, and a reply in an old thread was still missed?** Discovery covers
-threads that start in the channel's newest 200 messages, unless you have a
-[doorbell](sources/slack.md#the-doorbell). Add an older thread as above. That
-works at any age.
+**It has `follow_threads`, and a reply in an old thread was still missed?** A reply starts
+following only a thread whose first message is among the channel's newest 200, unless you
+have a [doorbell](sources/slack.md#the-doorbell). So an older thread that has been
+[dropped](../config.md#follow_threads), for being quiet or to make room, doesn't come
+back. Add it as above, which works at any age, and consider a longer `quiet_after`. The
+same goes for `discover_threads`.
 
 ## Exit status 2
 

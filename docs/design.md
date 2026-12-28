@@ -29,10 +29,11 @@ A **source** watches one thing, such as one Slack conversation's top level,
 one Slack thread, one GitHub pull request, one JSON-lines file, one ref of a
 local git repository, one Pub/Sub subscription, one Google Cloud
 resource's IAM policy, or the output of one command of the caller's own. In
-code, a source is a value with three methods, the `Source` trait
+code, a source is a value with the methods of the `Source` trait
 (`source.rs`): `next`, a future that resolves to the source's next step;
-`saved`, which tells it the run has saved the update `next` last delivered;
-and `follow`, which asks it to say when it works again. A sketch:
+`changes`, which says what the update `next` last delivered does to the
+sources beside it; `saved`, which tells it the run has saved that update; and
+`follow`, which asks it to say when it works again. A sketch:
 
 ```rust
 // A sketch of source.rs.
@@ -54,6 +55,7 @@ pub trait Source: Send {
     type Event: Serialize + Send;
 
     fn next(&mut self) -> impl Future<Output = Result<Step<Self::State, Self::Event>, SourceError>> + Send;
+    fn changes(&mut self) -> Changes<Self::State>; // none, unless it says
     fn saved(&mut self);
     fn follow(&mut self);
 }
@@ -77,6 +79,15 @@ pub trait Source: Send {
   what it reported to where it came from in `saved`, such as Pub/Sub messages
   and answered rings, and what it drops unreported in `next`, such as a
   Pub/Sub message that matches no rule, since no saved state accounts for it.
+- **Changes.** With an update, a source can start other sources and end some it
+  started: `changes` gives the key and first state of each it starts, with the
+  source itself, and the keys of those that are over. The run takes them in with
+  the update, so one save holds it, the state each started source starts from,
+  and the removal of each ended one's state and activity, and no kill can come
+  between them. It then asks each started source for its first step. A source
+  that's over ends itself, with `Done`, and its buffered events stay buffered.
+  Only a Slack top level that [follows threads](#following-threads) does any of
+  this.
 - **Followed.** The run calls `follow` on a source that's broken, as far as it
   knows, since a read that succeeds and finds nothing is otherwise silent.
   The source then says `Failing` for each read that fails, unless that's
@@ -210,8 +221,10 @@ command sources need.
    Then each source type builds its sources from their stored states. A Slack
    top level that discovers threads is also told which of its conversation's
    threads have sources of their own, and given the positions of those just
-   removed ([thread discovery](#thread-discovery)). A source starts only once
-   the select asks it for a step.
+   removed ([thread discovery](#thread-discovery)). One that follows threads is
+   given the states of those it goes on following, and starts them with its
+   starting checkpoint ([following threads](#following-threads)). A source
+   starts only once the select asks it for a step.
 3. **Replay.** It writes the buffer, in order, before anything new.
 4. **Select.** It opens the services, such as the doorbell's subscription,
    within 10s, and then waits on every source at once. Each source's pending
@@ -219,7 +232,8 @@ command sources need.
    run needs no task or channel per source. For each update, it adds the
    events to the buffer, and once a save of the state file that holds them
    has landed, tells the source with `saved`, then hands the records to the
-   writer and asks the source for its next step. Saves go one at a time,
+   writer and asks the source for its next step, and those the update started
+   for their first. Saves go one at a time,
    beside the select, which goes on with every other source meanwhile.
    Beside the sources, it writes what the services report.
 5. **Depart.** The select waits up to `quiet_timeout` for something that
@@ -303,8 +317,10 @@ pass, and the loser is caught at its next save. The [lock](#the-lock) keeps
 two runs from saving at all; the check stays for filesystems where `flock`
 doesn't hold. A save drops the state, activity and failures of sources no
 longer configured, except the state and activity a source type keeps: a
-removed thread's are kept until its conversation's discovering top level,
-which it seeds, has saved its starting checkpoint. A save that fails exits 2.
+removed or followed thread's are kept until the top level that discovers or
+follows its conversation's threads, which it seeds or which goes on following
+it, has saved its starting checkpoint. Those of a source that another
+started stay until it's over. A save that fails exits 2.
 
 **The writer** (`writer.rs`) drains records to stdout from a thread of its
 own, flushing each line, so a reader that stops draining a pipe holds up only
@@ -579,7 +595,8 @@ reporting in the driver (`driver.rs`), as for a command poll.
   different runs, each counts how long its outage lasts, and each can wake the
   caller for it. A thread's own `conversations.replies` calls,
   and a top level's own `conversations.history` calls past the page, are its
-  own.
+  own, except that a [followed thread](#following-threads) leaves reporting to
+  its top level.
 - **Errors that aren't transient**, such as any other Slack error response or
   a GitHub 401 that outlasts its three retries, still fail the source.
 - **With a doorbell up**, a failed poll paces the next from its end, as one
@@ -644,6 +661,9 @@ the caller's credentials, and its lock has to be the caller's.
     what only a ring shows: an edit to a message that has scrolled out of
     the shared page, or a reply in an unwatched thread that's off it. It
     makes no quiet reports.
+  - It takes in the sources that a source starts, and looks at each before it's
+    done, so it reads the threads that a top level follows, and those it finds
+    a reply in. It drops none to keep to `follow_threads.limit`.
 - **A one-pass Pub/Sub source** reads its subscription without creating it
   (`Feed::look_up`), trying again after transient errors until the peek's
   `--timeout`. A missing one fails it (`PubSubError::MissingSubscription`),
@@ -694,8 +714,8 @@ the caller's credentials, and its lock has to be the caller's.
   another peek holding the lock.
 - **Cost.** Each source's opening poll, with no cache to make it cheaper: for
   a Slack conversation, one `conversations.history` call, plus one
-  `conversations.replies` call per thread off the shared page; for a GitHub
-  pull request, eight calls, or more for a new review or a moved head,
+  `conversations.replies` call per thread off the shared page, watched or
+  followed; for a GitHub pull request, eight calls, or more for a new review or a moved head,
   against the caller's own token; for a file
   or git source, a local read; for a Pub/Sub source, one pull, or more
   past drops; and for a command source, one run of its command, which a
@@ -719,8 +739,8 @@ conversation's discovering top level has saved its starting checkpoint, along
 with its activity. Its buffered events are kept until acknowledged. That run
 still loads the entry, which is how a removed thread's position reaches a top
 level that discovers threads. `botwatch show` reads both files and changes
-neither, and reports each source's quiet time and last report, how many events
-the buffer holds, and its oldest.
+neither, and reports each source's quiet time and last report, the threads each
+Slack source follows, how many events the buffer holds, and its oldest.
 
 **Defaults.** A config's `defaults` hold settings for every source of a
 type, which the type reads as its own `Defaults`, refusing any it doesn't
@@ -732,10 +752,11 @@ defaults take. None take `include` rules: they're OR'd, so a default rule
 would widen each source rather than narrow it. Slack's `discover_threads`
 applies to top levels only, and its `quiet_after` to threads only, so a
 discovering top level, which brings a removed thread back, is never reported
-quiet unless it sets its own. They never change a source's key, and the
-config keeps them apart from the sources, so editing one never rewrites the
-other. Pub/Sub defaults never apply to the doorbell ([the
-doorbell](#the-doorbell)).
+quiet unless it sets its own. A default `discover_threads` also leaves out a
+top level with `follow_threads`, which has no default itself. Defaults never
+change a source's key, and the config keeps them apart from the sources, so
+editing one never rewrites the other. Pub/Sub defaults never apply to the
+doorbell ([the doorbell](#the-doorbell)).
 
 **Durations** (`Span`, `duration.rs`) are written as `500ms`, `5s`, `55m`,
 `1h` or `3d`, or with a fraction that comes to whole milliseconds, such as
@@ -747,10 +768,11 @@ botwatch would reject.
 
 A `slack` source (`slack.rs`), set by its `conversation`, and a `thread_ts`
 for a thread, with `poll_interval`, `active_poll_interval`, `active_window`,
-`edit_window`, `exclude`, `discover_threads` and `quiet_after`, watches a
-conversation's top level through `conversations.history`, or one thread
-through `conversations.replies`. Its type builds every Slack source in a run
-together, on one client, each a poller the driver runs (`slack/poller.rs`).
+`edit_window`, `exclude`, `discover_threads`, `follow_threads` and
+`quiet_after`, watches a conversation's top level through
+`conversations.history`, or one thread through `conversations.replies`. Its
+type builds every Slack source in a run together, on one client, each a poller
+the driver runs (`slack/poller.rs`).
 It polls because only the Web API covers the gaps between runs: Slack keeps the
 backlog, while the Events API and Socket Mode drop whatever arrives when no run
 is listening.
@@ -769,10 +791,10 @@ is listening.
     Slack's clock, not on when polls happen, and a little skew costs nothing.
   - It's bounded by how many messages a conversation gets in `edit_window`,
     and left out of the state file while empty.
-  - A top level that discovers threads also holds `threads`, a record per
-    thread, and `unchecked`, the seeded threads whose check is still pending
-    ([thread discovery](#thread-discovery)), each likewise left out while
-    empty. A source that doesn't discover threads drops both.
+  - A top level that discovers or follows threads also holds `threads`, a
+    record per thread, and `unchecked`, the seeded threads whose check is still
+    pending ([thread discovery](#thread-discovery)), each likewise left out
+    while empty. A source that does neither drops both.
 - **Starting.** A fresh source starts just after the newest message already
   there. That position comes from Slack rather than the local clock, so clock
   skew can't skip or repeat a message. An empty conversation starts at the
@@ -929,6 +951,56 @@ and the handling of its rings in the poller.
   floor, so a conversation busy only in its unwatched threads pays
   `conversations.history` at the active pace.
 
+### Following threads
+
+A top-level source with `follow_threads` goes one step further than discovery:
+where it would announce a thread, it starts a source for it, and it drops the
+thread once it's been quiet for long enough. The caller edits nothing. [RFC
+0027](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0027.md) has the reasoning, and [0031](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0031.md) the
+choices made in building it. Threads are found by the records, seeds and rings of
+[thread discovery](#thread-discovery), and the rest is in `slack/follow.rs` and
+the poller.
+
+- **A followed thread** is a stored thread state that the config doesn't name,
+  whose conversation's top level has `follow_threads`. That's all the state file
+  says of it, so nothing has to be converted as a thread is added to the config,
+  taken out of it, or no longer followed. Its source is a thread source like
+  any other, under the thread's key, with the top level's pace, `edit_window`
+  and `exclude` rules. It makes no quiet reports.
+- **Starting.** A poll that finds a thread, in place of an announcement, starts
+  its source ([changes](#sources-updates-and-events)) from the `since` the
+  announcement would have had. A run killed before the save finds the thread
+  again. One killed after it goes on from that position.
+- **Between runs.** The Slack type hands the top level each stored thread state
+  the config doesn't name, and the top level starts those not yet quiet with its
+  starting checkpoint. A thread whose newest message is older than
+  `quiet_after` is dropped instead, as a run starts and never during one.
+- **Dropping** makes the thread a seed: its position becomes its record, listed
+  in `unchecked`, in the same save that removes its state. So a reply posted as
+  the thread is dropped, even one off the page, is found by the seed's one
+  check, and starts it again. Later ones are found as discovery finds them,
+  which off the page takes a ring.
+- **The limit** counts only the followed threads that are
+  [off the page](#thread-discovery), since each costs a `conversations.replies`
+  call per poll, while the others share the page. Past it, those whose newest
+  message is oldest are dropped, in the save that starts the new one, and stderr
+  says so once a run. One not yet read in the run isn't dropped, since its newest
+  message isn't known, so a run can be over the limit until it has read them all.
+- **Threads to leave alone.** `follow_threads.exclude` is matched against a
+  thread's first message as it's found, and any rings heard for the thread are
+  acknowledged. A followed thread's source checks it again at each poll that
+  sees its first message, so a rule added later ends it too, before it reports
+  anything more.
+- **Rings.** A thread's listener takes over the rings its top level has heard for
+  it, and hands back those it hasn't acknowledged when the thread is dropped.
+- **Failures.** Nobody chose the thread, so its source never fails in the
+  output. One whose thread is gone (`thread_not_found`) ends, with its state
+  removed. After any other lasting error, it does nothing more in the run and
+  keeps its state for the next. Each leaves a line on stderr. While Slack is down
+  for the threads' own `conversations.replies` calls, the top level's poll counts
+  as failed too, unless it found something, so the outage is reported once, as
+  the top level's ([outages](#slack-and-github-outages)).
+
 ## The doorbell
 
 A doorbell wakes a Slack source as soon as its conversation changes, so that
@@ -983,7 +1055,7 @@ test vectors that botwatch's tests read too.
   type botwatch doesn't know, is acknowledged at once.
 - **Unwatched threads.** A new reply's ring for a thread with no listener of
   its own goes to its conversation's top-level listener when that source
-  discovers threads, and is otherwise acknowledged at once, as is an edit's
+  discovers or follows threads, and is otherwise acknowledged at once, as is an edit's
   ring for such a thread. The top-level listener keeps these rings apart from
   its own, so they can't hold back a poll, or hide a missed ring, at the top
   level. The source answers them by its records
@@ -1658,7 +1730,7 @@ everything a run does, in `crates/botwatch/src/`:
 
 | Module | What it holds |
 | --- | --- |
-| `source.rs` | The source contract, `Source`, with `next`, `saved` and `follow`, its `Update`, and the type-erased form the engine selects over |
+| `source.rs` | The source contract, `Source`, with `next`, `changes`, `saved` and `follow`, its `Update`, and the type-erased form the engine selects over |
 | `driver.rs` | The source driver, which turns a `Poller` into a source: pacing, prompts to poll at once, the capped delay, one-pass mode, `botwatch.source_down` after `DOWN_AFTER` failed polls in a row or at an API's outage, whether a source the run follows works, and where a fresh source starts, tried again through an outage |
 | `registry.rs` | Source types, registered by their config's `type`: each reads its sources' settings and defaults, declares the services they need, and builds them |
 | `service.rs` | Services, the per-run resources sources share, such as the Pub/Sub engine: started before any source, after the services they need, and closed after every source |
@@ -1681,7 +1753,7 @@ everything a run does, in `crates/botwatch/src/`:
 | `http.rs` | HTTP calls for the API clients, retried by each service's rules: rate limiting waited out, and the API failing retried without limit or within a `Budget` |
 | `gcp.rs` | What the Google Cloud clients share: their authorization, its errors, `MAX_AUTH_FAILURES`, and reading Google's responses and the `Date` header |
 | `adc.rs` | Tokens from Application Default Credentials |
-| `slack.rs`, `slack/` | The Slack source type; its client (`api.rs`, over `web.rs`), timestamps (`ts.rs`), events, the pure step that folds a poll into the state (`state.rs`), the poller, its pacing, thread discovery (`threads.rs`) and exclude rules |
+| `slack.rs`, `slack/` | The Slack source type; its client (`api.rs`, over `web.rs`), timestamps (`ts.rs`), events, the pure step that folds a poll into the state (`state.rs`), the poller, its pacing, thread discovery (`threads.rs`), following threads (`follow.rs`) and exclude rules |
 | `github.rs`, `github/` | The GitHub source; its client (`api.rs`), events, the head's checks, and exclude rules |
 | `file.rs` | The file source |
 | `git.rs` | Running git, and the git source |
@@ -1766,6 +1838,9 @@ while the reply's ring is heard. Which announcement an earlier reply folds into 
 fresh source starts from its first page: if that page is short, a thread it
 doesn't show is recorded silently when a later page first shows it, past any
 reply posted in between.
+
+A source with `follow_threads` is held to it in a form of its own
+([below](#following-threads-loses-and-repeats-nothing)).
 
 A file source is held to it as one sequence of `file.record_appended` events,
 while the file is only appended to. A truncation or a replacement can lose
@@ -1853,4 +1928,22 @@ they're broken and are mended, at random moments between and during runs. Each
 run has a quiet timeout, linger and `ack` of its own, acknowledges what was
 read or doesn't, and may be killed: at a random moment, as a save lands,
 before its records are written, or just after. Each case follows from its
+seed, so that a failure reproduces.
+
+### Following threads loses and repeats nothing
+
+With `follow_threads`, every reply in a followed thread, posted after the top
+level's first poll and matching no `exclude` rule, is emitted under the thread's
+key, and always with the same `seq`, however runs end, as threads are dropped
+and followed again, and as the caller adds them to the config and takes them
+out. It holds for a reply that comes while the thread is followed, or while its
+first message is on the conversation's newest page, or whose ring is heard. A
+thread that `follow_threads.exclude` matches is never followed.
+
+Checked by `crates/botwatch/src/spec/following.rs`, which runs the engine
+in-process in virtual time. A channel is posted to at random, during runs and
+between them, and some runs are killed: at a random moment, as a save is lost,
+or as one lands, before its records are written. In some cases the newest page
+holds the whole channel. In the others it's tiny, so that threads scroll off it
+and pass the limit, with a doorbell and without one. Each case follows from its
 seed, so that a failure reproduces.

@@ -251,6 +251,7 @@ reads only the conversations the bot is in.
 | `active_poll_interval` | duration | `10s` | How often to poll while it's active, if that's sooner. |
 | `active_window` | duration | `10m` | How long a message keeps it active. `0s` never speeds up. |
 | `edit_window` | duration | `15m` | How long after a message is posted its edits are reported. `0s` reports none. |
+| `follow_threads` | mapping | none | Watch each thread that someone replies in, until it goes quiet. See [`follow_threads`](#follow_threads). Not for a thread source, or beside `discover_threads`. |
 | `discover_threads` | boolean | `false` | Report replies in threads that no source watches, as [`slack.thread_active`](events.md#slackthread_active). Not for a thread source. |
 | `exclude` | list | none | Messages and edits to skip, by the fields below. See [`exclude`](#exclude). |
 | `quiet_after` | duration | never | See [`quiet_after`](#quiet_after). |
@@ -258,9 +259,10 @@ reads only the conversations the bot is in.
 **Finding the IDs.** [Both are in a message's link](guide/sources/slack.md#find-the-ids).
 
 **Threads.** A source on the top level doesn't report replies, except those also
-sent to the channel. Give each thread you care about its own source, or set
-`discover_threads` to hear which ones are live. Threads whose first message is
-older than the conversation's newest 200 are discovered only with a
+sent to the channel. To get them, set [`follow_threads`](#follow_threads), or give
+each thread you care about its own source. To choose which threads to watch, set
+`discover_threads`, which tells you when one comes alive. A thread whose first message
+is older than the conversation's newest 200 is followed or discovered only with a
 [doorbell](#doorbell).
 
 An `exclude` rule can set:
@@ -277,8 +279,8 @@ conversation active.
 
 **Rate limits.** Slack allows an app about 50 calls a minute to each method,
 across every process that uses it. Each conversation costs a run about 2 calls a
-minute while quiet and 6 while active, however many of its threads you watch. Two
-kinds of thread cost more:
+minute while quiet and 6 while active, however many of its threads it watches. Two
+kinds of thread cost more, whether you added them or they're followed:
 
 - One whose first message is older than the conversation's newest 200 costs as much
   as a conversation of its own, by its own activity.
@@ -287,6 +289,63 @@ kinds of thread cost more:
 
 To cut calls, raise `poll_interval`, shorten `active_window`, or add a
 [doorbell](#doorbell).
+
+### `follow_threads`
+
+For a source on a conversation's top level. When someone replies in a thread that no
+source watches, botwatch starts watching it in the same run, and stops once it's been
+quiet for a while. Your config stays as it is.
+
+```yaml
+sources:
+  - type: slack
+    conversation: C0123456789
+    follow_threads:
+      quiet_after: 7d
+      exclude:
+        - {bot_id: B0123BOT, text: '^\[reviewer\]'}
+```
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `quiet_after` | duration | `7d` | How long a thread can go without a message before it's dropped. More than zero. |
+| `limit` | integer | `10` | How many old threads to follow at once. At least 1. Only a thread whose first message is older than the conversation's newest 200 counts. |
+| `exclude` | list | none | Threads to leave alone, by their **first** message. The fields are those of the source's own rules, above. |
+
+For all the defaults, write `follow_threads: {}`.
+
+**What you get.** Each message comes under the thread's own [key](#top-level), as if
+you had added the thread, starting with the reply that was noticed. Replies from before
+the source's first run aren't reported. One that's also sent to the channel comes twice,
+once from each source. The source's other settings hold for its threads too, such as
+`poll_interval`, `edit_window` and `exclude`, but its own `quiet_after` doesn't: you never
+hear that a followed thread has gone quiet.
+
+**When a thread is dropped.** A run drops the quiet ones as it starts, and says nothing.
+A later reply brings a thread back, and nothing in between is missed.
+
+> [!WARNING]
+> Without a [doorbell](#doorbell), a reply brings back only a thread whose first message
+> is among the conversation's newest 200. In a busy channel, a thread is older than that
+> within days. If it has been dropped by then, you never hear of a reply. So make
+> `quiet_after` longer than any silence that a thread you care about might have.
+
+**At the limit,** the thread that's been quiet for longest makes room for the new one,
+and stderr says so. Only old threads count, since the others need no polls of their own.
+While they're quiet, ten old threads use less than half of Slack's rate limit. With a
+doorbell, each costs a call every 5 minutes rather than two a minute, so you can raise
+the limit a lot.
+
+**A thread in the config** keeps its own source and settings. If you add a followed
+thread to the config, or remove one from it, it carries on from where it was.
+
+**To stop following,** remove `follow_threads`. The next run drops every followed thread.
+[`botwatch remove`](cli.md#remove) can't drop just one, but a rule in
+`follow_threads.exclude` can.
+
+**If a thread can't be read,** stderr says so and no record does. A thread that has been
+deleted is dropped. After any other error, the next run tries it again. When Slack itself is
+down, that's reported once, for the conversation.
 
 ## github
 
@@ -592,6 +651,7 @@ defaults:
 
 - A source's own setting wins over the default.
 - `exclude` adds up instead: the default rules come first, then the source's own.
+- `follow_threads` has no default. Set it on each source that should follow threads.
 - Slack's `quiet_after` leaves top levels alone. To hear that a whole Slack
   conversation has gone quiet, set it on that source.
 - There's no default for `include`. A record is reported if any rule matches, so a
@@ -639,7 +699,7 @@ noticed within about 10 seconds.
 **When it's down,** Slack sources go back to their own poll intervals, so messages
 arrive later, and the run reports
 [`botwatch.doorbell_failed`](events.md#botwatchdoorbell_failed). Only replies in
-[old threads that no source watches](#slack) go unannounced.
+[old threads that no source watches](#slack) go unnoticed.
 
 A doorbell isn't a source: it has no key and no saved position, and it doesn't
 need `--state`.
