@@ -101,9 +101,10 @@ nobody acknowledged them: when the agent starts waiting again, its run replaces 
 stray one and prints them. But until then, nobody hears of them, and `peek` sees a
 healthy wait. So have the same check make sure that the agent itself is running.
 
-**Nor does `peek` notice a token that stops working** while a run is waiting. The agent
-hears of it when the run ends, but if it would tell you with that same token, you never
-will. So have the check also look for new `ERROR source` lines in `loop.log`.
+**Nor does `peek` notice a token that stops working** while a run is waiting. That [wakes
+the agent](runs.md#when-a-source-breaks), but if it would tell you with that same token,
+you never hear of it. So have the check also look for new `ERROR source` lines in
+`loop.log`.
 
 **If a token expires by design,** refresh it in the file that `wait.sh` loads for each
 run, and keep the `quiet_timeout` shorter than its life, since a run keeps the one it

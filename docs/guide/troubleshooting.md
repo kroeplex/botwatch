@@ -85,8 +85,9 @@ Check these in order:
    its last [exit status](#exit-status-2) should say why.
 2. **Is it running the config you think?** A run reads its config once, as it
    starts. After a change, [start a new run](watch-set.md#when-a-change-takes-effect).
-3. **Has the source failed?** That's printed as `botwatch.source_failed`, which
-   doesn't end the wait. A Slack bot that isn't in the channel is
+3. **Has the source failed?** That's printed as `botwatch.source_failed`, which wakes
+   the agent [only the first time](runs.md#when-a-source-breaks), and never in a run
+   without `--state`. A Slack bot that isn't in the channel is
    [the usual reason](#botwatchsource_failed).
 4. **Is it watching the right thing?** Compare the keys in `show` with
    [the ID in a message's link](../config.md#slack). A file or git ref that
@@ -131,7 +132,8 @@ start another run [without waking the agent](agent-loop.md#write-the-wait).
 **Every line has `"wake":false`.** The run lasted its whole `quiet_timeout`. What it
 printed is an event you haven't acknowledged, so [pass its `seq` as
 `--ack`](delivery.md#acknowledge-what-youve-handled), or a source that can't be read,
-which stays silent until someone fixes it.
+which [the agent already knows of](runs.md#when-a-source-breaks) and someone has yet to
+fix.
 
 **It's news, but not worth a wake.** See
 [Keeping wakes few and useful](fewer-wakes.md).
@@ -248,9 +250,11 @@ give each agent [its own state file](many-agents.md).
 
 ## `botwatch.source_failed`
 
-One source can't be watched. The rest carry on, and the next run tries it again. Once
-it's fixed, a source that worked before picks up where it left off, with whatever
-happened in between. The `error` says why:
+One source can't be watched. That [wakes the agent once](runs.md#when-a-source-breaks).
+The rest carry on, and the next run tries it again. Once it's fixed, a source that
+worked before picks up where it left off, with whatever happened in between. To see at
+once whether a fix worked, [use `peek`](runs.md#check-a-fix-with-peek). The `error` says
+why it failed:
 
 - `conversations.history: not_in_channel`\
   Invite the app to the Slack channel.
@@ -287,9 +291,10 @@ happened in between. The `error` says why:
 ## `botwatch.source_down`
 
 The source can't be read for the moment. botwatch keeps trying, and catches up
-once it can, so there's usually nothing to do. Each run reports an outage once, and
-nothing reports its end. If it lasts, look at the service's status page, and at your
-own network: without one, the error is `error sending request for url`.
+once it can, so there's usually nothing to do. If the outage lasts 30 minutes, it's
+printed again, with `"wake":true`, and [wakes the agent](runs.md#when-a-source-breaks).
+Then look at the service's status page, and at your own network: without one, the error
+is `error sending request for url`. Nothing reports an outage's end.
 
 For Slack or GitHub, the service is failing, as in `HTTP 503, after 5 retries`.
 For a command, your own command has failed three times in a row:
@@ -304,8 +309,8 @@ For a command, your own command has failed three times in a row:
 
 ## It missed something
 
-- **Could it read the source?** While one fails, the others carry on, so it's easy to
-  overlook. [`peek`](#a-three-command-checkup) says which. Once
+- **Could it read the source?** While one fails, the others carry on.
+  [`peek`](#a-three-command-checkup) says which. Once
   it's fixed, the next run prints what you missed, unless it never managed to read that
   source before.
 - **Was it printed?** If the source's `after` time in `show` is later than the

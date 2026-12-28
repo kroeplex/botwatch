@@ -44,8 +44,7 @@ read. The timeout is there for two reasons:
 
 If you need neither, run botwatch again without waking the agent, as
 [`wait.sh`](agent-loop.md#write-the-wait) does. The default is 20 minutes. A few hours
-is fine, but don't set days: you learn of a failed source only when the run ends, and
-a run keeps the config and the tokens it started with.
+is fine, but don't set days: a run keeps the config and the tokens it started with.
 
 **To look once and carry on,** set `quiet_timeout: 10s`. The run prints everything
 that's new and exits. [`botwatch peek`](../cli.md#peek) is quicker, but stops at the
@@ -70,17 +69,47 @@ the linger. With the defaults:
 
 Each source's `poll_interval` is [yours to change](../config.md#poll_interval).
 
-## What doesn't end the wait
+## When a source breaks
 
-Some things are worth printing, but not worth waking for:
+Silence from a broken source looks like a quiet day. So a source that breaks ends the
+wait too, as an event does:
 
-- **A source that breaks**, such as a Slack channel the bot was removed from. It
-  prints `botwatch.source_failed`, and the other sources go on being watched.
-- **An outage**, such as GitHub not answering. It prints `botwatch.source_down`,
-  and the source recovers by itself.
+- **A failure**, such as the bot being removed from a Slack channel, ends it at once.
+  The run prints `botwatch.source_failed`, and stops watching that source. The next run
+  tries it again.
+- **An outage**, such as GitHub not answering, usually passes by itself. The run
+  prints `botwatch.source_down` with `"wake":false`, keeps trying, and goes on
+  waiting. If the outage lasts 30 minutes, it prints the record again, with
+  `"wake":true`, and that ends the wait.
 
-If every source breaks, the run still lasts the whole quiet timeout. A loop
-around botwatch therefore never spins, however wrong things go.
+Each ends the wait once. While the source stays broken, runs go on reporting it, but
+with `"wake":false`, and they last their whole quiet timeout. So a loop around botwatch
+doesn't spin, even if every source is broken. It ends a wait again only if:
+
+- **your agent didn't [acknowledge](delivery.md#acknowledge-what-youve-handled) the
+  record.** It may have missed it, so the next run tells it once more.
+- **the source worked, and then broke again.** Each source ends a wait at most once an
+  hour for that, so one that comes and goes can't keep your agent busy.
+
+This takes a [state file](delivery.md). Without `--state`, botwatch can't tell what's
+new, and no failure ends the wait.
+
+### Check a fix with peek
+
+After a fix, the next run won't say whether it worked. A source that's still failing
+is no longer news, so the agent would hear of it only when that run ends. To find out
+at once, stop the run that's waiting, and look:
+
+```console
+$ botwatch peek --config watch.yaml --state state.yaml
+$ echo $?
+1
+```
+
+[`peek`](../cli.md#peek) tries every source once. Status 1 means that it could read
+them all. Status 4 comes with a line for each that still fails. At 0, it found an event
+and stopped there, so it may not have got to the source you fixed.
+
 [Troubleshooting](troubleshooting.md) says what to do about each failure.
 
 ## How a run can end

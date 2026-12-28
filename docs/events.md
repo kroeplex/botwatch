@@ -72,10 +72,29 @@ with failures among them. Quiet reports come last.
 | A replay, until a run that wrote it as a replay has ended normally | `true` | yes |
 | A replay after that | `false` | yes |
 | [`botwatch.source_quiet`](#botwatchsource_quiet) | `false` | yes |
-| A failure or outage: [`botwatch.source_failed`](#botwatchsource_failed), [`botwatch.source_down`](#botwatchsource_down), [`botwatch.doorbell_failed`](#botwatchdoorbell_failed) | `false` | no |
+| A source's failure that's news: [`botwatch.source_failed`](#botwatchsource_failed), [`botwatch.source_down`](#botwatchsource_down) | `true` | no |
+| A source's failure that isn't | `false` | no |
+| [`botwatch.doorbell_failed`](#botwatchdoorbell_failed) | `false` | no |
 
 So an event you don't acknowledge wakes the agent once more, and then comes along
 with whatever wakes it next.
+
+A source's failure wakes the agent when it's news:
+
+- **`botwatch.source_failed`** is news if the source worked before. A source you've
+  just added counts as working.
+- **`botwatch.source_down`** is news once the outage has lasted 30 minutes. The first
+  record of it has `"wake":false`, and then it's written again, with `"wake":true`. The
+  time adds up across runs, and leaves out any that the computer spent asleep.
+- **After that, it isn't news** until the source has worked again. Runs go on
+  reporting it, with `"wake":false`.
+- **If you didn't acknowledge the record** that woke the agent, and the source is
+  still broken, the next run to find it so wakes the agent once more.
+- **A source that keeps breaking** wakes the agent at most once an hour. If it breaks
+  sooner than that, the run writes the failure when the hour is up. If the run ends
+  first, it writes the failure as it ends, with `"wake":false`.
+
+All of this needs a state file. Without `--state`, no failure wakes the agent.
 
 ### Duplicates
 
@@ -657,7 +676,8 @@ The command printed a new record. Only from a json poll or a stream.
 
 ## botwatch events
 
-These are about the watching itself. None of them ends the wait.
+These are about the watching itself. A source's failure ends the wait [when it's
+news](#what-wakes-the-agent). The others never do.
 
 ### botwatch.source_failed
 
@@ -678,13 +698,15 @@ tries it again. The other sources carry on.
 | `id` | string | Random. |
 | `error` | string | Why, such as a pull request that doesn't exist, a permission denied, or a command that can't be started. |
 
-If every source fails, the run still lasts its `quiet_timeout`, so a loop around
-botwatch doesn't spin.
+If every source has failed, and none of it is news, the run still lasts its
+`quiet_timeout`, so a loop around botwatch doesn't spin.
 
 ### botwatch.source_down
 
-A source can't be read for now, and botwatch keeps trying. Each run reports an outage
-once, and nothing says when it ends, except the source's events arriving again. Nothing is missed: the source carries on from where it was.
+A source can't be read for now, and botwatch keeps trying. A run reports an outage as
+it finds it, and again once it has lasted 30 minutes, when it [wakes the
+agent](#what-wakes-the-agent). Nothing says when it ends, except the source's events
+arriving again. Nothing is missed: the source carries on from where it was.
 
 ```json
 {

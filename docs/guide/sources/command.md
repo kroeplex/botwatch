@@ -230,11 +230,14 @@ prints a record with the reason:
 }
 ```
 
-That doesn't end the wait, so your agent reads it at its next wake. Meanwhile
-botwatch keeps trying. Once the command works again, its output is compared with
-the last good one, so a change in the meantime is still news. A command that can't
-be started at all, such as a misspelled one, prints `botwatch.source_failed`, and
-isn't tried again until the next run.
+That doesn't end the wait, since many failures pass, and botwatch keeps trying. If the
+command still fails after half an hour, such as for a login that has expired, the run
+prints the record again with `"wake": true`, which [wakes your
+agent](../runs.md#when-a-source-breaks). Once the command works again, its output is
+compared with the last good one, so a change in the meantime is still news. A command
+that can't be started at all, such as a misspelled one, prints
+`botwatch.source_failed`, which wakes your agent at once. It isn't tried again until the
+next run.
 
 Whoever can edit the config can run any program as you, so [guard it like a
 script](../unattended.md#guard-the-config-like-a-script).

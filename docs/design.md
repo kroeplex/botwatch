@@ -29,15 +29,18 @@ A **source** watches one thing, such as one Slack conversation's top level,
 one Slack thread, one GitHub pull request, one JSON-lines file, one ref of a
 local git repository, one Pub/Sub subscription, one Google Cloud
 resource's IAM policy, or the output of one command of the caller's own. In
-code, a source is a value with two methods, the `Source` trait (`source.rs`):
-`next`, a future that resolves to the source's next step, and `saved`, which
-tells it the run has saved the update `next` last delivered. A sketch:
+code, a source is a value with three methods, the `Source` trait
+(`source.rs`): `next`, a future that resolves to the source's next step;
+`saved`, which tells it the run has saved the update `next` last delivered;
+and `follow`, which asks it to say when it works again. A sketch:
 
 ```rust
 // A sketch of source.rs.
 pub enum Step<S, E> {
     Update(Update<S, E>), // the events and the state after them
     Down(String),         // gone down, and still trying
+    Failing(String),      // followed, and a read failed
+    Up,                   // followed, and a read succeeded
     Done,                 // a one-pass source has made its look
 }
 
@@ -52,6 +55,7 @@ pub trait Source: Send {
 
     fn next(&mut self) -> impl Future<Output = Result<Step<Self::State, Self::Event>, SourceError>> + Send;
     fn saved(&mut self);
+    fn follow(&mut self);
 }
 ```
 
@@ -73,6 +77,11 @@ pub trait Source: Send {
   what it reported to where it came from in `saved`, such as Pub/Sub messages
   and answered rings, and what it drops unreported in `next`, such as a
   Pub/Sub message that matches no rule, since no saved state accounts for it.
+- **Followed.** The run calls `follow` on a source that's broken, as far as it
+  knows, since a read that succeeds and finds nothing is otherwise silent.
+  The source then says `Failing` for each read that fails, unless that's
+  `Down` or fails the source, until the first that succeeds, `Up`
+  ([when a failure is news](#when-a-failure-is-news)).
 - **One pass.** Built for a [peek](#peek), a source makes its opening poll
   from its state, delivers an update if the poll found anything, and is then
   done.
@@ -88,8 +97,9 @@ implements the poll: what's new since the state last delivered, the state to
 save with it, and when the source was last active. The **driver** (`Driver`)
 turns a poller into a source, and owns what every polling source shares:
 pacing, by activity for a Slack source, prompts to poll at once, such as a
-doorbell's ring, the [capped delay](#the-capped-delay), one-pass mode, and
-counting failed polls into `botwatch.source_down`.
+doorbell's ring, the [capped delay](#the-capped-delay), one-pass mode,
+counting failed polls into `botwatch.source_down`, and saying how the polls
+of a source the run follows go.
 - **A failed poll** returns a `PollError` that says what it means:
   `Transient`, counted, and reported down at the third in a row
   (`DOWN_AFTER`); `Down`, an API's outage, reported at once
@@ -212,8 +222,10 @@ command sources need.
    writer and asks the source for its next step. Saves go one at a time,
    beside the select, which goes on with every other source meanwhile.
    Beside the sources, it writes what the services report.
-5. **Depart.** The select waits up to `quiet_timeout` for an update with
-   events, then exactly `linger` more, counted from that update. Then it
+5. **Depart.** The select waits up to `quiet_timeout` for something that
+   wakes the caller: an update with events, or a source's failure that's
+   [news](#when-a-failure-is-news). Then it waits exactly `linger` more,
+   counted from that. Then it
    saves and writes what it has taken in, and drops every source, which
    hands the commands still running to the process supervisor, which sends
    each SIGTERM ([stopping commands](#stopping-commands)). Then it closes the
@@ -224,27 +236,30 @@ command sources need.
    - If the buffer holds an event that still wakes the caller, the linger
      starts with the select instead. Replays riding along, and quiet reports,
      never start it.
-   - Checkpoints, failures and what the services report never start the
-     linger, nor move the quiet timeout.
+   - Checkpoints, failures that aren't news and the doorbell's never start
+     the linger, nor move the quiet timeout.
    - Both are timed on the runtime's monotonic clock, which stops while the
      machine sleeps, so a run that spans a sleep lasts that much longer by
      the wall clock.
-   - If every source fails first, the run still lasts the quiet timeout, so a
-     loop around botwatch is paced rather than spinning. Once the linger has
-     started, the last source failing departs at once.
+   - If every source has failed and none of that is news, the run still lasts
+     the quiet timeout, so a loop around botwatch is paced rather than
+     spinning. Once the linger has started, the last source failing departs at
+     once.
 6. **Report.** If it has written a record that wakes the caller, new or
    replayed, it reports each source that has gone quiet
    ([quiet sources](#quiet-sources)).
 7. **Save.** Once the writer has written everything, it saves the state file
-   once more: under `ack: exit`, with the buffer emptied; otherwise, with each
-   event it replayed marked `replayed`. The saved state holds each configured
-   source's state from its last update, and its activity.
+   once more: under `ack: exit`, with the buffer emptied, and each failure it
+   told the caller of acknowledged; otherwise, with each event it replayed
+   marked `replayed`. The saved state holds each configured source's state
+   from its last update, its activity, and its failures, if it's broken.
 
 **Records.** Each line of output is a `Record` (`record.rs`): `seq`, `replay`,
-`wake`, `source` and `event`. `wake` is true for a new event and for a replay
-that hasn't woken the caller before, and false for a replay riding along, for
-a failure and for a quiet report, so a caller can tell a run that printed
-nothing new.
+`wake`, `source` and `event`. `wake` is true for a new event, for a replay
+that hasn't woken the caller before, and for a source's failure that's
+[news](#when-a-failure-is-news). It's false for a replay riding along, for
+any other failure and for a quiet report, so a caller can tell a run that
+printed nothing new.
 
 **The engine** (`engine.rs`) runs the replay, the select, the departure, the
 report and the final save as a library with no process assumptions: it takes
@@ -254,8 +269,9 @@ and the lock belong to the CLI.
 
 **Saving.** The engine's ledger is the run's only saver, through the state
 file's `StateStore` (`state.rs`). It takes in what's to be saved into the
-state it holds: during the select, a source's update or the `seq` of an event
-the run emits, and after it, the run's quiet reports. The services report
+state it holds: during the select, a source's update, the `seq` of an event
+the run emits, or a change in whether a source is broken, and after it, the
+run's quiet reports. The services report
 going down through the stream the select drains beside the sources, and only
 a source's own update moves its saved state.
 - **One at a time.** A save runs on a blocking thread, beside the select, and
@@ -270,7 +286,8 @@ a source's own update moves its saved state.
   `seq` order, so saves landing in order keep print order.
 - **What it writes.** Each save writes the whole state file atomically,
   through a temporary file and a rename: the source states, each source's
-  activity, the buffer, `next_seq`, and a fresh random `generation`. The
+  activity, the failures of those that are broken, the buffer, `next_seq`,
+  and a fresh random `generation`. The
   directory's sync after the rename makes the save durable; the file's own
   sync before it only keeps the rename from landing without its data. On
   macOS, where a full sync (`F_FULLFSYNC`) flushes the drive's whole cache,
@@ -284,10 +301,10 @@ been edited, and the run exits 2 before any further save or acknowledgement.
 The check and the rename aren't atomic, so two saves moments apart can both
 pass, and the loser is caught at its next save. The [lock](#the-lock) keeps
 two runs from saving at all; the check stays for filesystems where `flock`
-doesn't hold. A save drops the state and activity of sources no longer
-configured, except those a source type keeps: a removed thread's are kept
-until its conversation's discovering top level, which it seeds, has saved its
-starting checkpoint. A save that fails exits 2.
+doesn't hold. A save drops the state, activity and failures of sources no
+longer configured, except the state and activity a source type keeps: a
+removed thread's are kept until its conversation's discovering top level,
+which it seeds, has saved its starting checkpoint. A save that fails exits 2.
 
 **The writer** (`writer.rs`) drains records to stdout from a thread of its
 own, flushing each line, so a reader that stops draining a pipe holds up only
@@ -319,7 +336,8 @@ GitHub source reports its API down once a call's retries run out
 ([outages](#slack-and-github-outages)). A failure, like a `botwatch.doorbell_failed` or
 a `botwatch.source_down`, carries a `seq`, saved before it's written, but is
 never buffered or replayed: it describes the run it happened in, and the next
-run retries.
+run retries. Whether it wakes the caller depends on whether it's
+[news](#when-a-failure-is-news).
 
 ### The lock
 
@@ -457,6 +475,76 @@ config. [RFC 0016](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/00
   were made, before the run's final save. They're buffered and acknowledged
   like events.
 
+### When a failure is news
+
+A source's failure wakes the caller when it's news, so that a broken source's
+silence isn't taken for a quiet day, and only then, so that a loop around
+botwatch doesn't spin on a source that stays broken.
+[0028](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0028.md)
+has the reasoning. The logic is in `health.rs`, which keeps a `Health` for
+each source, and the engine (`engine.rs`). It needs a state file. Without
+one, nothing says what was broken before, so no failure wakes the caller, and
+nor does one in a peek, whose exit status covers it.
+
+- **What's kept.** The state file's `failures` holds, for each source that's
+  broken, a `Failure`: `told`, whether the caller has been told;
+  `unacknowledged`, the `seq` of the record that told it; `down_for`, how long
+  an outage has lasted; `woke_at`, when the source last woke the caller for
+  being broken; and the `start_after` its config had. A source that works has
+  no entry, but for its `woke_at` until that's an hour old. `failures` is left
+  out while it's empty, so a 1.0 from before it still reads the state file
+  then. The format's `version` is the same, since a file without `failures`
+  reads the same in both.
+- **A failure is news** if the source worked before: if the caller hasn't been
+  `told` that it's broken. A new source counts as working. The record has
+  `wake: true`, and the save it waits for marks the source `told`. From then
+  on, until the source works, its failures have `wake: false`, whatever their
+  errors say.
+- **An outage is news** once the source has been down for 30 minutes
+  (`OUTAGE`). The run then writes `botwatch.source_down` again, with
+  `wake: true` and the error of the last read that failed. The time counts
+  from the first `botwatch.source_down`, and in each later run from the run's
+  start, on top of `down_for`. It's timed on the runtime's monotonic clock, so
+  it leaves out what the machine spent asleep, and the time between runs. A
+  run saves it with everything else, and at least once a minute
+  (`CHECK_EVERY`), so a killed run loses no more than that. A run says that a
+  source is still down only once it has seen a read of it fail. A source that
+  fails for good during an outage is news at once.
+- **Working again** clears the entry, but for `woke_at`. The run hears of it by
+  [following](#sources-updates-and-events) the source, and saves it at once,
+  the only save that a read with nothing new costs. If that save is lost, the
+  next run still has the source as broken, and follows it again. A source
+  works:
+  - for a poller, when a poll succeeds;
+  - for a Pub/Sub source, when a pull does, even an empty one. A subscription
+    that opens may still refuse to be pulled from;
+  - for a stream, when it prints a record, exits 0, or stays up for 1m.
+- **Told again, once.** If a run finds a source broken that an earlier run
+  told the caller of, and the caller hasn't acknowledged it, the run tells it
+  once more, with `wake: true`, and drops `unacknowledged`. For a source that
+  was down, one failed read shows that it still is. For one that had failed,
+  it has to fail or go down again. An `--ack` of that `seq` or a later one
+  acknowledges it, and so does the normal end of the run that told the caller,
+  under `ack: exit`.
+- **At most once an hour** (`WAKE_EVERY`). A source that works and then breaks
+  again wakes the caller no sooner than an hour after `woke_at`. A sooner
+  failure is held, and written as soon as the hour is up, although the run has
+  dropped its source by then. The hour goes by the local clock, unlike an
+  outage's 30 minutes, so that it takes in the time between runs and the time
+  the machine is asleep. That clock can jump, so a run that holds a failure
+  reads it at least once a minute, and a `woke_at` ahead of it counts as now. A
+  run that departs first writes what it holds with `wake: false`, so every run
+  says what's broken, and the next run takes the failure for news again.
+  Telling the caller again doesn't wait for the hour.
+- **A new start.** A source whose config gives a `start_after` other than its
+  entry's is a new source, so its next failure is news. It keeps `woke_at`, so
+  a caller that adds it anew before each run isn't woken each time.
+- **Several sources** each have news of their own. What breaks during the
+  linger goes out in the same run.
+
+A `botwatch.doorbell_failed` is never news, since Slack sources go on polling
+without a doorbell.
+
 ### Slack and GitHub outages
 
 A Slack or GitHub source reports `botwatch.source_down` when its API fails,
@@ -476,7 +564,9 @@ reporting in the driver (`driver.rs`), as for a command poll.
   spend none of its retries, nor lengthen their waits: the API is up, and
   says when to come back.
 - **The report** is a `botwatch.source_down` under the source's key, with the
-  error, once per run of failed polls, which a successful poll ends.
+  error, once per run of failed polls, which a successful poll ends, and once
+  more if the outage lasts long enough to be
+  [news](#when-a-failure-is-news).
 - **A shared Slack page** that can't be fetched is one outage for every
   source on its conversation that reads it, reported once, under the key of
   the source whose poll found it. The client records the outage on the page
@@ -485,7 +575,9 @@ reporting in the driver (`driver.rs`), as for a command poll.
   `SlackError::SharedOutage`, which its poller returns as
   `PollError::SharedDown`, logged and never reported. A failed fetch is
   shared as a page is, with the callers asking within half their poll
-  interval of when it began. A thread's own `conversations.replies` calls,
+  interval of when it began. If different sources find the page down in
+  different runs, each counts how long its outage lasts, and each can wake the
+  caller for it. A thread's own `conversations.replies` calls,
   and a top level's own `conversations.history` calls past the page, are its
   own.
 - **Errors that aren't transient**, such as any other Slack error response or
@@ -544,7 +636,8 @@ the caller's credentials, and its lock has to be the caller's.
   after `--timeout`, 10s by default (`TIMEOUT`), which covers a credentials
   token, a subscription's lookup and a pull taking seconds each. The timeout
   needs no cap: a newer run never waits for it.
-  - It never calls a source's `saved`, so a Pub/Sub source never acknowledges
+  - It never calls a source's `saved` or `follow`, so a Pub/Sub source never
+    acknowledges
     what it reported, and it drops a source once it has delivered events.
     Checkpoints are ignored.
   - It starts no doorbell, since that would lease its rings, so it can't see
@@ -938,8 +1031,8 @@ test vectors that botwatch's tests read too.
   another topic, keeps it down for the rest of the run. Each time it goes
   down, and when it gives up for the run, even if it's already down, the run
   writes a `botwatch.doorbell_failed` under the reserved key
-  `botwatch:doorbell`, rather than a `botwatch.source_down`, which, like a
-  source's failure, never starts the linger. Should its runner ever die, it
+  `botwatch:doorbell`, rather than a `botwatch.source_down`. It never starts
+  the linger, however long it lasts. Should its runner ever die, it
   goes down too, rather than staying up and deaf.
 - **Missed rings.** A safety-net poll that finds a message posted after the
   doorbell came up, more than 30s ago, and newer than any ring, logs a warning:
@@ -1316,8 +1409,13 @@ differs only where this section says.
   after 1s. It reopens with a backoff that doubles from 1s up to a minute,
   reset once a pull succeeds, and recovers within the run. Each time it goes
   down, the run writes `botwatch.source_down` under the source's key, or for
-  the doorbell, `botwatch.doorbell_failed`, as it happens, never buffered, and
-  never waking the caller, so a broken subscription is never silent.
+  the doorbell, `botwatch.doorbell_failed`, as it happens, never buffered, so a
+  broken subscription is never silent. A source's outage that lasts is
+  [news](#when-a-failure-is-news).
+- **Up again.** A feed that has gone down, or whose source the run
+  [follows](#sources-updates-and-events), tells its source of the next pull
+  that succeeds (`Feed::take_up`). That pull is answered at once, even with
+  nothing.
 - **Lasting errors** fail the source, as `botwatch.source_failed`, or keep
   the doorbell down for the run: a missing
   subscription without `topic`; one attached to another topic, which only
@@ -1560,19 +1658,20 @@ everything a run does, in `crates/botwatch/src/`:
 
 | Module | What it holds |
 | --- | --- |
-| `source.rs` | The source contract, `Source`, with `next` and `saved`, its `Update`, and the type-erased form the engine selects over |
-| `driver.rs` | The source driver, which turns a `Poller` into a source: pacing, prompts to poll at once, the capped delay, one-pass mode, `botwatch.source_down` after `DOWN_AFTER` failed polls in a row or at an API's outage, and where a fresh source starts, tried again through an outage |
+| `source.rs` | The source contract, `Source`, with `next`, `saved` and `follow`, its `Update`, and the type-erased form the engine selects over |
+| `driver.rs` | The source driver, which turns a `Poller` into a source: pacing, prompts to poll at once, the capped delay, one-pass mode, `botwatch.source_down` after `DOWN_AFTER` failed polls in a row or at an API's outage, whether a source the run follows works, and where a fresh source starts, tried again through an outage |
 | `registry.rs` | Source types, registered by their config's `type`: each reads its sources' settings and defaults, declares the services they need, and builds them |
 | `service.rs` | Services, the per-run resources sources share, such as the Pub/Sub engine: started before any source, after the services they need, and closed after every source |
-| `engine.rs` | The engine, under a run's policy, and the plan of a run, its sources started with their services: the replay, the select, saving each update before writing it, through its ledger, one save at a time beside the select, the departure, quiet reports and the final save |
+| `engine.rs` | The engine, under a run's policy, and the plan of a run, its sources started with their services: the replay, the select, saving each update before writing it, through its ledger, one save at a time beside the select, the departure, for an event or a failure that's news, quiet reports and the final save |
 | `peek.rs` | The peek policy, its `PeekRecord`, and `botwatch.source_unchecked` |
 | `config.rs` | The config: its sources, the run's two clocks and `ack`, kept as written, so that a config a command edits is written back as it was |
 | `settings.rs` | What source configs share: local paths, the local types' defaults, and the checks serde can't express |
 | `yaml.rs` | YAML 1.2, as the config and the state file are read and written, through `serde_norway`, with a config's merge keys applied |
 | `duration.rs` | Durations as a config writes them |
 | `time.rs` | Times to the millisecond, written in RFC 3339 |
-| `state.rs`, `state/` | `StateFile`, with each source's activity and the buffer, under its format's `version`, `StateStore`, which saves it once the file is unchanged since the run last read or wrote it, and its `Lock`, for a run and for a peek; and the migration from 0.x, with its YAML 1.1 reader (`migration.rs`) |
+| `state.rs`, `state/` | `StateFile`, with each source's activity and failures and the buffer, under its format's `version`, `StateStore`, which saves it once the file is unchanged since the run last read or wrote it, and its `Lock`, for a run and for a peek; and the migration from 0.x, with its YAML 1.1 reader (`migration.rs`) |
 | `quiet.rs` | `Activity`, when a source was last active and reported, and the quiet report |
+| `health.rs` | `Health`, which decides whether a source's failure is news, and `Failure`, what the state file keeps of it |
 | `record.rs` | The output `Record`, and the events a run writes itself |
 | `writer.rs` | The output's writer thread |
 | `delay.rs` | The capped delay's timing, shared by the file, git, Pub/Sub and command sources |
@@ -1591,8 +1690,10 @@ everything a run does, in `crates/botwatch/src/`:
 | `command.rs`, `command/` | The command source, in poll and stream mode, each command run in a process group of its own, and the process supervisor, which stops the commands its sources leave running |
 
 `github/fake.rs`, `pubsub/testing.rs` and `slack/testing.rs` are in-memory
-fakes of those APIs, for the library's tests. `spec.rs` and `spec/` hold the
-design specs' property tests, with a fake of the IAM API of their own.
+fakes of those APIs, for the library's tests. `health/testing.rs` runs the
+engine again and again in virtual time, on scripted sources that break and are
+mended. `spec.rs` and `spec/` hold the design specs' property tests, with a
+fake of the IAM API of their own.
 
 The binary, `botwatch-cli`, is the `botwatch` command, in
 `crates/botwatch-cli/src/`:
@@ -1730,3 +1831,26 @@ rests on a saved state, the activity waits for a run to leave it, as no later
 kill can undo: a top-level post that scrolls a message out of the shared page
 waits until the message is read at its last edit, and the push waits until the
 pull request's head is saved.
+
+### A broken source wakes the caller at most twice each time it breaks
+
+Over any sequence of runs with a state file, however each run ends and
+whatever the caller acknowledges, the records of one source's failures that
+have `wake: true` number at most two for each time the source goes from
+working to broken: one that tells the caller, and one more if the caller
+hadn't acknowledged it. A record that tells the caller comes an hour or more
+after the source's last one with `wake: true`. A run that writes nothing with
+`wake: true` lasts its quiet timeout. So a source that stays broken, or keeps
+breaking, can't spin a loop around botwatch.
+
+The other way round, a source that a run has seen work, and that then breaks,
+wakes the caller while a run waits: within an hour, or for an outage, once it
+has lasted 30 minutes, if that's later.
+
+Checked by `crates/botwatch/src/spec/failures.rs`, which runs the engine
+in-process in virtual time. Its two sources break in either way, change how
+they're broken and are mended, at random moments between and during runs. Each
+run has a quiet timeout, linger and `ack` of its own, acknowledges what was
+read or doesn't, and may be killed: at a random moment, as a save lands,
+before its records are written, or just after. Each case follows from its
+seed, so that a failure reproduces.

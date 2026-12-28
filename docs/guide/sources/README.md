@@ -112,8 +112,8 @@ source](google-cloud.md) picks them up wherever the agent is.
 - **It remembers its place.** A new source starts from now. After that, each run
   first reports what happened since the last one.
   [State, acks and replays](../delivery.md) explains how.
-- **It fails alone.** A source that breaks is reported, and the others go on being
-  watched. See [Troubleshooting](../troubleshooting.md).
+- **It fails alone.** A source that breaks [wakes your agent
+  once](../runs.md#when-a-source-breaks), and the others go on being watched.
 - **You can narrow it.** Skip your agent's own messages, or keep only the records
   and fields that matter. See [Keeping wakes few and useful](../fewer-wakes.md).
 - **It has a key**, such as `slack:C0123456789`, which names it in the output and in

@@ -556,8 +556,9 @@ sources:
 past `timeout` or prints more than `max_output`. A stream fails if it exits with
 a status other than 0 within a minute. botwatch logs a failure and tries again,
 and reports the third in a row as
-[`botwatch.source_down`](events.md#botwatchsource_down). A command that can't be
-started at all fails the source. If a command's exit status carries meaning, have
+[`botwatch.source_down`](events.md#botwatchsource_down), which wakes the agent only
+if it lasts 30 minutes. A command that can't be started at all fails the source,
+which wakes the agent at once. If a command's exit status carries meaning, have
 it print the status and exit 0.
 
 **Input and output.** The command's stdin is empty. Its stderr goes to
