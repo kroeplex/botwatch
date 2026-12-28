@@ -19,6 +19,9 @@ pub trait RuleFields: DeserializeOwned {
     /// The setting that holds rules over these fields, `exclude` or `include`.
     const SETTING: &'static str;
 
+    /// Whether null and empty text are values that a field can match, rather than nothing.
+    const TAKES_BLANKS: bool;
+
     /// Whether none is set, or only to empty text.
     fn is_empty(&self) -> bool;
 
@@ -69,13 +72,29 @@ pub enum UnlessError {
     #[error("an exception can't have an `unless` of its own")]
     Nested,
 
+    /// An exception has a field with nothing in it.
+    #[error("`{0}` needs a value")]
+    Blank(String),
+
     /// An exception's fields aren't the rule's.
     #[error(transparent)]
     Fields(#[from] serde_json::Error),
 
-    /// An exception sets a field that no event the rule is about has.
+    /// An exception that no event the rule is about can match.
     #[error(transparent)]
     Invalid(#[from] InvalidSetting),
+}
+
+/// The name of the first field in `written` with nothing in it, null or empty text, if that
+/// isn't a value the fields `F` can match. Such a field says nothing, or something no event
+/// matches, so beside an `unless` it would quietly change what's skipped.
+fn blank_field<F: RuleFields>(written: &Map<String, Value>) -> Option<&str> {
+    let is_blank = |value: &Value| value.is_null() || value.as_str() == Some("");
+
+    written
+        .iter()
+        .find(|(_name, value)| !F::TAKES_BLANKS && is_blank(value))
+        .map(|(name, _value)| name.as_str())
 }
 
 /// The exception to `rule` that `written` gives.
@@ -88,7 +107,11 @@ fn parse_exception<F: RuleFields>(written: Value, rule: &F) -> Result<F, UnlessE
         return Err(UnlessError::Nested);
     }
 
-    let exception: F = serde_json::from_value(written)?;
+    let exception: F = serde_json::from_value(written.clone())?;
+
+    if let Some(name) = blank_field::<F>(fields) {
+        return Err(UnlessError::Blank(name.to_owned()));
+    }
 
     if exception.is_empty() {
         return Err(UnlessError::Empty);
@@ -130,6 +153,10 @@ pub enum RuleError {
     #[error(transparent)]
     Invalid(#[from] InvalidSetting),
 
+    /// `rule`, as JSON, has an `unless`, and a field with nothing in it.
+    #[error("in {rule}: `{name}` needs a value")]
+    Blank { rule: String, name: String },
+
     /// The `unless` of `rule`, as JSON, isn't one. The cause is in the message, since serde
     /// shows only that.
     #[error("in the `unless` of {rule}: {error}")]
@@ -164,10 +191,17 @@ impl<F: RuleFields> Rule<F> {
     fn parse(written: Map<String, Value>) -> Result<Self, RuleError> {
         let mut own = written.clone();
         let unless = own.remove(UNLESS);
-        let fields: F = serde_json::from_value(Value::Object(own))?;
+        let fields: F = serde_json::from_value(Value::Object(own.clone()))?;
 
         if unless.is_none() && fields.is_empty() {
             return Err(RuleError::Empty(F::SETTING));
+        }
+
+        if let (Some(_), Some(name)) = (&unless, blank_field::<F>(&own)) {
+            return Err(RuleError::Blank {
+                rule: Value::Object(written).to_string(),
+                name: name.to_owned(),
+            });
         }
 
         fields.check(&fields)?;
@@ -209,6 +243,7 @@ mod tests {
 
     impl RuleFields for Said {
         const SETTING: &'static str = "exclude";
+        const TAKES_BLANKS: bool = false;
 
         fn is_empty(&self) -> bool {
             *self == Self::default()
@@ -324,6 +359,51 @@ mod tests {
             listed.ends_with(": an exception needs at least one field"),
             "{listed}"
         );
+    }
+
+    #[test]
+    fn deserialize_refuses_a_field_with_nothing_in_it_beside_an_unless() {
+        let error = |written| rule(&written).unwrap_err().to_string();
+
+        let null = error(serde_json::json!({"user": null, "unless": {"text": "failed"}}));
+        let empty = error(serde_json::json!({
+            "user": "octocat",
+            "text": "",
+            "unless": {"text": "failed"},
+        }));
+
+        assert_eq!(
+            null,
+            r#"in {"user":null,"unless":{"text":"failed"}}: `user` needs a value"#
+        );
+        assert!(empty.ends_with(": `text` needs a value"), "{empty}");
+    }
+
+    #[test]
+    fn deserialize_refuses_a_field_with_nothing_in_it_in_an_exception() {
+        let null = unless_error(serde_json::json!([
+            {"user": "monalisa"},
+            {"user": null, "text": "deploy"},
+        ]));
+        let empty = unless_error(serde_json::json!({"user": "", "text": "failed"}));
+
+        assert!(
+            null.starts_with("in the `unless` of ") && null.ends_with(": `user` needs a value"),
+            "{null}"
+        );
+        assert_eq!(
+            empty,
+            r#"in the `unless` of {"user":"octocat","unless":{"user":"","text":"failed"}}: `user` needs a value"#
+        );
+    }
+
+    #[test]
+    fn deserialize_reads_a_field_with_nothing_in_it_without_an_unless() {
+        let null = rule(&serde_json::json!({"user": null, "text": "retrying"})).unwrap();
+        let empty = rule(&serde_json::json!({"user": "", "text": "retrying"})).unwrap();
+
+        assert_eq!(null.fields, said(None, Some("retrying")));
+        assert_eq!(empty.fields, said(Some(""), Some("retrying")));
     }
 
     #[test]

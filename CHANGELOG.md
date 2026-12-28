@@ -41,9 +41,11 @@ exclude:
   - {bot_id: B0123BOT, unless: {text: '^\[op '}}
 ```
 
-On GitHub, the two differ for a review with comments on the diff. The pattern looks at its
-body alone, or if it has none, needs every comment to match. The `unless` keeps the review
-if its body or any one comment matches.
+On GitHub, the two differ for reviews. The pattern looks at a review's body alone, or if it
+has none, needs every comment on the diff to match. The `unless` keeps the review if its body
+or any one comment matches. It also keeps one with no body and no comments, such as a bare
+approval, which the pattern skips. To go on skipping those, add
+`{user: octo-agent, type: github.review_submitted, text: '^$'}`, with your account's login.
 
 #### Rename a record's field called `unless`
 
@@ -52,6 +54,12 @@ rule's exceptions, so a rule can't match a record's own top-level field of that 
 that tries, such as `{unless: failed}`, fails the config. Rename the field where the records
 are written, or in a command's output, or filter on it in the script that reads botwatch's
 output. A longer path, such as `unless.reason`, works as before.
+
+#### Don't repeat a key in `--exclude`
+
+`botwatch add` and `botwatch defaults` now refuse an `--exclude` rule that has the same key
+twice, as a config file does. Before, the last one counted, and the rest were dropped. To give
+a rule several exceptions, use one `unless` with a list.
 
 ## <span id="1-0-0-beta-4" /> [1.0.0-beta.4](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.3...1.0.0-beta.4) - 2026-12-20
 

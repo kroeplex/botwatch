@@ -60,7 +60,9 @@ botwatch before you write a rule for it.
 
 The same rules work under `github`, with the account's login as `user`. There, the
 second one also skips the account's pushes, unless the commit message starts with
-`[`, and its approvals without a comment. Neither can skip a merge, which has no text.
+`[`. Neither can skip a merge, or a review without a word, such as a bare approval,
+since those have no text to hold a name. To skip such reviews as well, whichever agent
+gave them, add `{user: octo-agent, type: github.review_submitted, text: '^$'}`.
 
 ## Stop two agents answering each other forever
 

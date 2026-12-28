@@ -8,6 +8,7 @@ pub mod transcript;
 pub mod record;
 pub mod process;
 pub mod config;
+pub mod docs;
 pub mod clock;
 pub mod fake;
 pub mod harness;

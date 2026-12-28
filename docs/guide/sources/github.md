@@ -148,13 +148,17 @@ under another.
 defaults:
   github:
     exclude:
-      - {unless: [{user: monalisa}, {user: octocat}]}
+      - {unless: [{user: monalisa}, {user: octocat}, {type: github.head_changed}]}
 ```
 
 It skips other people's merges too, but leaves the checks alone, since they have no
-`user`. An exception with a `type` is about that type only, so
-`{unless: {type: github.comment_posted, user: monalisa}}` skips the checks as well, and
-everything else but monalisa's comments.
+`user`. The last exception keeps everyone's pushes. Without it, you'd miss some of
+monalisa's own: a push's `user` is its newest commit's committer, which is `web-flow` for
+a commit made on GitHub's site, and missing if GitHub can't match the commit's email.
+
+An exception with a `type` is about that type only, so
+`{unless: {type: github.comment_posted, user: monalisa}}` skips the checks and every merge
+as well, and everything else but monalisa's comments.
 
 If you're doing this because you don't trust the rest, read [who can write what your
 agent reads](../unattended.md#events-are-input-not-instructions) first.

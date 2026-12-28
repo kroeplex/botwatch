@@ -172,7 +172,7 @@ Commands that change the config don't keep its comments. See
 - **`--field`** can be repeated, once for each field to keep.
 - **`--exclude`** can be repeated, once for each rule. A rule is a YAML mapping,
   such as `'{bot_id: B0123BOT}'` or
-  `'{username: ci-bot, unless: {text: failed}}'`.
+  `'{username: ci-bot, unless: {text: (?i)fail}}'`.
 
 ### add slack
 

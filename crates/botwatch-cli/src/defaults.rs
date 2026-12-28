@@ -123,8 +123,11 @@ fn given_settings(args: &DefaultsArgs) -> anyhow::Result<Map<String, Value>> {
     }
 
     if !args.exclude.is_empty() {
-        let rules: Result<Vec<Value>, yaml::YamlError> =
-            args.exclude.iter().map(|rule| yaml::parse(rule)).collect();
+        let rules: Result<Vec<Value>, yaml::YamlError> = args
+            .exclude
+            .iter()
+            .map(|rule| yaml::parse_merged(rule))
+            .collect();
 
         settings.insert("exclude".to_owned(), Value::Array(rules?));
     }
@@ -276,6 +279,24 @@ mod tests {
                 "discover_threads": true,
             }))
         );
+    }
+
+    #[test]
+    fn set_defaults_refuses_a_rule_that_repeats_a_key() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("watch.yaml");
+
+        let error = set_defaults(
+            &args(
+                &config,
+                r#"slack --exclude {"bot_id":"B0123CI","bot_id":"B0123BOT"}"#,
+            ),
+            &types::registry().unwrap(),
+        )
+        .unwrap_err();
+
+        assert!(format!("{error:#}").contains("bot_id"), "{error:#}");
+        assert!(!config.exists());
     }
 
     #[test]

@@ -187,7 +187,8 @@ Then narrow down who can make it act.
 
   Rules only add up, so no `--exclude` on a source can let anyone else in. But these cover
   Slack and GitHub alone. For a file, a command or a subscription, say what to report with
-  [`include`](../config.md#include).
+  [`include`](../config.md#include). A git source takes no rules, so whatever a commit's
+  subject says comes through.
 - **Know what such a rule can't judge:**
     - **Some events ignore it.** `slack.thread_active` always does, and it names whoever
       started the thread, not whoever just replied. So leave `discover_threads` off. An
@@ -198,8 +199,11 @@ Then narrow down who can make it act.
       a rule of their own too.
 - **Then add what you miss,** and only that:
     - **Your other agents.** Add each one's `user` to the `unless`, as for a person.
-    - **Checks or pushes.** Take out the rule that skips them. Whoever can push to the
-      pull request can rename its checks, and choose what its commits say.
+    - **Checks.** Take out the rule that skips them. Whoever can push to the pull request
+      can rename them.
+    - **Pushes.** Take out their rule, and add `{type: github.head_changed}` to the
+      `unless`, since the first rule goes by their `user` as well. That lets through
+      everyone's. Whoever pushes chooses what the commit says, and whose name is on it.
 - **Ask who chose the words** in whatever you let through. On a public repository, a
   stranger can write an issue's title, a commit message and a file's name. And when a
   command fails, botwatch's report quotes what it wrote to stderr.
@@ -251,6 +255,19 @@ anything.
   `"Edit(/watch.yaml)", "Edit(/*.sh)"` to the `"deny"` list.
 - **If the agent manages its own watch set,** allow only the kinds of source it
   needs, as [Connect your agent](agent-loop.md#claude-code) does. Leave out
-  `botwatch defaults`, which can drop the rules that skip strangers. Such an agent can
-  still be talked out of hearing you, with `remove` or `--exclude`. Where that
-  matters, keep the watch set to yourself.
+  `botwatch defaults`, which can drop the rules that skip strangers, and
+  `botwatch add … git`, whose sources take no rules.
+
+  Narrow `botwatch add … slack *` too. With `--discover-threads`, it announces a reply in
+  any thread, with the text of the thread's first message, whoever wrote it and whatever
+  the rules say. In its place, allow a script that adds a thread and nothing else, since a
+  source on one thread can't discover others:
+
+  ```bash
+  #!/usr/bin/env bash
+  # Usage: ./watch-thread.sh CHANNEL THREAD_TS START_AFTER
+  exec botwatch add --config watch.yaml slack "$1" --thread "$2" --start-after "$3"
+  ```
+
+  Such an agent can still be talked out of hearing you, with `remove` or `--exclude`.
+  Where that matters, keep the watch set to yourself.

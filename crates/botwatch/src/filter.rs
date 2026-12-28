@@ -139,6 +139,7 @@ pub struct IncludeFields(BTreeMap<FieldPath, Pattern>);
 
 impl RuleFields for IncludeFields {
     const SETTING: &'static str = "include";
+    const TAKES_BLANKS: bool = true;
 
     fn is_empty(&self) -> bool {
         self.0.is_empty()
@@ -306,6 +307,15 @@ mod tests {
             r#"{"type": "build", "status": "failed", "branch": "tmp/retry"}"#
         )));
         assert!(!filter.includes(&object(r#"{"type": "deploy", "status": "failed"}"#)));
+    }
+
+    #[test]
+    fn includes_leaves_out_a_null_or_empty_value_that_an_unless_names() {
+        let filter = filter(r#"[{"unless": [{"owner": null}, {"title": ""}]}]"#, None);
+
+        assert!(!filter.includes(&object(r#"{"owner": null, "title": "Fix the cart"}"#)));
+        assert!(!filter.includes(&object(r#"{"owner": "octocat", "title": ""}"#)));
+        assert!(filter.includes(&object(r#"{"owner": "octocat", "title": "Fix the cart"}"#)));
     }
 
     #[test]

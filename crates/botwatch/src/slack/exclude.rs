@@ -35,6 +35,7 @@ pub struct ExcludeFields {
 
 impl RuleFields for ExcludeFields {
     const SETTING: &'static str = "exclude";
+    const TAKES_BLANKS: bool = false;
 
     fn is_empty(&self) -> bool {
         let fields = [
@@ -297,7 +298,7 @@ mod tests {
 
         assert!(
             empty.starts_with(r#"in the `unless` of {"bot_id":"B0123CI","unless":{"text":""}}: "#)
-                && empty.ends_with("an exception needs at least one field"),
+                && empty.ends_with("`text` needs a value"),
             "{empty}"
         );
         assert!(

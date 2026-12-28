@@ -198,7 +198,10 @@ Each message starts with `botwatch:`, and those about the config with
   except", give the rule an [`unless`](fewer-wakes.md#keep-the-exceptions).
 - ``in the `unless` of {"username":"ci-bot","unless":"failed"}: …``\
   An [`unless`](../config.md#unless) takes fields, as the rule does:
-  `unless: {text: failed}`.
+  `unless: {text: (?i)fail}`.
+- ``in {"username":null,"unless":{…}}: `username` needs a value``\
+  Fill it in, or take it out. Left empty beside an `unless`, it would change what the
+  rule skips.
 - `not a conversation ID such as C0123456789: #general`\
   Use the ID, not the name or a link.
 - `not an absolute path: ~/a.jsonl`\

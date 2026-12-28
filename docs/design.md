@@ -1535,10 +1535,14 @@ matches any `exclude` rule.
 - **A rule** (`rule.rs`) matches when every field set in it matches and none of
   the exceptions in its `unless` does. An exception sets the same fields, and
   matches when every one of them does; one with an `unless` of its own fails
-  the config. A rule can be only an `unless`. An `unless` serializes as it was
-  given, a mapping or a list, so that a command that edits the config writes it
-  back. Its errors quote the rule, since a config's other errors don't say
-  which rule they're in.
+  the config. A rule can be only an `unless`. In an `exclude` rule with one, a
+  field that's null or empty text fails the config, in the rule or an
+  exception. A null reads as no field at all, so the rule would match everyone,
+  or the exception keep them. In an `include` rule, both are patterns that a
+  value can match. An `unless` serializes as it was given, a mapping or a
+  list, so that a command that edits the config writes it back. Its errors
+  quote the rule, since a config's other errors don't say which rule they're
+  in.
 - **`include`** (`filter.rs`), for file, Pub/Sub and command sources, is over
   a record's fields ([the file source](#the-file-source)). A record has
   whatever fields its writer gave it, so a path that's missing doesn't match,
@@ -1564,12 +1568,17 @@ matches any `exclude` rule.
   body or any of its comments does. A rule matches no event whose type lacks a
   field that it names, or that an exception without a `type` does: "unless it
   mentions me" can't be judged of a merge, which has no text, so the merge is
-  reported. An exception with a `type` is judged only of events of that type,
-  and matches no other, so it never keeps the rule from applying. Each in a
-  list is taken on its own.
+  reported. Nor can it be judged of a review with no body and no comments, such
+  as a bare approval, though a rule's own `text` is matched against its empty
+  body. An exception with a `type` is judged only of events of that type, and
+  matches no other, so it never keeps the rule from applying to the rest:
+  whoever names a type has said which events are the exception. Each in a list
+  is taken on its own. Which fields a type has is one exhaustive match,
+  `fields_of`, so a new type doesn't compile until it's decided.
 - A rule or an exception with no field set, or for GitHub, with one that its
-  `type` lacks, or for an exception, its rule's `type`, fails the config. Git
-  and `gcp_iam` sources take no rules.
+  `type` lacks, or for an exception, its rule's `type`, fails the config, as
+  does an exception for another `type` than its rule's, which could never
+  match. Git and `gcp_iam` sources take no rules.
 
 ## Code map
 

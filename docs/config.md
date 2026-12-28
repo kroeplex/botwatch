@@ -237,7 +237,7 @@ sources:
     exclude:
       # Skip the CI bot, unless a build failed or it's about production.
       - username: ci-bot
-        unless: [{text: failed}, {text: production}]
+        unless: [{text: (?i)fail}, {text: production}]
   - type: file
     path: /home/me/agent/session.jsonl
     include:
@@ -254,7 +254,8 @@ sources:
   app's post that has no `user`, and the file source above reports a record that has no
   `type`. On GitHub, some types of event never have a `user` or `text`, and [a rule can
   leave those alone](#github).
-- An `unless` can't be empty, or hold an `unless` of its own.
+- An `unless` can't be empty, or hold an `unless` of its own. In an `exclude` rule that has
+  one, no field can be left without a value, as in `{username: , unless: …}`, or be `''`.
 - An `include` rule can't match a record's own field called `unless`. It can match one
   inside it, such as `unless.reason`.
 
@@ -369,11 +370,28 @@ A `github.checks_concluded` event has neither user nor text, and a
 field it lacks fails the config.
 
 A rule leaves alone any event whose type lacks a field it names, in its `unless` too. So
-`{unless: {text: '@octo-agent'}}` skips comments, reviews and pushes that don't mention
-the agent, and never a merge. An exception that sets a `type` is about that type only,
-and doesn't hold the rule back from others. So
-`{user: octocat, unless: {type: github.comment_posted, text: urgent}}` skips everything
-octocat does, merges too, but the comments that say "urgent".
+`{unless: {text: '(?i)@octo-agent'}}` skips comments, reviews and pushes that don't
+mention the agent, and never a merge or a check's result. In an `unless`, a review with no
+body and no comments has no `text` either, so this leaves a bare approval alone as well.
+
+An exception that sets a `type` is about that type only, and the rule applies to every
+other. So `{unless: {type: github.comment_posted, text: '(?i)@octo-agent'}}` **skips merges
+and check results too**, along with everything else but comments that mention the agent. To
+keep those, add them to the list:
+
+```yaml
+sources:
+  - type: github
+    repo: octo-org/octo-repo
+    pull: 26
+    exclude:
+      - unless:
+          - {type: github.comment_posted, text: '(?i)@octo-agent'}
+          - {type: github.state_changed}
+          - {type: github.checks_concluded}
+```
+
+In a rule that sets a `type` itself, an exception can't set another.
 
 ## file
 

@@ -87,8 +87,12 @@ sources:
   - type: slack
     conversation: C0123456789
     exclude:
-      - {username: ci-bot, unless: {text: failed}}
+      - {username: ci-bot, unless: {text: (?i)fail}}
 ```
+
+The `(?i)` is for bots that write "Failed". Some post their news as a card, and leave
+`text` empty. This rule would then skip everything the bot posts, failures too, so [try it
+on the past](#try-a-rule-on-the-past) first.
 
 A rule can be nothing but an `unless`. This wakes the agent for a channel message only
 when it's mentioned, or for a keyword, and still for everything in a thread it watches,
@@ -116,12 +120,17 @@ sources:
 ```
 
 If a skipped message is edited so that it matches the `unless`, such as "Build running"
-to "Build failed", the agent hears of the edit. [The reference](../config.md#unless) has
-the details, such as how to list several exceptions.
+to "Build failed", the agent hears of the edit, but only within the source's
+[`edit_window`](../config.md#slack): 15 minutes from the post, unless you raise it. For a
+bot that edits its posts as a slow build goes on, set something like `edit_window: 2h`.
+
+[The reference](../config.md#unless) has the details, such as how to list several
+exceptions.
 
 **When not to.** An `unless` keeps only what you thought of. If the bot starts to say
 "broken" for "failed", you won't hear about it. When a missed message would hurt, name
-what to skip instead.
+what to skip instead: a pattern that's too narrow then lets noise through, rather than
+hiding news.
 
 ### Try a rule on the past
 

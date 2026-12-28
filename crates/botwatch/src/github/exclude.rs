@@ -12,11 +12,24 @@ use crate::rule::Rule;
 use crate::rule::RuleFields;
 use crate::settings::InvalidSetting;
 
-/// The types of event with no login for a rule's `user` to match.
-const WITHOUT_USER: [EventType; 1] = [EventType::ChecksConcluded];
+/// The fields besides `type` that an event of the type `kind` has for a rule to match.
+const fn fields_of(kind: EventType) -> &'static [&'static str] {
+    match kind {
+        EventType::CommentPosted | EventType::ReviewSubmitted | EventType::HeadChanged => {
+            &["user", "text"]
+        }
+        EventType::StateChanged => &["user"],
+        EventType::ChecksConcluded => &[],
+    }
+}
 
-/// The types of event with no text for a rule's `text` to match.
-const WITHOUT_TEXT: [EventType; 2] = [EventType::StateChanged, EventType::ChecksConcluded];
+/// Whether `event` is a review with neither a body nor a comment, as a bare approval is.
+fn is_wordless(event: &GitHubEvent) -> bool {
+    matches!(
+        &event.detail,
+        Detail::ReviewSubmitted { body, comments, .. } if body.is_empty() && comments.is_empty()
+    )
+}
 
 /// What a rule, or an exception to one, says of an event, such as the caller's own,
 /// recognised by its type and login, or a text prefix.
@@ -35,8 +48,8 @@ pub struct ExcludeFields {
     /// Searched for anywhere in a comment's or review's Markdown body, or a new head commit's
     /// message. A rule's matches a review without a body, such as a lone reply on the diff,
     /// when every one of its comments does. An exception's matches a review when its body or
-    /// any of its comments does. Each leans towards reporting the review. A state change or
-    /// checks conclusion has no text.
+    /// any of its comments does, and can't be judged of one with neither. Each leans towards
+    /// reporting the review. A state change or checks conclusion has no text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<Search>,
 }
@@ -44,26 +57,28 @@ pub struct ExcludeFields {
 impl ExcludeFields {
     /// The name of a field set here that events of the type `kind` lack, if any.
     fn lacking(&self, kind: EventType) -> Option<&'static str> {
-        if self.user.is_some() && WITHOUT_USER.contains(&kind) {
-            Some("user")
-        } else if self.text.is_some() && WITHOUT_TEXT.contains(&kind) {
-            Some("text")
-        } else {
-            None
-        }
+        let fields = [("user", self.user.is_some()), ("text", self.text.is_some())];
+
+        fields
+            .into_iter()
+            .find(|(name, is_set)| *is_set && !fields_of(kind).contains(name))
+            .map(|(name, _is_set)| name)
     }
 
-    /// Whether these can be judged of an event of the type `kind`. Those that set another
-    /// type can: they don't match. Otherwise, the type has to have each field set here.
-    fn can_judge(&self, kind: EventType) -> bool {
-        let is_about_another = self.kind.is_some_and(|own| own != kind);
+    /// Whether an exception with these fields can be judged of `event`. One about another
+    /// type can: it doesn't match. Otherwise, the event has to have each field set here, and
+    /// a review without a word has no `text`.
+    fn can_judge(&self, event: &GitHubEvent) -> bool {
+        let is_about_another = self.kind.is_some_and(|own| own != event.kind());
+        let lacks_words = self.text.is_some() && is_wordless(event);
 
-        is_about_another || self.lacking(kind).is_none()
+        is_about_another || (self.lacking(event.kind()).is_none() && !lacks_words)
     }
 }
 
 impl RuleFields for ExcludeFields {
     const SETTING: &'static str = "exclude";
+    const TAKES_BLANKS: bool = false;
 
     fn is_empty(&self) -> bool {
         let texts = [self.user.as_deref(), self.text.as_ref().map(Search::as_str)];
@@ -71,12 +86,23 @@ impl RuleFields for ExcludeFields {
         self.kind.is_none() && texts.into_iter().all(|text| text.is_none_or(str::is_empty))
     }
 
-    /// Checks that the type set here, and the one `rule` sets, have each field set here.
+    /// Checks that an exception's type is its rule's, if both set one, and that the type set
+    /// has each field set here.
     fn check(&self, rule: &Self) -> Result<(), InvalidSetting> {
-        let lack = [self.kind, rule.kind]
-            .into_iter()
-            .flatten()
-            .find_map(|kind| Some((kind.as_str(), self.lacking(kind)?)));
+        if let (Some(own), Some(rules)) = (self.kind, rule.kind)
+            && own != rules
+        {
+            return Err(InvalidSetting(format!(
+                "a rule for {} events can't have an exception for {} events",
+                rules.as_str(),
+                own.as_str()
+            )));
+        }
+
+        let lack = self
+            .kind
+            .or(rule.kind)
+            .and_then(|kind| Some((kind.as_str(), self.lacking(kind)?)));
 
         match lack {
             None => Ok(()),
@@ -142,20 +168,23 @@ impl ExcludeFields {
 pub type ExcludeRule = Rule<ExcludeFields>;
 
 impl ExcludeRule {
-    /// Whether its own fields, and each of its exceptions, can be judged of an event of the
-    /// type `kind`.
-    fn applies_to(&self, kind: EventType) -> bool {
-        std::iter::once(&self.fields)
-            .chain(self.exceptions())
-            .all(|fields| fields.can_judge(kind))
+    /// Whether `event` has each field that the rule sets itself, and each of its exceptions
+    /// can be judged of it.
+    fn applies_to(&self, event: &GitHubEvent) -> bool {
+        self.fields.lacking(event.kind()).is_none()
+            && self
+                .exceptions()
+                .iter()
+                .all(|exception| exception.can_judge(event))
     }
 
-    /// Whether the rule matches `event`. It leaves alone an event whose type lacks a field
-    /// that it names, or that an exception does without naming a type: whoever wrote "unless
-    /// it mentions me" may not have thought of a merge, which has no text. An exception that
-    /// names its type says which events it's about, and leaves the rest to the rule.
+    /// Whether the rule matches `event`. It leaves alone an event that lacks a field it
+    /// names, or that an exception does without naming another type: whoever wrote "unless it
+    /// mentions me" may not have thought of a merge or a bare approval, which have no text.
+    /// An exception that names a type says which events it's about, and leaves the rest to
+    /// the rule.
     pub fn matches(&self, event: &GitHubEvent) -> bool {
-        self.applies_to(event.kind())
+        self.applies_to(event)
             && self.fields.matches(event, is_throughout)
             && !self.is_excepted(|exception| exception.matches(event, is_anywhere))
     }
@@ -299,7 +328,36 @@ mod tests {
         assert!(!elsewhere.matches(&review("A few notes", vec![reply("Nice"), mention()])));
         assert!(!elsewhere.matches(&review("Over to @octo-agent", vec![reply("Nice")])));
         assert!(elsewhere.matches(&review("A few notes", vec![reply("Nice"), reply("Typo")])));
-        assert!(elsewhere.matches(&review("", Vec::new())));
+        assert!(elsewhere.matches(&review("", vec![reply("Nice")])));
+    }
+
+    #[test]
+    fn matches_no_review_without_a_word_when_an_exception_names_a_text() {
+        let wordless = review("", Vec::new());
+
+        for unless in [
+            "{text: '@octo-agent'}",
+            "{type: github.review_submitted, text: '@octo-agent'}",
+            "[{user: monalisa}, {text: '@octo-agent'}]",
+        ] {
+            let rule = rule(&format!("{{unless: {unless}}}"));
+
+            assert!(!rule.matches(&wordless), "{unless}");
+        }
+
+        assert!(rule("{unless: {user: monalisa}}").matches(&wordless));
+        assert!(
+            rule("{unless: {type: github.comment_posted, text: '@octo-agent'}}").matches(&wordless)
+        );
+    }
+
+    #[test]
+    fn matches_a_review_without_a_word_by_the_rules_own_text() {
+        let wordless = review("", Vec::new());
+
+        assert!(rule("{text: '^$'}").matches(&wordless));
+        assert!(rule("{text: '^$', unless: {user: monalisa}}").matches(&wordless));
+        assert!(!rule("{text: '^🤖'}").matches(&wordless));
     }
 
     #[test]
@@ -442,14 +500,36 @@ mod tests {
     }
 
     #[test]
+    fn deserialize_refuses_an_exception_for_another_type_than_its_rules() {
+        let error = error(
+            "{type: github.checks_concluded, unless: {type: github.comment_posted, user: monalisa}}",
+        );
+
+        assert!(
+            error.starts_with("in the `unless` of ")
+                && error.ends_with(
+                    ": a rule for github.checks_concluded events can't have an exception for github.comment_posted events"
+                ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn deserialize_reads_an_exception_for_the_same_type_as_its_rules() {
+        let not_hers = rule(
+            "{type: github.comment_posted, unless: {type: github.comment_posted, user: monalisa}}",
+        );
+
+        assert!(!not_hers.matches(&comment("monalisa", "Shipping it")));
+        assert!(not_hers.matches(&comment("hubot", "Shipping it")));
+    }
+
+    #[test]
     fn deserialize_refuses_an_exception_with_an_empty_or_another_types_field() {
         let empty = error("{user: ci-bot, unless: {user: ''}}");
         let slacks = error("{user: ci-bot, unless: {bot_id: B0123CI}}");
 
-        assert!(
-            empty.ends_with(": an exception needs at least one field"),
-            "{empty}"
-        );
+        assert!(empty.ends_with(": `user` needs a value"), "{empty}");
         assert!(
             slacks.starts_with("in the `unless` of ")
                 && slacks.contains("unknown field `bot_id`, expected one of `type`, `user`"),
