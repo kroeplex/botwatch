@@ -7,19 +7,12 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 
+use botwatch_conformance::docs;
 use botwatch_conformance::harness::CONFIG;
 use botwatch_conformance::harness::Harness;
 
 /// How a block of some other YAML starts: these are Slack app manifests.
 const NOT_CONFIGS: [&str; 2] = ["display_information:", "app_home:"];
-
-/// The top of the repository.
-fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("the crate is two directories into the workspace")
-}
 
 /// The Markdown files under `directory`, except the design documents in `issues`, whose
 /// configs are sketches.
@@ -37,28 +30,6 @@ fn markdown_files(directory: &Path) -> Vec<PathBuf> {
             }
         })
         .collect()
-}
-
-/// The contents of each fenced block of `language` in `markdown`, unindented.
-fn blocks(markdown: &str, language: &str) -> Vec<String> {
-    let mut blocks = Vec::new();
-    let mut lines = markdown.lines();
-
-    while let Some(line) = lines.next() {
-        if line.trim_start().strip_prefix("```") == Some(language) {
-            let indent = line.len() - line.trim_start().len();
-
-            blocks.push(
-                lines
-                    .by_ref()
-                    .take_while(|line| line.trim_start() != "```")
-                    .map(|line| format!("{}\n", line.get(indent..).unwrap_or_default()))
-                    .collect(),
-            );
-        }
-    }
-
-    blocks
 }
 
 /// The whole config that `block` shows, or `None` if it's some other YAML. A list of sources
@@ -82,15 +53,15 @@ fn as_config(block: &str) -> Option<String> {
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn docs_show_configs_that_load() {
     Harness::test(|harness| {
-        let mut files = markdown_files(&root().join("docs"));
-        files.push(root().join("README.md"));
+        let mut files = markdown_files(&docs::root().join("docs"));
+        files.push(docs::root().join("README.md"));
 
         let refused: Vec<String> = files
             .iter()
             .flat_map(|file| {
                 let markdown = std::fs::read_to_string(file).expect("reading a doc");
 
-                blocks(&markdown, "yaml")
+                docs::blocks(&markdown, "yaml")
                     .iter()
                     .filter_map(|block| as_config(block))
                     .filter_map(|config| {
@@ -120,7 +91,8 @@ fn flags(text: &str) -> BTreeSet<&str> {
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn cli_reference_lists_every_flag() {
     Harness::test(|harness| {
-        let reference = std::fs::read_to_string(root().join("docs/cli.md")).expect("reading a doc");
+        let reference =
+            std::fs::read_to_string(docs::root().join("docs/cli.md")).expect("reading a doc");
         let help: String = ["run", "peek", "add", "remove", "show", "defaults"]
             .iter()
             .map(|command| harness.run(&[command, "--help"]).stdout)
@@ -146,10 +118,10 @@ fn cli_reference_lists_every_flag() {
 #[test]
 fn both_pages_show_the_same_wait_script() {
     let script = |page: &str| {
-        let markdown =
-            std::fs::read_to_string(root().join("docs/guide").join(page)).expect("reading a page");
+        let markdown = std::fs::read_to_string(docs::root().join("docs/guide").join(page))
+            .expect("reading a page");
 
-        blocks(&markdown, "bash")
+        docs::blocks(&markdown, "bash")
             .into_iter()
             .find(|block| block.contains("# Usage: ./wait.sh"))
             .expect("the page shows wait.sh")

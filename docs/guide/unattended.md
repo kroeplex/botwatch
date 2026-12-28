@@ -168,38 +168,44 @@ Then narrow down who can make it act.
   not who. If an agent also posts from your account, then your ID no longer proves
   that a request came from you.
 - **Better, filter before the agent reads.** An instruction can be argued with,
-  and a filter can't. botwatch's `exclude` rules drop the people you name, rather
-  than everyone else, so use `jq`. Give [`wait.sh`](agent-loop.md#write-the-wait) a
-  `filter` that lists who may do what:
+  and a filter can't. An `exclude` rule that's nothing but an
+  [`unless`](../config.md#unless) skips everyone except the people it names:
 
-  ```bash
-  filter='select(
-    (.event.type | startswith("botwatch.") or . == "github.state_changed")
-    or ("\(.event.type) \(.event.user)" | IN(
-      "slack.message_posted U0456ABC",
-      "slack.message_edited U0456ABC",
-      "github.comment_posted monalisa",
-      "github.review_submitted monalisa"
-    ))
-  )'
+  ```yaml
+  defaults:
+    slack:
+      exclude:
+        - {unless: {user: U0456ABC}}
+    github:
+      exclude:
+        - {unless: [{user: monalisa}, {type: github.state_changed}]}
+        - {type: github.head_changed}
+        - {type: github.checks_concluded}
   ```
 
-  It also lets through botwatch's own reports, and any change in a pull request's state,
-  such as a merge. Copy each ID and login from the `user` of a real event, since capitals
-  count here.
+  The agent never sees what anyone else posts there, and isn't woken by it. The
+  `github.state_changed` lets through any change in a pull request's state, such as a
+  merge, whoever made it. Copy each ID and login from the `user` of a real event.
 
-  The agent never sees anything else. But while a source is broken, every run reports
-  that, so a stranger's message can wake the agent with the report.
+  Rules only add up, so no `--exclude` on a source can let anyone else in. But these cover
+  Slack and GitHub alone. For a file, a command or a subscription, say what to report with
+  [`include`](../config.md#include). A git source takes no rules, so whatever a commit's
+  subject says comes through.
+- **Know what such a rule can't judge:**
+    - **Some events ignore it.** `slack.thread_active` always does, and it names whoever
+      started the thread, not whoever just replied. So leave `discover_threads` off. An
+      event with no author, such as `github.checks_concluded`, is left alone, so it has a
+      rule of its own above.
+    - **A name isn't proof.** An ID says which account acted, not who was using it. And
+      the `user` of a `github.head_changed` is only what the commit claims, so pushes have
+      a rule of their own too.
 - **Then add what you miss,** and only that:
-    - **Your other agents.** List each one's Slack user ID, as for a person. For an
-      inbox, add a line before the last `)`, such as
-      `or .source == "file:/home/me/agents/inbox.jsonl"`.
-    - **`github.checks_concluded`,** which has no `user`, so it's listed as
-      `"github.checks_concluded null"`. Whoever can push to the pull request can rename
-      its checks.
-    - **`slack.thread_active`** names whoever started the thread, not whoever just
-      replied. The `user` of a `github.head_changed` is the commit's committer, which is
-      whoever the commit says. So neither proves who did it.
+    - **Your other agents.** Add each one's `user` to the `unless`, as for a person.
+    - **Checks.** Take out the rule that skips them. Whoever can push to the pull request
+      can rename them.
+    - **Pushes.** Take out their rule, and add `{type: github.head_changed}` to the
+      `unless`, since the first rule goes by their `user` as well. That lets through
+      everyone's. Whoever pushes chooses what the commit says, and whose name is on it.
 - **Ask who chose the words** in whatever you let through. On a public repository, a
   stranger can write an issue's title, a commit message and a file's name. And when a
   command fails, botwatch's report quotes what it wrote to stderr.
@@ -252,6 +258,20 @@ token](install.md#tokens). Whoever can change `watch.yaml` can therefore run any
   tokens. In the project's `.claude/settings.local.json`, add
   `"Edit(/watch.yaml)", "Edit(/*.sh)"` to the `"deny"` list.
 - **If the agent manages its own watch set,** allow only the kinds of source it
-  needs, as [Connect your agent](agent-loop.md#claude-code) does. Such an agent can
-  still be talked out of hearing you, with `remove` or `--exclude`. Where that
-  matters, keep the watch set to yourself.
+  needs, as [Connect your agent](agent-loop.md#claude-code) does. Leave out
+  `botwatch defaults`, which can drop the rules that skip strangers, and
+  `botwatch add … git`, whose sources take no rules.
+
+  Narrow `botwatch add … slack *` too. With `--discover-threads`, it announces a reply in
+  any thread, with the text of the thread's first message, whoever wrote it and whatever
+  the rules say. In its place, allow a script that adds a thread and nothing else, since a
+  source on one thread can't discover others:
+
+  ```bash
+  #!/usr/bin/env bash
+  # Usage: ./watch-thread.sh CHANNEL THREAD_TS START_AFTER
+  exec botwatch add --config watch.yaml slack "$1" --thread "$2" --start-after "$3"
+  ```
+
+  Such an agent can still be talked out of hearing you, with `remove` or `--exclude`.
+  Where that matters, keep the watch set to yourself.

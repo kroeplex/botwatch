@@ -21,6 +21,16 @@ botwatch, compare it with [the
 guide's](docs/guide/agent-loop.md#a-shell-script-around-any-agent): when the agent fails,
 it gets the same events again.
 
+#### "Unless" in rules
+
+An `exclude` or `include` rule can now make exceptions: skip the CI bot unless a build
+failed, skip everyone unless they mention your agent, or report every record but the
+heartbeats. Use an `unless` when what you want is easier to describe than what you don't.
+The guide shows [when it helps](docs/guide/fewer-wakes.md#keep-the-exceptions), how it
+keeps [several agents on one account](docs/guide/many-agents.md#agents-that-post-through-one-bot-account)
+apart, and how to [hear only from people you
+trust](docs/guide/unattended.md#events-are-input-not-instructions).
+
 #### Tokens from a command
 
 The config's new `tokens` setting names a command that prints your Slack or GitHub token,
@@ -28,6 +38,46 @@ such as `gh auth token`. Use it if a token expires while botwatch is waiting, as
 App's does after an hour: botwatch runs the command again and carries on. It also keeps the
 token out of the environment of whatever starts botwatch. [The
 guide](docs/guide/install.md#tokens) shows how.
+
+### Deployment notes
+
+#### Replace patterns that spell out "doesn't start with"
+
+This is optional: such a pattern goes on working. But an `unless` says the same, and can be
+read. A rule that skips what no agent signed, written as
+
+```yaml
+exclude:
+  - bot_id: B0123BOT
+    text: '^(?:$|[^\[]|\[(?:$|[^o]|o(?:$|[^p]|p(?:$|[^ ]))))'
+```
+
+becomes
+
+```yaml
+exclude:
+  - {bot_id: B0123BOT, unless: {text: '^\[op '}}
+```
+
+On GitHub, the two differ for reviews. The pattern looks at a review's body alone, or if it
+has none, needs every comment on the diff to match. The `unless` keeps the review if its body
+or any one comment matches. It also keeps one with no body and no comments, such as a bare
+approval, which the pattern skips. To go on skipping those, add
+`{user: octo-agent, type: github.review_submitted, text: '^$'}`, with your account's login.
+
+#### Rename a record's field called `unless`
+
+In an `include` rule, for a file, a Pub/Sub subscription or a command, `unless` now holds the
+rule's exceptions, so a rule can't match a record's own top-level field of that name. One
+that tries, such as `{unless: failed}`, fails the config. Rename the field where the records
+are written, or in a command's output, or filter on it in the script that reads botwatch's
+output. A longer path, such as `unless.reason`, works as before.
+
+#### Don't repeat a key in `--exclude`
+
+`botwatch add` and `botwatch defaults` now refuse an `--exclude` rule that has the same key
+twice, as a config file does. Before, the last one counted, and the rest were dropped. To give
+a rule several exceptions, use one `unless` with a list.
 
 ## <span id="1-0-0-beta-4" /> [1.0.0-beta.4](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.3...1.0.0-beta.4) - 2026-12-20
 

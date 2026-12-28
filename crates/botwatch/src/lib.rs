@@ -6,9 +6,10 @@
 pub mod time;
 pub mod duration;
 pub mod source;
-pub mod filter;
 pub mod pattern;
 pub mod settings;
+pub mod rule;
+pub mod filter;
 pub mod files;
 pub mod yaml;
 pub mod http;

@@ -464,6 +464,36 @@ fn pubsub_include_and_fields_cut_the_view_acknowledging_the_rest_at_once() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn pubsub_reports_all_but_the_messages_its_unless_matches() {
+    Harness::test(|harness| {
+        let google = serve_google(harness);
+        let mut filtered = source();
+        filtered["include"] = serde_json::json!([{"unless": {"data.type": "heartbeat"}}]);
+
+        for (id, published, value) in [
+            ("1001", 61, serde_json::json!({"type": "heartbeat"})),
+            ("1002", 62, serde_json::json!({"type": "error"})),
+            ("1003", 63, serde_json::json!({"level": "fatal"})),
+        ] {
+            google
+                .pubsub
+                .publish(SUBSCRIPTION, json_message(id, published, &value));
+        }
+
+        let records = report(harness, &filtered, config::AWAKE);
+
+        assert_eq!(
+            record::kinds_and_ids(&records),
+            [
+                ("pubsub.message_received", "1002"),
+                ("pubsub.message_received", "1003"),
+            ],
+        );
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn pubsub_holds_messages_for_its_delay_from_held_since_across_a_hand_back() {
     Harness::test(|harness| {
         let google = serve_google(harness);

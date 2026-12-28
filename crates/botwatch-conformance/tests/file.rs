@@ -220,6 +220,50 @@ fn file_include_refuses_a_lookaround_or_a_backreference_saying_so() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn file_include_reports_all_but_the_records_its_unless_matches() {
+    Harness::test(|harness| {
+        let lines = [
+            serde_json::json!({"type": "heartbeat", "turn": 1}),
+            serde_json::json!({"type": "error", "turn": 2}),
+            serde_json::json!({"type": "progress", "turn": 3}),
+            serde_json::json!({"turn": 4}),
+        ];
+        let log = harness.write("log.jsonl", &transcript::lines(&lines));
+        let mut source = config::file_from_start(&log);
+        source["include"] =
+            serde_json::json!([{"unless": [{"type": "heartbeat"}, {"type": "progress"}]}]);
+
+        let records = report(harness, source);
+
+        assert_eq!(reported(&records), [lines[1].clone(), lines[3].clone()]);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn file_include_refuses_a_pattern_as_an_unless_saying_what_it_takes() {
+    Harness::test(|harness| {
+        let log = harness.write("log.jsonl", &transcript::turns(1..=2));
+        let mut source = config::file_from_start(&log);
+        source["include"] = serde_json::json!([{"type": "build", "unless": "failed"}]);
+        harness.configure(&config::watching(&[source], config::AWAKE));
+
+        let finished = harness.watch(&[]);
+
+        finished.assert_code(2);
+        assert_eq!(finished.records(), []);
+        assert!(
+            finished.stderr.contains(
+                r#"in the `unless` of {"type":"build","unless":"failed"}: it takes a mapping of fields"#
+            ),
+            "{}",
+            finished.stderr
+        );
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn file_fields_keep_just_the_paths_given_nested_as_they_were() {
     Harness::test(|harness| {
         let line = serde_json::json!({
