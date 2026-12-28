@@ -9,6 +9,18 @@
 
 ## [Unreleased]
 
+### What's new
+
+#### A user guide
+
+The docs now have a [guide](docs/README.md): a [tutorial](docs/guide/tutorial.md), a page
+for each kind of source, and advice on [keeping wakes few](docs/guide/fewer-wakes.md),
+[running unattended](docs/guide/unattended.md) and
+[running many agents](docs/guide/many-agents.md). If you wrote your own loop around
+botwatch, compare it with [the
+guide's](docs/guide/agent-loop.md#a-shell-script-around-any-agent): when the agent fails,
+it gets the same events again.
+
 ## <span id="1-0-0-beta-4" /> [1.0.0-beta.4](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.3...1.0.0-beta.4) - 2026-12-20
 
 ### Changes
