@@ -674,6 +674,7 @@ mod tests {
         assert_eq!(long.lasted, 6 * HOUR);
     }
 
+    /// In the first world, an earlier run has printed an event.
     #[tokio::test(start_paused = true)]
     async fn run_acknowledges_a_failure_by_ending_normally_under_ack_exit() {
         let by_exit = Call {
@@ -682,6 +683,9 @@ mod tests {
             ..Call::default()
         };
         let mut ended = World::new(&[KEY, OTHER]);
+        ended.run(waiting(MINUTE)).await;
+        ended.happen(OTHER);
+        let earlier = ended.run(by_exit).await;
         ended.set(KEY, failed());
         let mut killed = World::new(&[KEY, OTHER]);
         killed.set(KEY, failed());
@@ -695,6 +699,7 @@ mod tests {
             .await;
         let after_killed = wakes_of_runs(&mut killed, by_exit, 2).await;
 
+        assert_eq!(earlier.records.len(), 1);
         assert_eq!(after_ended, [[true], [false]]);
         assert_eq!(after_killed, [[true], [false]]);
     }
