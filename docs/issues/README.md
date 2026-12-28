@@ -7,6 +7,7 @@ Conventions and how to write a good issue: **[the shared issue tracker guide](ht
 
 | # | Title | Kind | Status |
 |---|---|---|---|
+| [0030](0030.md) | Fetch tokens with a command | Enhancement | Resolved |
 | [0029](0029.md) | (reserved) Let an exclude rule say "unless" | Enhancement | Open |
 | [0028](0028.md) | (reserved) End the wait when a source fails | Enhancement | Open |
 | [0027](0027.md) | (reserved) Wait with one command, so callers needn't wrap runs in a loop of their own | RFC | Open |

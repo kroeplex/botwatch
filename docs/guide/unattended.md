@@ -105,9 +105,11 @@ healthy wait. So have the same check make sure that the agent itself is running.
 hears of it when the run ends, but if it would tell you with that same token, you never
 will. So have the check also look for new `ERROR source` lines in `loop.log`.
 
-**If a token expires by design,** refresh it in the file that `wait.sh` loads for each
-run, and keep the `quiet_timeout` shorter than its life, since a run keeps the one it
-started with.
+**If a token expires by design,** name [the command that prints a fresh
+one](install.md#tokens) in the config. botwatch runs it again when the token expires,
+even in the middle of a run. A token from the environment lasts a run only as long as it's
+valid. So if yours comes from the file that `wait.sh` loads, refresh it there, and keep
+the `quiet_timeout` shorter than its life.
 
 ## When the conversation gets long
 
@@ -212,7 +214,9 @@ how much that can cost.
 - **No tokens within its reach.** An agent can be talked into printing its
   environment, or a file in its directory. Keep the tokens in a file elsewhere, and load
   them only for botwatch and the scripts it answers with, as [the tutorial
-  does](tutorial.md#6-write-the-loop).
+  does](tutorial.md#6-write-the-loop). [A command that prints a
+  token](install.md#tokens) keeps it out of the environment, but not from an agent
+  that's allowed to run that command or to read the file it prints, so allow neither.
 - **Scripts instead of commands.** Allow a script with one purpose, rather than
   `gh pr comment *` or `curl *`. Command-line tools have options that read files and
   the environment, and reach places you didn't have in mind.
@@ -236,8 +240,8 @@ how much that can cost.
 ## Guard the config like a script
 
 A [command source](sources/command.md) runs any program you name, as you, with
-botwatch's tokens in its environment. So whoever can change `watch.yaml` can run
-anything.
+whatever tokens are in botwatch's environment, and so does [a command that prints a
+token](install.md#tokens). Whoever can change `watch.yaml` can therefore run anything.
 
 - **Make its directory yours alone:** `chmod 700` it. botwatch creates files that
   anyone on the computer can read, and the state file holds the text of events you
