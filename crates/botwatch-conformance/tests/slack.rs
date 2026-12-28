@@ -1,7 +1,7 @@
 //! The Slack source, against a fake of Slack's Web API: a conversation's top-level posts, a
-//! thread's replies, edits, thread discovery, exclude rules, quiet reports, a history read
-//! page by page, a conversation it can't read, and Slack down, saying it's failing, or rate
-//! limiting.
+//! thread's replies, edits, thread discovery, following threads, exclude rules, quiet reports,
+//! a history read page by page, a conversation it can't read, and Slack down, saying it's
+//! failing, or rate limiting.
 
 use std::time::SystemTime;
 
@@ -959,5 +959,441 @@ fn slack_calls_the_web_api_with_its_token() {
         for request in &requests {
             assert_history_call(request);
         }
+    });
+}
+
+/// The setting of a source that follows threads for as long as any test's have been quiet,
+/// with `settings` besides.
+fn following_with(settings: &serde_json::Value) -> serde_json::Value {
+    let mut source = top_level(CONVERSATION);
+    source["follow_threads"] = serde_json::json!({"quiet_after": "36500d"});
+
+    for (name, setting) in settings.as_object().expect("settings are an object") {
+        source["follow_threads"][name] = setting.clone();
+    }
+
+    source
+}
+
+/// The source key of the thread in [`CONVERSATION`] that `thread_ts` starts.
+fn thread_key(thread_ts: &str) -> String {
+    format!("{KEY}/{thread_ts}")
+}
+
+/// Serves a top level whose whole history is `parent`, with `replies` in its thread, oldest
+/// first.
+fn serve_thread(fake: &Fake, parent: &serde_json::Value, replies: &[serde_json::Value]) {
+    serve_history(fake, CONVERSATION, &[with_replies(parent, replies)]);
+    serve_replies(fake, parent, replies);
+}
+
+/// The sources and ids of `records`.
+fn sources_and_ids(records: &[Record]) -> Vec<(&str, &str)> {
+    records
+        .iter()
+        .map(|record| (record.source.as_str(), record.id()))
+        .collect()
+}
+
+/// What `show --json` lists as followed, from the config and the state file.
+fn followed(harness: &Harness) -> serde_json::Value {
+    let finished = harness.run(&["show", "--config", CONFIG, "--state", STATE, "--json"]);
+
+    finished.assert_code(0);
+
+    let shown: serde_json::Value =
+        serde_json::from_str(&finished.stdout).expect("show --json prints one JSON object");
+
+    shown["followed"].clone()
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_follows_a_thread_from_the_reply_that_it_would_have_announced() {
+    Harness::test(|harness| {
+        let fake = serve_slack(harness);
+        let parent = message(FIRST, "U0GRACE", "Can someone review #26?");
+        let replies = [
+            reply("1785600180.000500", FIRST, "U0ADA", "On it."),
+            reply("1785600190.000600", FIRST, "U0ADA", "Two comments."),
+            reply("1785600200.000700", FIRST, "U0GRACE", "Fixed both."),
+        ];
+        let source = following_with(&serde_json::json!({}));
+
+        serve_history(&fake, CONVERSATION, std::slice::from_ref(&parent));
+        let started = report(harness, std::slice::from_ref(&source), config::ASLEEP);
+        serve_thread(&fake, &parent, &replies[..2]);
+        let first = report(harness, std::slice::from_ref(&source), config::AWAKE);
+        let config = harness.yaml(CONFIG);
+        serve_thread(&fake, &parent, &replies);
+        let second = report_after(harness, &source, config::AWAKE, &first);
+
+        let key = thread_key(FIRST);
+        assert_eq!(started, []);
+        assert_eq!(
+            sources_and_ids(&first),
+            [
+                (key.as_str(), "1785600180.000500"),
+                (key.as_str(), "1785600190.000600"),
+            ]
+        );
+        assert_eq!(first[0].kind(), "slack.message_posted");
+        assert_eq!(first[0].event["thread_ts"], FIRST);
+        assert!(first[0].wake);
+        assert_eq!(
+            sources_and_ids(&second),
+            [(key.as_str(), "1785600200.000700")]
+        );
+        assert_eq!(harness.yaml(CONFIG), config);
+        assert_eq!(
+            followed(harness),
+            serde_json::json!([{
+                "key": key,
+                "followed_by": KEY,
+                "state": harness.source_state(&key),
+            }])
+        );
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_leaves_an_excluded_thread_alone_and_excluded_replies_out() {
+    Harness::test(|harness| {
+        let fake = serve_slack(harness);
+        let standup = message(FIRST, "U0STANDUP", "Standup: what's everyone on?");
+        let review = message(SECOND, "U0GRACE", "Can someone review #26?");
+        let updates = [reply("1785600180.000500", FIRST, "U0ADA", "Docs.")];
+        let replies = [
+            reply("1785600190.000600", SECOND, "U0BUILDBOT", "Build passed."),
+            reply("1785600200.000700", SECOND, "U0ADA", "On it."),
+        ];
+        let mut source = following_with(&serde_json::json!({
+            "exclude": [{"user": "U0STANDUP"}],
+        }));
+        source["exclude"] = serde_json::json!([{"user": "U0BUILDBOT"}]);
+
+        serve_history(&fake, CONVERSATION, &[standup.clone(), review.clone()]);
+        report(harness, std::slice::from_ref(&source), config::ASLEEP);
+        serve_history(
+            &fake,
+            CONVERSATION,
+            &[
+                with_replies(&standup, &updates),
+                with_replies(&review, &replies),
+            ],
+        );
+        serve_replies(&fake, &standup, &updates);
+        serve_replies(&fake, &review, &replies);
+        let records = report(harness, std::slice::from_ref(&source), config::AWAKE);
+
+        assert_eq!(
+            sources_and_ids(&records),
+            [(thread_key(SECOND).as_str(), "1785600200.000700")]
+        );
+        assert!(harness.has_state_for(&thread_key(SECOND)));
+        assert!(!harness.has_state_for(&thread_key(FIRST)));
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_drops_a_quiet_thread_silently_and_follows_it_again_for_a_reply() {
+    Harness::test(|harness| {
+        let fake = serve_slack(harness);
+        let thread_ts = ts_at(now() - 7200);
+        let key = thread_key(&thread_ts);
+        let parent = message(&thread_ts, "U0GRACE", "Can someone review #26?");
+        let replies = [
+            reply(&ts_at(now() - 3600), &thread_ts, "U0ADA", "On it."),
+            reply(&ts_at(now() - 5), &thread_ts, "U0GRACE", "Thanks!"),
+        ];
+        let patient = following_with(&serde_json::json!({}));
+        let impatient = following_with(&serde_json::json!({"quiet_after": "30m"}));
+
+        serve_history(&fake, CONVERSATION, std::slice::from_ref(&parent));
+        report(harness, std::slice::from_ref(&patient), config::ASLEEP);
+        serve_thread(&fake, &parent, &replies[..1]);
+        let first = report(harness, &[patient], config::AWAKE);
+        let was_followed = harness.has_state_for(&key);
+        let dropping = report_after(harness, &impatient, config::ASLEEP, &first);
+        let is_followed = harness.has_state_for(&key);
+        serve_thread(&fake, &parent, &replies);
+        let again = report(harness, &[impatient], config::AWAKE);
+
+        assert_eq!(first.len(), 1);
+        assert!(was_followed);
+        assert_eq!(dropping, []);
+        assert!(!is_followed);
+        assert_eq!(
+            sources_and_ids(&again),
+            [(key.as_str(), replies[1]["ts"].as_str().unwrap_or_default())]
+        );
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_drops_the_quietest_old_thread_past_the_limit() {
+    Harness::test(|harness| {
+        let fake = serve_slack(harness);
+        let (quieter, livelier) = (FIRST, SECOND);
+        let read = [
+            reply("1785600130.000500", FIRST, "U0ADA", "On it."),
+            reply("1785600140.000600", SECOND, "U0ADA", "Reading."),
+        ];
+        let state = |after: &str| serde_json::json!({"type": "slack", "after": after});
+
+        // The page shows only the newest message, and says there are more before it.
+        fake.serve_where(
+            "/conversations.history",
+            &[("channel", CONVERSATION)],
+            Response::json(&page(&[message(THIRD, "U0GRACE", "Lunch?")], Some("older"))),
+        );
+        for (first, reply) in [(quieter, &read[0]), (livelier, &read[1])] {
+            serve_replies(
+                &fake,
+                &message(first, "U0GRACE", "Can someone review #26?"),
+                std::slice::from_ref(reply),
+            );
+        }
+        harness.replace_state(&serde_json::json!({
+            "version": 1,
+            "sources": {
+                KEY: state(THIRD),
+                thread_key(quieter): state("1785600130.000500"),
+                thread_key(livelier): state("1785600140.000600"),
+            },
+        }));
+
+        let source = following_with(&serde_json::json!({"limit": 1}));
+        harness.configure(&config::watching(&[source], config::ASLEEP));
+        let finished = harness.watch(&[]);
+
+        finished.assert_code(0);
+        assert_eq!(finished.records(), []);
+        assert!(!harness.has_state_for(&thread_key(quieter)));
+        assert!(harness.has_state_for(&thread_key(livelier)));
+        assert_eq!(
+            finished.stderr.matches("limit").count(),
+            1,
+            "{}",
+            finished.stderr
+        );
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_carries_on_with_a_followed_thread_as_the_config_adds_and_removes_it() {
+    Harness::test(|harness| {
+        let fake = serve_slack(harness);
+        let parent = message(FIRST, "U0GRACE", "Can someone review #26?");
+        let replies = [
+            reply("1785600180.000500", FIRST, "U0ADA", "On it."),
+            reply("1785600190.000600", FIRST, "U0ADA", "Two comments."),
+            reply("1785600200.000700", FIRST, "U0GRACE", "Fixed both."),
+        ];
+        let source = following_with(&serde_json::json!({}));
+        let key = thread_key(FIRST);
+
+        serve_history(&fake, CONVERSATION, std::slice::from_ref(&parent));
+        report(harness, std::slice::from_ref(&source), config::ASLEEP);
+        serve_thread(&fake, &parent, &replies[..1]);
+        let followed_first = report(harness, std::slice::from_ref(&source), config::AWAKE);
+        serve_thread(&fake, &parent, &replies[..2]);
+        harness.configure(&config::watching(
+            &[source.clone(), thread(FIRST)],
+            config::AWAKE,
+        ));
+        let acked = followed_first[0].seq().to_string();
+        let configured = harness.watch(&["--ack", &acked]).records();
+        serve_thread(&fake, &parent, &replies);
+        let followed_again = report_after(harness, &source, config::AWAKE, &configured);
+
+        assert_eq!(
+            sources_and_ids(&followed_first),
+            [(key.as_str(), "1785600180.000500")]
+        );
+        assert_eq!(
+            sources_and_ids(&configured),
+            [(key.as_str(), "1785600190.000600")]
+        );
+        assert_eq!(
+            sources_and_ids(&followed_again),
+            [(key.as_str(), "1785600200.000700")]
+        );
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_stops_following_without_follow_threads_but_replays_what_is_unacknowledged() {
+    Harness::test(|harness| {
+        let fake = serve_slack(harness);
+        let parent = message(FIRST, "U0GRACE", "Can someone review #26?");
+        let replies = [
+            reply("1785600180.000500", FIRST, "U0ADA", "On it."),
+            reply("1785600190.000600", FIRST, "U0ADA", "Two comments."),
+        ];
+        let source = following_with(&serde_json::json!({}));
+        let key = thread_key(FIRST);
+
+        serve_history(&fake, CONVERSATION, std::slice::from_ref(&parent));
+        report(harness, std::slice::from_ref(&source), config::ASLEEP);
+        serve_thread(&fake, &parent, &replies[..1]);
+        report(harness, &[source], config::AWAKE);
+        serve_thread(&fake, &parent, &replies);
+        let records = report(harness, &[top_level(CONVERSATION)], config::ASLEEP);
+
+        assert_eq!(
+            sources_and_ids(&records),
+            [(key.as_str(), "1785600180.000500")]
+        );
+        assert!(records[0].replay);
+        assert!(!harness.has_state_for(&key));
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_drops_a_deleted_thread_with_a_line_on_stderr_and_no_record() {
+    Harness::test(|harness| {
+        let fake = serve_slack(harness);
+        let parent = message(FIRST, "U0GRACE", "Can someone review #26?");
+        let replies = [reply("1785600180.000500", FIRST, "U0ADA", "On it.")];
+        let source = following_with(&serde_json::json!({}));
+
+        serve_history(&fake, CONVERSATION, std::slice::from_ref(&parent));
+        report(harness, std::slice::from_ref(&source), config::ASLEEP);
+        serve_thread(&fake, &parent, &replies);
+        let first = report(harness, std::slice::from_ref(&source), config::AWAKE);
+        serve_history(&fake, CONVERSATION, &[]);
+        fake.serve_where(
+            "/conversations.replies",
+            &[("channel", CONVERSATION), ("ts", FIRST)],
+            Response::json(&serde_json::json!({"ok": false, "error": "thread_not_found"})),
+        );
+        harness.configure(&config::watching(&[source], config::ASLEEP));
+        let last = first[0].seq().to_string();
+        let finished = harness.watch(&["--ack", &last]);
+
+        finished.assert_code(0);
+        assert_eq!(finished.records(), []);
+        assert!(!harness.has_state_for(&thread_key(FIRST)));
+        assert!(
+            finished.stderr.contains("no longer followed"),
+            "{}",
+            finished.stderr
+        );
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_reports_an_outage_once_as_the_top_levels_with_threads_followed() {
+    Harness::test(|harness| {
+        let fake = serve_flaky_slack(harness);
+        let parents = [
+            message(FIRST, "U0GRACE", "Can someone review #26?"),
+            message(SECOND, "U0ADA", "Release notes draft is up."),
+        ];
+        let replies = [
+            reply("1785600180.000500", FIRST, "U0ADA", "On it."),
+            reply("1785600190.000600", SECOND, "U0GRACE", "Reading."),
+        ];
+        let state = |after: &str| serde_json::json!({"type": "slack", "after": after});
+
+        serve_history(
+            &fake,
+            CONVERSATION,
+            &[
+                with_replies(&parents[0], &replies[..1]),
+                with_replies(&parents[1], &replies[1..]),
+            ],
+        );
+        serve_replies(&fake, &parents[0], &replies[..1]);
+        serve_replies(&fake, &parents[1], &replies[1..]);
+        harness.replace_state(&serde_json::json!({
+            "version": 1,
+            "sources": {
+                KEY: state(SECOND),
+                thread_key(FIRST): state(FIRST),
+                thread_key(SECOND): state(SECOND),
+            },
+        }));
+        fake.serve_next(config::TWO_POLLS_DOWN, &unavailable());
+
+        // A linger long enough for every source's polls to land in the run.
+        let source = following_with(&serde_json::json!({}));
+        let mut watching = config::watching(&[source], config::AWAKE);
+        watching["linger"] = serde_json::json!("2s");
+        harness.configure(&watching);
+        let finished = harness.watch(&[]);
+
+        finished.assert_code(0);
+        let records = finished.records();
+        let downs = of_kind(&records, "botwatch.source_down");
+        let posted = of_kind(&records, "slack.message_posted");
+        assert_eq!(downs.len(), 1, "{records:?}");
+        assert_eq!(downs[0].source, KEY);
+        assert_eq!(posted.len(), 2, "{records:?}");
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_peek_looks_at_followed_threads_and_changes_nothing() {
+    Harness::test(|harness| {
+        let fake = serve_slack(harness);
+        let parents = [
+            message(FIRST, "U0GRACE", "Can someone review #26?"),
+            message(SECOND, "U0ADA", "Release notes draft is up."),
+        ];
+        let replies = [reply("1785600180.000500", FIRST, "U0ADA", "On it.")];
+        let source = following_with(&serde_json::json!({}));
+
+        serve_history(&fake, CONVERSATION, &parents);
+        report(harness, std::slice::from_ref(&source), config::ASLEEP);
+        let peek = || harness.run(&["peek", "--config", CONFIG, "--state", STATE]);
+        let nothing = peek();
+        serve_history(
+            &fake,
+            CONVERSATION,
+            &[with_replies(&parents[0], &replies), parents[1].clone()],
+        );
+        serve_replies(&fake, &parents[0], &replies);
+        let before = harness.state();
+        let discovered = peek();
+
+        nothing.assert_code(1);
+        discovered.assert_code(0);
+        assert_eq!(
+            sources_and_ids(&discovered.records()),
+            [(thread_key(FIRST).as_str(), "1785600180.000500")]
+        );
+        assert_eq!(harness.state(), before);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_refuses_to_announce_and_follow_threads_at_once() {
+    Harness::test(|harness| {
+        let _fake = serve_slack(harness);
+        let mut source = following_with(&serde_json::json!({}));
+        source["discover_threads"] = serde_json::json!(true);
+        harness.configure(&config::watching(&[source], config::AWAKE));
+
+        let finished = harness.watch(&[]);
+
+        finished.assert_code(2);
+        assert_eq!(finished.records(), []);
+        assert!(
+            finished.stderr.contains("discover_threads")
+                && finished.stderr.contains("follow_threads"),
+            "{}",
+            finished.stderr
+        );
     });
 }
