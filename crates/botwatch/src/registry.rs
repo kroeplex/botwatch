@@ -39,6 +39,10 @@ pub struct Watched {
 
     /// How long it can go quiet before it's reported, if ever.
     pub quiet_after: Option<Duration>,
+
+    /// Where the config has it start, its `start_after` as written, if it does. Another one
+    /// makes it a new source to a run deciding whether its failure is news.
+    pub start_after: Option<Value>,
 }
 
 /// What sources are built for.
@@ -290,6 +294,7 @@ impl<T: TypedSourceType> SourceType for T {
         Ok(Watched {
             key: running.key(),
             quiet_after: running.quiet_after(),
+            start_after: source.start_after().cloned(),
         })
     }
 
@@ -692,6 +697,8 @@ mod tests {
         }
 
         fn saved(&mut self) {}
+
+        fn follow(&mut self) {}
     }
 
     struct Clock(Log);
@@ -785,6 +792,7 @@ mod tests {
             Ok(Watched {
                 key: format!("{}:{}", self.kind, config.name),
                 quiet_after: quiet_after.map(|Span(duration)| duration),
+                start_after: None,
             })
         }
 

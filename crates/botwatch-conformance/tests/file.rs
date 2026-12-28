@@ -300,7 +300,7 @@ fn file_reports_a_replacement_before_the_next_record() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
-fn file_fails_on_a_directory_reporting_it_once() {
+fn file_fails_on_a_directory_never_replaying_it() {
     Harness::test(|harness| {
         let directory = harness.path("directory");
 
@@ -318,7 +318,7 @@ fn file_fails_on_a_directory_reporting_it_once() {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].kind(), "botwatch.source_failed");
         assert_eq!(records[0].source, harness.file_key("directory"));
-        assert!(!records[0].wake);
+        assert!(records[0].wake);
         assert!(!records[0].replay);
         assert!(records[0].seq.is_some());
         assert!(records[0].event["error"].is_string());

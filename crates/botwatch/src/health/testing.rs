@@ -1,0 +1,480 @@
+//! Scripted sources that break and are mended over hours of virtual time, and a caller that
+//! runs botwatch on them again and again, carrying the state file from run to run. A test
+//! that uses them runs with the clock paused, so nothing sleeps for real.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::io::Write;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde::Serialize;
+use serde_json::Value;
+use tokio::sync::watch;
+use tokio::task::JoinSet;
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+use crate::config::Ack;
+use crate::delay::Delay;
+use crate::delay::Held;
+use crate::driver::Driver;
+use crate::driver::Pacing;
+use crate::driver::PollError;
+use crate::driver::Polled;
+use crate::driver::Poller;
+use crate::engine;
+use crate::engine::Clock;
+use crate::engine::Policy;
+use crate::engine::Run;
+use crate::engine::Saver;
+use crate::record::Record;
+use crate::registry::Keep;
+use crate::registry::Watched;
+use crate::service::Services;
+use crate::source;
+use crate::source::BoxSource;
+use crate::state::StateFile;
+use crate::time::Time;
+use crate::writer::Writer;
+
+/// How long after a poll of a scripted source ends the next starts.
+pub const POLL_INTERVAL: Duration = Duration::from_secs(60);
+
+/// The type of the events a scripted source reports.
+const HAPPENED: &str = "test.happened";
+
+/// How long a killed run lives past the save it's killed after, so that it has written what
+/// the save carried.
+const MOMENT: Duration = Duration::from_millis(1);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What reading a source comes to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Condition {
+    Works,
+
+    /// Each poll fails, as this says, in a way that may pass, as a command that exits
+    /// non-zero does.
+    Down(String),
+
+    /// The poll fails the source, as this says.
+    Failed(String),
+}
+
+/// What there is to read at a source.
+#[derive(Clone, Debug)]
+struct Content {
+    condition: Condition,
+
+    /// How many events there have been.
+    happened: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+struct Seen {
+    seen: u64,
+    held_since: Option<Time>,
+}
+
+impl Held for Seen {
+    fn held_since(&self) -> Option<Time> {
+        self.held_since
+    }
+
+    fn with_held_since(self, held_since: Option<Time>) -> Self {
+        Self { held_since, ..self }
+    }
+}
+
+/// Polls one source's content.
+struct Script(Arc<Mutex<Content>>);
+
+impl Poller for Script {
+    type State = Seen;
+
+    type Event = Value;
+
+    async fn poll(&mut self, saved: &Seen) -> Result<Polled<Seen, Value>, PollError> {
+        let content = lock(&self.0).clone();
+
+        match content.condition {
+            Condition::Works => Ok(Polled {
+                state: Seen {
+                    seen: content.happened,
+                    held_since: None,
+                },
+                events: (saved.seen..content.happened)
+                    .map(|number| serde_json::json!({"type": HAPPENED, "id": number.to_string()}))
+                    .collect(),
+                active_at: None,
+            }),
+            Condition::Down(error) => Err(PollError::Transient(error.into())),
+            Condition::Failed(error) => Err(PollError::Fatal(error.into())),
+        }
+    }
+}
+
+/// An output that keeps what's written.
+#[derive(Clone, Default)]
+struct Output(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        lock(&self.0).extend_from_slice(bytes);
+
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Waits, for real, until nothing but the test holds `shared`: until the thread it was given
+/// to is done.
+fn wait_for_sole<T>(shared: &Arc<T>) {
+    while Arc::strong_count(shared) > 1 {
+        std::thread::sleep(Duration::from_micros(20));
+    }
+}
+
+/// When a run is killed, as by SIGKILL.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kill {
+    /// This long after it starts.
+    At(Duration),
+
+    /// As its save of this number lands, before it writes what the save carried.
+    AsSaved(usize),
+
+    /// Just after it writes what its save of this number carried.
+    AfterSaved(usize),
+}
+
+/// How the caller runs botwatch once.
+#[derive(Clone, Copy, Debug)]
+pub struct Call {
+    pub quiet_timeout: Duration,
+    pub linger: Duration,
+    pub ack: Ack,
+
+    /// Whether it acknowledges everything it has read, with `--ack`.
+    pub is_acking: bool,
+
+    /// Whether it gives a state file.
+    pub has_state_file: bool,
+
+    pub kill: Option<Kill>,
+}
+
+impl Default for Call {
+    fn default() -> Self {
+        Self {
+            quiet_timeout: Duration::from_secs(6 * 3600),
+            linger: Duration::from_secs(30),
+            ack: Ack::Explicit,
+            is_acking: true,
+            has_state_file: true,
+            kill: None,
+        }
+    }
+}
+
+/// What a run left.
+#[derive(Debug)]
+pub struct Left {
+    pub records: Vec<Record>,
+
+    /// How long it lasted.
+    pub lasted: Duration,
+
+    pub is_killed: bool,
+}
+
+impl Left {
+    /// Each failure it wrote: its source, its type, whether it woke the caller, and its error.
+    pub fn failures(&self) -> Vec<(&str, &str, bool, &str)> {
+        self.records
+            .iter()
+            .filter(|record| record.event["error"].is_string())
+            .map(|record| {
+                (
+                    record.source.as_str(),
+                    record.event["type"].as_str().unwrap_or_default(),
+                    record.wake,
+                    record.event["error"].as_str().unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+}
+
+/// The scripted sources, by key, and what the caller keeps between runs.
+pub struct World {
+    contents: BTreeMap<String, Arc<Mutex<Content>>>,
+
+    /// The changes to come to them.
+    changes: JoinSet<()>,
+
+    started: Instant,
+
+    /// The `start_after` the config gives each source.
+    pub start_after: Option<Value>,
+
+    /// The state file as last saved.
+    state: Arc<Mutex<StateFile>>,
+
+    /// When each `seq` was issued, after the world started.
+    issued: Arc<Mutex<BTreeMap<u64, Duration>>>,
+
+    /// The last `seq` the caller has read.
+    read: u64,
+}
+
+/// The local clock, which here goes by the paused one, from the time `started`.
+fn clock(started: Instant) -> Clock {
+    let base = Time::parse("2026-08-01T09:00:00Z").expect("a time");
+
+    Box::new(move || {
+        base.checked_add(started.elapsed())
+            .expect("within the range of times")
+    })
+}
+
+impl World {
+    /// Sources under `keys`, all of them working, and no state file yet.
+    pub fn new(keys: &[&str]) -> Self {
+        let contents = keys
+            .iter()
+            .map(|key| {
+                let content = Content {
+                    condition: Condition::Works,
+                    happened: 0,
+                };
+
+                ((*key).to_owned(), Arc::new(Mutex::new(content)))
+            })
+            .collect();
+
+        Self {
+            contents,
+            changes: JoinSet::new(),
+            started: Instant::now(),
+            start_after: None,
+            state: Arc::default(),
+            issued: Arc::default(),
+            read: 0,
+        }
+    }
+
+    /// How long ago the world started.
+    pub fn now(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    /// The state file as last saved.
+    pub fn state(&self) -> StateFile {
+        lock(&self.state).clone()
+    }
+
+    /// When `record` was issued, after the world started.
+    pub fn issued_at(&self, record: &Record) -> Duration {
+        lock(&self.issued)[&record.seq]
+    }
+
+    fn content(&self, key: &str) -> MutexGuard<'_, Content> {
+        lock(&self.contents[key])
+    }
+
+    /// From now on, reading the source `key` comes to `condition`.
+    pub fn set(&self, key: &str, condition: Condition) {
+        self.content(key).condition = condition;
+    }
+
+    /// Reading the source `key` comes to `condition` once `after` has passed.
+    pub fn set_after(&mut self, key: &str, after: Duration, condition: Condition) {
+        let content = Arc::clone(&self.contents[key]);
+
+        self.changes.spawn(async move {
+            tokio::time::sleep(after).await;
+
+            lock(&content).condition = condition;
+        });
+    }
+
+    /// Waits for every change to come.
+    pub async fn settle(&mut self) {
+        while self.changes.join_next().await.is_some() {}
+    }
+
+    /// Something happens at the source `key`, which its next poll reports.
+    pub fn happen(&self, key: &str) {
+        self.content(key).happened += 1;
+    }
+
+    fn run_plan(&self, call: Call, state: &StateFile) -> Run {
+        let pacing = Pacing {
+            poll_interval: POLL_INTERVAL,
+            active: None,
+            delay: Delay(Duration::ZERO),
+            once: false,
+        };
+
+        let sources = self
+            .contents
+            .iter()
+            .map(|(key, content)| {
+                let stored = state.sources.get(key).cloned();
+                let start: Seen = stored
+                    .and_then(|stored| serde_json::from_value(stored).ok())
+                    .unwrap_or_default();
+
+                let driver = Driver::new(Script(Arc::clone(content)), pacing, start);
+                let source: BoxSource = source::erase("test", driver);
+
+                (key.clone(), source)
+            })
+            .collect();
+
+        Run {
+            policy: Policy {
+                quiet_timeout: call.quiet_timeout,
+                linger: call.linger,
+                ack: call.ack,
+            },
+            watched: self
+                .contents
+                .keys()
+                .map(|key| Watched {
+                    key: key.clone(),
+                    quiet_after: None,
+                    start_after: self.start_after.clone(),
+                })
+                .collect(),
+            sources,
+            keep: Keep::new(),
+            services: Services::default(),
+        }
+    }
+
+    /// What saves the state file, noting when each `seq` is issued, counting each save in
+    /// `saves` as it lands.
+    fn saver(&self, saves: watch::Sender<usize>) -> Saver {
+        let state = Arc::clone(&self.state);
+        let issued = Arc::clone(&self.issued);
+        let started = self.started;
+
+        Box::new(move |saving| {
+            let first = lock(&state).next_seq;
+            let next = saving.next_seq.unwrap_or_default();
+
+            // Virtual time stands still while a save is on its way.
+            for seq in first.unwrap_or(next.saturating_sub(100))..next {
+                lock(&issued).entry(seq).or_insert(started.elapsed());
+            }
+
+            *lock(&state) = saving.clone();
+            saves.send_modify(|count| *count += 1);
+
+            Ok(())
+        })
+    }
+
+    /// Runs botwatch once, as `call` says, and reads what it wrote.
+    pub async fn run(&mut self, call: Call) -> Left {
+        let output = Output::default();
+        let alive = Arc::new(());
+        let (saves, mut landed) = watch::channel(0);
+        let begun = Instant::now();
+
+        let state = if !call.has_state_file {
+            StateFile::default()
+        } else if call.is_acking {
+            self.state().acknowledge(self.read)
+        } else {
+            self.state()
+        };
+
+        let saver = call.has_state_file.then(|| {
+            let mut save = self.saver(saves);
+            let alive = Arc::clone(&alive);
+
+            let saver: Saver = Box::new(move |state| {
+                let _alive = &alive;
+
+                save(state)
+            });
+
+            saver
+        });
+
+        let running = engine::drive(
+            self.run_plan(call, &state),
+            state,
+            saver,
+            Writer::spawn(output.clone()),
+            clock(self.started),
+            CancellationToken::new(),
+        );
+
+        let killing = async {
+            match call.kill {
+                None => std::future::pending().await,
+                Some(Kill::At(after)) => tokio::time::sleep(after).await,
+                Some(Kill::AsSaved(number)) => {
+                    let _ = landed.wait_for(|count| *count >= number).await;
+                }
+                Some(Kill::AfterSaved(number)) => {
+                    let _ = landed.wait_for(|count| *count >= number).await;
+
+                    tokio::time::sleep(MOMENT).await;
+                }
+            }
+        };
+
+        // The run is dropped as this ends, whether it's over or killed.
+        let is_killed = tokio::select! {
+            biased;
+
+            () = killing => true,
+            outcome = running => {
+                outcome.expect("the run ends normally");
+
+                false
+            }
+        };
+
+        let lasted = begun.elapsed();
+
+        // A save in flight lands, and what was queued is written.
+        wait_for_sole(&alive);
+        wait_for_sole(&output.0);
+
+        let text = String::from_utf8(lock(&output.0).clone()).expect("the output is UTF-8");
+
+        let records: Vec<Record> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("each line is a record"))
+            .collect();
+
+        if let Some(last) = records.last()
+            && call.has_state_file
+        {
+            self.read = last.seq;
+        }
+
+        Left {
+            records,
+            lasted,
+            is_killed,
+        }
+    }
+}

@@ -1,7 +1,8 @@
 //! The engine, under its run policy: replay the buffer, select over the sources until the run
-//! departs, saving each update with its events in the buffer before writing them, one save at
-//! a time beside the select, then report the sources gone quiet and make the final save. It
-//! has no process assumptions: exit codes, stdout, signals and the lock belong to its caller.
+//! departs, for an event or a source's failure that's news, saving each update with its
+//! events in the buffer before writing them, one save at a time beside the select, then
+//! report the sources gone quiet and make the final save. It has no process assumptions: exit
+//! codes, stdout, signals and the lock belong to its caller.
 //!
 //! Held to the design spec "where a run ends never changes what is emitted".
 
@@ -25,7 +26,11 @@ use tracing::Instrument;
 use crate::config::Ack;
 use crate::config::Config;
 use crate::config::ConfigError;
-use crate::files;
+use crate::health;
+use crate::health::Failure;
+use crate::health::Health;
+use crate::health::Now;
+use crate::health::Report;
 use crate::quiet::Activity;
 use crate::record;
 use crate::record::Record;
@@ -113,6 +118,7 @@ pub(crate) type StepResult = Result<Result<ErasedStep, SourceError>, Box<dyn Any
 /// A source's pending `next`, which owns the source until it resolves, and catches a panic.
 pub(crate) type Pending = BoxFuture<'static, (String, BoxSource, StepResult)>;
 
+/// `source`'s pending `next`, under `key`.
 pub(crate) fn pend(key: String, mut source: BoxSource) -> Pending {
     let span = tracing::warn_span!("source", key = %key);
 
@@ -138,23 +144,13 @@ pub(crate) fn panic_message(payload: &(dyn Any + Send)) -> String {
     format!("panicked: {message}")
 }
 
-/// A fresh id for a failure, or one from the clock if the system has no randomness to give.
-pub(crate) fn failure_id() -> String {
-    files::fresh_id().unwrap_or_else(|_| format!("{:032x}", Time::now().millis()))
-}
-
-/// A source's failure, as the run reports it.
-fn failure(error: String) -> RunEvent {
-    RunEvent::SourceFailed {
-        id: failure_id(),
-        time: Time::now(),
-        error,
-    }
-}
-
 /// What a run saves its state file with, on a blocking thread: its store's `save`, or a
 /// test's stand-in.
-type Saver = Box<dyn FnMut(&StateFile) -> Result<(), StateError> + Send>;
+pub(crate) type Saver = Box<dyn FnMut(&StateFile) -> Result<(), StateError> + Send>;
+
+/// The local clock, or a test's stand-in, by which a source that breaks again may wake the
+/// caller again.
+pub(crate) type Clock = Box<dyn Fn() -> Time + Send>;
 
 /// A save in flight, which hands back its saver as it lands, unless it didn't finish.
 type Saving = BoxFuture<'static, (Option<Saver>, Result<(), RunError>)>;
@@ -224,18 +220,58 @@ struct Ledger {
     /// Each configured source's activity: as loaded, or else from the run's start.
     active: BTreeMap<String, Activity>,
 
+    /// Each configured source's health, for a run with a state file. Without one, there's no
+    /// telling whether a failure is news, so none is.
+    health: BTreeMap<String, Health>,
+
+    clock: Clock,
+
+    /// Whether a source's health has changed since the last save started, with nothing taken
+    /// in to carry it.
+    is_unsaved: bool,
+
+    /// When the last save started.
+    saved_at: Instant,
+
     /// The sources that have taken in an update.
     started: BTreeSet<String>,
 
     /// The `seq` of each buffered event this run replays.
     replayed: BTreeSet<u64>,
 
-    /// Whether it has written a record that wakes the caller.
+    /// Whether it has written, or taken in to write, a record that wakes the caller.
     is_woken: bool,
 }
 
+/// What time it is, by `clock` and the run's own clock.
+fn now_by(clock: &Clock) -> Now {
+    Now {
+        time: clock(),
+        instant: Instant::now(),
+    }
+}
+
+/// The health of each of `watched`, as `loaded` has it, by `now`.
+fn load_health(watched: &[Watched], loaded: &StateFile, now: Now) -> BTreeMap<String, Health> {
+    watched
+        .iter()
+        .map(|watched| {
+            let stored = loaded.failures.get(&watched.key);
+            let health = Health::new(stored, watched.start_after.as_ref(), now);
+
+            (watched.key.clone(), health)
+        })
+        .collect()
+}
+
 impl Ledger {
-    fn new(run: &Run, loaded: StateFile, saver: Option<Saver>, writer: Writer) -> Self {
+    fn new(
+        run: &Run,
+        loaded: StateFile,
+        saver: Option<Saver>,
+        writer: Writer,
+        clock: Clock,
+    ) -> Self {
         let now = Time::now();
 
         let latest = run
@@ -262,6 +298,12 @@ impl Ledger {
             })
             .collect();
 
+        let health = if saver.is_some() {
+            load_health(&run.watched, &loaded, now_by(&clock))
+        } else {
+            BTreeMap::new()
+        };
+
         Self {
             watched: run.watched.clone(),
             keep: run.keep.clone(),
@@ -276,15 +318,18 @@ impl Ledger {
             queued: Vec::new(),
             latest,
             active,
+            health,
+            clock,
+            is_unsaved: false,
+            saved_at: Instant::now(),
             started: BTreeSet::new(),
             replayed: BTreeSet::new(),
             is_woken: false,
         }
     }
 
-    fn write(&mut self, record: &Record) {
+    fn write(&self, record: &Record) {
         self.writer.write(record.to_line());
-        self.is_woken = self.is_woken || record.wake;
     }
 
     /// Writes the buffer, in order, noting what it replayed.
@@ -292,12 +337,15 @@ impl Ledger {
         let buffer = self.buffer.clone();
 
         for entry in buffer {
+            let wake = !entry.replayed && record::wakes(&entry.event);
+
             self.replayed.insert(entry.seq);
+            self.is_woken |= wake;
 
             self.write(&Record {
                 seq: entry.seq,
                 replay: true,
-                wake: !entry.replayed && record::wakes(&entry.event),
+                wake,
                 source: entry.source,
                 event: entry.event,
             });
@@ -349,20 +397,36 @@ impl Ledger {
         kept
     }
 
+    /// The failures to save, of each configured source that has any to keep.
+    fn kept_failures(&self) -> BTreeMap<String, Failure> {
+        let now = self.now();
+
+        self.health
+            .iter()
+            .filter_map(|(key, health)| Some((key.clone(), health.to_save(now)?)))
+            .collect()
+    }
+
     /// The state file as the run has it, with everything it has taken in.
     fn snapshot(&self) -> StateFile {
         StateFile {
             sources: self.kept_sources(),
             active: self.kept_active(),
+            failures: self.kept_failures(),
             buffer: self.buffer.clone(),
             next_seq: Some(self.next_seq()),
             generation: None,
         }
     }
 
-    /// Issues a `seq` to each of `events`, by source key, and adds them, all but failures, to
-    /// the buffer, returning their records, to write once they're saved.
-    fn issue(&mut self, events: Vec<(String, Value)>) -> Vec<Record> {
+    fn now(&self) -> Now {
+        now_by(&self.clock)
+    }
+
+    /// Issues a `seq` to each of `events`, by source key, waking the caller if it's one that
+    /// does, or if `is_news`, and adds them, all but failures, to the buffer, returning their
+    /// records, to write once they're saved.
+    fn issue(&mut self, events: Vec<(String, Value)>, is_news: bool) -> Vec<Record> {
         let first = self.next_seq();
 
         let records: Vec<Record> = (first..)
@@ -370,11 +434,13 @@ impl Ledger {
             .map(|(seq, (source, event))| Record {
                 seq,
                 replay: false,
-                wake: record::wakes(&event),
+                wake: is_news || record::wakes(&event),
                 source,
                 event,
             })
             .collect();
+
+        self.is_woken = self.is_woken || records.iter().any(|record| record.wake);
 
         self.buffer.extend(
             records
@@ -412,7 +478,7 @@ impl Ledger {
             .map(|event| (key.clone(), event))
             .collect();
 
-        let records = self.issue(events);
+        let records = self.issue(events, false);
 
         self.queued.push(Entry {
             records,
@@ -420,14 +486,110 @@ impl Ledger {
         });
     }
 
-    /// Takes in a run event about `key`, to save its `seq` and then write it.
-    fn take_report(&mut self, key: &str, event: &RunEvent) {
-        let records = self.issue(vec![(key.to_owned(), event.to_value())]);
+    /// Takes in `report`, if any, about `key`, to save its `seq`, and that the caller has been
+    /// told if it's news, and then write it.
+    fn write_report(&mut self, key: &str, report: Option<Report>) {
+        let Some(Report { event, wake }) = report else {
+            return;
+        };
+
+        let now = self.now();
+        let records = self.issue(vec![(key.to_owned(), event.to_value())], wake);
+
+        if wake
+            && let Some(record) = records.first()
+            && let Some(health) = self.health.get_mut(key)
+        {
+            health.told(&event, record.seq, now);
+        }
 
         self.queued.push(Entry {
             records,
             source: None,
         });
+    }
+
+    /// Takes in a run event about `key`, to write now, or for a failure that's news too soon,
+    /// once it may wake the caller.
+    fn take_report(&mut self, key: &str, event: RunEvent) {
+        let now = self.now();
+
+        let report = match self.health.get_mut(key) {
+            Some(health) => health.take(event, now),
+            None => Some(Report { event, wake: false }),
+        };
+
+        self.write_report(key, report);
+    }
+
+    /// Takes in that a read of the source `key`, which it follows, failed, as `error` says.
+    fn take_failing(&mut self, key: &str, error: String) {
+        let now = self.now();
+
+        let report = self
+            .health
+            .get_mut(key)
+            .and_then(|health| health.take_failing(error, now));
+
+        self.write_report(key, report);
+    }
+
+    /// Takes in that the source `key` works. If it was broken, the state file is saved at
+    /// once, so that its next failure is news to the next run too.
+    fn take_up(&mut self, key: &str) {
+        let was_broken = self.health.get_mut(key).is_some_and(Health::take_up);
+
+        self.is_unsaved |= was_broken;
+    }
+
+    /// `source`'s next step to wait on, following it while it's broken.
+    fn resume(&self, key: String, mut source: BoxSource) -> Pending {
+        if self.health.get(&key).is_some_and(Health::is_broken) {
+            source.follow();
+        }
+
+        pend(key, source)
+    }
+
+    /// Takes in every failure that has become news, and notes whether how long an outage has
+    /// lasted is due to be saved.
+    fn review(&mut self) {
+        let now = self.now();
+
+        let news: Vec<(String, Report)> = self
+            .health
+            .iter_mut()
+            .filter_map(|(key, health)| Some((key.clone(), health.review(now)?)))
+            .collect();
+
+        for (key, report) in news {
+            self.write_report(&key, Some(report));
+        }
+
+        self.is_unsaved |= self
+            .checkpoint_due(now)
+            .is_some_and(|due| due <= now.instant);
+    }
+
+    /// When how long an outage has lasted is next to be saved, if one is being counted.
+    fn checkpoint_due(&self, now: Now) -> Option<Instant> {
+        self.health
+            .values()
+            .any(|health| health.is_counting(now.instant))
+            .then(|| self.saved_at + health::CHECK_EVERY)
+    }
+
+    /// When to [`Self::review`] next, if nothing else happens first, or `None` if there's no
+    /// need. A checkpoint that waits for the save in flight goes out as that lands.
+    fn next_review(&self) -> Option<Instant> {
+        let now = self.now();
+        let checkpoint = self.checkpoint_due(now).filter(|_due| !self.is_unsaved);
+
+        self.health
+            .values()
+            .filter_map(|health| Some(now.instant + health.next_review(now)?))
+            .chain(checkpoint)
+            .min()
     }
 
     fn is_saving(&self) -> bool {
@@ -436,15 +598,17 @@ impl Ledger {
 
     /// Whether everything it has taken in is saved and handed out.
     fn is_settled(&self) -> bool {
-        self.saving.is_none() && self.queued.is_empty()
+        self.saving.is_none() && self.queued.is_empty() && !self.is_unsaved
     }
 
     /// Starts saving the state as it stands, carrying what it has taken in, unless a save is
     /// in flight already or there's nothing new to save.
     fn start(&mut self) {
-        if self.saving.is_none() && !self.queued.is_empty() {
+        if self.saving.is_none() && (!self.queued.is_empty() || self.is_unsaved) {
             self.saving = Some(save(self.saver.take(), self.snapshot()));
             self.carried = std::mem::take(&mut self.queued);
+            self.is_unsaved = false;
+            self.saved_at = Instant::now();
         }
     }
 
@@ -471,7 +635,7 @@ impl Ledger {
                 let message = panic_message(payload.as_ref());
 
                 tracing::error!("source {key} {message}");
-                self.take_report(&key, &failure(message));
+                self.take_report(&key, RunEvent::source_failed(message));
 
                 None
             }
@@ -528,6 +692,24 @@ impl Ledger {
         Ok(())
     }
 
+    /// Saves and hands out everything it has taken in, as the run departs, and then every
+    /// failure still held, without waking the caller, so that a run always says what's broken.
+    async fn depart(&mut self) -> Result<(), RunError> {
+        self.flush().await?;
+
+        let held: Vec<(String, Report)> = self
+            .health
+            .iter_mut()
+            .filter_map(|(key, health)| Some((key.clone(), health.release()?)))
+            .collect();
+
+        for (key, report) in held {
+            self.write_report(&key, Some(report));
+        }
+
+        self.flush().await
+    }
+
     /// Drops what it has taken in and not saved, with the sources it holds, which then treat
     /// their updates as unsaved.
     fn discard(&mut self) {
@@ -559,7 +741,7 @@ impl Ledger {
                 }
             }
 
-            let records = self.issue(reports);
+            let records = self.issue(reports, false);
 
             self.queued.push(Entry {
                 records,
@@ -586,10 +768,34 @@ impl Ledger {
         }
     }
 
+    /// The failures as the final save keeps them: under `ack: exit`, with each that this run
+    /// told the caller of acknowledged.
+    fn final_failures(&self) -> BTreeMap<String, Failure> {
+        let first_told = self.loaded.next_seq.unwrap_or_default();
+
+        self.kept_failures()
+            .into_iter()
+            .map(|(key, failure)| {
+                let is_told_now = failure.unacknowledged.is_some_and(|seq| seq >= first_told);
+
+                let failure = match (self.ack, is_told_now) {
+                    (Ack::Exit, true) => Failure {
+                        unacknowledged: None,
+                        ..failure
+                    },
+                    (Ack::Exit, false) | (Ack::Explicit, _) => failure,
+                };
+
+                (key, failure)
+            })
+            .collect()
+    }
+
     /// Ends the run normally, once every record is written, with its final save.
     async fn finish(&mut self) -> Result<StateFile, RunError> {
         let state = StateFile {
             buffer: self.final_buffer(),
+            failures: self.final_failures(),
             ..self.snapshot()
         };
 
@@ -606,9 +812,9 @@ enum Departure {
     Stopped,
 }
 
-/// Takes in one source's step: an update, holding the source until it's saved, or a report
-/// of the source down or failed. Returns the source's next step to wait on, if it goes on at
-/// once.
+/// Takes in one source's step: an update, holding the source until it's saved, a report of
+/// the source down or failed, or how its last read went. Returns the source's next step to
+/// wait on, if it goes on at once.
 fn take(ledger: &mut Ledger, key: String, source: BoxSource, step: StepResult) -> Option<Pending> {
     match step {
         Ok(Ok(Step::Update(update))) => {
@@ -617,22 +823,26 @@ fn take(ledger: &mut Ledger, key: String, source: BoxSource, step: StepResult) -
             None
         }
         Ok(Ok(Step::Down(error))) => {
-            let down = RunEvent::SourceDown {
-                id: failure_id(),
-                time: Time::now(),
-                error,
-            };
+            ledger.take_report(&key, RunEvent::source_down(error));
 
-            ledger.take_report(&key, &down);
+            Some(ledger.resume(key, source))
+        }
+        Ok(Ok(Step::Failing(error))) => {
+            ledger.take_failing(&key, error);
 
-            Some(pend(key, source))
+            Some(ledger.resume(key, source))
+        }
+        Ok(Ok(Step::Up)) => {
+            ledger.take_up(&key);
+
+            Some(ledger.resume(key, source))
         }
         Ok(Ok(Step::Done)) => None,
         Ok(Err(error)) => {
             let message = source::chain(&error);
 
             tracing::error!("source {key} failed: {message}");
-            ledger.take_report(&key, &failure(message));
+            ledger.take_report(&key, RunEvent::source_failed(message));
 
             None
         }
@@ -640,7 +850,7 @@ fn take(ledger: &mut Ledger, key: String, source: BoxSource, step: StepResult) -
             let message = panic_message(payload.as_ref());
 
             tracing::error!("source {key} {message}");
-            ledger.take_report(&key, &failure(message));
+            ledger.take_report(&key, RunEvent::source_failed(message));
 
             None
         }
@@ -655,9 +865,18 @@ pub(crate) async fn next_report(reports: &mut SelectAll<Reports>) -> (String, Ru
     }
 }
 
-/// Selects over `sources` until the run departs: up to the quiet timeout for an update with
-/// events, then exactly the linger more, counted from that update, or from the start if the
-/// caller is woken already. If every source ends first, it still lasts the quiet timeout.
+/// Waits until `due`, or with none, forever.
+async fn wait_until(due: Option<Instant>) {
+    match due {
+        Some(due) => tokio::time::sleep_until(due).await,
+        None => futures::future::pending().await,
+    }
+}
+
+/// Selects over `sources` until the run departs: up to the quiet timeout for something that
+/// wakes the caller, an update with events or a failure that's news, then exactly the linger
+/// more, counted from that, or from the start if the caller is woken already. If every source
+/// ends first, with nothing that wakes the caller, it still lasts the quiet timeout.
 /// Beside them, it takes in each of `reports` as it comes, and lands the ledger's saves,
 /// handing out what each saved. It departs once everything taken in is saved and written,
 /// and stops once the save in flight has landed.
@@ -670,7 +889,7 @@ async fn select(
 ) -> Result<Departure, RunError> {
     let mut pending: FuturesUnordered<Pending> = sources
         .into_iter()
-        .map(|(key, source)| pend(key, source))
+        .map(|(key, source)| ledger.resume(key, source))
         .collect();
 
     let mut is_open = ledger.is_woken;
@@ -682,11 +901,22 @@ async fn select(
         };
 
     loop {
+        ledger.review();
+
+        if ledger.is_woken && !is_open {
+            is_open = true;
+            deadline = Instant::now() + policy.linger;
+        }
+
         ledger.start();
 
         if pending.is_empty() && ledger.is_settled() && is_open {
+            ledger.depart().await?;
+
             break Ok(Departure::Departed);
         }
+
+        let next_review = ledger.next_review();
 
         tokio::select! {
             biased;
@@ -697,7 +927,7 @@ async fn select(
                 break Ok(Departure::Stopped);
             }
             () = tokio::time::sleep_until(deadline) => {
-                ledger.flush().await?;
+                ledger.depart().await?;
 
                 break Ok(Departure::Departed);
             }
@@ -705,22 +935,16 @@ async fn select(
                 landed?;
 
                 for (key, source) in ledger.hand_out() {
-                    pending.push(pend(key, source));
+                    pending.push(ledger.resume(key, source));
                 }
             }
-            (key, event) = next_report(&mut reports) => ledger.take_report(&key, &event),
+            (key, event) = next_report(&mut reports) => ledger.take_report(&key, event),
             Some((key, source, step)) = pending.next(), if !pending.is_empty() => {
-                let has_events = matches!(&step, Ok(Ok(Step::Update(update))) if !update.events.is_empty());
-
-                if has_events && !is_open {
-                    is_open = true;
-                    deadline = Instant::now() + policy.linger;
-                }
-
                 if let Some(resumed) = take(ledger, key, source, step) {
                     pending.push(resumed);
                 }
             }
+            () = wait_until(next_review) => {}
         }
     }
 }
@@ -772,15 +996,16 @@ pub async fn plan(
     })
 }
 
-/// Runs `run` from `state`, as [`run`] does, saving with `saver`, if given.
-async fn drive(
+/// Runs `run` from `state`, as [`run`] does, saving with `saver`, if given, by `clock`.
+pub(crate) async fn drive(
     run: Run,
     state: StateFile,
     saver: Option<Saver>,
     writer: Writer,
+    clock: Clock,
     stop: CancellationToken,
 ) -> Result<Outcome, RunError> {
-    let mut ledger = Ledger::new(&run, state, saver, writer);
+    let mut ledger = Ledger::new(&run, state, saver, writer, clock);
     let Run {
         policy,
         sources,
@@ -836,7 +1061,7 @@ pub async fn run(
 ) -> Result<Outcome, RunError> {
     let saver = store.map(|mut store| -> Saver { Box::new(move |state| store.save(state)) });
 
-    drive(run, state, saver, writer, stop).await
+    drive(run, state, saver, writer, Box::new(Time::now), stop).await
 }
 
 #[cfg(test)]
@@ -928,6 +1153,8 @@ mod tests {
         fn saved(&mut self) {
             *self.saves.lock().unwrap() += 1;
         }
+
+        fn follow(&mut self) {}
     }
 
     fn update(offset: u64, events: Vec<Value>) -> ErasedStep {
@@ -968,6 +1195,7 @@ mod tests {
             watched: vec![Watched {
                 key: KEY.to_owned(),
                 quiet_after: None,
+                start_after: None,
             }],
             sources: vec![(KEY.to_owned(), Box::new(source))],
             keep: Keep::new(),
@@ -1116,6 +1344,8 @@ mod tests {
         }
 
         fn saved(&mut self) {}
+
+        fn follow(&mut self) {}
     }
 
     #[tokio::test]
@@ -1236,6 +1466,8 @@ mod tests {
         fn saved(&mut self) {
             assert!(self.panic != Panic::InSaved, "a panic in saved");
         }
+
+        fn follow(&mut self) {}
     }
 
     /// A run of a panicking source beside a well-behaved one, and the records it wrote.
@@ -1253,6 +1485,7 @@ mod tests {
         plan.watched.push(Watched {
             key: other.clone(),
             quiet_after: None,
+            start_after: None,
         });
         plan.sources.insert(0, (other, Box::new(panicky)));
         let out = Shared::default();
@@ -1332,6 +1565,8 @@ mod tests {
 
             *self.seen.lock().unwrap() = Some((buffered, self.out.records().len()));
         }
+
+        fn follow(&mut self) {}
     }
 
     #[tokio::test]
@@ -1527,6 +1762,8 @@ mod tests {
         fn saved(&mut self) {
             *self.saves.lock().unwrap() += 1;
         }
+
+        fn follow(&mut self) {}
     }
 
     /// Whether `count` deliveries are heard within [`HOLD`].
@@ -1581,6 +1818,7 @@ mod tests {
             run.watched.push(Watched {
                 key: key.clone(),
                 quiet_after: None,
+                start_after: None,
             });
             run.sources.push((key, Box::new(source)));
             saves.push(counted);
@@ -1640,6 +1878,7 @@ mod tests {
             StateFile::default(),
             Some(saver),
             Writer::spawn(out.clone()),
+            Box::new(Time::now),
             stop,
         )
         .await

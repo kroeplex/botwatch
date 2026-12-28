@@ -28,6 +28,7 @@ pub mod gcp_iam;
 pub mod github;
 pub mod slack;
 pub mod quiet;
+pub mod health;
 pub mod state;
 pub mod writer;
 pub mod engine;

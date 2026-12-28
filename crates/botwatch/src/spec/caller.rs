@@ -295,6 +295,10 @@ impl ErasedSource for Observed {
             self.source.saved();
         }
     }
+
+    fn follow(&mut self) {
+        self.source.follow();
+    }
 }
 
 impl Drop for Observed {

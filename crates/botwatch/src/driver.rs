@@ -1,7 +1,7 @@
 //! The source driver: it turns a poller, which only polls, into a source, and owns what
 //! every polling source shares: pacing, by activity too, prompts to poll at once, the capped
 //! delay, one-pass mode, counting transient failures and outages into `botwatch.source_down`,
-//! and finding where a fresh source starts.
+//! saying when a broken source works again, and finding where a fresh source starts.
 
 use std::future::Future;
 use std::time::Duration;
@@ -203,10 +203,16 @@ struct Failures {
 
 impl Failures {
     /// Records a poll that failed with `error`, in one-pass mode if `once`, and logs it. It
-    /// returns why the source is down at the failure that makes it so, once per run of them,
-    /// and fails the source on an error that isn't transient, or in one-pass mode on one that
-    /// isn't an outage.
-    fn fail(&mut self, error: PollError, once: bool) -> Result<Option<String>, SourceError> {
+    /// returns the step that says why the source is down at the failure that makes it so, once
+    /// per run of them, and for a source the run follows, if `is_followed`, the step that says
+    /// how each other poll failed. It fails the source on an error that isn't transient, or in
+    /// one-pass mode on one that isn't an outage.
+    fn fail<S, E>(
+        &mut self,
+        error: PollError,
+        once: bool,
+        is_followed: bool,
+    ) -> Result<Option<Step<S, E>>, SourceError> {
         let (error, is_due) = match error {
             PollError::Transient(error) if !once => {
                 self.count += 1;
@@ -226,7 +232,13 @@ impl Failures {
         tracing::warn!("{message}");
         self.is_down = self.is_down || is_due;
 
-        Ok(is_newly_down.then_some(message))
+        let step = if is_newly_down {
+            Some(Step::Down(message))
+        } else {
+            is_followed.then_some(Step::Failing(message))
+        };
+
+        Ok(step)
     }
 }
 
@@ -240,6 +252,12 @@ pub struct Driver<P: Poller> {
 
     phase: Phase,
     failures: Failures,
+
+    /// Whether the run is owed word of its next poll that succeeds.
+    is_followed: bool,
+
+    /// What the poll that gave the run that word found, to deliver next.
+    ready: Option<DriverUpdate<P>>,
 
     /// Whether the poller is owed a `saved` once the run saves the last update.
     is_owed_saved: bool,
@@ -266,6 +284,8 @@ impl<P: Poller> Driver<P> {
             saved: start,
             phase: Phase::Starting,
             failures: Failures::default(),
+            is_followed: false,
+            ready: None,
             is_owed_saved: false,
             checkpointed_at: Instant::now(),
             polled_at: Instant::now(),
@@ -350,21 +370,30 @@ impl<P: Poller> Driver<P> {
     }
 
     /// The step a poll's outcome makes, if any: an update, or the failure that reports the
-    /// source down. In one-pass mode any failure but an outage fails the source.
+    /// source down, or, for a source the run follows, how the poll went, ahead of its update.
+    /// In one-pass mode any failure but an outage fails the source.
     fn step_after(
         &mut self,
         polled: Result<Option<DriverUpdate<P>>, PollError>,
     ) -> Result<Option<DriverStep<P>>, SourceError> {
-        let step = match polled {
+        match polled {
             Ok(update) => {
                 self.failures = Failures::default();
 
-                update.map(|update| self.deliver(update))
-            }
-            Err(error) => self.failures.fail(error, self.pacing.once)?.map(Step::Down),
-        };
+                let step = if std::mem::take(&mut self.is_followed) {
+                    self.ready = update;
 
-        Ok(step)
+                    Some(Step::Up)
+                } else {
+                    update.map(|update| self.deliver(update))
+                };
+
+                Ok(step)
+            }
+            Err(error) => self
+                .failures
+                .fail(error, self.pacing.once, self.is_followed),
+        }
     }
 
     /// Waits until the next poll is due: the interval after the last poll ended, or sooner
@@ -423,6 +452,10 @@ impl<P: Poller> Source for Driver<P> {
     type Event = P::Event;
 
     async fn next(&mut self) -> Next<P::State, P::Event> {
+        if let Some(update) = self.ready.take() {
+            return Ok(self.deliver(update));
+        }
+
         match self.phase {
             Phase::Starting => {
                 self.phase = match (self.is_start_polled, self.pacing.once) {
@@ -443,6 +476,10 @@ impl<P: Poller> Source for Driver<P> {
             self.is_owed_saved = false;
             self.poller.saved();
         }
+    }
+
+    fn follow(&mut self) {
+        self.is_followed = true;
     }
 }
 
@@ -501,6 +538,9 @@ pub struct Deferred<P: Poller> {
     /// Its start's run of failed tries.
     failures: Failures,
 
+    /// Whether the run follows it, which its driver is told once it's built.
+    is_followed: bool,
+
     /// Whether it makes one look, for a peek.
     once: bool,
 }
@@ -512,6 +552,7 @@ impl<P: Poller + 'static> Deferred<P> {
             building: Some(building),
             driver: None,
             failures: Failures::default(),
+            is_followed: false,
             once: pacing.once,
         }
     }
@@ -587,7 +628,7 @@ impl<P: Poller + 'static> Deferred<P> {
     }
 
     /// Builds its driver, trying again while an API its start reads is down, unless a try
-    /// reports the source down first, as the step it returns.
+    /// has something to report first, such as the source down, as the step it returns.
     async fn start(&mut self) -> Result<Option<DriverStep<P>>, SourceError> {
         let mut down = None;
 
@@ -599,11 +640,14 @@ impl<P: Poller + 'static> Deferred<P> {
             self.building = None;
 
             match built {
-                Ok(driver) => self.driver = Some(driver),
+                Ok(mut driver) => {
+                    driver.is_followed = self.is_followed;
+                    self.driver = Some(driver);
+                }
                 Err(Unstarted::Failed(error)) => return Err(error),
                 Err(Unstarted::Down { error, again }) => {
                     self.building = Some(again);
-                    down = self.failures.fail(error, self.once)?.map(Step::Down);
+                    down = self.failures.fail(error, self.once, self.is_followed)?;
                 }
             }
         }
@@ -630,6 +674,13 @@ impl<P: Poller + 'static> Source for Deferred<P> {
     fn saved(&mut self) {
         if let Some(driver) = self.driver.as_mut() {
             driver.saved();
+        }
+    }
+
+    fn follow(&mut self) {
+        match self.driver.as_mut() {
+            Some(driver) => driver.follow(),
+            None => self.is_followed = true,
         }
     }
 }
@@ -913,6 +964,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn next_says_how_a_followed_sources_polls_go_until_one_succeeds() {
+        let script = vec![
+            Err(Failure::Transient),
+            Err(Failure::SharedDown),
+            Err(Failure::Down),
+            Err(Failure::Down),
+            Ok(1),
+            Err(Failure::Transient),
+            Ok(1),
+        ];
+        let mut driver = driver(script, Duration::ZERO, false);
+        driver.follow();
+        next_update(&mut driver).await;
+
+        let mut steps = Vec::new();
+
+        for _ in 0..5 {
+            steps.push(driver.next().await.unwrap());
+        }
+
+        let recovered = next_update(&mut driver).await;
+        let unfollowed = next_update(&mut driver).await;
+
+        assert_eq!(
+            steps,
+            [
+                Step::Failing("exit status 1".to_owned()),
+                Step::Failing("HTTP 502, after 5 retries".to_owned()),
+                Step::Down("HTTP 503, after 5 retries".to_owned()),
+                Step::Failing("HTTP 503, after 5 retries".to_owned()),
+                Step::Up,
+            ]
+        );
+        assert_eq!(recovered.events, vec![0]);
+        assert_eq!(unfollowed.events, vec![1]);
+    }
+
+    #[tokio::test]
+    async fn next_says_a_followed_source_works_when_its_poll_finds_nothing_new() {
+        let mut driver = driver(vec![Ok(0), Ok(1)], Duration::ZERO, false);
+        driver.follow();
+        next_update(&mut driver).await;
+
+        let up = driver.next().await.unwrap();
+        let found = next_update(&mut driver).await;
+
+        assert_eq!(up, Step::Up);
+        assert_eq!(found.events, vec![0]);
+    }
+
+    #[tokio::test]
     async fn next_polls_again_after_an_outage_in_one_pass_mode() {
         let script = vec![Err(Failure::Down), Err(Failure::SharedDown), Ok(1)];
         let mut driver = driver(script, Duration::ZERO, true);
@@ -1053,6 +1155,24 @@ mod tests {
         assert_eq!(down, Step::Down("HTTP 503, after 5 retries".to_owned()));
         assert_eq!(start, Step::Update(Update::checkpoint(count(5))));
         assert_eq!(started.elapsed(), Duration::from_secs(120));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn retrying_says_how_a_followed_sources_start_goes_and_then_its_polls() {
+        let mut source = retrying(vec![Err(Failure::Down), Err(Failure::Down), Ok(5)], false);
+        source.follow();
+
+        let down = source.next().await.unwrap();
+        let failing = source.next().await.unwrap();
+        let start = source.next().await.unwrap();
+        source.saved();
+        let up = source.next().await.unwrap();
+
+        let error = "HTTP 503, after 5 retries".to_owned();
+        assert_eq!(down, Step::Down(error.clone()));
+        assert_eq!(failing, Step::Failing(error));
+        assert_eq!(start, Step::Update(Update::checkpoint(count(5))));
+        assert_eq!(up, Step::Up);
     }
 
     #[tokio::test(start_paused = true)]

@@ -27,6 +27,27 @@ fn identities(records: &[Record]) -> Vec<(Option<u64>, &str, &serde_json::Value)
         .collect()
 }
 
+/// Configures a file source that fails, as its path is a directory, beside one that works,
+/// waiting up to `quiet_timeout` for an event.
+fn configure_a_broken_source(harness: &Harness, quiet_timeout: &str) {
+    let directory = harness.path("directory");
+    std::fs::create_dir_all(&directory).expect("creating a directory");
+    let log = harness.write("log.jsonl", "");
+
+    harness.configure(&config::watching(
+        &[config::file_from_start(&directory), config::file(&log)],
+        quiet_timeout,
+    ));
+}
+
+/// Each record's type, and whether it woke the caller.
+fn kinds_and_wakes(records: &[Record]) -> Vec<(&str, bool)> {
+    records
+        .iter()
+        .map(|record| (record.kind(), record.wake))
+        .collect()
+}
+
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn run_prints_each_new_record_with_its_seq_source_and_event() {
@@ -129,23 +150,94 @@ fn run_ends_at_the_quiet_timeout_when_nothing_happens() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
-fn run_ends_at_the_quiet_timeout_when_every_source_has_failed() {
+fn run_ends_after_its_linger_when_a_source_fails() {
     Harness::test(|harness| {
-        std::fs::create_dir(harness.path("directory")).expect("creating a directory");
-        let source = config::file_from_start(&harness.path("directory"));
-
-        harness.configure(&config::watching(&[source], config::ASLEEP));
+        configure_a_broken_source(harness, config::AWAKE);
 
         let finished = harness.watch(&[]);
 
         finished.assert_code(0);
-        let kinds: Vec<_> = finished
-            .records()
-            .iter()
-            .map(|record| record.kind().to_owned())
-            .collect();
+        assert_eq!(
+            kinds_and_wakes(&finished.records()),
+            [("botwatch.source_failed", true)]
+        );
+    });
+}
 
-        assert_eq!(kinds, ["botwatch.source_failed"]);
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn run_lasts_its_quiet_timeout_once_a_failure_is_acknowledged() {
+    Harness::test(|harness| {
+        configure_a_broken_source(harness, config::AWAKE);
+        let told = harness.watch(&[]).records();
+        configure_a_broken_source(harness, config::ASLEEP);
+
+        let finished = harness.watch(&["--ack", &told[0].seq().to_string()]);
+
+        finished.assert_code(0);
+        assert_eq!(
+            kinds_and_wakes(&finished.records()),
+            [("botwatch.source_failed", false)]
+        );
+        assert!(finished.elapsed >= config::ASLEEP_FOR);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn run_after_a_killed_one_tells_the_caller_of_a_failure_again_once() {
+    Harness::test(|harness| {
+        configure_a_broken_source(harness, config::AWAKE);
+        let mut edited = harness.yaml(CONFIG);
+        edited["linger"] = serde_json::json!(config::AWAKE);
+        harness.configure(&edited);
+        let mut killed = harness.start_watch(&[]);
+        let first = killed.next_record();
+        killed.signal(Signal::SIGKILL);
+        killed.wait().assert_code(137);
+        configure_a_broken_source(harness, config::ASLEEP);
+
+        let second = harness.watch(&[]).records();
+        let third = harness.watch(&[]).records();
+
+        assert!(first.wake);
+        assert_eq!(kinds_and_wakes(&second), [("botwatch.source_failed", true)]);
+        assert_eq!(kinds_and_wakes(&third), [("botwatch.source_failed", false)]);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn run_after_a_killed_one_says_nothing_of_a_source_that_works_again() {
+    Harness::test(|harness| {
+        configure_a_broken_source(harness, config::AWAKE);
+        harness.watch(&[]);
+        std::fs::remove_dir(harness.path("directory")).expect("removing the directory");
+        harness.write("directory", "");
+        let mut edited = harness.yaml(CONFIG);
+        edited["quiet_timeout"] = serde_json::json!(config::ASLEEP);
+        harness.configure(&edited);
+
+        let finished = harness.watch(&[]);
+
+        finished.assert_code(0);
+        assert_eq!(finished.records(), []);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn run_without_a_state_file_waits_out_a_failure() {
+    Harness::test(|harness| {
+        configure_a_broken_source(harness, config::ASLEEP);
+
+        let finished = harness.run(&["run", "--config", CONFIG]);
+
+        finished.assert_code(0);
+        assert_eq!(
+            kinds_and_wakes(&finished.records()),
+            [("botwatch.source_failed", false)]
+        );
         assert!(finished.elapsed >= config::ASLEEP_FOR);
     });
 }

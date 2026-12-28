@@ -216,11 +216,11 @@ fn git_fails_on_a_missing_repository() {
     Harness::test(|harness| {
         let watched = source(&harness.path("no-such-repo"), MAIN);
 
-        let records = report(harness, &watched, config::ASLEEP);
+        let records = report(harness, &watched, config::AWAKE);
 
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].kind(), "botwatch.source_failed");
-        assert!(!records[0].wake);
+        assert!(records[0].wake);
         assert!(records[0].event["error"].is_string());
     });
 }

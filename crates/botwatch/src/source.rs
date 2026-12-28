@@ -45,6 +45,14 @@ pub enum Step<S, E> {
     /// The run reports it as `botwatch.source_down`. Coming back up writes nothing.
     Down(String),
 
+    /// A read failed, as the text says, short of taking the source down, or once it's down
+    /// already. Only a source the run [follows](Source::follow) says so.
+    Failing(String),
+
+    /// A read succeeded, whether or not it found anything new. Only a source the run
+    /// [follows](Source::follow) says so, once, before any update that read makes.
+    Up,
+
     /// A one-pass source has made its look.
     Done,
 }
@@ -96,6 +104,12 @@ pub trait Source: Send {
 
     /// Tells the source that the run has saved the update it last delivered.
     fn saved(&mut self);
+
+    /// Asks a source that's broken, as far as the run knows, to say how its reads go from
+    /// here: [`Step::Failing`] for each that fails, unless that's [`Step::Down`] or fails the
+    /// source, until the first that succeeds, [`Step::Up`]. Without that `Up`, the run would
+    /// take the source's next failure for the one it knows of.
+    fn follow(&mut self);
 }
 
 /// A step with its state and events as JSON values, as the engine handles them.
@@ -109,6 +123,9 @@ pub trait ErasedSource: Send {
 
     /// As [`Source::saved`].
     fn saved(&mut self);
+
+    /// As [`Source::follow`].
+    fn follow(&mut self);
 }
 
 /// A source the engine selects over.
@@ -148,6 +165,8 @@ fn erase_step<S: Serialize, E: Serialize>(
             })
         }
         Step::Down(error) => Step::Down(error),
+        Step::Failing(error) => Step::Failing(error),
+        Step::Up => Step::Up,
         Step::Done => Step::Done,
     };
 
@@ -165,6 +184,10 @@ impl<S: Source> ErasedSource for Erased<S> {
 
     fn saved(&mut self) {
         self.source.saved();
+    }
+
+    fn follow(&mut self) {
+        self.source.follow();
     }
 }
 
@@ -222,6 +245,8 @@ mod tests {
         }
 
         fn saved(&mut self) {}
+
+        fn follow(&mut self) {}
     }
 
     #[tokio::test]

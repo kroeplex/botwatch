@@ -1004,12 +1004,12 @@ fn github_fails_on_a_pull_request_github_does_not_have() {
             &repo_path(&format!("pulls/{PULL}")),
             Response::json(&not_found).with_status(404),
         );
-        let records = report(harness, &source(), config::ASLEEP);
+        let records = report(harness, &source(), config::AWAKE);
 
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].kind(), "botwatch.source_failed");
         assert_eq!(records[0].source, KEY);
-        assert!(!records[0].wake);
+        assert!(records[0].wake);
         assert!(records[0].event["error"].is_string());
     });
 }

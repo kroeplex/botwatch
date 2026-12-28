@@ -1,5 +1,5 @@
-//! The state file: how far each source has got, when each was last active, and the events
-//! written but not yet acknowledged, kept between runs, under the `version` of its format; the
+//! The state file: how far each source has got, when each was last active, which are broken,
+//! and the events written but not yet acknowledged, kept between runs, under the `version` of its format; the
 //! store that saves it once the file is unchanged since the run last read or wrote it, and
 //! migrates a file 0.x wrote; and the lock on it that one run holds.
 
@@ -22,6 +22,7 @@ use serde_json::Map;
 use serde_json::Value;
 
 use crate::files;
+use crate::health::Failure;
 use crate::quiet::Activity;
 use crate::yaml;
 use crate::yaml::YamlError;
@@ -75,7 +76,7 @@ pub struct Buffered {
 }
 
 /// What a run hands the next: each configured source's latest state, when each was last
-/// active, and every event written and not yet acknowledged.
+/// active, which are broken, and every event written and not yet acknowledged.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StateFile {
@@ -85,6 +86,11 @@ pub struct StateFile {
 
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub active: BTreeMap<String, Activity>,
+
+    /// The failures of each source that's broken, or was within the hour, by key. Absent
+    /// while there are none, so that a botwatch from before it still reads the file.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub failures: BTreeMap<String, Failure>,
 
     /// Every event written and not yet acknowledged, in print order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -232,7 +238,8 @@ impl StateFile {
         self.next_seq.is_some_and(|next_seq| seq < next_seq)
     }
 
-    /// This state without the buffered events up to and including `seq`.
+    /// This state without the buffered events up to and including `seq`, and with every
+    /// failure up to it acknowledged.
     pub fn acknowledge(&self, seq: u64) -> Self {
         let buffer = self
             .buffer
@@ -241,8 +248,15 @@ impl StateFile {
             .cloned()
             .collect();
 
+        let failures = self
+            .failures
+            .iter()
+            .map(|(key, failure)| (key.clone(), failure.acknowledge(seq)))
+            .collect();
+
         Self {
             buffer,
+            failures,
             ..self.clone()
         }
     }

@@ -117,6 +117,11 @@ impl SourceConfig {
         &self.settings
     }
 
+    /// Its `start_after`, as written, if it has one.
+    pub fn start_after(&self) -> Option<&Value> {
+        self.settings.get("start_after")
+    }
+
     /// Its settings read as `T`, as its type reads them.
     pub fn read<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
         serde_json::from_value(Value::Object(self.settings.clone()))

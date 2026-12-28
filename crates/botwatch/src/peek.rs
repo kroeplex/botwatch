@@ -179,18 +179,13 @@ impl Look {
 }
 
 fn failed(error: String) -> Value {
-    RunEvent::SourceFailed {
-        id: engine::failure_id(),
-        time: Time::now(),
-        error,
-    }
-    .to_value()
+    RunEvent::source_failed(error).to_value()
 }
 
 fn unchecked(reason: UncheckedReason) -> Value {
     let event = SourceUnchecked {
         kind: SOURCE_UNCHECKED,
-        id: engine::failure_id(),
+        id: record::failure_id(),
         time: Time::now(),
         reason,
     };
@@ -231,16 +226,12 @@ fn handle(
             None
         }
         Ok(Ok(Step::Down(error))) => {
-            let down = RunEvent::SourceDown {
-                id: engine::failure_id(),
-                time: Time::now(),
-                error,
-            };
-
-            look.report(key, down.to_value());
+            look.report(key, RunEvent::source_down(error).to_value());
 
             Some(source)
         }
+        // Only a source that's followed says so, and a peek follows none.
+        Ok(Ok(Step::Failing(_) | Step::Up)) => Some(source),
         Ok(Ok(Step::Done)) => None,
         Ok(Err(error)) => {
             match unchecked_reason(&error) {
@@ -453,6 +444,10 @@ mod tests {
 
         fn saved(&mut self) {
             panic!("a peek told a source it was saved");
+        }
+
+        fn follow(&mut self) {
+            panic!("a peek followed a source");
         }
     }
 

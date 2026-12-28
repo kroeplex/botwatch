@@ -19,7 +19,6 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::engine;
 use crate::gcp::MAX_AUTH_FAILURES;
 use crate::pubsub::api::NewSubscription;
 use crate::pubsub::api::PubSubApi;
@@ -102,18 +101,11 @@ impl Outage {
     /// The source key it's written under, and its event.
     pub fn into_event(self) -> (String, RunEvent) {
         match self {
-            Self::Source { key, error } => (
-                key,
-                RunEvent::SourceDown {
-                    id: engine::failure_id(),
-                    time: Time::now(),
-                    error,
-                },
-            ),
+            Self::Source { key, error } => (key, RunEvent::source_down(error)),
             Self::Doorbell { error } => (
                 record::DOORBELL_KEY.to_owned(),
                 RunEvent::DoorbellFailed {
-                    id: engine::failure_id(),
+                    id: record::failure_id(),
                     time: Time::now(),
                     error,
                 },
@@ -238,6 +230,12 @@ struct FeedState {
 
     is_closed: bool,
 
+    /// Whether its source is owed word of the next pull that succeeds, even an empty one.
+    is_followed: bool,
+
+    /// Whether that pull has succeeded, until the source asks.
+    is_up: bool,
+
     /// Whether a pull request is in flight, as opposed to waiting to try again.
     is_requesting: bool,
 
@@ -329,7 +327,13 @@ impl FeedShared {
 
     fn go_down(&self, error: String) {
         tracing::warn!("subscription {} is down: {error}", self.subscription);
-        self.lock().is_down = true;
+
+        let mut state = self.lock();
+        state.is_down = true;
+
+        // The run can't ask a source to follow its feed while it waits for a pull.
+        state.is_followed = self.mode == Mode::Report;
+        drop(state);
 
         (self.on_down)(error);
     }
@@ -578,7 +582,8 @@ impl FeedShared {
 
     /// Pulls until a pull succeeds, and `until_any`, until it gets messages, and leases them.
     /// While up, a pull that fails is tried again, and once pulls have failed for
-    /// [`DOWN_AFTER`], the feed is down, and reopens with backoff.
+    /// [`DOWN_AFTER`], the feed is down, and reopens with backoff. A feed that's followed takes
+    /// the first pull that succeeds, answered at once, so that its source hears of it.
     async fn pull_some(
         self: Arc<Self>,
         until_any: bool,
@@ -594,6 +599,7 @@ impl FeedShared {
             }
 
             let started = Instant::now();
+            let until_any = until_any && !self.lock().is_followed;
 
             match self.request_pull(until_any).await {
                 Err(error) if self.is_lasting(&error) => return Err(error),
@@ -608,6 +614,7 @@ impl FeedShared {
                     let mut state = self.lock();
                     state.unauthorized = 0;
                     state.next_backoff = None;
+                    state.is_up |= std::mem::take(&mut state.is_followed);
                     drop(state);
 
                     failing.end();
@@ -768,6 +775,17 @@ impl Feed {
     /// Acknowledges messages in the background, never waiting.
     pub fn acknowledge(&self, ack_ids: Vec<String>) {
         self.shared.acknowledge(ack_ids);
+    }
+
+    /// Asks for word of the next pull that succeeds, which [`Self::pull`] then returns with
+    /// even if it's empty, and [`Self::take_up`] gives. A feed that goes down asks by itself.
+    pub fn follow(&self) {
+        self.shared.lock().is_followed = true;
+    }
+
+    /// Whether the pull asked for with [`Self::follow`] has succeeded, saying so once.
+    pub fn take_up(&self) -> bool {
+        std::mem::take(&mut self.shared.lock().is_up)
     }
 
     /// Whether it holds as many messages leased as it may.

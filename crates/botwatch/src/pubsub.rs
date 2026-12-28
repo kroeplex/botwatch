@@ -511,6 +511,9 @@ struct PubsubSource {
 
     held: Vec<Held>,
 
+    /// What the pull that showed the subscription working again found, to deliver next.
+    ready: Option<Update<PubsubState, PubsubEvent>>,
+
     /// The ack IDs of the messages last reported, acknowledged once the run saves them.
     owed: Vec<String>,
 }
@@ -562,8 +565,15 @@ impl PubsubSource {
         loop {
             let wait = find_wait(&saved, &self.held, self.delay, Time::now());
             let messages = self.feed.pull(wait, true).await.map_err(fail)?;
+            let update = self.take(messages, &saved);
 
-            if let Some(update) = self.take(messages, &saved) {
+            if self.feed.take_up() {
+                self.ready = update;
+
+                break Ok(Step::Up);
+            }
+
+            if let Some(update) = update {
                 break Ok(self.deliver(update));
             }
         }
@@ -629,6 +639,10 @@ impl PubsubSource {
     }
 
     async fn step(&mut self) -> Next<PubsubState, PubsubEvent> {
+        if let Some(update) = self.ready.take() {
+            return Ok(self.deliver(update));
+        }
+
         match (self.phase, self.saved.clone()) {
             (Phase::Starting, _) | (_, None) => self.start().await,
             (Phase::Opening, Some(saved)) => {
@@ -660,6 +674,10 @@ impl Source for PubsubSource {
         let owed = std::mem::take(&mut self.owed);
 
         self.feed.acknowledge(owed);
+    }
+
+    fn follow(&mut self) {
+        self.feed.follow();
     }
 }
 
@@ -733,6 +751,7 @@ impl PubsubConfig {
             saved: start,
             opened: Time::now(),
             held: Vec::new(),
+            ready: None,
             owed: Vec::new(),
         };
 
@@ -1224,6 +1243,66 @@ mod tests {
         assert_eq!(reported.events.len(), 1);
         assert_eq!(before, Vec::<String>::new());
         assert_eq!(fake.state().acked, ["ack-1", "ack-1.1"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn watch_says_a_followed_source_works_once_a_pull_succeeds_even_an_empty_one() {
+        let fake = FakePubSub::new();
+        let (_engine, mut quiet) = source(&fake, serde_json::json!({}), None, false);
+        let (_other_engine, mut busy) = source(&fake, serde_json::json!({}), None, false);
+        quiet.follow();
+        busy.follow();
+
+        update(step(&mut quiet).await);
+        let empty = step(&mut quiet).await;
+        drop(quiet);
+        update(step(&mut busy).await);
+        fake.publish(b"new", &[]);
+        let full = step(&mut busy).await;
+        let reported = update(step(&mut busy).await);
+
+        assert_eq!(empty, Step::Up);
+        assert_eq!(full, Step::Up);
+        assert_eq!(data(&reported.events), ["new"]);
+    }
+
+    /// The subscription opens, which doesn't show that it can be pulled from.
+    #[tokio::test(start_paused = true)]
+    async fn watch_never_says_a_source_works_that_cannot_be_pulled_from() {
+        let fake = FakePubSub::new();
+        let (_engine, mut source) = source(&fake, serde_json::json!({}), None, false);
+        source.follow();
+        update(step(&mut source).await);
+        fake.state().failure = PubSubError::Status {
+            status: 403,
+            message: "HTTP 403: denied".to_owned(),
+        };
+        fake.state().fail_verbs = Some(vec![Verb::Pull]);
+        fake.state().failing = true;
+
+        let failed = failure(source.next().await);
+
+        assert_eq!(failed.status(), Some(403));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn watch_says_a_source_works_after_it_went_down_unasked() {
+        let fake = FakePubSub::new();
+        let (engine, mut outages) = Engine::new(fake.clone());
+        let mut source = config(serde_json::json!({}))
+            .watch(&engine, None, policy(false))
+            .unwrap();
+        update(step(&mut source).await);
+        fake.state().failing = true;
+
+        let watching = tokio::spawn(async move { step(&mut source).await });
+        tokio::time::sleep(engine::DOWN_AFTER + Duration::from_secs(5)).await;
+        let outage = outages.try_recv();
+        fake.state().failing = false;
+        let recovered = watching.await.unwrap();
+
+        assert!(outage.is_ok());
+        assert_eq!(recovered, Step::Up);
     }
 
     #[tokio::test(start_paused = true)]

@@ -320,7 +320,9 @@ fn gcp_iam_fails_on_a_403_or_404() {
         google
             .iam
             .serve(BUCKET_POLICY, google_error(404, "NOT_FOUND"));
-        harness.configure(&config::watching(&sources, config::ASLEEP));
+        let mut watching = config::watching(&sources, config::AWAKE);
+        watching["linger"] = serde_json::json!(config::AWAKE);
+        harness.configure(&watching);
         let finished = harness.watch(&[]);
 
         finished.assert_code(0);
@@ -333,7 +335,7 @@ fn gcp_iam_fails_on_a_403_or_404() {
                 ("botwatch.source_failed", PROJECT_KEY),
             ],
         );
-        assert!(records.iter().all(|record| !record.wake));
+        assert!(records.iter().all(|record| record.wake));
     });
 }
 
