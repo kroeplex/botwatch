@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="620" height="375" viewBox="0 0 480 290" role="img" aria-labelledby="title">
+  <title id="title">An event survives a crash</title>
+  <style>
+    :root { --bg: #f5f7f9; --panel: #ffffff; --ink: #1c2935; --muted: #586878; --line: #c3ced8; --watch: #0b6b62; --watch-soft: #cfe9e5; --wake: #b45309; --wake-text: #92400e; --wake-soft: #fbe3bd; --idle: #dde4ea; --bad: #b3372a; --bad-soft: #f8d9d4; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #18222b; --panel: #111920; --ink: #e3eaf0; --muted: #9aabba; --line: #3d4e5c; --watch: #6fd3c6; --watch-soft: #1f4a48; --wake: #f0b04e; --wake-text: #f0b04e; --wake-soft: #59401a; --idle: #2a3843; --bad: #f08d80; --bad-soft: #55302c; }
+    }
+    text { font: 14px system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
+    .title { font-size: 15px; font-weight: 650; }
+    .note { fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
+    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+    .watch { fill: var(--watch); }
+    .wake { fill: var(--wake-text); }
+    .bad { fill: var(--bad); }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+  </style>
+  <rect width="480" height="290" rx="12" fill="var(--bg)"/>
+
+  <!-- When the event goes into the tray, and when it's taken out. -->
+  <path d="M100 74V222M366 74V222" stroke="var(--wake)" stroke-width="1.500" stroke-dasharray="3 4"/>
+
+  <text class="title mid" x="84" y="36">Run 1</text>
+  <rect x="28" y="50" width="72" height="24" rx="4" fill="var(--watch-soft)"/>
+  <rect x="100" y="50" width="40" height="24" rx="4" fill="var(--wake-soft)"/>
+  <text class="mid watch" x="62" y="67">waits</text>
+  <circle cx="100" cy="62" r="6" fill="var(--wake)"/>
+  <path d="M140 46V78" stroke="var(--ink)" stroke-width="2"/>
+  <text class="wake end" x="92" y="98">prints an</text>
+  <text class="wake end" x="92" y="116">event</text>
+
+  <text class="title mid" x="243" y="36">Run 2</text>
+  <rect x="208" y="50" width="70" height="24" rx="4" fill="var(--wake-soft)"/>
+  <circle cx="208" cy="62" r="6" fill="var(--wake)"/>
+  <path d="M278 46V78" stroke="var(--ink)" stroke-width="2"/>
+  <text class="wake mid" x="243" y="98">prints it</text>
+  <text class="wake mid" x="243" y="116">again</text>
+
+  <text class="title mid" x="409" y="36">Run 3</text>
+  <rect x="366" y="50" width="86" height="24" rx="4" fill="var(--watch-soft)"/>
+  <text class="mid watch" x="409" y="67">waits</text>
+  <text x="376" y="98"><tspan class="code watch">--ack</tspan></text>
+  <text class="watch" x="376" y="116">clears it</text>
+
+  <rect x="144" y="136" width="60" height="24" rx="4" fill="var(--bad-soft)" stroke="var(--bad)"/>
+  <path d="M168 142l12 12m0 -12l-12 12" stroke="var(--bad)" stroke-width="2"/>
+  <text class="bad mid" x="174" y="180">agent crashes</text>
+  <rect x="282" y="136" width="80" height="24" rx="4" fill="var(--wake)"/>
+  <text class="wake mid" x="322" y="180">agent acts</text>
+
+  <rect x="28" y="222" width="424" height="28" rx="4" fill="var(--idle)"/>
+  <rect x="100" y="222" width="266" height="28" fill="var(--wake-soft)" stroke="var(--wake)"/>
+  <text class="mid" x="233" y="241">the event</text>
+  <text class="mid" x="409" y="241">empty</text>
+  <text class="note" x="28" y="272">The tray, in the state file</text>
+</svg>

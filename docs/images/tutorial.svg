@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="620" height="545" viewBox="0 0 480 422" role="img" aria-labelledby="title">
+  <title id="title">One request, from the first message to the merge</title>
+  <style>
+    :root { --bg: #f5f7f9; --panel: #ffffff; --ink: #1c2935; --muted: #586878; --line: #c3ced8; --watch: #0b6b62; --watch-soft: #cfe9e5; --wake: #b45309; --wake-text: #92400e; --wake-soft: #fbe3bd; --idle: #dde4ea; --bad: #b3372a; --bad-soft: #f8d9d4; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #18222b; --panel: #111920; --ink: #e3eaf0; --muted: #9aabba; --line: #3d4e5c; --watch: #6fd3c6; --watch-soft: #1f4a48; --wake: #f0b04e; --wake-text: #f0b04e; --wake-soft: #59401a; --idle: #2a3843; --bad: #f08d80; --bad-soft: #55302c; }
+    }
+    text { font: 14px system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
+    .title { font-size: 15px; font-weight: 650; }
+    .note { fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
+    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+    .watch { fill: var(--watch); }
+    .wake { fill: var(--wake-text); }
+    .bad { fill: var(--bad); }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+  </style>
+  <rect width="480" height="422" rx="12" fill="var(--bg)"/>
+
+  <text class="title" x="28" y="75">Slack</text>
+  <text class="title" x="28" y="125">botwatch</text>
+  <text class="title" x="28" y="205">Agent</text>
+  <path d="M118 70H452M118 200H452" stroke="var(--line)" stroke-width="2"/>
+
+  <rect x="118" y="106" width="62" height="28" rx="4" fill="var(--watch-soft)"/>
+  <rect x="312" y="106" width="140" height="28" rx="4" fill="var(--watch-soft)"/>
+  <text class="mid watch" x="149" y="125">waits</text>
+  <text class="mid watch" x="382" y="125">waits</text>
+  <text class="note" x="324" y="152">now also for the</text>
+  <text class="note" x="324" y="169">thread and the PR</text>
+
+  <path d="M180 70V186" stroke="var(--wake)" stroke-width="1.500"/>
+  <path d="M312 186V76" stroke="var(--wake)" stroke-width="1.500"/>
+  <rect x="180" y="186" width="132" height="28" rx="4" fill="var(--wake-soft)" stroke="var(--wake)" stroke-width="1.500"/>
+  <text class="mid" x="246" y="205">looks it up</text>
+  <circle cx="180" cy="70" r="6" fill="var(--wake)"/>
+  <circle cx="312" cy="70" r="5" fill="var(--bg)" stroke="var(--wake)" stroke-width="2"/>
+  <text class="mid" x="180" y="50">someone asks</text>
+  <text class="mid" x="312" y="50">it replies</text>
+
+  <path d="M28 236H452" stroke="var(--line)"/>
+  <text class="title" x="28" y="268">Then it wakes again when</text>
+
+  <circle cx="34" cy="303" r="6" fill="var(--wake)"/>
+  <text x="54" y="308">the checks pass</text>
+  <path d="M238 303H266" stroke="var(--wake)" stroke-width="1.500"/>
+  <path d="M264 298L274 303L264 308Z" fill="var(--wake)"/>
+  <rect x="286" y="288" width="166" height="30" rx="6" fill="var(--wake-soft)"/>
+  <text class="mid" x="369" y="308">reports it</text>
+
+  <circle cx="34" cy="343" r="6" fill="var(--wake)"/>
+  <text x="54" y="348">someone asks for news</text>
+  <path d="M238 343H266" stroke="var(--wake)" stroke-width="1.500"/>
+  <path d="M264 338L274 343L264 348Z" fill="var(--wake)"/>
+  <rect x="286" y="328" width="166" height="30" rx="6" fill="var(--wake-soft)"/>
+  <text class="mid" x="369" y="348">answers</text>
+
+  <circle cx="34" cy="383" r="6" fill="var(--wake)"/>
+  <text x="54" y="388">the PR is merged</text>
+  <path d="M238 383H266" stroke="var(--wake)" stroke-width="1.500"/>
+  <path d="M264 378L274 383L264 388Z" fill="var(--wake)"/>
+  <rect x="286" y="368" width="166" height="30" rx="6" fill="var(--wake-soft)"/>
+  <text class="mid" x="369" y="388">stops watching</text>
+</svg>

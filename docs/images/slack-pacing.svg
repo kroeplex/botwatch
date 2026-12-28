@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="620" height="264" viewBox="0 0 480 204" role="img" aria-labelledby="title">
+  <title id="title">How often botwatch polls a Slack conversation</title>
+  <style>
+    :root { --bg: #f5f7f9; --panel: #ffffff; --ink: #1c2935; --muted: #586878; --line: #c3ced8; --watch: #0b6b62; --watch-soft: #cfe9e5; --wake: #b45309; --wake-text: #92400e; --wake-soft: #fbe3bd; --idle: #dde4ea; --bad: #b3372a; --bad-soft: #f8d9d4; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #18222b; --panel: #111920; --ink: #e3eaf0; --muted: #9aabba; --line: #3d4e5c; --watch: #6fd3c6; --watch-soft: #1f4a48; --wake: #f0b04e; --wake-text: #f0b04e; --wake-soft: #59401a; --idle: #2a3843; --bad: #f08d80; --bad-soft: #55302c; }
+    }
+    text { font: 14px system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
+    .title { font-size: 15px; font-weight: 650; }
+    .note { fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
+    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+    .watch { fill: var(--watch); }
+    .wake { fill: var(--wake-text); }
+    .bad { fill: var(--bad); }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+  </style>
+  <rect width="480" height="204" rx="12" fill="var(--bg)"/>
+
+  <text class="title" x="28" y="36">When botwatch looks at a conversation</text>
+
+  <!-- The active stretch, broken in the middle, since it lasts ten minutes. -->
+  <rect x="132" y="86" width="98" height="32" rx="4" fill="var(--watch-soft)"/>
+  <rect x="248" y="86" width="70" height="32" rx="4" fill="var(--watch-soft)"/>
+  <path d="M28 102H230M248 102H452" stroke="var(--line)" stroke-width="2"/>
+  <text class="mid" x="239" y="107">…</text>
+
+  <path d="M40 92v20 M76 92v20 M112 92v20" stroke="var(--watch)" stroke-width="2.500"/>
+  <path d="M148 92v20 M160 92v20 M172 92v20 M184 92v20 M196 92v20 M208 92v20 M220 92v20" stroke="var(--watch)" stroke-width="2.500"/>
+  <path d="M254 92v20 M266 92v20 M278 92v20 M290 92v20 M302 92v20 M314 92v20" stroke="var(--watch)" stroke-width="2.500"/>
+  <path d="M350 92v20 M386 92v20 M422 92v20" stroke="var(--watch)" stroke-width="2.500"/>
+
+  <text class="mid watch" x="76" y="74">every 30s</text>
+  <text class="mid watch" x="225" y="74">every 10s</text>
+  <text class="mid watch" x="390" y="74">every 30s</text>
+
+  <circle cx="132" cy="102" r="6" fill="var(--wake)"/>
+  <path d="M132 112V134" stroke="var(--wake)" stroke-width="1.500"/>
+  <text class="mid wake" x="96" y="152">a message</text>
+
+  <path d="M132 128v6H318v-6" fill="none" stroke="var(--muted)"/>
+  <text class="mid" x="225" y="152">10 minutes</text>
+  <text class="note" x="28" y="182">Another message starts the 10 minutes again.</text>
+</svg>
