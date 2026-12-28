@@ -167,10 +167,12 @@ Commands that change the config don't keep its comments. See
 - **`--start-after`** should be the last thing you've *read* there. The time of
   your own last reply can be later than a message you haven't seen.
 - **`--include`** can be repeated, and makes a single rule: every `FIELD` has to
-  match. For more than one rule, edit the config.
+  match. For more than one rule, or one with an [`unless`](config.md#unless), edit the
+  config.
 - **`--field`** can be repeated, once for each field to keep.
 - **`--exclude`** can be repeated, once for each rule. A rule is a YAML mapping,
-  such as `'{bot_id: B0123BOT}'`.
+  such as `'{bot_id: B0123BOT}'` or
+  `'{username: ci-bot, unless: {text: failed}}'`.
 
 ### add slack
 

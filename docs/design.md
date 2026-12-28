@@ -1078,10 +1078,10 @@ follows a symlinked one.
   hang it, and fails (`FileError::NotRegularFile`) on anything but a regular
   file, such as a directory or a FIFO, as it does on an error reading it.
 - **Include rules** (`filter.rs`, shared with the Pub/Sub and command
-  sources). A rule maps field paths to patterns.
-  A record matches a rule when every path exists in it and its value matches
-  the pattern in full, as a regular expression in the `regex` crate's syntax;
-  it's reported when it matches any rule, or always without any.
+  sources). A rule maps field paths to patterns, and can have an `unless`
+  ([filtering](#filtering)). Paths match a record when each exists in it and its
+  value matches the pattern in full, as a regular expression in the `regex`
+  crate's syntax.
   - A path is dotted object keys, such as `message.stop_reason`. It doesn't go
     into arrays, and a key that contains `.` can't be addressed.
   - A string value is matched as it is, and a number, boolean or null as its
@@ -1529,29 +1529,44 @@ command stream, as it reads, through shared rules: `include` rules select
 what's reported, and `exclude` rules skip what they match. Skipped events
 still move the source along: the poll returns the state past them, so one
 whose events are all skipped delivers a checkpoint of its progress
-([pollers](#sources-updates-and-events)). A rule matches when every field
-set in it matches; an event is reported when it matches any `include` rule,
-or always without any, and skipped when it matches any `exclude` rule.
+([pollers](#sources-updates-and-events)). An event is reported when it
+matches any `include` rule, or always without any, and skipped when it
+matches any `exclude` rule.
+- **A rule** (`rule.rs`) matches when every field set in it matches and none of
+  the exceptions in its `unless` does. An exception sets the same fields, and
+  matches when every one of them does; one with an `unless` of its own fails
+  the config. A rule can be only an `unless`. An `unless` serializes as it was
+  given, a mapping or a list, so that a command that edits the config writes it
+  back. Its errors quote the rule, since a config's other errors don't say
+  which rule they're in.
 - **`include`** (`filter.rs`), for file, Pub/Sub and command sources, is over
-  a record's fields ([the file source](#the-file-source)). Where a rule
-  shapes the state, the source applies it there: a `json` command poll's
-  baseline is the ids its rules matched, and a Pub/Sub source acknowledges a
-  message no rule matches at once, since a subscription can't hand it to
-  anyone else.
+  a record's fields ([the file source](#the-file-source)). A record has
+  whatever fields its writer gave it, so a path that's missing doesn't match,
+  in an `unless` or outside it, and the key `unless` at the top of a rule is
+  never a path. Where a rule shapes the state, the source applies it there: a
+  `json` command poll's baseline is the ids its rules matched, and a Pub/Sub
+  source acknowledges a message no rule matches at once, since a subscription
+  can't hand it to anyone else.
 - **Slack's `exclude`** (`slack/exclude.rs`) is over `user`, `bot_id`,
   `username` and a `text` regex, searched for anywhere in a message's raw
   text, and applies to an edit as to a post. The poller folds a poll into the
   state before it skips anything, so an excluded edit is still recorded in
   `reported`, and an edit to a message whose post was excluded is reported
-  unless it's excluded too. An announcement is never skipped.
+  unless it's excluded too. Every message has all four fields as far as rules
+  go, so an app's post without a `user` doesn't match an exception for one, and
+  is skipped. An announcement is never skipped.
 - **GitHub's `exclude`** (`github/exclude.rs`) is over the event `type`,
   `user`, the login, matched whatever its case, and a `text` regex, searched
-  for in a comment's or review's body or a new head commit's message; a
-  review with no body, such as a lone reply on the diff, matches when every
-  one of its comments does.
-- A rule that can't match anything, with no field set, or for GitHub, a
-  field its `type` lacks, fails the config. Git and `gcp_iam` sources take
-  no rules.
+  for in a comment's or review's body or a new head commit's message. A
+  review holds several texts, and is matched whichever way leans towards
+  reporting it: a rule's `text` matches one with no body, such as a lone reply
+  on the diff, when every one of its comments does, and an exception's when its
+  body or any of its comments does. A rule matches no event whose type lacks a
+  field that it, or any of its exceptions, names: "unless it mentions me" can't
+  be judged of a merge, which has no text, so the merge is reported.
+- A rule or an exception with no field set, or for GitHub, with one that its
+  `type` lacks, or for an exception, its rule's `type`, fails the config. Git
+  and `gcp_iam` sources take no rules.
 
 ## Code map
 
@@ -1576,8 +1591,9 @@ everything a run does, in `crates/botwatch/src/`:
 | `record.rs` | The output `Record`, and the events a run writes itself |
 | `writer.rs` | The output's writer thread |
 | `delay.rs` | The capped delay's timing, shared by the file, git, Pub/Sub and command sources |
-| `filter.rs` | Include rules and fields, for the file, Pub/Sub and command sources |
 | `pattern.rs` | A config's regular expressions, in the `regex` crate's syntax, refusing a lookaround or a backreference by name |
+| `rule.rs` | What every rule shares: its fields, its `unless`, the checks on both, and how they're written back |
+| `filter.rs` | Include rules and fields, for the file, Pub/Sub and command sources |
 | `files.rs` | The atomic file write, the lock on a config's directory, and random names |
 | `http.rs` | HTTP calls for the API clients, retried by each service's rules: rate limiting waited out, and the API failing retried without limit or within a `Budget` |
 | `gcp.rs` | What the Google Cloud clients share: their authorization, its errors, `MAX_AUTH_FAILURES`, and reading Google's responses and the `Date` header |

@@ -208,6 +208,30 @@ fn command_json_reads_ids_at_id_field_and_cuts_records_to_include_and_fields() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn command_json_reports_all_but_the_records_its_unless_matches() {
+    Harness::test(|harness| {
+        let runs = [
+            serde_json::json!({"id": 42, "status": "passed"}),
+            serde_json::json!({"id": 43, "status": "failed"}),
+            serde_json::json!({"id": 44}),
+        ];
+        harness.write("runs.jsonl", &transcript::lines(&runs));
+        let mut source = printing(harness, "runs.jsonl");
+        source["format"] = serde_json::json!("json");
+        source["start_after"] = serde_json::json!([]);
+        source["include"] = serde_json::json!([{"unless": {"status": "passed"}}]);
+
+        let finished = harness.watch_alone(&source, config::AWAKE);
+
+        assert_eq!(
+            record::kinds_and_ids(&finished.records()),
+            [("command.record", "1:43"), ("command.record", "1:44")]
+        );
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn command_reports_its_third_failed_run_in_a_row_once_as_source_down() {
     Harness::test(|harness| {
         let source = config::command(

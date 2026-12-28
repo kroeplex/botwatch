@@ -772,6 +772,200 @@ fn github_skips_the_events_its_exclude_rules_match() {
     });
 }
 
+/// The id of each event a run reports of `pull` from its opening, under the rules `exclude`.
+fn ids_kept(harness: &Harness, pull: &Pull, exclude: serde_json::Value) -> Vec<String> {
+    let _github = serve_github(harness, pull);
+    let mut excluding = source_from(0);
+    excluding["exclude"] = exclude;
+
+    report(harness, &excluding, config::AWAKE)
+        .iter()
+        .map(|record| record.id().to_owned())
+        .collect()
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn github_skips_a_bots_comments_unless_a_build_failed() {
+    Harness::test(|harness| {
+        let mut pull = Pull::opened();
+        pull.now = 120;
+        pull.comments.extend([
+            comment(1001, 30, "ci-bot", "Build 118 passed"),
+            comment(1002, 40, "ci-bot", "Build 119 failed"),
+            comment(1003, 50, "octocat", "Looking at 119 now."),
+        ]);
+
+        let kept = ids_kept(
+            harness,
+            &pull,
+            serde_json::json!([{"user": "ci-bot", "unless": {"text": "failed"}}]),
+        );
+
+        assert_eq!(kept, ["comment-1002", "comment-1003"]);
+    });
+}
+
+/// The merge and the checks have no text to mention anyone in, so the rule leaves them alone.
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn github_skips_everyone_unless_they_mention_me_but_never_a_merge_or_the_checks() {
+    Harness::test(|harness| {
+        let mut pull = Pull::opened();
+        pull.now = 120;
+        pull.comments.extend([
+            comment(1001, 30, "octocat", "Nice."),
+            comment(1002, 40, "octocat", "@octo-agent, is this ready?"),
+        ]);
+        pull.issue_events
+            .push(issue_event(4001, 60, "merged", "monalisa"));
+        pull.check_runs
+            .push(completed(&check_run(5001, "test"), 50, "success"));
+        pull.check_suites
+            .push(check_suite("completed", Some("success"), 1, 50));
+
+        let kept = ids_kept(
+            harness,
+            &pull,
+            serde_json::json!([{"unless": {"text": "@octo-agent"}}]),
+        );
+
+        assert_eq!(
+            kept,
+            [
+                "comment-1002",
+                "event-4001",
+                format!("checks-1-{HEAD}-success").as_str(),
+            ]
+        );
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn github_skips_everyone_but_the_people_an_unless_lists() {
+    Harness::test(|harness| {
+        let mut pull = Pull::opened();
+        pull.now = 120;
+        pull.comments.extend([
+            comment(1001, 30, "Monalisa", "Shipping it?"),
+            comment(1002, 40, "hubot", "Coverage is up."),
+            comment(1003, 50, "octocat", "Yes."),
+        ]);
+        pull.issue_events.extend([
+            issue_event(4001, 60, "closed", "hubot"),
+            issue_event(4002, 70, "reopened", "octocat"),
+        ]);
+
+        let kept = ids_kept(
+            harness,
+            &pull,
+            serde_json::json!([{"unless": [{"user": "monalisa"}, {"user": "octocat"}]}]),
+        );
+
+        assert_eq!(kept, ["comment-1001", "comment-1003", "event-4002"]);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn github_skips_a_shared_accounts_comments_unless_another_agent_signed_them() {
+    Harness::test(|harness| {
+        let mut pull = Pull::opened();
+        pull.now = 120;
+        pull.comments.extend([
+            comment(1001, 30, "octo-agent", "[op helper] Fixed."),
+            comment(
+                1002,
+                40,
+                "octo-agent",
+                "[op reviewer] Can you check the parser?",
+            ),
+            comment(1003, 50, "octo-agent", "Nightly report: all green."),
+            comment(1004, 60, "octocat", "Thanks, all."),
+        ]);
+
+        let kept = ids_kept(
+            harness,
+            &pull,
+            serde_json::json!([
+                {"user": "octo-agent", "text": "^\\[op helper\\]"},
+                {"user": "octo-agent", "unless": {"text": "^\\[op "}},
+            ]),
+        );
+
+        assert_eq!(kept, ["comment-1002", "comment-1004"]);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn github_reports_a_review_when_any_of_its_comments_matches_an_unless() {
+    Harness::test(|harness| {
+        let review = |id, seconds, body: &str| {
+            submitted(&pending_review(id, "monalisa"), seconds, "COMMENTED", body)
+        };
+        let without_body = review(2001, 30, "");
+        let with_body = review(2002, 40, "A few notes.");
+        let unmentioning = review(2003, 50, "");
+        let mut pull = Pull::opened();
+        pull.now = 120;
+        pull.review_comments.extend([
+            review_comment(3001, &without_body, "src/parser.rs", 40, "Typo."),
+            review_comment(
+                3002,
+                &without_body,
+                "src/parser.rs",
+                42,
+                "@octo-agent, why?",
+            ),
+            review_comment(3003, &without_body, "src/lexer.rs", 7, "Unused import."),
+            review_comment(
+                3004,
+                &with_body,
+                "src/lexer.rs",
+                9,
+                "@octo-agent, and here?",
+            ),
+            review_comment(3005, &unmentioning, "src/lexer.rs", 11, "Nice."),
+        ]);
+        pull.reviews.extend([without_body, with_body, unmentioning]);
+
+        let kept = ids_kept(
+            harness,
+            &pull,
+            serde_json::json!([{"unless": {"text": "@octo-agent"}}]),
+        );
+
+        assert_eq!(kept, ["review-2001", "review-2002"]);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn github_refuses_an_unless_with_a_field_its_rules_type_lacks() {
+    Harness::test(|harness| {
+        let _github = serve_github(harness, &Pull::opened());
+        let mut excluding = source_from(0);
+        excluding["exclude"] =
+            serde_json::json!([{"type": "github.state_changed", "unless": {"text": "merged"}}]);
+        harness.configure(&config::watching(&[excluding], config::AWAKE));
+
+        let finished = harness.watch(&[]);
+
+        finished.assert_code(2);
+        assert_eq!(finished.records(), []);
+        assert!(
+            finished.stderr.contains("in the `unless` of ")
+                && finished
+                    .stderr
+                    .contains("a github.state_changed event has no text to match"),
+            "{}",
+            finished.stderr
+        );
+    });
+}
+
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn github_refuses_a_pull_requests_number_given_as_a_string() {

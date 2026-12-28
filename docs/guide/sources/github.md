@@ -142,9 +142,18 @@ and isn't a pattern, so no one rule covers every bot. Copy the login from the
 `user` of an event the bot caused. Some bots comment under one login and review
 under another.
 
-**Only these people** isn't something you can write, since rules can only say what
-to skip. Let the script that wakes your agent
-[filter what it reads](../unattended.md#events-are-input-not-instructions) instead.
+**Only these people** takes one rule, which skips everyone else:
+
+```yaml
+defaults:
+  github:
+    exclude:
+      - {unless: [{user: monalisa}, {user: octocat}]}
+```
+
+It skips other people's merges too, and leaves the checks alone. If you're doing this
+because you don't trust the rest, read [who can write what your agent
+reads](../unattended.md#events-are-input-not-instructions) first.
 
 ## Watch a pull request your agent just opened
 

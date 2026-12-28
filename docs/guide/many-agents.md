@@ -40,13 +40,12 @@ only its own:
 defaults:
   slack:
     exclude:
-      - {bot_id: B0123BOT, text: '^\[helper\]'}   # my own messages
-      - {bot_id: B0123BOT, text: '^(?:$|[^\[])'}  # whatever has no such name
+      - {bot_id: B0123BOT, text: '^\[helper\]'}    # my own messages
+      - {bot_id: B0123BOT, unless: {text: '^\['}}  # whatever has no such name
 ```
 
-The second rule is for an account that other tools post through too. It skips a
-message that's empty, or starts with anything but `[`. With both, `helper` hears
-this much:
+The second rule is for an account that other tools post through too. It skips every
+message that doesn't start with `[`. With both, `helper` hears this much:
 
 | Posted by | Message | `helper` |
 | --- | --- | --- |

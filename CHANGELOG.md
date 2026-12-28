@@ -9,6 +9,50 @@
 
 ## [Unreleased]
 
+### What's new
+
+#### "Unless" in rules
+
+An `exclude` or `include` rule can now make exceptions: skip the CI bot unless a build
+failed, skip everyone unless they mention your agent, or report every record but the
+heartbeats. Use an `unless` when what you want is easier to describe than what you don't.
+The guide shows [when it helps](docs/guide/fewer-wakes.md#keep-the-exceptions), how it
+keeps [several agents on one account](docs/guide/many-agents.md#agents-that-post-through-one-bot-account)
+apart, and how to [hear only from people you
+trust](docs/guide/unattended.md#events-are-input-not-instructions).
+
+### Deployment notes
+
+#### Replace patterns that spell out "doesn't start with"
+
+This is optional: such a pattern goes on working. But an `unless` says the same, and can be
+read. A rule that skips what no agent signed, written as
+
+```yaml
+exclude:
+  - bot_id: B0123BOT
+    text: '^(?:$|[^\[]|\[(?:$|[^o]|o(?:$|[^p]|p(?:$|[^ ]))))'
+```
+
+becomes
+
+```yaml
+exclude:
+  - {bot_id: B0123BOT, unless: {text: '^\[op '}}
+```
+
+On GitHub, the two differ for a review with comments on the diff. The pattern looks at its
+body alone, or if it has none, needs every comment to match. The `unless` keeps the review
+if its body or any one comment matches.
+
+#### Rename a record's field called `unless`
+
+In an `include` rule, for a file, a Pub/Sub subscription or a command, `unless` now holds the
+rule's exceptions, so a rule can't match a record's own top-level field of that name. One
+that tries, such as `{unless: failed}`, fails the config. Rename the field where the records
+are written, or in a command's output, or filter on it in the script that reads botwatch's
+output. A longer path, such as `unless.reason`, works as before.
+
 ## <span id="1-0-0-beta-4" /> [1.0.0-beta.4](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.3...1.0.0-beta.4) - 2026-12-20
 
 ### Changes

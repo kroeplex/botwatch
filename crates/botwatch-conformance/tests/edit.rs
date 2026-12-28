@@ -319,3 +319,103 @@ fn show_json_lists_each_source_with_its_config_as_it_runs_and_its_state() {
         assert_eq!(states, [serde_json::Value::Null, serde_json::Value::Null]);
     });
 }
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn add_defaults_and_remove_write_each_rules_unless_back_as_it_was_given() {
+    Harness::test(|harness| {
+        let edit = |arguments: &[&str]| {
+            let (command, rest) = arguments.split_first().expect("a command");
+
+            harness
+                .run(&[&[*command, "--config", CONFIG], rest].concat())
+                .assert_code(0);
+        };
+
+        edit(&[
+            "defaults",
+            "slack",
+            "--exclude",
+            "{username: ci-bot, unless: {text: failed}}",
+        ]);
+        edit(&[
+            "add",
+            "slack",
+            "C0123456789",
+            "--exclude",
+            "{unless: [{user: U0456ABC}, {user: U0789DEF}]}",
+        ]);
+        edit(&[
+            "add",
+            "github",
+            "octo-org/octo-repo#26",
+            "--exclude",
+            "{user: octo-bot, unless: [{text: failed}]}",
+        ]);
+
+        let written = harness.yaml(CONFIG);
+
+        assert_eq!(
+            written,
+            serde_json::json!({
+                "defaults": {
+                    "slack": {
+                        "exclude": [{"username": "ci-bot", "unless": {"text": "failed"}}],
+                    },
+                },
+                "sources": [
+                    {
+                        "type": "slack",
+                        "conversation": "C0123456789",
+                        "exclude": [{"unless": [{"user": "U0456ABC"}, {"user": "U0789DEF"}]}],
+                    },
+                    {
+                        "type": "github",
+                        "repo": "octo-org/octo-repo",
+                        "pull": 26,
+                        "exclude": [{"user": "octo-bot", "unless": [{"text": "failed"}]}],
+                    },
+                ],
+            }),
+        );
+
+        // Editing a source rewrites its rules, and removing another rewrites the file.
+        edit(&["add", "slack", "C0123456789", "--poll-interval", "1m"]);
+        edit(&["remove", "github:octo-org/octo-repo#26"]);
+
+        let rewritten = harness.yaml(CONFIG);
+
+        assert_eq!(rewritten["defaults"], written["defaults"]);
+        assert_eq!(
+            rewritten["sources"],
+            serde_json::json!([{
+                "type": "slack",
+                "conversation": "C0123456789",
+                "poll_interval": "1m",
+                "exclude": [{"unless": [{"user": "U0456ABC"}, {"user": "U0789DEF"}]}],
+            }]),
+        );
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn add_keeps_the_unless_of_an_include_rule_written_by_hand() {
+    Harness::test(|harness| {
+        let log = harness.path("log.jsonl");
+        let mut source = config::file(&log);
+        source["include"] = serde_json::json!([
+            {"unless": {"type": "heartbeat"}},
+            {"type": "build", "unless": [{"status": "passed"}]},
+        ]);
+        harness.configure(&serde_json::json!({"sources": [source]}));
+
+        add(harness, "file log.jsonl --delay 30s").assert_code(0);
+
+        source["delay"] = serde_json::json!("30s");
+        assert_eq!(
+            harness.yaml(CONFIG),
+            serde_json::json!({"sources": [source]})
+        );
+    });
+}

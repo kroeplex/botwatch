@@ -652,6 +652,192 @@ fn slack_refuses_an_exclude_text_pattern_that_looks_ahead() {
     });
 }
 
+/// A message an app posted at `ts` as `username`, without a `user`, as a webhook's are.
+fn posted_as(ts: &str, username: &str, text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "message",
+        "subtype": "bot_message",
+        "ts": ts,
+        "bot_id": "B0123CI",
+        "username": username,
+        "text": text,
+    })
+}
+
+/// A message posted at `ts` through the bot account that several agents share.
+fn posted_by_an_agent(ts: &str, text: &str) -> serde_json::Value {
+    let mut message = message(ts, "U0123BOT", text);
+    message["bot_id"] = serde_json::json!("B0123BOT");
+
+    message
+}
+
+/// The texts a run reports of `messages`, oldest first, under the rules `exclude`.
+fn texts_kept(
+    harness: &Harness,
+    exclude: serde_json::Value,
+    messages: &[serde_json::Value],
+) -> Vec<String> {
+    let fake = serve_slack(harness);
+    let mut source = starting_after(top_level(CONVERSATION), EARLIER);
+    source["exclude"] = exclude;
+
+    serve_history(&fake, CONVERSATION, messages);
+
+    report(harness, &[source], config::AWAKE)
+        .iter()
+        .map(|record| {
+            record.event["text"]
+                .as_str()
+                .expect("a message has a text")
+                .to_owned()
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_skips_a_bots_messages_unless_a_build_failed() {
+    Harness::test(|harness| {
+        let kept = texts_kept(
+            harness,
+            serde_json::json!([{"username": "ci-bot", "unless": {"text": "failed"}}]),
+            &[
+                posted_as(FIRST, "ci-bot", "Build 118 passed"),
+                posted_as(SECOND, "ci-bot", "Build 119 failed"),
+                message(THIRD, "U0GRACE", "Looking at 119 now."),
+            ],
+        );
+
+        assert_eq!(kept, ["Build 119 failed", "Looking at 119 now."]);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_skips_everyone_unless_they_mention_me() {
+    Harness::test(|harness| {
+        let kept = texts_kept(
+            harness,
+            serde_json::json!([{"unless": {"text": "<@U0456ABC>"}}]),
+            &[
+                message(FIRST, "U0GRACE", "Standup in 5."),
+                message(SECOND, "U0ADA", "Can <@U0456ABC> take #26?"),
+                posted_as(THIRD, "ci-bot", "Build 118 passed"),
+            ],
+        );
+
+        assert_eq!(kept, ["Can <@U0456ABC> take #26?"]);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_skips_everyone_but_the_people_an_unless_lists() {
+    Harness::test(|harness| {
+        let kept = texts_kept(
+            harness,
+            serde_json::json!([{"unless": [{"user": "U0456ABC"}, {"user": "U0789DEF"}]}]),
+            &[
+                message(FIRST, "U0456ABC", "Can someone review #26?"),
+                message(SECOND, "U0GRACE", "Me too, for #27."),
+                posted_as("1785600150.000500", "ci-bot", "Build 118 passed"),
+                message(THIRD, "U0789DEF", "On it."),
+            ],
+        );
+
+        assert_eq!(kept, ["Can someone review #26?", "On it."]);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_skips_a_shared_accounts_messages_unless_another_agent_signed_them() {
+    Harness::test(|harness| {
+        let kept = texts_kept(
+            harness,
+            serde_json::json!([
+                {"bot_id": "B0123BOT", "text": "^\\[op helper\\]"},
+                {"bot_id": "B0123BOT", "unless": {"text": "^\\[op "}},
+            ]),
+            &[
+                posted_by_an_agent(FIRST, "[op helper] Fixed in #26."),
+                posted_by_an_agent(SECOND, "[op reviewer] Can you check #26?"),
+                posted_by_an_agent("1785600150.000500", "Nightly report: all green."),
+                message(THIRD, "U0GRACE", "Thanks, all."),
+            ],
+        );
+
+        assert_eq!(kept, ["[op reviewer] Can you check #26?", "Thanks, all."]);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_reports_an_edit_that_makes_a_skipped_message_match_its_rules_unless() {
+    Harness::test(|harness| {
+        let fake = serve_slack(harness);
+        let posted_at = now() - 60;
+        let build = posted_as(&ts_at(posted_at), "ci-bot", "Build 119 running");
+        let request = message(&ts_at(posted_at + 10), "U0GRACE", "Is 119 done?");
+        let mut source = starting_after(top_level(CONVERSATION), EARLIER);
+        source["edit_window"] = serde_json::json!("10m");
+        source["exclude"] =
+            serde_json::json!([{"username": "ci-bot", "unless": {"text": "failed"}}]);
+
+        serve_history(&fake, CONVERSATION, &[build.clone(), request.clone()]);
+        let posts = report(harness, std::slice::from_ref(&source), config::AWAKE);
+
+        assert_eq!(
+            record::kinds_and_ids(&posts),
+            [("slack.message_posted", ts_at(posted_at + 10).as_str())]
+        );
+
+        let failed_at = ts_at(posted_at + 30);
+        let failed = edited(&build, &failed_at, "Build 119 failed");
+
+        serve_history(&fake, CONVERSATION, &[failed, request]);
+        let records = report_after(harness, &source, config::AWAKE, &posts);
+
+        assert_eq!(
+            record::kinds_and_ids(&records),
+            [(
+                "slack.message_edited",
+                format!("{}@{failed_at}", ts_at(posted_at)).as_str()
+            )],
+        );
+        assert_eq!(records[0].event["text"], "Build 119 failed");
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_refuses_an_empty_unless_naming_its_rule() {
+    Harness::test(|harness| {
+        let _fake = serve_slack(harness);
+        let mut source = starting_after(top_level(CONVERSATION), EARLIER);
+        source["exclude"] = serde_json::json!([
+            {"user": "U0ADA"},
+            {"username": "ci-bot", "unless": {}},
+        ]);
+        harness.configure(&config::watching(&[source], config::AWAKE));
+
+        let finished = harness.watch(&[]);
+
+        finished.assert_code(2);
+        assert_eq!(finished.records(), []);
+        assert!(
+            finished.stderr.contains("in the `unless` of {")
+                && finished.stderr.contains(r#""username":"ci-bot""#)
+                && finished
+                    .stderr
+                    .contains("an exception needs at least one field"),
+            "{}",
+            finished.stderr
+        );
+    });
+}
+
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn slack_reports_a_conversation_quiet_after_milliseconds_beside_a_wake() {

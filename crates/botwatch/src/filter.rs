@@ -12,6 +12,8 @@ use serde_json::Map;
 use serde_json::Value;
 
 use crate::pattern;
+use crate::rule::Rule;
+use crate::rule::RuleFields;
 use crate::source;
 
 /// A JSON object, as a record is.
@@ -130,19 +132,22 @@ impl<'de> Deserialize<'de> for Pattern {
     }
 }
 
-/// Field paths, each with the pattern its value must match in full. A record matches when
-/// every path exists and matches.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct IncludeRule(BTreeMap<FieldPath, Pattern>);
+/// What a rule, or an exception to one, says of a record: field paths, each with the pattern
+/// its value must match in full.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct IncludeFields(BTreeMap<FieldPath, Pattern>);
 
-impl IncludeRule {
-    /// A rule over `patterns`, which can't be empty.
-    pub fn new(patterns: BTreeMap<FieldPath, Pattern>) -> Option<Self> {
-        (!patterns.is_empty()).then_some(Self(patterns))
+impl RuleFields for IncludeFields {
+    const SETTING: &'static str = "include";
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
+}
 
+impl IncludeFields {
     /// Whether every path exists in `record` and its value matches.
-    pub fn matches(&self, record: &Object) -> bool {
+    fn matches(&self, record: &Object) -> bool {
         self.0.iter().all(|(path, pattern)| {
             path.look_up(record)
                 .is_some_and(|value| pattern.matches(value))
@@ -150,12 +155,14 @@ impl IncludeRule {
     }
 }
 
-impl<'de> Deserialize<'de> for IncludeRule {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let patterns = BTreeMap::deserialize(deserializer)?;
+/// A rule for the records to report. Its `unless` is never a record's own field of that name,
+/// though a longer path, such as `unless.reason`, can go through one.
+pub type IncludeRule = Rule<IncludeFields>;
 
-        Self::new(patterns)
-            .ok_or_else(|| serde::de::Error::custom("an include rule needs at least one field"))
+impl IncludeRule {
+    /// Whether it matches `record`.
+    pub fn matches(&self, record: &Object) -> bool {
+        self.fields.matches(record) && !self.is_excepted(|exception| exception.matches(record))
     }
 }
 
@@ -275,6 +282,44 @@ mod tests {
     }
 
     #[test]
+    fn includes_leaves_out_what_an_unless_matches_in_full() {
+        let filter = filter(r#"[{"unless": {"type": "heartbeat"}}]"#, None);
+
+        assert!(filter.includes(&object(r#"{"type": "error"}"#)));
+        assert!(filter.includes(&object(r#"{"type": "heartbeat_lost"}"#)));
+        assert!(!filter.includes(&object(r#"{"type": "heartbeat"}"#)));
+
+        // A record without the field isn't a heartbeat.
+        assert!(filter.includes(&object(r#"{"level": "error"}"#)));
+    }
+
+    #[test]
+    fn includes_leaves_out_what_any_exception_in_a_list_matches() {
+        let filter = filter(
+            r#"[{"type": "build", "unless": [{"status": "passed"}, {"branch": "tmp/.*", "status": "failed"}]}]"#,
+            None,
+        );
+
+        assert!(filter.includes(&object(r#"{"type": "build", "status": "failed"}"#)));
+        assert!(!filter.includes(&object(r#"{"type": "build", "status": "passed"}"#)));
+        assert!(!filter.includes(&object(
+            r#"{"type": "build", "status": "failed", "branch": "tmp/retry"}"#
+        )));
+        assert!(!filter.includes(&object(r#"{"type": "deploy", "status": "failed"}"#)));
+    }
+
+    #[test]
+    fn includes_takes_a_record_that_one_rule_leaves_out_and_another_matches() {
+        let filter = filter(
+            r#"[{"unless": {"type": "heartbeat"}}, {"late": true}]"#,
+            None,
+        );
+
+        assert!(filter.includes(&object(r#"{"type": "heartbeat", "late": true}"#)));
+        assert!(!filter.includes(&object(r#"{"type": "heartbeat", "late": false}"#)));
+    }
+
+    #[test]
     fn cut_keeps_nested_fields_and_skips_missing_ones() {
         let filter = filter(
             "[]",
@@ -289,6 +334,69 @@ mod tests {
             cut,
             object(r#"{"message": {"role": "user"}, "uuid": "a1"}"#)
         );
+    }
+
+    /// The error that reading `json` as a rule fails with.
+    fn error(json: &str) -> String {
+        serde_json::from_str::<IncludeRule>(json)
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[test]
+    fn deserialize_refuses_a_pattern_as_an_unless_saying_what_it_takes() {
+        let error = error(r#"{"type": "build", "unless": "failed"}"#);
+
+        assert!(
+            error.starts_with(
+                r#"in the `unless` of {"type":"build","unless":"failed"}: it takes a mapping of fields, or a list of them, not "failed""#
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn deserialize_refuses_an_unless_with_no_field_a_bad_path_or_a_lookahead() {
+        let empty = error(r#"{"type": "build", "unless": {}}"#);
+        let bad_path = error(r#"{"unless": {"a..b": "x"}}"#);
+        let lookahead = error(r#"{"unless": {"type": "(?!heartbeat).*"}}"#);
+
+        assert!(
+            empty.contains("an exception needs at least one field"),
+            "{empty}"
+        );
+        assert!(
+            bad_path.starts_with("in the `unless` of ") && bad_path.contains("not a field path"),
+            "{bad_path}"
+        );
+        assert!(
+            lookahead.starts_with("in the `unless` of ")
+                && lookahead.contains("lookarounds aren't supported"),
+            "{lookahead}"
+        );
+    }
+
+    #[test]
+    fn deserialize_reads_a_path_through_an_object_called_unless() {
+        let filter = filter(r#"[{"unless.reason": "holiday"}]"#, None);
+
+        assert!(filter.includes(&object(r#"{"unless": {"reason": "holiday"}}"#)));
+        assert!(!filter.includes(&object(r#"{"unless": {"reason": "weekend"}}"#)));
+    }
+
+    #[test]
+    fn serialize_writes_the_rule_as_given() {
+        let as_given = [
+            serde_json::json!({"type": "assistant", "message.stop_reason": "end_turn"}),
+            serde_json::json!({"type": "build", "unless": {"status": "passed"}}),
+            serde_json::json!({"unless": [{"type": "heartbeat"}, {"type": "progress"}]}),
+        ];
+
+        for written in as_given {
+            let rule: IncludeRule = serde_json::from_value(written.clone()).unwrap();
+
+            assert_eq!(serde_json::to_value(&rule).unwrap(), written);
+        }
     }
 
     #[test]

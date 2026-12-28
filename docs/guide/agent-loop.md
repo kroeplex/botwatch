@@ -97,9 +97,8 @@ printf '%s\n' "$events"
 
 - **A quiet night costs nothing.** If a run ends with no news, another starts, and the
   agent sleeps on. So one *wait* can be many runs of botwatch.
-- **`filter`** can keep things from the agent, such as [messages that don't mention
-  it](fewer-wakes.md#filter-what-rules-cant) or [anyone you don't
-  trust](unattended.md#events-are-input-not-instructions).
+- **`filter`** can keep things from the agent that [no rule in the config
+  can](fewer-wakes.md#filter-what-rules-cant), such as checks that passed.
 - **You hear of a source that can't be read** at the next wake, or within two hours, the
   `quiet_timeout` set above. Set less than an hour if your GitHub token lasts only that
   long, since a run keeps the token it started with.

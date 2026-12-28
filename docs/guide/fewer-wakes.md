@@ -76,8 +76,52 @@ Patterns are regular expressions, and the two kinds of rule match differently:
 - An `include` pattern must match the **whole** value. `type: assist` doesn't
   match `assistant`.
 
-Patterns have no lookaheads, so there's no simple rule for "everything except".
-[`jq` can do that](#filter-what-rules-cant).
+### Keep the exceptions
+
+Sometimes what matters is easier to describe than what doesn't. A CI bot's posts say
+"passed", "started", "retrying" and more, and you want only the failures. Give the rule
+an `unless`, and it leaves alone whatever matches that:
+
+```yaml
+sources:
+  - type: slack
+    conversation: C0123456789
+    exclude:
+      - {username: ci-bot, unless: {text: failed}}
+```
+
+A rule can be nothing but an `unless`. This wakes the agent for a channel message only
+when it's mentioned, or for a keyword, and still for everything in a thread it watches,
+which is a source of its own:
+
+```yaml
+sources:
+  - type: slack
+    conversation: C0123456789
+    exclude:
+      - {unless: {text: '<@U0123BOT>|(?i:checkout)'}}
+  - type: slack
+    conversation: C0123456789
+    thread_ts: '1785600000.000200'
+```
+
+It works in `include` too. This reports every record but the heartbeats:
+
+```yaml
+sources:
+  - type: file
+    path: /home/me/agent/session.jsonl
+    include:
+      - {unless: {type: heartbeat}}
+```
+
+If a skipped message is edited so that it matches the `unless`, such as "Build running"
+to "Build failed", the agent hears of the edit. [The reference](../config.md#unless) has
+the details, such as how to list several exceptions.
+
+**When not to.** An `unless` keeps only what you thought of. If the bot starts to say
+"broken" for "failed", you won't hear about it. When a missed message would hurt, name
+what to skip instead.
 
 ### Try a rule on the past
 
@@ -114,20 +158,18 @@ subscription.
 
 ### Filter what rules can't
 
-`jq` can test anything in an event. This wakes the agent for a channel message only when it's
-mentioned, or for a keyword, and still for everything in the threads it watches.
-Give it to [`wait.sh`](agent-loop.md#write-the-wait) as its `filter`:
+Rules can test only [a few fields](../config.md#exclude) of a Slack or GitHub event, and
+`jq` can test anything in it. This wakes the agent when a pull request's checks fail, but
+not when they pass. Give it to [`wait.sh`](agent-loop.md#write-the-wait) as its `filter`:
 
 ```bash
 filter='select(
-  (.event.type | startswith("slack.message_") | not)
-  or (.source | contains("/"))
-  or (.event.text | test("<@U0123BOT>|checkout"; "i"))
+  .event.type != "github.checks_concluded"
+  or .event.conclusion != "success"
 )'
 ```
 
-A thread's source has a `/` in its key, and a channel's doesn't. To use two filters,
-join them with `|`.
+To use two filters, join them with `|`.
 
 ## Read less per wake
 
