@@ -15,6 +15,7 @@ use crate::delay::Delay;
 use crate::delay::Held;
 use crate::source;
 use crate::source::BoxError;
+use crate::source::Changes;
 use crate::source::Next;
 use crate::source::Source;
 use crate::source::SourceError;
@@ -117,6 +118,12 @@ pub trait Poller: Send {
                 is_new: !polled.events.is_empty(),
             })
         }
+    }
+
+    /// What it does to the sources beside it, for the driver to hand the run with an update:
+    /// asked for with its start, and after each full poll. By default, nothing.
+    fn changes(&mut self) -> Changes<Self::State> {
+        Changes::default()
     }
 
     /// Tells the poller that the run has saved what its last poll found, so a poller that keeps
@@ -259,6 +266,9 @@ pub struct Driver<P: Poller> {
     /// What the poll that gave the run that word found, to deliver next.
     ready: Option<DriverUpdate<P>>,
 
+    /// What the poller does to the sources beside it, to go with the next update.
+    changes: Changes<P::State>,
+
     /// Whether the poller is owed a `saved` once the run saves the last update.
     is_owed_saved: bool,
 
@@ -286,6 +296,7 @@ impl<P: Poller> Driver<P> {
             failures: Failures::default(),
             is_followed: false,
             ready: None,
+            changes: Changes::default(),
             is_owed_saved: false,
             checkpointed_at: Instant::now(),
             polled_at: Instant::now(),
@@ -306,11 +317,13 @@ impl<P: Poller> Driver<P> {
         }
     }
 
-    /// A checkpoint of `state`, if it's progress and one is allowed.
+    /// A checkpoint of `state`, if it's progress and one is allowed, or if changes to the
+    /// sources beside it wait for an update to go with.
     fn progress(&self, state: P::State) -> Option<DriverUpdate<P>> {
         let may_checkpoint = self.checkpointed_at.elapsed() >= self.poller.checkpoint_interval();
+        let is_progress = state != self.saved && may_checkpoint;
 
-        (state != self.saved && may_checkpoint).then(|| Update::checkpoint(state))
+        (is_progress || !self.changes.is_empty()).then(|| Update::checkpoint(state))
     }
 
     /// What a full poll delivers: what it found, or a checkpoint of progress.
@@ -349,6 +362,7 @@ impl<P: Poller> Driver<P> {
         let update = if self.is_reporting(now) {
             let polled = self.poller.poll(&self.saved).await?;
             self.interval = self.pacing.interval(polled.active_at, Time::now());
+            self.changes = self.poller.changes();
 
             self.report(polled)
         } else {
@@ -464,11 +478,17 @@ impl<P: Poller> Source for Driver<P> {
                     (false, _) => Phase::Polling { is_first: true },
                 };
 
+                self.changes = self.poller.changes();
+
                 Ok(Step::Update(Update::checkpoint(self.saved.clone())))
             }
             Phase::Polling { is_first } => self.poll_until_step(is_first).await,
             Phase::Ended => Ok(Step::Done),
         }
+    }
+
+    fn changes(&mut self) -> Changes<P::State> {
+        std::mem::take(&mut self.changes)
     }
 
     fn saved(&mut self) {
@@ -669,6 +689,13 @@ impl<P: Poller + 'static> Source for Deferred<P> {
             (None, Some(driver)) => driver.next().await,
             (None, None) => Ok(Step::Done),
         }
+    }
+
+    fn changes(&mut self) -> Changes<P::State> {
+        self.driver
+            .as_mut()
+            .map(Driver::changes)
+            .unwrap_or_default()
     }
 
     fn saved(&mut self) {
