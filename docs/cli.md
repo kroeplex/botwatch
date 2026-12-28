@@ -487,7 +487,7 @@ These point botwatch at stand-ins for the APIs it calls, for testing.
 | `BOTWATCH_PUBSUB_API_URL` | `https://pubsub.googleapis.com/v1/`, for `pubsub` sources and the doorbell |
 | `BOTWATCH_RESOURCE_MANAGER_API_URL` | `https://cloudresourcemanager.googleapis.com/v3/`, for `gcp_iam` sources on projects |
 | `BOTWATCH_STORAGE_API_URL` | `https://storage.googleapis.com/storage/v1/`, for `gcp_iam` sources on buckets |
-| `BOTWATCH_RETRY_BACKOFF` | `1s`, the wait before the first retry of a Slack or GitHub call when the API is failing. Each later wait doubles, and the call gives up after the fifth retry. |
+| `BOTWATCH_RETRY_BACKOFF` | `1s`, the wait before the first retry of a Slack, GitHub or Google Cloud IAM call when the API is failing. Each later wait doubles, and the call gives up after the fifth retry. |
 
 A URL can end with a slash or not. `run` and `peek` read these, and an empty one
 counts as unset.

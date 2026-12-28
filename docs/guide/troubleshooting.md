@@ -309,8 +309,11 @@ why it failed:
 The source can't be read for the moment. botwatch keeps trying, and catches up
 once it can, so there's usually nothing to do. If the outage lasts 30 minutes, it's
 printed again, with `"wake":true`, and [wakes the agent](runs.md#when-a-source-breaks).
-Then look at the service's status page, and at your own network: without one, the error
-is `error sending request for url`. Nothing reports an outage's end.
+Then look at the service's status page. Nothing reports an outage's end.
+
+If the error is `error sending request for url`, look at your own network first. [While
+the computer is offline](runs.md#while-the-computer-is-offline), the 30 minutes don't
+count, so the agent isn't woken.
 
 For Slack or GitHub, the service is failing, as in `HTTP 503, after 5 retries`, or the
 [command that prints its token](../config.md#tokens) is. The error then starts with the

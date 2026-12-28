@@ -82,8 +82,10 @@ past](delivery.md#lost-events-what-can-still-slip-past).
 
 Sleep is safe, but nothing gets through until the machine wakes. The run
 carries on where it was and catches up at its next poll. Its timeouts count only the
-time awake, so have the agent check real deadlines against the clock. To keep a Mac awake while it's plugged in, start the loop as
-`caffeinate -is ./loop.sh`.
+time awake, so have the agent check real deadlines against the clock. A laptop that's
+awake but has no network [doesn't wake the agent over
+it](runs.md#while-the-computer-is-offline). To keep a Mac awake while it's plugged in,
+start the loop as `caffeinate -is ./loop.sh`.
 
 ## Know that it's alive
 

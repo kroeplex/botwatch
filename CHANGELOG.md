@@ -16,7 +16,8 @@
 When something botwatch watches stops working, such as a Slack channel the bot was
 removed from, your agent is now woken to hear of it. Before, that could take hours, and
 until then it looked like a quiet day. An outage wakes the agent only once it has lasted
-half an hour, and a source that stays broken doesn't end one run after another.
+half an hour, not counting the time your computer was asleep or offline, and a source that
+stays broken doesn't end one run after another.
 [When a source breaks](docs/guide/runs.md#when-a-source-breaks) has the details, and says
 how to check a fix.
 
@@ -50,13 +51,21 @@ goes on working. It can now leave out those with `"wake":false`, and a short
 you gave your agent from [the guide's](docs/guide/agent-loop.md#claude-code). Without
 `--state`, nothing changes.
 
+#### More outages are reported
+
+- A `gcp_iam` source now prints `botwatch.source_down` when Google's API keeps failing.
+  Before, it only logged that. Like any outage, it wakes the agent after half an hour.
+- A command in `stream` mode has to stay up for 5 minutes, rather than one, for a later
+  exit not to count as a failure. If yours fails within a few minutes each time, and
+  prints nothing meanwhile, you now hear of it.
+
 #### Going back to an earlier 1.0 beta
 
-While a source is broken, and for up to an hour after it last woke the agent, the state
-file has a `failures` field, which earlier versions refuse with exit status 2. To go
-back, fix or remove the broken sources first, and do a run once the hour is over. Or stop
-the runs, and delete `failures` and everything under it from the state file. That loses
-no events.
+From a source's first failed read until it works again, and for up to an hour after it
+last woke the agent, the state file has a `failures` field, which earlier versions refuse
+with exit status 2. To go back, fix or remove the broken sources first, and do a run once
+the hour is over. Or stop the runs, and delete `failures` and everything under it from the
+state file. That loses no events.
 
 ## <span id="1-0-0-beta-4" /> [1.0.0-beta.4](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.3...1.0.0-beta.4) - 2026-12-20
 

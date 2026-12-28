@@ -81,18 +81,23 @@ with whatever wakes it next.
 
 A source's failure wakes the agent when it's news:
 
-- **`botwatch.source_failed`** is news if the source worked before. A source you've
-  just added counts as working.
+- **`botwatch.source_failed`** is news if the source worked before, or if the agent has
+  only been told that it's down. A source you've just added counts as working.
 - **`botwatch.source_down`** is news once the outage has lasted 30 minutes. The first
-  record of it has `"wake":false`, and then it's written again, with `"wake":true`. The
-  time adds up across runs, and leaves out any that the computer spent asleep.
+  record of it has `"wake":false`. The next time the source can't be read after those 30
+  minutes, it's written again, with `"wake":true`. The time starts with the first read
+  that fails, adds up across runs, and leaves out any that the computer spent asleep or
+  [offline](guide/runs.md#while-the-computer-is-offline).
+- **Outages come together.** When one wakes the agent, the run also writes each other
+  outage that has lasted 25 minutes, with `"wake":true`.
 - **After that, it isn't news** until the source has worked again. Runs go on
   reporting it, with `"wake":false`.
 - **If you didn't acknowledge the record** that woke the agent, and the source is
   still broken, the next run to find it so wakes the agent once more.
 - **A source that keeps breaking** wakes the agent at most once an hour. If it breaks
-  sooner than that, the run writes the failure when the hour is up. If the run ends
-  first, it writes the failure as it ends, with `"wake":false`.
+  sooner than that, the run writes the failure when the hour is up, even if you've fixed
+  the source by then, since only the next run tries it again. If the run ends first, it
+  writes the failure as it ends, with `"wake":false`.
 
 All of this needs a state file. Without `--state`, no failure wakes the agent.
 
@@ -724,13 +729,12 @@ arriving again. Nothing is missed: the source carries on from where it was.
 
 | Source | Reported when |
 | --- | --- |
-| Slack, GitHub | The API keeps failing through five retries, over about 30 seconds, or [the command that prints the token](config.md#tokens) fails. Rate limiting isn't an outage: it's waited out. |
+| Slack, GitHub, Google Cloud IAM | The API keeps failing through five retries, over about 30 seconds, or [the command that prints the token](config.md#tokens) fails. Rate limiting isn't an outage: it's waited out. |
 | Pub/Sub | The subscription can't be opened for 10 seconds, or pulls fail for 30. |
 | Command | It fails three times in a row. |
 
 Slack sources on one conversation share calls, so their outage is reported once,
-under one of them. A `gcp_iam` source retries without reporting, and says so on
-stderr.
+under one of them.
 
 ### botwatch.doorbell_failed
 
