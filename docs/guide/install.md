@@ -125,9 +125,11 @@ out of its reach](unattended.md#give-it-less-to-misuse) as well. The
 
 ## Upgrade
 
-Read the [changelog](https://github.com/kroeplex/botwatch/blob/v1/CHANGELOG.md)
-for deployment notes, then install the new release over the old one, the same
-way you installed it. Your config and state file stay as they are.
+Each [release](https://github.com/kroeplex/botwatch/releases) links to its changelog. Read
+the one for the release you're installing, down to your own version. *What's new* says
+which features you may want to use, and *Deployment notes* what to change in your setup.
+Then install the new release over the old one, the same way you installed it. Your config
+and state file stay as they are.
 
 You don't have to stop your agents first. A run that's waiting carries on with
 the old version, and the next run uses the new one.
