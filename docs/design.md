@@ -3,8 +3,8 @@
 How botwatch works, for someone who has never seen it. This document
 describes the code, and the code wins any disagreement; a PR that changes what
 is described here updates it. For the reasoning that led here, see the design
-proposal, [0015](issues/0015.md), and the Rust implementation's,
-[0026](issues/0026.md).
+proposal, [0015](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0015.md), and the Rust implementation's,
+[0026](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0026.md).
 
 ## The problem
 
@@ -326,7 +326,7 @@ run retries.
 A run with a state file holds an `flock` on a sidecar beside it,
 `<state>.lock`, for as long as it runs, so that only one run at a time reads
 and saves it, which a source whose reads can't be repeated needs
-([RFC 0022](issues/0022.md)). The logic is `Lock::take`, in `state.rs`.
+([RFC 0022](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0022.md)). The logic is `Lock::take`, in `state.rs`.
 - **Taken first,** before the state file is loaded, and released as the
   process ends. The descriptor isn't inherited, so a child process can't keep
   it.
@@ -424,7 +424,7 @@ the sources that have gone quiet for good keep costing calls. botwatch keeps
 the record the caller would need to prune them, and reports a source that has
 been quiet for its `quiet_after`, and again after every further `quiet_after`
 it stays quiet. Removing it stays the caller's call: a run never edits the
-config. [RFC 0016](issues/0016.md) has the reasoning. The logic is in
+config. [RFC 0016](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0016.md) has the reasoning. The logic is in
 `quiet.rs` and the engine (`engine.rs`).
 
 - **Activity.** The state file's `active` holds, for each source, an
@@ -501,7 +501,7 @@ reporting in the driver (`driver.rs`), as for a command poll.
 (`peek.rs`) makes one bounded look at a watch set and prints what a run
 would report, changing nothing a run relies on. A supervisor can thus tell a
 caller that has stopped while something waits for it, which only a run could
-otherwise show, and a run would consume it. [0023](issues/0023.md) has the
+otherwise show, and a run would consume it. [0023](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0023.md) has the
 reasoning. It runs as the caller's user on the caller's host, since it needs
 the caller's credentials, and its lock has to be the caller's.
 
@@ -629,23 +629,20 @@ level that discovers threads. `botwatch show` reads both files and changes
 neither, and reports each source's quiet time and last report, how many events
 the buffer holds, and its oldest.
 
-**Defaults.** A config's `defaults` hold settings for every source of a type,
-which the type reads as its own `Defaults`, refusing any it doesn't take. Its
-`SourceSettings::resolve` applies them to a source as it runs: for Slack and
-GitHub, the default exclude rules ahead of the source's own, and each other
-default, such as the poll interval, unless the source sets its own. File and
-git defaults take only `poll_interval`, `delay` and `quiet_after`; `gcp_iam`
-defaults, `poll_interval` and `quiet_after`; command defaults,
-`poll_interval`, `timeout`, `delay` and `quiet_after`, the first two for
-polls only; and Pub/Sub defaults only `delay`, `max_message` and
-`quiet_after`. None take `include` rules: they're OR'd, so a default rule
+**Defaults.** A config's `defaults` hold settings for every source of a
+type, which the type reads as its own `Defaults`, refusing any it doesn't
+take. Its `SourceSettings::resolve` applies them to a source as it runs: for
+Slack and GitHub, the default exclude rules ahead of the source's own, and
+each other default, such as the poll interval, unless the source sets its
+own. [The reference](config.md#defaults) lists which settings each type's
+defaults take. None take `include` rules: they're OR'd, so a default rule
 would widen each source rather than narrow it. Slack's `discover_threads`
 applies to top levels only, and its `quiet_after` to threads only, so a
 discovering top level, which brings a removed thread back, is never reported
 quiet unless it sets its own. They never change a source's key, and the
 config keeps them apart from the sources, so editing one never rewrites the
-other. Pub/Sub
-defaults never apply to the doorbell ([the doorbell](#the-doorbell)).
+other. Pub/Sub defaults never apply to the doorbell ([the
+doorbell](#the-doorbell)).
 
 **Durations** (`Span`, `duration.rs`) are written as `500ms`, `5s`, `55m`,
 `1h` or `3d`, or with a fraction that comes to whole milliseconds, such as
@@ -773,7 +770,7 @@ other thread would go unseen, including in one the caller stopped watching.
 A top-level source with `discover_threads` announces such a reply as
 `slack.thread_active`, and the caller decides what to do, typically adding a
 thread source. botwatch never edits the config itself. [RFC
-0020](issues/0020.md) has the reasoning. The logic is in `slack/threads.rs`,
+0020](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0020.md) has the reasoning. The logic is in `slack/threads.rs`,
 and the handling of its rings in the poller.
 
 - **The announcement.** `slack.thread_active` carries `conversation`,
@@ -842,8 +839,8 @@ and the handling of its rings in the poller.
 ## The doorbell
 
 A doorbell wakes a Slack source as soon as its conversation changes, so that
-its poll interval can be a long safety net. [RFC 0018](issues/0018.md) has the
-reasoning, and [RFC 0019](issues/0019.md) adds edits. Whoever runs the Slack
+its poll interval can be a long safety net. [RFC 0018](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0018.md) has the
+reasoning, and [RFC 0019](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0019.md) adds edits. Whoever runs the Slack
 app publishes a Pub/Sub message for each new message and each edit, with
 attributes only: `botwatch`, `type`, `conversation`, `thread_ts` for a reply,
 `ts`, and `edited`, the `message.edited.ts`, for an edit. A
@@ -1031,7 +1028,7 @@ and reporting each change would wake the caller as often. File, git,
 Pub/Sub and command sources take `delay`, a duration, `0s` by default, which
 turns it off. A source with a delay holds the events it finds, and reports
 them `delay` after it found the first, including whatever it finds
-meanwhile. [RFC 0021](issues/0021.md) has the reasoning; the timing is in
+meanwhile. [RFC 0021](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0021.md) has the reasoning; the timing is in
 `delay.rs`.
 
 - **Capped, not a debounce.** New events never move the deadline, so a source
@@ -1204,7 +1201,7 @@ A `pubsub` source (`pubsub.rs`), set by its `subscription`, with `topic`,
 message on a Pub/Sub subscription, through the
 [Pub/Sub engine](#the-pubsub-engine). Many systems already publish what a
 caller would want to wake on to Pub/Sub, such as monitoring alerts, budgets
-and security findings. [RFC 0022](issues/0022.md) has the reasoning. Its
+and security findings. [RFC 0022](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0022.md) has the reasoning. Its
 reads can't be repeated: once botwatch acknowledges a message, it's gone. So
 it implements `Source` itself, rather than as a poller, and a run with one
 needs `--state`.
@@ -1345,7 +1342,7 @@ A `gcp_iam` source (`gcp_iam.rs`), set by its `resource`, and a `member` if
 it watches one, with `poll_interval` and `quiet_after`, reports each binding
 that appears in or disappears from a Google Cloud resource's IAM policy, such
 as an access request's grants landing, and later being removed, as a poller
-the driver runs. [0024](issues/0024.md) has the reasoning.
+the driver runs. [0024](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0024.md) has the reasoning.
 
 - **The resource** is `projects/<project-id>`, read through Resource
   Manager v3's `projects.getIamPolicy`, or `buckets/<bucket>`, read through
@@ -1408,7 +1405,7 @@ its output changes, as a poller the driver runs, or as one long-running
 process printing JSON records, resumed from a cursor, as a source of its
 own. It covers whatever a command can check, such as a user's permission on
 a repository, a CI run's state or a service's log, without a source type of
-its own. [0025](issues/0025.md) has the reasoning.
+its own. [0025](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0025.md) has the reasoning.
 
 - **The command.** `argv` runs without a shell, so an argument built from
   untrusted text stays one argument; `[sh, -c, '…']` opts into one. It runs

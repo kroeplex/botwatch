@@ -19,7 +19,8 @@ stdout, advances the state, and exits. See the [README](README.md) for the shape
 of it and the design proposal, [0015](docs/issues/0015.md).
 
 How it works: [`docs/design.md`](docs/design.md), which every PR that changes
-what it describes keeps current.
+what it describes keeps current. So does the user's side, the reference and the
+guide: [`docs/maintaining.md`](docs/maintaining.md) says which page owns what.
 
 ## Repo-specific notes
 
