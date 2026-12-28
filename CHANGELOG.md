@@ -20,6 +20,16 @@ half an hour, and a source that stays broken doesn't end one run after another.
 [When a source breaks](docs/guide/runs.md#when-a-source-breaks) has the details, and says
 how to check a fix.
 
+#### A user guide
+
+The docs now have a [guide](docs/README.md): a [tutorial](docs/guide/tutorial.md), a page
+for each kind of source, and advice on [keeping wakes few](docs/guide/fewer-wakes.md),
+[running unattended](docs/guide/unattended.md) and
+[running many agents](docs/guide/many-agents.md). If you wrote your own loop around
+botwatch, compare it with [the
+guide's](docs/guide/agent-loop.md#a-shell-script-around-any-agent): when the agent fails,
+it gets the same events again.
+
 ### Deployment notes
 
 #### A source's failure can end a run
