@@ -56,13 +56,15 @@ request:
   only describes the current version.
 
 Give each feature or step a `####` heading of its own. Link with paths from the top of the
-repository, such as `docs/guide/runs.md`, so that a release's notes open the docs of that
-release. A fix or an internal change needs neither section.
+repository, such as `docs/guide/runs.md`: a release links to the changelog at its own tag,
+and from there they open that release's docs. A fix or an internal change needs a
+deployment note only if there's something to do, or if a working setup will behave
+differently.
 
 ## What's checked for you
 
 - **Links** between these pages and to this repository's files, with their anchors, by
-  `scripts/docs`. It doesn't follow links to other sites. A file outside this directory,
+  `scripts/docs`, and those in the README and the changelog. It doesn't follow links to other sites. A file outside this directory,
   or in `issues/`, isn't on the site, so link to it by its full GitHub address.
 - **Every config,** by the conformance suite, which fails if botwatch refuses a `yaml`
   block. So show a key inside its source, or under `defaults`.
