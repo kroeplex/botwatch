@@ -65,7 +65,9 @@ botwatch reads Slack through a Slack app that you make for your workspace.
    export SLACK_TOKEN=xoxb-…
    ```
 
-   For an agent, [keep it in a file instead](../agent-loop.md#write-the-wait).
+   For an agent, [keep it in a file instead](../agent-loop.md#write-the-wait). Or have
+   the config name [a command that prints it](../install.md#tokens), which also suits an
+   app whose tokens expire.
 
 5. In each channel you want to watch, type `/invite @botwatch`. The bot can't
    read a conversation it isn't in.

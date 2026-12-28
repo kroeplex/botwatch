@@ -182,7 +182,14 @@ Each message starts with `botwatch:`, and those about the config with
 
 - `set SLACK_TOKEN`\
   The variable is unset or empty where botwatch runs. Cron jobs and services
-  don't read your shell's profile.
+  don't read your shell's profile. Set it there, or name [a command that prints the
+  token](install.md#tokens) in the config.
+- `tokens.github is the command to run, as a list of strings: …`\
+  Write each part of the command on its own, as in `[gh, auth, token]`, with quotes around
+  a number. If you put the token itself there, take it out: the config needs the command
+  that prints it.
+- `tokens.gitlab: a token command is for one of github, slack`\
+  Only those two have one.
 - ``unknown field `channel`, expected one of `conversation`, …``\
   A key is misspelled, or belongs to another type of source.
 - ``invalid type: floating point `1785600000.0002`, expected a string``\
@@ -266,7 +273,8 @@ happened in between. The `error` says why:
   Give the token [the scope for that kind of
   conversation](../config.md#slack).
 - `conversations.history: invalid_auth`\
-  `SLACK_TOKEN` isn't a valid token.
+  `SLACK_TOKEN` isn't a valid token. If [a command prints it](install.md#tokens), the
+  newest one it has isn't either. `token_expired` and `token_revoked` are likewise.
 - `conversations.replies: thread_not_found`\
   The `thread_ts` isn't the `ts` of a thread's first message in that
   conversation.
@@ -274,7 +282,15 @@ happened in between. The `error` says why:
   There's no such pull request, or `GITHUB_TOKEN` can't see the repository.
   GitHub gives the same answer for both.
 - `…: HTTP 401: Bad credentials`\
-  `GITHUB_TOKEN` is wrong, expired or revoked.
+  `GITHUB_TOKEN` is wrong, expired or revoked. If a command prints the token, it had no
+  better one: it printed the same token again, or another that GitHub refused. `gh auth
+  token` does that while `GITHUB_TOKEN` or `GH_TOKEN` is set, since it prints that one.
+- `tokens.github: cannot start ghh: No such file or directory`\
+  The [token command](../config.md#tokens) isn't on botwatch's `PATH`, or is misspelled.
+  Try its full path.
+- `tokens.github: cannot start the command: No such file or directory`\
+  The same, for a command of a single word. botwatch doesn't name it, in case it's the
+  token itself. If it is, take it out: the config needs the command that prints it.
 - `…: HTTP 403: …`, on a pull request\
   The token lacks a permission, or is a fine-grained one, which can't read checks.
   [Use another kind](sources/github.md#get-a-token).
@@ -297,8 +313,23 @@ once it can, so there's usually nothing to do. Each run reports an outage once, 
 nothing reports its end. If it lasts, look at the service's status page, and at your
 own network: without one, the error is `error sending request for url`.
 
-For Slack or GitHub, the service is failing, as in `HTTP 503, after 5 retries`.
-For a command, your own command has failed three times in a row:
+For Slack or GitHub, the service is failing, as in `HTTP 503, after 5 retries`, or the
+[command that prints its token](../config.md#tokens) is. The error then starts with the
+command's place in the config and its name, or `the command` if it's a single word:
+
+- `tokens.github: gh: exit status 1: no oauth token found for github.com`\
+  The end is the last line that the command wrote to stderr. Run the command yourself, as
+  the same user and in the config's directory.
+- `tokens.slack: cat: printed no token`\
+  It exited normally, and printed nothing.
+- `tokens.slack: cat: printed more than one line, not just a token`\
+  Have it print the token alone. A file of `export SLACK_TOKEN=…` lines isn't one.
+- `tokens.slack: cat: printed a space or another character that can't be in a token`\
+  Likewise. botwatch doesn't show what it printed, in case that's a token after all.
+- `tokens.github: gh: still running after 30s`\
+  It may be waiting for an answer, such as a password, that nobody is there to give.
+
+For a command source, your own command has failed three times in a row:
 
 - `exit status 3: no such deploy`\
   Fix the command. If its status is the thing you want to know, print it and

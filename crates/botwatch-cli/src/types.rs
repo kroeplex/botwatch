@@ -1,8 +1,7 @@
 //! The source types this botwatch knows of: the closed set it registers with the library,
-//! with the tokens they read from the environment, and each source read as its type reads
-//! it, for the editing commands and `show`.
-
-use std::sync::Arc;
+//! with the tokens they read from the environment, unless the config names a command that
+//! prints one, and each source read as its type reads it, for the editing commands and
+//! `show`.
 
 use anyhow::Context;
 use anyhow::ensure;
@@ -36,7 +35,6 @@ use botwatch::registry::SourceSettings;
 use botwatch::slack;
 use botwatch::slack::SlackConfig;
 use botwatch::slack::SlackType;
-use botwatch::slack::web::WebApi;
 use serde_json::Value;
 
 use crate::clients::Apis;
@@ -54,6 +52,10 @@ const GITHUB_API_URL: &str = "BOTWATCH_GITHUB_API_URL";
 
 /// The variable Slack sources read their token from.
 const SLACK_TOKEN: &str = "SLACK_TOKEN";
+
+/// The types whose sources read a token, each with the variable it's read from, unless the
+/// config names a command that prints it.
+pub const TOKENS: [(&str, &str); 2] = [(slack::TYPE, SLACK_TOKEN), (github::TYPE, GITHUB_TOKEN)];
 
 /// A test setting: the Slack Web API's base URL, in place of Slack's.
 const SLACK_API_URL: &str = "BOTWATCH_SLACK_API_URL";
@@ -84,9 +86,10 @@ fn read_budget() -> anyhow::Result<Budget> {
     Ok(budget)
 }
 
-/// The source types botwatch runs, each with the token it reads, if set, and as services the
-/// Pub/Sub engine its Pub/Sub sources need and the process supervisor its command sources
-/// need. The doorbell's service is a run's to register, once its config sets one.
+/// The source types botwatch runs, each with the token it reads, if set, and as services
+/// the Pub/Sub engine its Pub/Sub sources need and the process supervisor its command
+/// sources and token commands need. The doorbell's service is a run's to register, once
+/// its config sets one.
 pub fn registry() -> anyhow::Result<Registry> {
     let budget = read_budget()?;
 
@@ -96,16 +99,16 @@ pub fn registry() -> anyhow::Result<Registry> {
         budget,
     );
 
-    let slack_api = WebApi::new(
-        &read_env(SLACK_TOKEN).unwrap_or_default(),
-        read_env(SLACK_API_URL).as_deref(),
+    let slack = SlackType::web(
+        read_env(SLACK_TOKEN).unwrap_or_default(),
+        read_env(SLACK_API_URL),
         budget,
-    )?;
+    );
 
     let apis = Apis::new()?;
 
     let mut registry = Registry::default();
-    registry.register(Box::new(SlackType::new(Arc::new(slack_api))));
+    registry.register(Box::new(slack));
     registry.register(Box::new(github));
     registry.register(Box::new(FileType));
     registry.register(Box::new(GitType));
@@ -123,13 +126,14 @@ fn watches(config: &Config, kind: &str) -> bool {
     config.sources().iter().any(|source| source.kind() == kind)
 }
 
-/// Checks that the token each of `config`'s sources reads is set, for a run or a peek.
+/// Checks that the token each of `config`'s sources reads is set, or that a command
+/// prints it, for a run or a peek.
 pub fn check_tokens(config: &Config) -> anyhow::Result<()> {
-    let tokens = [(slack::TYPE, SLACK_TOKEN), (github::TYPE, GITHUB_TOKEN)];
+    let commands = config.token_commands()?;
 
-    for (kind, variable) in tokens {
+    for (kind, variable) in TOKENS {
         ensure!(
-            read_env(variable).is_some() || !watches(config, kind),
+            commands.contains_key(kind) || read_env(variable).is_some() || !watches(config, kind),
             "set {variable}"
         );
     }

@@ -31,6 +31,14 @@ keeps [several agents on one account](docs/guide/many-agents.md#agents-that-post
 apart, and how to [hear only from people you
 trust](docs/guide/unattended.md#events-are-input-not-instructions).
 
+#### Tokens from a command
+
+The config's new `tokens` setting names a command that prints your Slack or GitHub token,
+such as `gh auth token`. Use it if a token expires while botwatch is waiting, as a GitHub
+App's does after an hour: botwatch runs the command again and carries on. It also keeps the
+token out of the environment of whatever starts botwatch. [The
+guide](docs/guide/install.md#tokens) shows how.
+
 ### Deployment notes
 
 #### Replace patterns that spell out "doesn't start with"

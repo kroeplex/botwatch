@@ -1275,6 +1275,7 @@ mod tests {
                 "delay": "1m",
             }))],
             defaults: None,
+            token_command: None,
             directory: directory.path().to_path_buf(),
         };
         let mut built = SourceType::build(

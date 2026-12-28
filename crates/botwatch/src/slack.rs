@@ -33,6 +33,7 @@ use crate::delay::Delay;
 use crate::driver::Active;
 use crate::driver::Pacing;
 use crate::duration::Span;
+use crate::http::Budget;
 use crate::pubsub::rings;
 use crate::pubsub::rings::RingSource;
 use crate::registry::Built;
@@ -41,6 +42,7 @@ use crate::registry::Policy;
 use crate::registry::SourceSettings;
 use crate::registry::Stored;
 use crate::registry::TypedSourceType;
+use crate::service::Needs;
 use crate::service::Services;
 use crate::settings;
 use crate::settings::InvalidSetting;
@@ -52,7 +54,10 @@ use crate::slack::state::SlackState;
 use crate::slack::threads::Discovery;
 use crate::slack::threads::Records;
 use crate::slack::ts::Ts;
+use crate::slack::web::WebApi;
 use crate::source;
+use crate::token;
+use crate::token::Tokens;
 
 /// The source type, as a config's `type` and a state's.
 pub const TYPE: &str = "slack";
@@ -256,6 +261,16 @@ impl SlackConfig {
         }
     }
 
+    /// How often it polls at its fastest.
+    fn fastest_poll_interval(&self) -> Duration {
+        let pacing = self.pacing(false);
+
+        pacing
+            .active
+            .map_or(pacing.poll_interval, |active| active.poll_interval)
+            .min(pacing.poll_interval)
+    }
+
     /// Where a source is up to, for people, from its stored state, if it's a Slack state.
     pub fn describe(stored: &Value) -> Option<String> {
         let state: Option<SlackState> = source::untag_state(TYPE, Some(stored)).ok().flatten();
@@ -312,32 +327,103 @@ fn discovery(config: &SlackConfig, configs: &[SlackConfig], removed: &[Removed])
     Discovery { watched, seeds }
 }
 
+/// How the Slack source type reaches Slack.
+enum Access {
+    /// Through this API.
+    Given(Arc<dyn SlackApi>),
+
+    /// Through the Web API at a base URL, or else Slack's own, with a token, unless the
+    /// config names a command that prints one, each call retrying the API failing within
+    /// a budget.
+    Web {
+        token: String,
+        base_url: Option<String>,
+        budget: Budget,
+    },
+}
+
 /// The Slack source type, which builds all of a run's Slack sources together on one client,
 /// and on the doorbell, if there's one.
 pub struct SlackType {
-    api: Arc<dyn SlackApi>,
+    access: Access,
 }
 
 impl SlackType {
     /// The type, calling Slack through `api`.
     pub fn new(api: Arc<dyn SlackApi>) -> Self {
-        Self { api }
+        Self {
+            access: Access::Given(api),
+        }
     }
 
-    /// Builds the sources `configs` describe, each resolved, from `stored`, the stored Slack
-    /// states by key, for `policy`: one look each for a peek. Each listens on `doorbell`, if
-    /// given, for its view. A top level that discovers threads skips its conversation's
-    /// watched threads, and starts from the positions of the threads just removed, whose
-    /// states are kept until it has saved its starting checkpoint.
-    pub fn sources(
+    /// The type, calling the Web API at `base_url`, or else Slack's own, with `token`,
+    /// unless the config names a command that prints one, each call retrying the API
+    /// failing within `budget`.
+    pub fn web(token: String, base_url: Option<String>, budget: Budget) -> Self {
+        Self {
+            access: Access::Web {
+                token,
+                base_url,
+                budget,
+            },
+        }
+    }
+
+    /// The API that the sources `configs` give call.
+    fn api(
         &self,
+        configs: &Configs<SlackConfig>,
+        services: &Services,
+    ) -> Result<Arc<dyn SlackApi>, ConfigError> {
+        let api: Arc<dyn SlackApi> = match &self.access {
+            Access::Given(api) => Arc::clone(api),
+            Access::Web {
+                token,
+                base_url,
+                budget,
+            } => {
+                let intervals = configs
+                    .sources
+                    .iter()
+                    .map(SlackConfig::fastest_poll_interval);
+
+                let tokens = Tokens::of(
+                    TYPE,
+                    token,
+                    configs,
+                    intervals.min().unwrap_or_default(),
+                    services,
+                )?;
+
+                let api = WebApi::new(tokens, base_url.as_deref(), *budget).map_err(|error| {
+                    ConfigError::Type {
+                        kind: TYPE.to_owned(),
+                        error: Box::new(error),
+                    }
+                })?;
+
+                Arc::new(api)
+            }
+        };
+
+        Ok(api)
+    }
+
+    /// Builds the sources `configs` describe, each resolved, calling Slack through `api`,
+    /// from `stored`, the stored Slack states by key, for `policy`: one look each for a
+    /// peek. Each listens on `doorbell`, if given, for its view. A top level that
+    /// discovers threads skips its conversation's watched threads, and starts from the
+    /// positions of the threads just removed, whose states are kept until it has saved
+    /// its starting checkpoint.
+    fn sources(
+        api: Arc<dyn SlackApi>,
         configs: &[SlackConfig],
         stored: &BTreeMap<String, Value>,
         policy: Policy,
         doorbell: Option<&RingSource>,
     ) -> Result<Built, ConfigError> {
         let once = policy == Policy::Peek;
-        let client = Arc::new(Client::new(Arc::clone(&self.api)));
+        let client = Arc::new(Client::new(api));
         let configured: BTreeSet<String> = configs.iter().map(SlackConfig::key).collect();
         let removed = find_removed(stored, &configured);
         let mut built = Built::default();
@@ -400,6 +486,14 @@ impl TypedSourceType for SlackType {
 
     const KIND: &'static str = TYPE;
 
+    fn reads_token(&self) -> bool {
+        true
+    }
+
+    fn needs(&self, configs: &Configs<SlackConfig>) -> Needs {
+        token::needs(configs)
+    }
+
     fn build(
         &self,
         configs: Configs<SlackConfig>,
@@ -409,7 +503,9 @@ impl TypedSourceType for SlackType {
     ) -> Result<Built, ConfigError> {
         let doorbell: Option<&RingSource> = services.get(rings::SERVICE);
 
-        self.sources(&configs.sources, &stored, policy, doorbell)
+        let api = self.api(&configs, services)?;
+
+        Self::sources(api, &configs.sources, &stored, policy, doorbell)
     }
 }
 
@@ -425,10 +521,8 @@ mod tests {
         serde_json::from_value(written).unwrap()
     }
 
-    fn slack_type() -> SlackType {
-        let api: Arc<dyn SlackApi> = Arc::new(FakeSlack::new(200));
-
-        SlackType::new(api)
+    fn fake_api() -> Arc<dyn SlackApi> {
+        Arc::new(FakeSlack::new(200))
     }
 
     #[test]
@@ -571,16 +665,16 @@ mod tests {
             ),
         ]);
 
-        let mut built = slack_type()
-            .sources(
-                &[top, watched],
-                &stored,
-                Policy::Run {
-                    has_state_file: true,
-                },
-                None,
-            )
-            .unwrap();
+        let mut built = SlackType::sources(
+            fake_api(),
+            &[top, watched],
+            &stored,
+            Policy::Run {
+                has_state_file: true,
+            },
+            None,
+        )
+        .unwrap();
         let (key, top) = &mut built.sources[0];
         let start = top.next().await.unwrap();
 
@@ -611,16 +705,16 @@ mod tests {
             serde_json::json!({"type": "slack", "after": "1785600150.000000"}),
         )]);
 
-        let built = slack_type()
-            .sources(
-                &[top],
-                &stored,
-                Policy::Run {
-                    has_state_file: true,
-                },
-                None,
-            )
-            .unwrap();
+        let built = SlackType::sources(
+            fake_api(),
+            &[top],
+            &stored,
+            Policy::Run {
+                has_state_file: true,
+            },
+            None,
+        )
+        .unwrap();
 
         assert!(built.keep.is_empty());
         assert_eq!(built.sources.len(), 1);

@@ -23,6 +23,7 @@ use wiremock::matchers;
 use crate::github::api::Client;
 use crate::http::Budget;
 use crate::time::Time;
+use crate::token::Tokens;
 
 pub const REPO: &str = "octo-org/octo-repo";
 
@@ -449,6 +450,11 @@ impl FakeGitHub {
             backoff: Duration::from_millis(1),
         };
 
-        Client::new("ghp-test", Some(&self.server.uri()), budget).unwrap()
+        Client::new(
+            Tokens::Fixed("ghp-test".to_owned()),
+            Some(&self.server.uri()),
+            budget,
+        )
+        .unwrap()
     }
 }

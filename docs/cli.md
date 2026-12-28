@@ -123,7 +123,8 @@ as [`botwatch.source_failed`](events.md#botwatchsource_failed),
 - **Pub/Sub.** Messages it pulls are handed back for the next run. Those that a
   run would drop, such as one that no `include` rule matches, are acknowledged.
 - **Commands.** It runs each source's command once, as a run would, with
-  `BOTWATCH_ONCE=1` set for a stream.
+  `BOTWATCH_ONCE=1` set for a stream, and the commands that print
+  [the tokens](config.md#tokens) its sources need.
 - **Rate limits.** It uses the agent's tokens. A peek costs one call for each
   Slack conversation, one more for each thread whose first message is older than
   the conversation's newest 200, and about 8 for each pull request, 7 of which
@@ -358,8 +359,9 @@ $ botwatch show --config CONFIG [--state STATE] [--json]
 ```
 
 Checks that the config loads, and lists its sources with the settings they run
-with, [defaults](config.md#defaults) included. It contacts nothing, so it can't
-tell whether a token works.
+with, [defaults](config.md#defaults) included. It contacts nothing, and doesn't run
+the commands that print [tokens](config.md#tokens), so it can't tell whether a token
+works.
 
 | Option | Meaning |
 | --- | --- |
@@ -399,6 +401,7 @@ After the settings comes where the source is up to:
 | Field | Meaning |
 | --- | --- |
 | `quiet_timeout`, `linger`, `ack` | The top-level settings. |
+| `tokens` | The command that prints the token for `slack` and for `github`, or `null`. |
 | `defaults` | Every type's defaults. One that isn't set is `null`, or `[]` for `exclude`. |
 | `doorbell` | The doorbell's settings, or `null`. |
 | `sources` | One object per source, below. |
@@ -441,12 +444,12 @@ Edits to the config are safe to make at the same time: `add`, `defaults` and
 
 | Variable | Meaning |
 | --- | --- |
-| `SLACK_TOKEN` | The token that [`slack`](config.md#slack) sources read with. Required if there are any. |
-| `GITHUB_TOKEN` | The token that [`github`](config.md#github) sources read with. Required if there are any. |
+| `SLACK_TOKEN` | The token that [`slack`](config.md#slack) sources read with. Required if there are any, unless [a command](config.md#tokens) prints it. |
+| `GITHUB_TOKEN` | The token that [`github`](config.md#github) sources read with. Required if there are any, unless [a command](config.md#tokens) prints it. |
 | `BOTWATCH_LOG` | How much to log on stderr: `error`, `warn` (the default), `info`, `debug` or `trace`. |
 
 `run` and `peek` need the tokens, and an empty one counts as unset. The other
-commands don't.
+commands don't. If the config names a command for a token, the variable is ignored.
 
 A stream's command also gets `BOTWATCH_CURSOR`, and `BOTWATCH_ONCE` in a peek. See
 [`command`](config.md#command).
