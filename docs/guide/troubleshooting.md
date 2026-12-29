@@ -409,7 +409,9 @@ For a command source, your own command has failed three times in a row:
   source before.
 - **Was it printed?** If the source's `after` time in `show` is later than the
   event, botwatch has already dealt with it. It was printed, or a rule dropped
-  it. [Saved output](fewer-wakes.md#see-what-woke-you) settles which.
+  it. [Saved output](fewer-wakes.md#see-what-woke-you) settles which. If it was printed and
+  your agent never read it, the agent [acknowledged it too
+  soon](delivery.md#acknowledge-what-youve-handled).
 - **Does every run have the same `--state`?** Without it, each run starts from
   now, and misses what happened while the agent was working.
 - **Was the source new?** It starts from the first run that could read it, or from its

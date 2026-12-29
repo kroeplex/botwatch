@@ -812,9 +812,9 @@ mod tests {
         let (mut file, now) = open_config(CONFIG);
         let mut at = now;
 
-        let turned: Vec<u64> = (1..=5)
+        let turned: Vec<u64> = (1..=7)
             .map(|minutes| {
-                // It's left alone for a while before the last.
+                // Being left alone before the fifth doesn't let more of them count after it.
                 at += Duration::from_secs(if minutes == 5 { 200 } else { 0 });
 
                 let changed = format!("{CONFIG}  poll_interval: {minutes}m\n");
@@ -827,7 +827,7 @@ mod tests {
             })
             .collect();
 
-        assert_eq!(turned, [1, 2, 31, 61, 262]);
+        assert_eq!(turned, [1, 2, 31, 61, 262, 263, 292]);
     }
 
     #[test]

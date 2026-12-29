@@ -63,7 +63,7 @@ you run the loop by hand, or it [takes over from yours](delivery.md#one-run-at-a
 a minute.
 
 **Give each service a directory of its own.** Two that share one take over from each other
-once a minute, for as long as they run. No event is lost, but each goes to whichever is
+about once a minute, for as long as they run. No event is lost, but each goes to whichever is
 waiting just then. If `loop.log` keeps saying `another wait has taken over`, that's why.
 
 On Linux, a systemd service says the same with `WorkingDirectory=`,

@@ -126,8 +126,8 @@ and soon added again keeps its place, and so does one that's missing while the f
 written. The same goes for a Slack source that no longer has `follow_threads` or
 `discover_threads`, and the threads it found.
 
-**If the config can't be read** for 5 seconds, or isn't one that a run would accept, the wait
-exits 2.
+**If the config is missing or can't be read,** or isn't one that a run would accept, and stays
+so for 5 seconds, the wait exits 2.
 
 ### The owner
 
@@ -169,7 +169,7 @@ keeps when the process started.
 | 0 | There's something to read. |
 | 2 | An error, with the reason on stderr, as for a run. |
 | 3 | Another wait has this state file: one with the same owner already did, or a newer one took over. |
-| 4 | The wait's [owner](#the-owner) has ended. If that wasn't your agent, give `--owner`. An `--owner` that isn't there to begin with is an error, 2. |
+| 4 | The wait's [owner](#the-owner) has ended. If that wasn't your agent, give `--owner`. One that has ended before the wait starts gives 2 instead. |
 | 130 | It was stopped by SIGINT. |
 | 143 | It was stopped by SIGTERM, such as by a [run](#run) on the same state file. |
 

@@ -799,10 +799,10 @@ is for a file that was read half written, and is complete a moment later.
 read at a time, and a read that takes longer than `BROKEN_FOR` counts as one that
 failed. The state file is often on the same disk, and a round can't end before its
 last save. So once a round has to end, for a signal, its owner or a config that
-can't be read, it's given 9s on top of its linger (`ENDS_WITHIN`), and then the
-wait exits without it. That's as safe as a kill. It's longer than the round's
-commands and Pub/Sub take to close, and shorter than the 10s that the next wait
-waits for the lock.
+can't be read, it's given 9s (`ENDS_WITHIN`), and in the last case its linger as
+well. Then the wait exits without it, which is as safe as a kill. The 9s are longer
+than the round's commands and Pub/Sub take to close, and shorter than the 10s that
+the next wait waits for the lock.
 
 ### One wait at a time
 
