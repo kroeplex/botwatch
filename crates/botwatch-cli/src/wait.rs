@@ -320,6 +320,9 @@ struct Waiting {
 
     /// What joins its rounds.
     wait: Wait,
+
+    /// The wall clock, or a test's stand-in.
+    clock: Box<dyn Fn() -> SystemTime>,
 }
 
 impl Waiting {
@@ -343,8 +346,8 @@ impl Waiting {
         let cut = CancellationToken::new();
         self.wait.cut = cut.clone();
 
-        // A run's own timer stands still while the machine sleeps, and this one doesn't.
-        let due = SystemTime::now().checked_add(config.quiet_timeout());
+        // The round's own timer stands still while the machine sleeps, and this one doesn't.
+        let due = (self.clock)().checked_add(config.quiet_timeout());
 
         let config_path = self.config_file.path.clone();
         let wait = &mut self.wait;
@@ -381,7 +384,7 @@ impl Waiting {
                         stop.cancel();
                     }
 
-                    let is_due = due.is_some_and(|due| SystemTime::now() >= due);
+                    let is_due = due.is_some_and(|due| (self.clock)() >= due);
 
                     if self.config_file.look(Instant::now()) || is_due {
                         cut.cancel();
@@ -472,6 +475,7 @@ pub async fn wait(args: WaitArgs) -> anyhow::Result<i32> {
                 config_file,
                 ticker,
                 wait: Wait::new(owner),
+                clock: Box::new(SystemTime::now),
             };
 
             waiting.run(args.ack).await
@@ -562,6 +566,41 @@ mod tests {
             std::fs::write(&file.path, CONFIG).unwrap();
             file.look(now);
         }
+    }
+
+    #[tokio::test]
+    async fn run_round_ends_once_the_machine_has_slept_through_its_quiet_timeout() {
+        let (directory, config_file, _now) = open_config();
+        let state = directory.path().join("state.yaml");
+        let began = std::time::Instant::now();
+
+        // The machine goes to sleep half a second in, and wakes a day later.
+        let clock = move || {
+            let slept = if began.elapsed() > Duration::from_millis(500) {
+                Duration::from_secs(24 * 3600)
+            } else {
+                Duration::ZERO
+            };
+
+            SystemTime::now() + slept
+        };
+
+        let mut waiting = Waiting {
+            lock: Lock::take_for_wait(&state, None, false).unwrap(),
+            state,
+            signals: Signals::handle().unwrap(),
+            config_file,
+            ticker: tokio::time::interval(Duration::from_millis(50)),
+            wait: Wait::new(None),
+            clock: Box::new(clock),
+        };
+
+        // Its quiet timeout is 20 minutes, the default.
+        let ended = tokio::time::timeout(Duration::from_secs(30), waiting.run_round(None)).await;
+
+        assert!(ended.unwrap().unwrap().is_none());
+        assert!(began.elapsed() > Duration::from_millis(500));
+        assert!(!waiting.wait.is_over());
     }
 
     fn process(pid: i32, started: &str) -> Process {

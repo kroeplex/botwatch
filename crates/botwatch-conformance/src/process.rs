@@ -213,6 +213,14 @@ impl Running {
         self.child.id()
     }
 
+    /// Whether it's still running.
+    pub fn is_running(&mut self) -> bool {
+        self.child
+            .try_wait()
+            .expect("checking on a process")
+            .is_none()
+    }
+
     /// The next record it prints, waiting up to [`TIMEOUT`] for it.
     pub fn next_record(&mut self) -> Record {
         let line = self
