@@ -7,9 +7,11 @@ mod edit;
 mod defaults;
 mod show;
 mod run;
+mod wait;
 mod peek;
 
 use std::ffi::OsString;
+use std::future::Future;
 
 use clap::Parser;
 use clap::Subcommand;
@@ -31,6 +33,9 @@ struct Arguments {
 enum Command {
     /// Wait for events and write them as JSON lines (the default).
     Run(run::RunArgs),
+
+    /// Wait, however long it takes, until there is something to read.
+    Wait(wait::WaitArgs),
 
     /// Print what a run would report, without consuming it.
     Peek(peek::PeekArgs),
@@ -67,26 +72,14 @@ fn with_default_command(arguments: Vec<OsString>) -> Vec<OsString> {
     }
 }
 
-/// Runs `botwatch run` on a runtime of its own, which it shuts down without waiting for a
-/// blocking task, such as a lock still being waited for.
-fn run_command(args: run::RunArgs) -> anyhow::Result<i32> {
+/// Runs `command`, which gives an exit status, on a runtime of its own, which it shuts down
+/// without waiting for a blocking task, such as a lock still being waited for.
+fn block_on(command: impl Future<Output = anyhow::Result<i32>>) -> anyhow::Result<i32> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
 
-    let status = runtime.block_on(run::run(args));
-    runtime.shutdown_background();
-
-    status
-}
-
-/// Runs `botwatch peek` on a runtime of its own, shut down as `run_command`'s is.
-fn peek_command(args: peek::PeekArgs) -> anyhow::Result<i32> {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
-
-    let status = runtime.block_on(peek::peek(args));
+    let status = runtime.block_on(command);
     runtime.shutdown_background();
 
     status
@@ -105,8 +98,9 @@ fn main() {
     let arguments = Arguments::parse_from(with_default_command(std::env::args_os().collect()));
 
     let status = match arguments.command {
-        Command::Run(args) => run_command(args),
-        Command::Peek(args) => peek_command(args),
+        Command::Run(args) => block_on(run::run(args)),
+        Command::Wait(args) => block_on(wait::wait(args)),
+        Command::Peek(args) => block_on(peek::peek(args)),
         Command::Add(args) => edit::add(*args).map(|()| 0),
         Command::Defaults(args) => defaults::defaults(args).map(|()| 0),
         Command::Remove(args) => edit::remove(args).map(|()| 0),

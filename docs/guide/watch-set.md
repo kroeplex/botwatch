@@ -131,7 +131,9 @@ Three settings are worth a thought:
   those at once. Past the limit, the one that's been quiet for longest makes room.
 
 A thread that makes room might be one your agent is still waiting on. So botwatch says which
-it was, along with whatever wakes the agent next. Tell your agent what to do about it:
+it was, and that ends the agent's wait, by the next
+[`quiet_timeout`](runs.md#when-nothing-happens) at the latest. Tell your agent what to do
+about it:
 
 ```text
 - `slack.threads_dropped`: botwatch no longer watches these threads. If you're
@@ -164,8 +166,8 @@ announces it. This is the `event`, cut down to the fields that matter here:
 }
 ```
 
-**2. The agent adds the thread,** with `since` as its `--start-after`, and starts
-a new run. That run prints the reply itself.
+**2. The agent adds the thread,** with `since` as its `--start-after`. Its wait then
+prints the reply itself.
 
 ```console
 $ botwatch add --config watch.yaml slack C0123456789 \
@@ -223,14 +225,36 @@ no such announcement: remove one when it's
 
 ## When a change takes effect
 
-A run reads its config once, as it starts. So the order that wastes nothing is:
-read the output, change the watch set, start the next wait, and then act.
+[`botwatch wait`](agent-loop.md#the-command-that-waits) looks at the config every second.
+When it changes, the wait goes on with the new one, without waking the agent. If it has
+just seen an event, it finishes with that first, and the agent's next wait has the change.
+So the agent can change what it watches at any time.
 
-For a change that comes up later, while a run is waiting, start another with the
-same `--config` and `--state`. The newest run replaces the older one, which exits
-with status 143, and [nothing is lost](delivery.md#one-run-at-a-time). That exit
-costs the agent a turn, so make all the changes first. Without a new run, a change
-waits until the old one ends, which can take the whole `quiet_timeout`.
+- **What you add counts within seconds,** or within 30 if you've just taken something out.
+  If you keep making changes, they're taken together every 30 seconds. Each time, the wait looks at every source afresh, and Slack
+  allows only so many calls. To miss nothing meanwhile, [say where a new source
+  starts](#tell-a-new-source-where-to-start).
+- **What you take out goes on for 30 seconds.** Letting go of a source means forgetting how
+  far it got. So a source that's back by then, such as one you remove and add again to
+  change it, goes on as if nothing had happened.
+- **It doesn't matter who makes the change:** `botwatch add`, an editor, or a script of
+  yours. But a script that generates the config should write another file and rename it, as
+  `botwatch add` does:
+
+  ```bash
+  ./make-config.sh > watch.yaml.new && mv watch.yaml.new watch.yaml
+  ```
+
+  Written straight into `watch.yaml`, a config can be read half finished.
+- **If the config is broken or gone,** and stays so for 5 seconds, the wait exits 2 and
+  says why. It would be watching something else than you think. The same goes if the disk
+  it's on stops answering.
+- **While the agent is awake,** this order wastes nothing: read the output, change the
+  watch set, start the next wait, and then act.
+
+**A plain `botwatch` run** reads its config once, as it starts. To apply a change, start
+another with the same `--config` and `--state`. The newest run replaces the older one,
+which exits with status 143, and [nothing is lost](delivery.md#one-run-at-a-time).
 
 Removing a source doesn't take back what it already reported. Those events are
 printed again until you [acknowledge](delivery.md#acknowledge-what-youve-handled)

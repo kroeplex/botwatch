@@ -5,8 +5,8 @@
 //!
 //! Those cases take minutes, so they're ignored unless asked for, as `scripts/ci` and CI ask:
 //! `cargo test -p botwatch --lib spec:: -- --ignored`. The specs of how often a broken source
-//! wakes the caller, in [`failures`], and of following threads, in [`following`], run in
-//! virtual time instead, and take seconds.
+//! wakes the caller, in [`failures`], of following threads, in [`following`], and of what a
+//! wait prints, in [`waits`], run in virtual time instead, and take seconds.
 
 mod activity;
 mod output;
@@ -20,6 +20,7 @@ mod checks;
 mod chance;
 mod failures;
 mod following;
+mod waits;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

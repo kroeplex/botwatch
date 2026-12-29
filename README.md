@@ -31,10 +31,11 @@ accounts to set up:
 
 ```console
 $ botwatch add --config watch.yaml file inbox.jsonl
-$ botwatch --config watch.yaml --state state.yaml
+$ botwatch wait --config watch.yaml --state state.yaml
 ```
 
-It waits, for up to 20 minutes unless you say otherwise. From another terminal, in the same directory, give it something to find:
+It waits for as long as it takes. From another terminal, in the same directory, give it
+something to find:
 
 ```console
 $ echo '{"from": "ci", "text": "the checkout test failed"}' >> inbox.jsonl
@@ -56,7 +57,7 @@ $ botwatch add --config watch.yaml github octo-org/octo-repo#26
 ```
 
 To an agent such as Claude Code, that's a background command whose exit is the
-wake-up call. [Connect your agent](docs/guide/agent-loop.md) has the script to copy.
+wake-up call. [Connect your agent](docs/guide/agent-loop.md) has the instructions to give it.
 
 ## What it is, and isn't
 

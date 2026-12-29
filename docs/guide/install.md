@@ -131,8 +131,9 @@ which features you may want to use, and *Deployment notes* what to change in you
 Then install the new release over the old one, the same way you installed it. Your config
 and state file stay as they are.
 
-You don't have to stop your agents first. A run that's waiting carries on with
-the old version, and the next run uses the new one.
+You don't have to stop your agents first. A wait that's running carries on with
+the old version, and the next uses the new one. That can take days. To change over now,
+stop the wait, and have the agent start another.
 
 ## Coming from 0.x
 

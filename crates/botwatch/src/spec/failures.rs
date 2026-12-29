@@ -33,7 +33,7 @@ const MAX_WAKES: usize = 4;
 const RUNS: usize = 60;
 
 /// The sources: two services on the network, and a command.
-const KEYS: [&str; 3] = ["test:alerts", "test:releases", "test:deploys"];
+pub const KEYS: [&str; 3] = ["test:alerts", "test:releases", "test:deploys"];
 
 const COMMAND: &str = KEYS[2];
 
@@ -52,7 +52,7 @@ type Breaks = BTreeMap<&'static str, u64>;
 
 /// What the source `key` comes to next: working, or broken in some way, for the `number`th
 /// time. It breaks anew only from working.
-fn choose_condition(chance: &mut Chance, number: &mut u64, is_working: &mut bool) -> Condition {
+pub fn choose_condition(chance: &mut Chance, number: &mut u64, is_working: &mut bool) -> Condition {
     let is_mended = chance.pick(&[true, false]);
 
     if !is_mended && *is_working {
@@ -79,7 +79,7 @@ fn choose_condition(chance: &mut Chance, number: &mut u64, is_working: &mut bool
 }
 
 /// How the source `key` is read: at any pace, down to once a run.
-fn choose_reading(chance: &mut Chance, key: &str) -> Reading {
+pub fn choose_reading(chance: &mut Chance, key: &str) -> Reading {
     Reading {
         uses_network: key != COMMAND,
         poll_interval: chance.pick(&[MINUTE, 5 * MINUTE, 31 * MINUTE, 24 * HOUR]),

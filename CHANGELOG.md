@@ -11,6 +11,23 @@
 
 ### What's new
 
+#### Wait with one command
+
+`botwatch wait` runs botwatch again and again until there's something for your agent to
+read, and only then exits. So a quiet night no longer wakes the agent, and you don't need a
+script around botwatch for that. It also:
+
+- **leaves a wait alone if the agent already has one.** A second one exits at once with
+  status 3. If another session starts one, that takes over.
+- **notices a changed config,** so a thread that the agent adds is watched within seconds. A
+  source that you remove is let go of after half a minute.
+- **remembers what it printed.** With `--ack last`, the agent acknowledges that without
+  keeping track of a number. A new session is shown again what the old one may not have read.
+- **ends with its agent,** so a crashed session leaves nothing waiting.
+
+[Connect your agent](docs/guide/agent-loop.md) has new, shorter instructions to give your
+agent, and [the reference](docs/cli.md#wait) has the options and exit statuses.
+
 #### Follow a Slack channel's threads
 
 With `follow_threads` on a Slack channel, your agent hears the replies in its threads
@@ -20,6 +37,30 @@ stops when it's gone quiet. Use it wherever your agent added every thread it was
 it up, and when to have the agent choose its threads instead.
 
 ### Deployment notes
+
+#### Move from `wait.sh`, or a loop of your own
+
+This is optional: a loop around `botwatch` goes on working. To move, first have the config
+[say how to get the tokens](docs/guide/install.md#tokens), if your script loaded them. Then:
+
+- **In a Claude Code session,** replace the instructions in `CLAUDE.local.md` with [the
+  guide's](docs/guide/agent-loop.md#claude-code), and in the permissions, `./wait.sh *` with
+  the new command.
+- **In a script that loops,** put `botwatch wait … --ack "$ack" --owner $$` in place of
+  `./wait.sh "$ack"`, as [the guide's `loop.sh`](docs/guide/agent-loop.md#a-shell-script-around-any-agent)
+  does. Without `--owner`, botwatch can't tell whose wait it is.
+- **If your script filters events or sends a heartbeat,** see how to do that [around
+  `botwatch wait`](docs/guide/fewer-wakes.md#filter-what-rules-cant).
+
+An agent moves over with its next wait. That stops a `wait.sh` that's still running, which
+exits 143, so tell the agent beforehand. There are two new statuses. With 3, another wait is
+running and none should be started. With 4, the process that the wait was for has ended, and
+an agent that's still there should wait again. Unlike `wait.sh`, a wait doesn't wake the agent
+for a `botwatch.doorbell_failed`: Slack is polled meanwhile, and stderr has the reason.
+
+If a script generates your config, have it write another file and [rename
+it](docs/guide/watch-set.md#when-a-change-takes-effect). A config that stays half written for
+5 seconds can end a wait with status 2.
 
 #### Moving from `discover_threads` to `follow_threads`
 
@@ -37,17 +78,22 @@ adding the thread, botwatch can now do that:
    if you exclude the agent's own messages. Add what to do about
    [`slack.threads_dropped`](docs/guide/watch-set.md#let-threads-come-and-go).
 4. Threads already in the config stay there, with their own settings. To have botwatch look
-   after those too, remove them with `botwatch remove`. The next run follows them from where
-   they were, apart from any that have been quiet for a week. But of the threads older than the
+   after those too, remove them with `botwatch remove`. It then follows them from where they
+   were, apart from any that have been quiet for a week. But of the threads older than the
    channel's newest 200 messages, it follows only ten at once. If you have more of those, raise
    [`limit`](docs/config.md#follow_threads) first, or leave them in the config.
 
 #### Going back to an earlier 1.0 beta
 
-Earlier versions refuse a config that has `follow_threads`, so take it out first. The threads
-that botwatch followed are then no longer watched, but events you haven't acknowledged are
-kept. The notes for [1.0.0-beta.5](#1-0-0-beta-5) say what else to undo before going back
-beyond it.
+Stop the wait first. Earlier versions have no `botwatch wait`, so go back to your old script
+too. Then undo what they refuse, with exit status 2:
+
+- **`waited` in the state file.** It's there once a wait has had something to read. Delete it
+  and everything under it. That loses no events.
+- **`follow_threads` in the config.** Take it out. The threads that botwatch followed are then
+  no longer watched, but events you haven't acknowledged are kept.
+
+The notes for [1.0.0-beta.5](#1-0-0-beta-5) say what else to undo before going back beyond it.
 
 ## <span id="1-0-0-beta-5" /> [1.0.0-beta.5](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.4...1.0.0-beta.5) - 2026-12-28
 

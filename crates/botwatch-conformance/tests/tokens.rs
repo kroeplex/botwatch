@@ -1100,6 +1100,32 @@ fn a_run_that_ends_stops_a_command_still_running_and_lets_it_tidy_up() {
     });
 }
 
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn a_wait_gets_a_token_afresh_each_round() {
+    Harness::test(|harness| {
+        let _github = GitHub::start(harness);
+        set_token(harness, "github", TOKEN);
+        let log = harness.write("log.jsonl", "");
+        let mut quiet = pull(26);
+        quiet["start_after"] = serde_json::json!("2026-08-01T17:00:00Z");
+        configure(
+            harness,
+            &serde_json::json!({"github": printing("github")}),
+            &[quiet, config::file_from_start(&log)],
+            config::ASLEEP,
+        );
+
+        let waiting = harness.start_wait(&[]);
+        process::wait_for("a third round", || runs(harness, "github") == 3);
+        harness.append("log.jsonl", "{\"n\": 1}\n");
+        let finished = waiting.wait();
+
+        finished.assert_code(0);
+        assert_eq!(finished.records().len(), 1);
+    });
+}
+
 /// Peeks at what's configured for up to three seconds.
 fn peek(harness: &Harness) -> Finished {
     harness.run(&[

@@ -201,6 +201,11 @@ impl Typed {
         }
     }
 
+    /// Whether it also keeps its place in threads that no source watches.
+    pub fn finds_threads(&self) -> bool {
+        matches!(self, Self::Slack(source) if source.finds_threads())
+    }
+
     /// Its settings, as a config writes them, without its `type`.
     pub fn settings(&self) -> Result<Value, serde_json::Error> {
         match self {

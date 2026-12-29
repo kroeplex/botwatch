@@ -65,7 +65,7 @@ botwatch reads Slack through a Slack app that you make for your workspace.
    export SLACK_TOKEN=xoxb-…
    ```
 
-   For an agent, [keep it in a file instead](../agent-loop.md#write-the-wait). Or have
+   For an agent, [keep it in a file instead](../agent-loop.md#set-it-up). Or have
    the config name [a command that prints it](../install.md#tokens), which also suits an
    app whose tokens expire.
 

@@ -304,7 +304,7 @@ impl SlackConfig {
 
     /// Whether it's a top level that finds replies in threads no source watches, to announce
     /// or to follow.
-    fn finds_threads(&self) -> bool {
+    pub fn finds_threads(&self) -> bool {
         self.discovers_threads() || self.follow_threads.is_some()
     }
 

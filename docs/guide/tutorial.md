@@ -24,8 +24,7 @@ botwatch only listens, so a few small files do the rest:
 | `say.sh` | Posts a reply in a Slack thread. |
 | `pr.sh` | Looks up where a pull request stands. |
 | `instructions.md` | Tells the agent its job. |
-| `wait.sh` | Waits until there's something new. |
-| `loop.sh` | Wakes the agent with it, and waits again. |
+| `loop.sh` | Waits until there's something new, wakes the agent with it, and waits again. |
 
 ## Before you start
 
@@ -69,34 +68,21 @@ $ mkdir -m 700 helper && cd helper
 
 [Slack](sources/slack.md#get-a-token) has more on tokens and scopes.
 
-## 2. Save the tokens, and find three IDs
+## 2. Save the token, and find three IDs
 
 The agent will read messages from other people, so it should never hold a token that
-one of them could talk it into posting. Keep the tokens in a file outside its
-directory, which only botwatch and two scripts load:
+one of them could talk it into posting. Keep Slack's in a file outside its directory,
+which only botwatch and one script read. Put your own in here:
 
 ```bash
 mkdir -p -m 700 ~/.config/my-agent
-cat > ~/.config/my-agent/tokens <<'EOF'
-export SLACK_TOKEN=xoxb-…
-export GITHUB_TOKEN=$(gh auth token)
-EOF
-```
-
-Put your own Slack token in the file. The other line borrows the token `gh` already
-has, which can do most of what you can. Before you leave the helper running, [choose
-a safer one](sources/github.md#get-a-token).
-
-For the next two steps, load them in this terminal too:
-
-```bash
-. ~/.config/my-agent/tokens
+echo 'xoxb-…' > ~/.config/my-agent/slack-token
 ```
 
 Now ask Slack for the bot's own two IDs:
 
 ```console
-$ curl -s -H "Authorization: Bearer $SLACK_TOKEN" \
+$ curl -s -H "Authorization: Bearer $(cat ~/.config/my-agent/slack-token)" \
     https://slack.com/api/auth.test | jq -r '.user_id, .bot_id'
 U0123BOT
 B0123BOT
@@ -111,8 +97,23 @@ IDs wherever this page has `U0123BOT`, `B0123BOT` and `C0123456789`.
 
 ## 3. Watch the channel
 
+Start `watch.yaml` with how to get the tokens:
+
+```bash
+cat > watch.yaml <<EOF
+tokens:
+  slack: [cat, $HOME/.config/my-agent/slack-token]
+  github: [gh, auth, token]
+EOF
+```
+
+botwatch runs these commands itself. The second borrows the token that `gh` already has,
+which can do most of what you can. Before you leave the helper running, [choose a safer
+one](sources/github.md#get-a-token).
+
+Then add the channel:
+
 ```console
-$ echo 'quiet_timeout: 2h' > watch.yaml
 $ botwatch add --config watch.yaml slack C0123456789
 added slack:C0123456789
 $ botwatch defaults --config watch.yaml slack --exclude '{bot_id: B0123BOT}'
@@ -153,14 +154,14 @@ Save this as `say.sh`:
 # Usage: ./say.sh THREAD_TS < text
 # Posts a reply in a thread of the helper's channel, as the bot.
 set -euo pipefail
-. ~/.config/my-agent/tokens
+token=$(cat ~/.config/my-agent/slack-token)
 channel=C0123456789
 
 # Of Slack's <...> markup, only <@USER> works: no <!channel>, no disguised links.
 jq -n --arg channel "$channel" --arg thread "$1" --rawfile text /dev/stdin \
   '{channel: $channel, thread_ts: $thread, text: ($text | gsub("<(?!@)"; "&lt;"))}' |
   curl -sS https://slack.com/api/chat.postMessage \
-    -H @<(printf 'Authorization: Bearer %s' "$SLACK_TOKEN") \
+    -H @<(printf 'Authorization: Bearer %s' "$token") \
     -H 'Content-Type: application/json; charset=utf-8' \
     --data-binary @- |
   jq -r 'if .ok then "posted" else "Slack said: \(.error)\n" | halt_error end'
@@ -185,7 +186,6 @@ organization or user name in place of `octo-org`, and make it executable too:
 # Usage: ./pr.sh URL
 # Prints where one of our pull requests stands.
 set -euo pipefail
-. ~/.config/my-agent/tokens
 
 ours='^https://github\.com/octo-org/[A-Za-z0-9._-]+/pull/[0-9]+$'
 [[ "$1" =~ $ours ]] || { echo "Not one of ours: $1"; exit 1; }
@@ -259,41 +259,17 @@ thread too, unless that's waiting for something else:
 ```
 
 The two `--start-after` options close a gap. The agent takes a while to answer, and
-someone may reply, or the checks may finish, before the next run starts. Starting
-from the request, rather than from that run, picks those up.
+someone may reply, or the checks may finish, before the next wait starts. Starting
+from the request, rather than from that wait, picks those up.
 [Managing the watch set](watch-set.md#tell-a-new-source-where-to-start) has the
 details.
 
 ## 6. Write the loop
 
-This script waits. It's the one from [Connect your agent](agent-loop.md#write-the-wait),
-which says more about it. Save it as `wait.sh`:
-
-```bash
-#!/usr/bin/env bash
-# Usage: ./wait.sh SEQ
-# Waits for something new, and prints it.
-# SEQ is the seq of the last line dealt with, or 0.
-cd "$(dirname "$0")" || exit
-filter='.'  # which events the agent gets to see
-
-# Keeps back a broken source that the agent has dealt with, or that may recover.
-news='select(.wake or .replay or (.event.type |
-  IN("botwatch.source_failed", "botwatch.source_down") | not))'
-
-ack=${1:-0}
-events=
-while [ -z "$events" ]; do
-  all=$(. ~/.config/my-agent/tokens
-    botwatch --config watch.yaml --state state.yaml --ack "$ack") || exit
-  events=$(jq -c "$news | $filter" <<<"$all") || exit
-  ack=$(jq -s 'last.seq // 0' <<<"$all")
-done
-printf '%s\n' "$events"
-```
-
-And this one wakes the agent. Save it as `loop.sh`, with your own name for `octo-org`
-again, and run `chmod +x wait.sh loop.sh`:
+This is the loop from [Connect your
+agent](agent-loop.md#a-shell-script-around-any-agent), which says more about it, with
+this agent in it. `botwatch wait` returns once there's something to read. Save it as
+`loop.sh`, with your own name for `octo-org` again, and run `chmod +x loop.sh`:
 
 ```bash
 #!/usr/bin/env bash
@@ -316,10 +292,13 @@ wake_agent() {
 
 ack=0
 while true; do
-  events=$(./wait.sh "$ack") || exit
+  events=$(botwatch wait --config watch.yaml --state state.yaml \
+    --ack "$ack" --owner $$) ||
+    { echo "loop.sh: the wait ended with status $?" >&2; exit 1; }
   if wake_agent <<<"$events"; then
-    ack=$(jq -s last.seq <<<"$events")
+    ack=last
   else
+    ack=0  # acknowledge nothing, so that they come back
     sleep 300
   fi
 done
@@ -387,8 +366,9 @@ of whatever you missed.
 
 ## If it doesn't answer
 
-- **`loop.sh` stopped.** botwatch printed the reason above the prompt, such as a
-  missing token.
+- **`loop.sh` stopped.** The reason is above the prompt, such as a missing token. With
+  only a status, something [stopped the wait](runs.md#how-a-run-can-end): start `loop.sh`
+  again.
 - **There's an `ERROR source` line.** It says what botwatch can't read, and why:
   `invalid_auth` is a wrong token, and `not_in_channel` means that the bot needs an
   invitation.
@@ -397,8 +377,7 @@ of whatever you missed.
 - **Nothing happens at all.** Check that the bot is in the channel, and that you
   wrote at the top level or in a thread it's watching.
 - **The agent failed.** Its error is in the terminal. It gets the message again after five
-  minutes. After a second failure, it gets it with the next news, or within two hours. To
-  have it sooner, post anything in the channel.
+  minutes. After a second failure, it gets it with the next news, or within 20 minutes.
 - **It woke, but nothing reached Slack.** Read its closing note. `Slack said:` and
   an error code comes from `say.sh`.
 
@@ -411,7 +390,8 @@ of whatever you missed.
 - **Let people call it into any thread.** It hears replies only in threads it
   watches. Put `follow_threads: {}` under the channel in `watch.yaml`, and it hears
   [every thread someone replies in](watch-set.md#let-threads-come-and-go). Then say in
-  `instructions.md` that in a thread it hasn't joined, only a mention is for it.
+  `instructions.md` that in a thread it hasn't joined, only a mention is for it. It needn't
+  add or remove threads any more, so take that out.
 - **Move it to a busier channel**, once you've read how to
   [keep wakes few](fewer-wakes.md). `say.sh` and `watch.yaml` name the channel.
 - **Leave it running** on a machine that stays awake, and decide whose requests it

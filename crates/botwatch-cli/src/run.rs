@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use anyhow::bail;
+use anyhow::ensure;
 use botwatch::config::Config;
 use botwatch::engine;
 use botwatch::engine::Outcome;
@@ -82,9 +83,22 @@ fn is_writable(directory: &Path) -> bool {
     })
 }
 
+/// Checks that this process may write the state file at `path`.
+pub fn check_writable(path: &Path) -> anyhow::Result<()> {
+    let directory = path.parent().unwrap_or(Path::new("."));
+
+    ensure!(
+        is_writable(directory),
+        "cannot write a state file in {}",
+        directory.display()
+    );
+
+    Ok(())
+}
+
 /// `state` without the buffered events `--ack SEQ` acknowledges. A `seq` never issued
 /// acknowledges nothing, with a warning.
-fn acknowledge(state: StateFile, seq: u64) -> StateFile {
+pub fn acknowledge(state: StateFile, seq: u64) -> StateFile {
     let is_issued = seq == 0 || state.is_issued(seq);
 
     if is_issued {
@@ -106,7 +120,7 @@ pub fn config_directory(config_path: &Path) -> anyhow::Result<PathBuf> {
 
 /// What the run runs, as [`engine::plan`] has it, for the config at `config_path`. It fails
 /// if a token a source reads isn't set.
-async fn plan(
+pub async fn plan(
     registry: &Registry,
     config: &Config,
     config_path: &Path,
@@ -146,6 +160,32 @@ async fn take_lock(path: &Path, stop: &CancellationToken) -> anyhow::Result<Opti
             taken?.with_context(|| format!("cannot lock the state file {}", path.display()))
         })
         .transpose()
+}
+
+/// Points stdout at the null device, once its reader has gone, so that nothing on exit
+/// fails writing to it again.
+fn discard_output() {
+    if let Ok(null) = File::options().write(true).open("/dev/null") {
+        use std::os::fd::AsRawFd;
+
+        // SAFETY: both descriptors are open for the duration of the call.
+        unsafe { libc::dup2(null.as_raw_fd(), libc::STDOUT_FILENO) };
+    }
+}
+
+/// Whether a run that ended with `outcome` finished, rather than being stopped, unless it
+/// failed.
+pub fn has_finished(outcome: Result<Outcome, RunError>) -> anyhow::Result<bool> {
+    match outcome {
+        Ok(Outcome::Finished(_)) => Ok(true),
+        Ok(Outcome::Stopped) => Ok(false),
+        Err(RunError::Output(error)) => {
+            discard_output();
+
+            bail!(error)
+        }
+        Err(error) => bail!(error),
+    }
 }
 
 /// Loads the state, applies `--ack`, and runs the engine until it departs or `stop` ends
@@ -189,29 +229,7 @@ async fn watch(
 
     let outcome = engine::run(run, state, store, writer, stop).await;
 
-    let status = match outcome {
-        Ok(Outcome::Finished(_)) => Some(0),
-        Ok(Outcome::Stopped) => None,
-        Err(RunError::Output(error)) => {
-            discard_output();
-
-            bail!(error)
-        }
-        Err(error) => bail!(error),
-    };
-
-    Ok(status)
-}
-
-/// Points stdout at the null device, once its reader has gone, so that nothing on exit
-/// fails writing to it again.
-fn discard_output() {
-    if let Ok(null) = File::options().write(true).open("/dev/null") {
-        use std::os::fd::AsRawFd;
-
-        // SAFETY: both descriptors are open for the duration of the call.
-        unsafe { libc::dup2(null.as_raw_fd(), libc::STDOUT_FILENO) };
-    }
+    Ok(has_finished(outcome)?.then_some(0))
 }
 
 /// Runs `botwatch run`, returning its exit status: 0 once it has departed and saved, or the
@@ -231,11 +249,7 @@ pub async fn run(args: RunArgs) -> anyhow::Result<i32> {
     rings::register_doorbell(&mut registry, &config)?;
 
     if let Some(path) = &args.state {
-        let directory = path.parent().unwrap_or(Path::new("."));
-
-        if !is_writable(directory) {
-            bail!("cannot write a state file in {}", directory.display());
-        }
+        check_writable(path)?;
     }
 
     let stop = CancellationToken::new();

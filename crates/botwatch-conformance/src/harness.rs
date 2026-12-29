@@ -76,6 +76,11 @@ impl Harness {
         body(&Self::new(binary));
     }
 
+    /// The binary under test.
+    pub fn binary(&self) -> &Path {
+        &self.binary
+    }
+
     /// The scratch directory, where the binary runs.
     pub fn root(&self) -> &Path {
         &self.root
@@ -203,6 +208,21 @@ impl Harness {
     /// Runs a run on the config and the state file, with `extra` arguments, to its end.
     pub fn watch(&self, extra: &[&str]) -> Finished {
         self.start_watch(extra).wait()
+    }
+
+    /// Starts a wait on the config and the state file, with `extra` arguments.
+    pub fn start_wait(&self, extra: &[&str]) -> Running {
+        self.start(&[&["wait", "--config", CONFIG, "--state", STATE], extra].concat())
+    }
+
+    /// Runs a wait on the config and the state file, with `extra` arguments, to its end.
+    pub fn wait(&self, extra: &[&str]) -> Finished {
+        self.start_wait(extra).wait()
+    }
+
+    /// What the lock's sidecar says, which is nothing while nobody holds the lock.
+    pub fn sidecar(&self) -> String {
+        std::fs::read_to_string(self.path(&format!("{STATE}.lock"))).unwrap_or_default()
     }
 
     /// Configures `source` alone, waiting up to `quiet_timeout` for it, and runs it on the

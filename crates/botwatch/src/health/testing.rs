@@ -47,6 +47,7 @@ use crate::source::Fault;
 use crate::state::StateError;
 use crate::state::StateFile;
 use crate::time::Time;
+use crate::wait::Wait;
 use crate::writer::Writer;
 
 /// How long after a poll of a scripted source ends the next starts, unless a test says.
@@ -334,7 +335,7 @@ pub struct Runner {
     issued: Arc<Mutex<BTreeMap<u64, Duration>>>,
 
     /// The last `seq` the caller has read.
-    read: u64,
+    pub read: u64,
 }
 
 impl Runner {
@@ -417,8 +418,15 @@ impl Runner {
         }
     }
 
-    /// Makes the run `plan`, from `state`, as `call` says, and reads what it wrote.
-    pub async fn run(&mut self, call: Call, plan: Run, state: StateFile) -> Left {
+    /// Makes the run `plan`, from `state`, as `call` says, as a round of `wait`, if given, and
+    /// reads what it wrote.
+    pub async fn run(
+        &mut self,
+        call: Call,
+        plan: Run,
+        state: StateFile,
+        wait: Option<&mut Wait>,
+    ) -> Left {
         let output = Output::default();
         let (saves, mut landed) = watch::channel(0);
         let begun = Instant::now();
@@ -437,6 +445,7 @@ impl Runner {
             Writer::inline(output.clone()),
             clock(self.started),
             CancellationToken::new(),
+            wait,
         );
 
         let killing = async {
@@ -504,7 +513,7 @@ pub struct World {
     /// The `start_after` the config gives each source.
     pub start_after: Option<Value>,
 
-    runner: Runner,
+    pub runner: Runner,
 }
 
 impl World {
@@ -575,6 +584,17 @@ impl World {
         });
     }
 
+    /// Something happens at the source `key` once `after` has passed.
+    pub fn happen_after(&mut self, key: &str, after: Duration) {
+        let content = Arc::clone(&self.contents[key]);
+
+        self.changes.spawn(async move {
+            tokio::time::sleep(after).await;
+
+            lock(&content).happened += 1;
+        });
+    }
+
     /// Waits for every change to come.
     pub async fn settle(&mut self) {
         while self.changes.join_next().await.is_some() {}
@@ -583,6 +603,14 @@ impl World {
     /// Something happens at the source `key`, which its next poll reports.
     pub fn happen(&self, key: &str) {
         self.content(key).happened += 1;
+    }
+
+    /// How many times something has happened at each source, by key.
+    pub fn happened(&self) -> BTreeMap<String, u64> {
+        self.contents
+            .iter()
+            .map(|(key, content)| (key.clone(), lock(content).happened))
+            .collect()
     }
 
     fn run_plan(&self, call: Call, state: &StateFile) -> Run {
@@ -631,11 +659,22 @@ impl World {
         }
     }
 
-    /// Runs botwatch once, as `call` says, and reads what it wrote.
-    pub async fn run(&mut self, call: Call) -> Left {
+    /// Runs botwatch once, as `call` says, as a round of `wait`, if given, and reads what it
+    /// wrote.
+    async fn run_as(&mut self, call: Call, wait: Option<&mut Wait>) -> Left {
         let state = self.runner.open(call);
         let plan = self.run_plan(call, &state);
 
-        self.runner.run(call, plan, state).await
+        self.runner.run(call, plan, state, wait).await
+    }
+
+    /// Runs botwatch once, as `call` says, and reads what it wrote.
+    pub async fn run(&mut self, call: Call) -> Left {
+        self.run_as(call, None).await
+    }
+
+    /// Runs one round of `wait`, as `call` says, and reads what it wrote.
+    pub async fn run_round(&mut self, call: Call, wait: &mut Wait) -> Left {
+        self.run_as(call, Some(wait)).await
     }
 }

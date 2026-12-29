@@ -79,6 +79,11 @@ found, with failures among them, repeated ones too. Quiet reports come last.
 So an event you don't acknowledge wakes the agent once more, and then comes along
 with whatever wakes it next.
 
+[`botwatch wait`](cli.md#wait) ends with the first run that writes anything but a
+`botwatch.source_failed`, `botwatch.source_down` or `botwatch.doorbell_failed` with both `wake`
+and `replay` false. So it also ends for a `slack.threads_dropped`, or a replay that no longer
+wakes, but only after the run's `quiet_timeout`.
+
 A source's failure wakes the agent when it's news:
 
 - **`botwatch.source_failed`** is news if the source worked before, or if the agent has

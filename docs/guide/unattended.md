@@ -58,8 +58,13 @@ On a Mac, a launchd service for the loop is one file,
 starts again whenever you log in. `KeepAlive` restarts the loop when it stops, at
 most once a minute, so a mistake in the config costs a log line a minute until
 you fix it. A service doesn't see your shell's variables, which is one more reason to
-keep the tokens in a file. Stop the service before you run the loop by hand, or each
-will [end the other's wait](delivery.md#one-run-at-a-time).
+have the config [say how to get the tokens](install.md#tokens). Stop the service before
+you run the loop by hand, or it [takes over from yours](delivery.md#one-run-at-a-time) within
+a minute.
+
+**Give each service a directory of its own.** Two that share one take over from each other
+about once a minute, for as long as they run. No event is lost, but each goes to whichever is
+waiting just then. If `loop.log` keeps saying `another wait has taken over`, that's why.
 
 On Linux, a systemd service says the same with `WorkingDirectory=`,
 `Environment=`, `ExecStart=`, `Restart=always` and `RestartSec=60`. A user's
@@ -70,19 +75,17 @@ service also needs `loginctl enable-linger`, or it stops when you log out.
 | | After a restart |
 | --- | --- |
 | The config and the state file | Still there: what to watch, how far each source got, and every event you haven't acknowledged |
-| The wait | Gone. Start it again |
-| The last `seq` | Gone with whatever held it. Use `--ack 0`, which acknowledges nothing |
+| The wait | Gone. Start it again. `--ack last` acknowledges nothing for a new process, so whatever the old one may not have read comes again |
 | The agent's context | Up to the agent. Claude Code keeps the conversation, and `claude --continue` reopens it. A script's agent starts afresh |
 
-The first run after a restart prints what was never acknowledged, then what happened
+The first wait after a restart prints what was never acknowledged, then what happened
 while nothing was running. A few things [can still slip
 past](delivery.md#lost-events-what-can-still-slip-past).
 
 ## Laptops that sleep
 
-Sleep is safe, but nothing gets through until the machine wakes. The run
-carries on where it was and catches up at its next poll. Its timeouts count only the
-time awake, so have the agent check real deadlines against the clock. A laptop that's
+Sleep is safe, but nothing gets through until the machine wakes. The wait then
+carries on where it was, and catches up at its next poll. A laptop that's
 awake but has no network [doesn't wake the agent for what it can't connect
 to](runs.md#while-the-computer-is-offline). To keep a Mac awake while it's plugged in,
 start the loop as `caffeinate -is ./loop.sh`.
@@ -92,40 +95,39 @@ start the loop as `caffeinate -is ./loop.sh`.
 A healthy wait and a dead one both look like silence. Waits do die: Claude Code,
 for one, [stops background
 commands](https://code.claude.com/docs/en/interactive-mode#how-backgrounding-works)
-in an idle session when the machine is critically short of memory. So have
-something other than the agent check on it every few minutes. [`botwatch
+in an idle session when the machine is critically short of memory. The
+[instructions](agent-loop.md#claude-code) have Claude start another, but not a third if that
+one is stopped at once, too. So have something other than the agent check on it every few
+minutes. [`botwatch
 peek`](many-agents.md#is-that-agent-stuck) tells an agent that's waiting from one
 that has stopped with events unread.
 
-A wait can also outlive its agent. If a session dies and its background command
-doesn't, botwatch goes on printing events that nobody reads. They aren't lost, since
-nobody acknowledged them: when the agent starts waiting again, its run replaces the
-stray one and prints them. But until then, nobody hears of them, and `peek` sees a
-healthy wait. So have the same check make sure that the agent itself is running.
+If the agent itself dies, its [wait ends too](../cli.md#the-owner), and `peek` then says
+that nobody's waiting. That takes a wait that knows whose it is. One that a shell script
+started without `--owner`, or that can't see the agent, as from inside a container, goes on
+alone. Then have the same check make sure that the agent is running.
 
-**Nor does `peek` notice a token that stops working** while a run is waiting. That [wakes
+**`peek` doesn't notice a token that stops working** during a wait. That [wakes
 the agent](runs.md#when-a-source-breaks), but if it would tell you with that same token,
 you never hear of it. So have the check also look for new `ERROR source` lines in
 `loop.log`.
 
 **If a token expires by design,** name [the command that prints a fresh
 one](install.md#tokens) in the config. botwatch runs it again when the token expires,
-even in the middle of a run. A token from the environment lasts a run only as long as it's
-valid. So if yours comes from the file that `wait.sh` loads, refresh it there, and keep
-the `quiet_timeout` shorter than its life.
+even in the middle of a wait. A token from the environment can't be renewed that way: once
+it expires, its sources fail until you start another wait with a new one.
 
 ## When the conversation gets long
 
 Every wake adds to a session's context, and a session that runs for days will
-compact it: older turns are replaced with a summary. Two things can get lost.
+compact it: older turns are replaced with a summary. Keep the instructions on how to wait
+in the project's `CLAUDE.local.md`, which Claude Code [reads again after
+compacting](https://code.claude.com/docs/en/context-window#what-survives-compaction).
+Any that you gave in the conversation can be summarized away.
 
-- **The last `seq`.** The agent uses `--ack 0`, and botwatch prints again
-  whatever was never acknowledged, marked `"replay": true`. The agent checks
-  whether it already acted. So a lost number costs a second look, never an event.
-- **How to wait.** Keep those instructions in the project's `CLAUDE.local.md`, which
-  Claude Code [reads again after
-  compacting](https://code.claude.com/docs/en/context-window#what-survives-compaction).
-  Instructions you gave in the conversation can be summarized away.
+There's no number to lose, since `--ack last` has botwatch remember it. But that
+acknowledges whatever the last wait printed, so the agent should have started on it, or
+noted it down, before the next one.
 
 ## Don't let it stop at a question
 
