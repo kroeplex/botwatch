@@ -478,18 +478,18 @@ impl Ledger {
         now_by(&self.clock, &self.network)
     }
 
-    /// Issues a `seq` to each of `events`, by source key, waking the caller if it's one that
-    /// does, or if `is_news`, and adds them, all but failures, to the buffer, returning their
-    /// records, to write once they're saved.
-    fn issue(&mut self, events: Vec<(String, Value)>, is_news: bool) -> Vec<Record> {
+    /// Issues a `seq` to each of `events`, by source key, and adds them, all but failures, to
+    /// the buffer, returning their records, to write once they're saved. Whether they repeat
+    /// something and wake the caller is as `report` has it, if they're of one.
+    fn issue(&mut self, events: Vec<(String, Value)>, report: Option<&Report>) -> Vec<Record> {
         let first = self.next_seq();
 
         let records: Vec<Record> = (first..)
             .zip(events)
             .map(|(seq, (source, event))| Record {
                 seq,
-                replay: false,
-                wake: is_news || record::wakes(&event),
+                replay: report.is_some_and(|report| report.replay),
+                wake: report.map_or_else(|| record::wakes(&event), |report| report.wake),
                 source,
                 event,
             })
@@ -533,7 +533,7 @@ impl Ledger {
             .map(|event| (key.clone(), event))
             .collect();
 
-        let records = self.issue(events, false);
+        let records = self.issue(events, None);
 
         self.queued.push(Entry {
             records,
@@ -544,17 +544,19 @@ impl Ledger {
     /// Takes in `report`, if any, about `key`, to save its `seq`, and that the caller has been
     /// told if it's news, and then write it.
     fn write_report(&mut self, key: &str, report: Option<Report>) {
-        if let Some(Report { event, wake }) = report {
+        if let Some(report) = report {
             let now = self.now();
-            let records = self.issue(vec![(key.to_owned(), event.to_value())], wake);
+            let event = (key.to_owned(), report.event.to_value());
+            let records = self.issue(vec![event], Some(&report));
 
-            if wake
-                && let Some(record) = records.first()
+            if let Some(record) = records.first()
                 && let Some(health) = self.health.get_mut(key)
             {
-                health.told(&event, record.seq, now);
-                self.is_outage_told |= matches!(event, RunEvent::SourceDown { .. });
+                health.take_written(&report, record.seq, now);
             }
+
+            self.is_outage_told |=
+                report.wake && matches!(report.event, RunEvent::SourceDown { .. });
 
             self.queued.push(Entry {
                 records,
@@ -575,6 +577,7 @@ impl Ledger {
             Some(health) => health.take_failing(fault, now),
             None => is_down.then(|| Report {
                 event: RunEvent::source_down(fault.error),
+                replay: false,
                 wake: false,
             }),
         };
@@ -593,6 +596,7 @@ impl Ledger {
             Some(health) => health.fail(error, now),
             None => Some(Report {
                 event: RunEvent::source_failed(error),
+                replay: false,
                 wake: false,
             }),
         };
@@ -605,7 +609,15 @@ impl Ledger {
         match notice {
             Notice::Failing(fault) => self.take_fault(key, fault, false),
             Notice::Down(fault) => self.take_fault(key, fault, true),
-            Notice::Event(event) => self.write_report(key, Some(Report { event, wake: false })),
+            Notice::Event(event) => {
+                let report = Report {
+                    event,
+                    replay: false,
+                    wake: false,
+                };
+
+                self.write_report(key, Some(report));
+            }
         }
     }
 
@@ -846,7 +858,7 @@ impl Ledger {
                 }
             }
 
-            let records = self.issue(reports, false);
+            let records = self.issue(reports, None);
 
             self.queued.push(Entry {
                 records,

@@ -90,7 +90,9 @@ their whole quiet timeout. So a loop around botwatch doesn't spin, even if every
 broken. It ends a wait again only if:
 
 - **your agent didn't [acknowledge](delivery.md#acknowledge-what-youve-handled) the
-  record.** It may have missed it, so the next run tells it once more.
+  record.** It may have missed it, so the next run tells it once more. If it doesn't
+  acknowledge that either, later runs don't end sooner for it, but mark what they report
+  with `"replay":true`, until it does.
 - **the source worked, and then broke again.** Each source ends a wait at most once an
   hour for that, so one that comes and goes can't keep your agent busy.
 

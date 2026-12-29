@@ -18,7 +18,8 @@ removed from, your agent is now woken to hear of it. Before, that could take hou
 until then it looked like a quiet day. An outage wakes the agent only once it has lasted
 half an hour, not counting the time your computer was asleep or offline, and a source that
 stays broken doesn't end one run after another. While the computer is offline, a source
-that can't connect doesn't wake it at all, and other outages do only after 12 hours.
+that can't connect doesn't wake it at all, and other outages do only after 12 hours. If
+your agent misses the news, later runs repeat it until it acknowledges it.
 [When a source breaks](docs/guide/runs.md#when-a-source-breaks) has the details, and says
 how to check a fix.
 
@@ -56,8 +57,12 @@ guide](docs/guide/install.md#tokens) shows how.
 
 With `--state`, a `botwatch.source_failed` or `botwatch.source_down` record can now have
 `"wake":true`, and end the run after its `linger`. If a source is broken when you
-upgrade, the first run says so and ends early. A loop that looks for these records itself
-goes on working. It can now leave out those with `"wake":false`, as [the guide's
+upgrade, the first run says so and ends early. These records can also have
+`"replay":true` now: the source is still broken, and you haven't acknowledged the record
+that said so. Unlike an event's replay, each has a new `seq` and `id`.
+
+A loop that looks for these records itself goes on working. It can now leave out those
+with neither `"wake":true` nor `"replay":true`, as [the guide's
 `wait.sh`](docs/guide/agent-loop.md#write-the-wait) now does, and a short `quiet_timeout`
 is no longer needed to hear of a failure in time. If you use that script, copy it again,
 and update the instructions you gave your agent from [the
@@ -78,6 +83,10 @@ last woke the agent, the state file has a `failures` field, which earlier versio
 with exit status 2. To go back, fix or remove the broken sources first, and do a run once
 the hour is over. Or stop the runs, and delete `failures` and everything under it from the
 state file. That loses no events.
+
+If you use the guide's new `wait.sh`, also set `news='.'` in it until you upgrade again. In
+the guide's Python loop, set `news = records`. Earlier versions mark every failure with
+`"wake":false` and `"replay":false`, which both would keep from your agent.
 
 #### Replace patterns that spell out "doesn't start with"
 

@@ -248,7 +248,7 @@ thread too, unless that's waiting for something else:
 
 - Reply in the thread, in a sentence or two.
 - Say each thing once. `"replay": true` marks an event you may have dealt with
-  already. If you have, do nothing.
+  already, or a broken source you may have told people of. If you have, do nothing.
 - You can read pull requests, not change them. If you're asked to merge,
   approve or comment on one, say that you can't.
 - `botwatch.source_failed` for a pull request means that you can't see it. Tell
@@ -277,8 +277,8 @@ which says more about it. Save it as `wait.sh`:
 cd "$(dirname "$0")" || exit
 filter='.'  # which events the agent gets to see
 
-# Keeps back a broken source that the agent knows of, or that may recover.
-news='select(.wake or (.event.type |
+# Keeps back a broken source that the agent has dealt with, or that may recover.
+news='select(.wake or .replay or (.event.type |
   IN("botwatch.source_failed", "botwatch.source_down") | not))'
 
 ack=${1:-0}

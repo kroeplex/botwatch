@@ -265,11 +265,12 @@ command sources need, and any type whose token a command prints.
    from its last update, its activity, and its failures, if it's broken.
 
 **Records.** Each line of output is a `Record` (`record.rs`): `seq`, `replay`,
-`wake`, `source` and `event`. `wake` is true for a new event, for a replay
-that hasn't woken the caller before, and for a source's failure that's
-[news](#when-a-failure-is-news). It's false for a replay riding along, for
-any other failure and for a quiet report, so a caller can tell a run that
-printed nothing new.
+`wake`, `source` and `event`. `replay` is true for an event from the buffer, and
+for a source's failure that the caller has been told of and hasn't acknowledged.
+`wake` is true for a new event, for a replay that hasn't woken the caller
+before, and for a source's failure that's [news](#when-a-failure-is-news). It's
+false for a replay riding along, for any other failure and for a quiet report,
+so a caller can tell a run that printed nothing new.
 
 **The engine** (`engine.rs`) runs the replay, the select, the departure, the
 report and the final save as a library with no process assumptions: it takes
@@ -345,8 +346,8 @@ counts failed runs and reports the third in a row likewise, and a Slack,
 GitHub or `gcp_iam` source reports its API down once a call's retries run out
 ([outages](#slack-and-github-outages)). A failure, like a `botwatch.doorbell_failed` or
 a `botwatch.source_down`, carries a `seq`, saved before it's written, but is
-never buffered or replayed: it describes the run it happened in, and the next
-run retries. Whether it wakes the caller depends on whether it's
+never buffered: it describes the run it happened in, and the next run retries.
+Whether it wakes the caller depends on whether it's
 [news](#when-a-failure-is-news).
 
 ### The lock
@@ -498,8 +499,9 @@ nor does one in a peek, whose exit status covers it.
 
 - **What's kept.** The state file's `failures` holds, for each source that's
   broken, a `Failure`: `told`, what the caller has been told, `down` or
-  `failed`; `unacknowledged`, the `seq` of the record that told it; `owed`,
-  whether it's to be told again; `down_for`, how long an outage has lasted
+  `failed`; `unacknowledged`, the `seq` of the last record that told it;
+  `owed`, how it's to be told again, with a `wake` or as a `replay` only;
+  `down_for`, how long an outage has lasted
   that it hasn't been told of, and `awake_for`, how long that is by the time
   awake; `unconnected`, whether the source failed to connect at its last try;
   `woke_at`, when the source last woke the caller for being broken; and the
@@ -574,16 +576,20 @@ nor does one in a peek, whose exit status covers it.
   - for a Pub/Sub source, when a pull does, even an empty one. A subscription
     that opens may still refuse to be pulled from;
   - for a stream, when it prints a record, exits 0, or stays up for 5m.
-- **Told again, once.** If a run finds a source broken that an earlier run
-  told the caller of, and the caller hasn't acknowledged it, the run tells it
-  once more, with `wake: true`. For a source that was down, one failed read
-  shows that it still is. For one that had failed, it has to fail or go down
-  again. An `--ack` of that `seq` or a later one acknowledges it, and so does
-  the normal end of the run that told the caller, under `ack: exit`. That
-  `--ack` is the one the next run starts with: a run that starts with the
-  failure still unacknowledged marks it `owed`, and saves that before it writes
-  anything. So acknowledging an event from a later run doesn't stand for a
-  failure that nobody saw.
+- **Told again, until acknowledged.** If a run finds a source broken that an
+  earlier run told the caller of, and the caller hasn't acknowledged it, the
+  run says so again, with `replay: true`. One failed read shows that the source
+  is still broken. The first time, that's news, with `wake: true`. After that,
+  or while an outage can't be news since the machine looks offline, it has
+  `wake: false`. So a caller that isn't there twice in a row still hears of it,
+  as it does of an event.
+- **Acknowledging it.** An `--ack` of the `seq` of the last such record, or of a
+  later one, acknowledges it, and so does the normal end of the run that wrote
+  it, under `ack: exit`. That `--ack` is the one the next run starts with: a run
+  that starts with the failure still unacknowledged marks it `owed`, and saves
+  that before it writes anything. Then only a record of the failure that comes
+  later can be acknowledged. So acknowledging an event from a later run doesn't
+  stand for a failure that nobody saw.
 - **At most once an hour** (`WAKE_EVERY`). A source that works and then breaks
   again, or whose outage turns into a failure, wakes the caller no sooner than
   an hour after `woke_at`. A sooner failure is held, and written as soon as the
@@ -1991,12 +1997,16 @@ The other way round, a source that breaks and stays broken wakes the caller
 while runs wait. One that a run has seen work, and that then fails, does so
 within an hour. One that's down does so at the first read to fail once the
 outage has lasted 30 minutes with the machine looking online, or an hour after
-the source last woke the caller, if that's later. That holds whatever the runs' lengths, even if each
-reads the source once, and if some are killed, each losing up to a minute of
-the outage's time. But a run has to last long enough for a read to fail, which
-can take three and a half minutes when a service accepts calls and never answers.
-Two runs in a row that are each killed after saving that they tell the caller,
-and before it reads that, leave it untold.
+the source last woke the caller, if that's later. That holds whatever the runs'
+lengths, even if each reads the source once, and if some are killed, each losing
+up to a minute of the outage's time. But a run has to last long enough for a
+read to fail, which can take three and a half minutes when a service accepts
+calls and never answers.
+
+Once the caller has been told, each run that sees a read of the source fail says
+so again with `replay: true`, until the caller acknowledges it. So an agent
+whose turns fail, any number of times and whichever runs are killed, hears of
+the source in the first turn that succeeds after such a run.
 
 While the machine looks offline, an outage whose source can't connect doesn't
 wake the caller. Any other does so once it has lasted 12 hours awake, and no
@@ -2010,5 +2020,6 @@ and are mended, at random moments between and during runs. Each run has a quiet
 timeout, linger and `ack` of its own, acknowledges what was read or doesn't,
 and may be killed: at a random moment, as a save lands, before its records are
 written, or just after. Then one source is broken for good, with the machine
-online or offline, until the caller hears of it. Each case follows from its
-seed, so that a failure reproduces.
+online or offline, until the caller hears of it, and then until it deals with
+it: it runs botwatch as the guide's scripts do, and up to five of its turns fail.
+Each case follows from its seed, so that a failure reproduces.

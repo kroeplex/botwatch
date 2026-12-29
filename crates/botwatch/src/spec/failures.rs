@@ -1,8 +1,9 @@
 //! The design spec "a broken source is told, and wakes the agent four times at most", as a
 //! property test: sources, each read at its own pace, break, change how they're broken, and are
 //! mended, at random, while a caller runs botwatch again and again, each run with an end of its
-//! own. It's all in virtual time, so months of it take seconds, and each case follows from its
-//! seed, so that a failure reproduces.
+//! own. Then an agent whose turns fail for a while hears of one in the end. It's all in virtual
+//! time, so months of it take seconds, and each case follows from its seed, so that a failure
+//! reproduces.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -19,6 +20,7 @@ use crate::health::testing::Reading;
 use crate::health::testing::World;
 use crate::network::REACHED_FOR;
 use crate::record;
+use crate::record::Record;
 
 /// How many cases there are, each from its own seed.
 const CASES: u64 = 40;
@@ -224,12 +226,20 @@ async fn mend(world: &mut World) {
     }
 }
 
-/// When `left` first woke the caller for the source `key` being broken, if it did.
-fn find_wake(world: &World, key: &str, left: &Left) -> Option<Duration> {
+/// The records in `left` that the guide's scripts give the agent: all but those of a broken
+/// source that say nothing new.
+fn give(left: &Left) -> Vec<&Record> {
     left.records
         .iter()
-        .find(|record| record.wake && record.source == key && record::is_failure(&record.event))
-        .map(|record| world.issued_at(record))
+        .filter(|record| record.wake || record.replay || !record::is_failure(&record.event))
+        .collect()
+}
+
+/// The first of those that says that the source `key` is broken, if one does.
+fn find_told<'a>(key: &str, left: &'a Left) -> Option<&'a Record> {
+    give(left)
+        .into_iter()
+        .find(|record| record.source == key && record::is_failure(&record.event))
 }
 
 /// Checks that the caller hears of the source `key` once it works and then fails: within an
@@ -240,7 +250,9 @@ async fn check_failure_told(seed: u64, world: &mut World, key: &str) {
 
     let broken_at = world.now();
     let left = world.run(Call::default()).await;
-    let woken = find_wake(world, key, &left);
+    let woken = find_told(key, &left)
+        .filter(|record| record.wake)
+        .map(|record| world.issued_at(record));
 
     assert!(
         woken.is_some_and(|woken| woken - broken_at <= WAKE_EVERY + MAX_READ_TIME),
@@ -270,6 +282,15 @@ impl Outage {
         }
     }
 
+    /// How long the runs that it's checked with wait.
+    fn quiet_timeouts(&self) -> [Duration; 4] {
+        if self.is_offline {
+            [5 * MINUTE, 20 * MINUTE, HOUR, 6 * HOUR]
+        } else {
+            [MINUTE / 2, MINUTE, 5 * MINUTE, 20 * MINUTE]
+        }
+    }
+
     /// The least of `left` that counts, `is_first` being whether nothing has before it. A run
     /// counts from the first read that fails, and later ones from when another source shows
     /// how the network is. A killed one loses up to a minute.
@@ -292,18 +313,23 @@ impl Outage {
     }
 }
 
+/// Whether `left` lasted long enough to see a source that `reading` reads fail, and to say so.
+fn has_failed_read(reading: Reading, left: &Left) -> bool {
+    left.lasted > reading.failing_time() && !left.is_killed
+}
+
 /// Checks that the caller hears of `outage`, which comes after every source has worked, and of
 /// nothing else that's broken, whatever the runs' lengths and ends: by the first read to fail
 /// in a run that isn't killed, once it has lasted long enough by the least that the runs can
-/// have counted, and no sooner than by all the time they lasted.
-async fn check_outage_told(seed: u64, chance: &mut Chance, world: &mut World, outage: Outage) {
+/// have counted, and no sooner than by all the time they lasted. Returns whether the run that
+/// told it acknowledged that by itself.
+async fn check_outage_told(
+    seed: u64,
+    chance: &mut Chance,
+    world: &mut World,
+    outage: &Outage,
+) -> bool {
     let key = outage.key;
-
-    let quiet_timeouts: &[Duration] = if outage.is_offline {
-        &[5 * MINUTE, 20 * MINUTE, HOUR, 6 * HOUR]
-    } else {
-        &[MINUTE / 2, MINUTE, 5 * MINUTE, 20 * MINUTE]
-    };
 
     mend(world).await;
     tokio::time::sleep(WAKE_EVERY).await;
@@ -321,30 +347,21 @@ async fn check_outage_told(seed: u64, chance: &mut Chance, world: &mut World, ou
     let mut calls = Vec::new();
 
     loop {
-        let mut call = choose_call(chance, quiet_timeouts);
+        let call = choose_call(chance, &outage.quiet_timeouts());
 
-        // Two runs in a row killed as they tell the caller leave it untold. While the machine
-        // is offline, the second is as long after the first as that was after the start.
+        // A run killed as it told the caller has the next one tell it.
         let is_told = world
             .state()
             .failures
             .get(key)
             .is_some_and(|failure| failure.told.is_some());
 
-        if is_told {
-            call.kill = None;
-        }
-
-        if is_told && outage.is_offline {
-            counted = Duration::ZERO;
-        }
-
         // Another source's event ends the run early.
         if chance.pick(&[true, false]) {
             world.happen(KEYS[1]);
         }
 
-        let is_due = counted >= outage.least();
+        let is_due = is_told || counted >= outage.least();
         let left = world.run(call).await;
         waited += left.lasted;
         calls.push((call, left.lasted));
@@ -352,18 +369,17 @@ async fn check_outage_told(seed: u64, chance: &mut Chance, world: &mut World, ou
         let is_other_told = KEYS
             .into_iter()
             .filter(|other| *other != key)
-            .any(|other| find_wake(world, other, &left).is_some());
+            .any(|other| find_told(other, &left).is_some());
         assert!(!is_other_told, "seed {seed}: {key} {left:?}");
 
-        if find_wake(world, key, &left).is_some() {
+        if find_told(key, &left).is_some() {
             assert!(waited >= outage.least(), "seed {seed}: {key} {calls:?}");
 
-            break;
+            break call.ack == Ack::Exit && !left.is_killed;
         }
 
-        let has_failed_read = left.lasted > outage.reading.failing_time() && !left.is_killed;
         assert!(
-            !(is_due && has_failed_read),
+            !(is_due && has_failed_read(outage.reading, &left)),
             "seed {seed}: {key} {:?} {calls:?}",
             outage.reading
         );
@@ -371,6 +387,63 @@ async fn check_outage_told(seed: u64, chance: &mut Chance, world: &mut World, ou
         counted += outage.count(&left, counted.is_zero());
         tokio::time::sleep(chance.pick(&[Duration::ZERO, 3 * HOUR])).await;
     }
+}
+
+/// Checks that an agent that has just been told that the source `key`, which `reading` reads
+/// and which stays broken, is told so again in every run that sees that, until one of its turns
+/// succeeds, however many fail before. It runs botwatch as the guide's scripts do: it gets a
+/// turn when a run leaves it something, and what a run leaves is acknowledged once the turn
+/// succeeds, or at once if there's nothing in it for the agent.
+async fn check_told_until_handled(
+    seed: u64,
+    chance: &mut Chance,
+    world: &mut World,
+    (key, reading): (&str, Reading),
+    quiet_timeouts: &[Duration],
+) {
+    let mut failing_turns = chance.next() % 6;
+    let mut is_acking = false;
+    let mut is_handled = false;
+
+    while !is_handled {
+        let call = Call {
+            ack: Ack::Explicit,
+            is_acking,
+            ..choose_call(chance, quiet_timeouts)
+        };
+
+        // Another source's event may end the run before it sees that this one is broken.
+        if chance.pick(&[true, false]) {
+            world.happen(KEYS[1]);
+        }
+
+        let left = world.run(call).await;
+        let is_told = find_told(key, &left).is_some();
+
+        assert!(
+            is_told || !has_failed_read(reading, &left),
+            "seed {seed}: {key} {call:?} {left:?}"
+        );
+
+        // The scripts drop what a run that's killed has written.
+        let is_turn = !left.is_killed && !give(&left).is_empty();
+        let is_failing = is_turn && failing_turns > 0;
+
+        if is_failing {
+            failing_turns -= 1;
+        }
+
+        is_acking = !left.is_killed && !left.records.is_empty() && !is_failing;
+        is_handled = is_acking && is_told;
+        tokio::time::sleep(chance.pick(&[Duration::ZERO, 3 * HOUR])).await;
+    }
+
+    let left = world.run(Call::default()).await;
+
+    assert!(
+        find_told(key, &left).is_none(),
+        "seed {seed}: {key} {left:?}"
+    );
 }
 
 /// The outage to check in a case that reads `sources`: while the machine is online, one of any
@@ -459,9 +532,17 @@ async fn check_case(seed: u64) -> (u64, usize) {
     }
 
     let outage = choose_outage(&mut chance, sources);
-    check_outage_told(seed, &mut chance, &mut world, outage).await;
+    let timeouts = outage.quiet_timeouts();
+    let is_acked = check_outage_told(seed, &mut chance, &mut world, &outage).await;
+
+    if !is_acked {
+        let source = (outage.key, outage.reading);
+
+        check_told_until_handled(seed, &mut chance, &mut world, source, &timeouts).await;
+    }
 
     check_failure_told(seed, &mut world, KEYS[0]).await;
+    check_told_until_handled(seed, &mut chance, &mut world, sources[0], &timeouts).await;
 
     (breaks.values().sum(), wakes.values().map(Vec::len).sum())
 }
