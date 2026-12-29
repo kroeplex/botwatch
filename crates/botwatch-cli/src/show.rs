@@ -18,6 +18,8 @@ use botwatch::pubsub::rings;
 use botwatch::pubsub::rings::DoorbellConfig;
 use botwatch::quiet::Activity;
 use botwatch::slack;
+use botwatch::slack::SlackConfig;
+use botwatch::slack::follow;
 use botwatch::slack::state::SlackState;
 use botwatch::source;
 use botwatch::state::StateFile;
@@ -81,7 +83,17 @@ fn slack_builtins() -> Value {
         "exclude": [],
         "start_after": null,
         "discover_threads": false,
+        "follow_threads": null,
         "quiet_after": null,
+    })
+}
+
+/// The built-in settings of a Slack source's `follow_threads`, as `show --json` writes them.
+fn follow_builtins() -> Value {
+    serde_json::json!({
+        "quiet_after": Span(follow::DEFAULT_QUIET_AFTER).to_string(),
+        "limit": follow::DEFAULT_LIMIT,
+        "exclude": [],
     })
 }
 
@@ -211,10 +223,14 @@ fn full_settings(source: &Typed) -> Map<String, Value> {
         .ok()
         .and_then(|config| serde_json::to_value(config).ok());
 
-    let resolved = match written {
+    let mut resolved = match written {
         Some(Value::Object(resolved)) => resolved,
         _ => Map::new(),
     };
+
+    if let Some(Value::Object(follow)) = resolved.get_mut("follow_threads") {
+        *follow = fill(std::mem::take(follow), follow_builtins());
+    }
 
     let builtins = match source {
         Typed::Slack(_) => slack_builtins(),
@@ -289,13 +305,47 @@ fn full_tokens(config: &Config) -> Value {
     Value::Object(commands)
 }
 
-/// The keys in `state` that are no longer configured, sorted.
-fn unconfigured(listed: &[Listed], state: &StateFile) -> Vec<String> {
+/// `source`'s Slack config, if it's a Slack source.
+fn as_slack(source: &Listed) -> Option<&SlackConfig> {
+    match &source.running {
+        Typed::Slack(slack) => Some(slack),
+        _ => None,
+    }
+}
+
+/// The keys in `state` that aren't configured, sorted.
+fn unlisted<'state>(
+    listed: &[Listed],
+    state: &'state StateFile,
+) -> impl Iterator<Item = &'state String> {
     state
         .sources
         .keys()
         .filter(|key| !listed.iter().any(|source| source.key == **key))
-        .cloned()
+}
+
+/// The keys in `state` of the threads that `source`, one of `listed`, follows, sorted.
+fn followed<'state>(
+    source: &Listed,
+    listed: &[Listed],
+    state: &'state StateFile,
+) -> Vec<&'state String> {
+    let slack = as_slack(source);
+
+    unlisted(listed, state)
+        .filter(|key| slack.is_some_and(|slack| slack.follows(key)))
+        .collect()
+}
+
+/// The keys in `state` that are neither configured nor followed, sorted.
+fn unconfigured<'state>(listed: &[Listed], state: &'state StateFile) -> Vec<&'state String> {
+    unlisted(listed, state)
+        .filter(|key| {
+            !listed
+                .iter()
+                .filter_map(as_slack)
+                .any(|slack| slack.follows(key))
+        })
         .collect()
 }
 
@@ -313,6 +363,19 @@ fn shown(config: &Config, listed: &[Listed], state: &StateFile) -> Value {
         })
         .collect();
 
+    let followed: Vec<Value> = listed
+        .iter()
+        .flat_map(|source| {
+            followed(source, listed, state).into_iter().map(|key| {
+                serde_json::json!({
+                    "key": key,
+                    "followed_by": source.key,
+                    "state": state.sources.get(key),
+                })
+            })
+        })
+        .collect();
+
     serde_json::json!({
         "quiet_timeout": Span(config.quiet_timeout()).to_string(),
         "linger": Span(config.linger()).to_string(),
@@ -321,6 +384,7 @@ fn shown(config: &Config, listed: &[Listed], state: &StateFile) -> Value {
         "defaults": full_defaults(config),
         "doorbell": rings::doorbell(config).ok().flatten().as_ref().map(full_doorbell),
         "sources": sources,
+        "followed": followed,
         "unconfigured_state": unconfigured(listed, state),
         "buffered": state.buffer.len(),
         "oldest_buffered": state.buffer.first(),
@@ -367,9 +431,9 @@ fn describe_pace(settings: &Map<String, Value>) -> String {
     format!("{pace}{edits}")
 }
 
-/// How a source reads, whether it discovers threads, how long it holds what it finds, and
-/// after how long it's reported quiet, such as `every 1s, delay 30s, reported quiet after
-/// 72h`.
+/// How a source reads, whether it discovers or follows threads, how long it holds what it
+/// finds, and after how long it's reported quiet, such as `every 1s, delay 30s, reported
+/// quiet after 72h`.
 fn describe_settings(settings: &Map<String, Value>) -> String {
     let topic = settings
         .get("topic")
@@ -386,6 +450,8 @@ fn describe_settings(settings: &Map<String, Value>) -> String {
 
     let discovers = if settings.get("discover_threads") == Some(&Value::Bool(true)) {
         ", discovers threads"
+    } else if settings.get("follow_threads").is_some_and(Value::is_object) {
+        ", follows threads"
     } else {
         ""
     };
@@ -574,7 +640,14 @@ fn describe_doorbell(doorbell: &DoorbellConfig) -> String {
     )
 }
 
-/// The table `show` prints, line by line.
+/// Where a followed thread is up to, by its stored state, such as `after 2026-08-01
+/// 16:00:00 UTC`.
+fn describe_followed(stored: Option<&Value>) -> String {
+    stored.and_then(SlackConfig::describe).unwrap_or_default()
+}
+
+/// The table `show` prints, line by line. A followed thread, which runs with the settings of
+/// the source that follows it, comes right after that source.
 fn table(
     config: &Config,
     listed: &[Listed],
@@ -626,7 +699,12 @@ fn table(
 
     let width = listed
         .iter()
-        .map(|source| source.key.chars().count())
+        .flat_map(|source| {
+            followed(source, listed, state)
+                .into_iter()
+                .chain([&source.key])
+        })
+        .map(|key| key.chars().count())
         .max()
         .unwrap_or(0);
 
@@ -645,6 +723,12 @@ fn table(
         };
 
         lines.push(format!("  {key:<width$}  {settings}{position}"));
+
+        lines.extend(followed(source, listed, state).into_iter().map(|key| {
+            let position = describe_followed(state.sources.get(key));
+
+            format!("  {key:<width$}  followed  {position}")
+        }));
     }
 
     if listed.is_empty() {
@@ -865,6 +949,73 @@ sources:
         );
         assert_eq!(shown["sources"][0]["config"]["edit_window"], "15m");
         assert_eq!(shown["sources"][0]["config"]["discover_threads"], true);
+    }
+
+    #[test]
+    fn table_lists_a_followed_thread_after_the_source_that_follows_it() {
+        let config = types::registry()
+            .unwrap()
+            .parse(
+                r#"{"sources": [
+                    {"type": "slack", "conversation": "C0123456789", "follow_threads": {"limit": 5}},
+                    {"type": "slack", "conversation": "C0123456789", "thread_ts": "1785580000.000000"},
+                    {"type": "slack", "conversation": "C9876543210"}
+                ]}"#,
+                true,
+            )
+            .unwrap();
+        let state = StateFile::parse(
+            r#"
+version: 1
+sources:
+  slack:C0123456789:
+    type: slack
+    after: '1785600000.000200'
+  slack:C0123456789/1785580000.000000:
+    type: slack
+    after: '1785580000.000000'
+  slack:C0123456789/1785590000.000000:
+    type: slack
+    after: '1785600000.000100'
+  slack:C9876543210/1785590000.000000:
+    type: slack
+    after: '1785600000.000100'
+"#,
+        )
+        .unwrap();
+        let listed = list(&config).unwrap();
+
+        let lines = table(
+            &config,
+            &listed,
+            &state,
+            Some(Path::new("/home/me/state.yaml")),
+        );
+        let shown = shown(&config, &listed, &state);
+
+        assert!(lines[1].contains(", follows threads  after"), "{lines:?}");
+        assert_eq!(
+            lines[2],
+            "  slack:C0123456789/1785590000.000000  followed  after 2026-08-01 16:00:00 UTC"
+        );
+        assert_eq!(
+            shown["followed"],
+            serde_json::json!([{
+                "key": "slack:C0123456789/1785590000.000000",
+                "followed_by": "slack:C0123456789",
+                "state": {"type": "slack", "after": "1785600000.000100"},
+            }])
+        );
+        assert_eq!(shown["sources"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            shown["unconfigured_state"],
+            serde_json::json!(["slack:C9876543210/1785590000.000000"])
+        );
+        assert_eq!(
+            shown["sources"][0]["config"]["follow_threads"],
+            serde_json::json!({"quiet_after": "168h", "limit": 5, "exclude": []})
+        );
+        assert_eq!(shown["sources"][2]["config"]["follow_threads"], Value::Null);
     }
 
     #[test]

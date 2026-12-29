@@ -19,6 +19,9 @@ pub const DOORBELL_FAILED: &str = "botwatch.doorbell_failed";
 /// The `type` of a report that a source has gone quiet.
 pub const SOURCE_QUIET: &str = "botwatch.source_quiet";
 
+/// The `type` of a report that a Slack source has dropped threads it followed.
+pub const THREADS_DROPPED: &str = "slack.threads_dropped";
+
 /// The key a `botwatch.doorbell_failed` is written under, reserved for it.
 pub const DOORBELL_KEY: &str = "botwatch:doorbell";
 
@@ -108,9 +111,9 @@ pub fn is_failure(event: &Value) -> bool {
 
 /// Whether `event`, new or replayed for the first time, wakes the caller whatever else is
 /// going on: all but failures, which do only when they're news, and reports that a source has
-/// gone quiet.
+/// gone quiet or has dropped threads.
 pub fn wakes(event: &Value) -> bool {
-    !is_failure(event) && kind(event) != Some(SOURCE_QUIET)
+    !is_failure(event) && !matches!(kind(event), Some(SOURCE_QUIET | THREADS_DROPPED))
 }
 
 /// One line of output.
@@ -126,7 +129,7 @@ pub struct Record {
 
     /// Whether it can end the wait: true for a new event, for a replay that hasn't woken the
     /// caller before, and for a source's failure that's news; false for a replay riding along,
-    /// any other failure and a quiet report.
+    /// any other failure, and a report of a source gone quiet or of threads dropped.
     pub wake: bool,
 
     pub source: String,
@@ -162,15 +165,18 @@ mod tests {
     }
 
     #[test]
-    fn wakes_skips_failures_and_quiet_reports() {
+    fn wakes_skips_failures_and_reports_of_quiet_and_of_threads_dropped() {
         let appended = serde_json::json!({"type": "file.record_appended"});
         let down = serde_json::json!({"type": "botwatch.source_down"});
         let quiet = serde_json::json!({"type": "botwatch.source_quiet"});
+        let dropped = serde_json::json!({"type": "slack.threads_dropped"});
 
         assert!(wakes(&appended));
         assert!(!wakes(&down));
         assert!(!wakes(&quiet));
+        assert!(!wakes(&dropped));
         assert!(is_failure(&down));
         assert!(!is_failure(&quiet));
+        assert!(!is_failure(&dropped));
     }
 }

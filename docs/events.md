@@ -27,7 +27,7 @@ carries one **event**. Here's one, spread out:
 
 | Source | Events |
 | --- | --- |
-| [Slack](#slack-events) | [`slack.message_posted`](#slackmessage_posted), [`slack.message_edited`](#slackmessage_edited), [`slack.thread_active`](#slackthread_active) |
+| [Slack](#slack-events) | [`slack.message_posted`](#slackmessage_posted), [`slack.message_edited`](#slackmessage_edited), [`slack.thread_active`](#slackthread_active), [`slack.threads_dropped`](#slackthreads_dropped) |
 | [GitHub](#github-events) | [`github.comment_posted`](#githubcomment_posted), [`github.review_submitted`](#githubreview_submitted), [`github.head_changed`](#githubhead_changed), [`github.state_changed`](#githubstate_changed), [`github.checks_concluded`](#githubchecks_concluded) |
 | [File](#file-events) | [`file.record_appended`](#filerecord_appended), [`file.rewound`](#filerewound) |
 | [Git](#git-events) | [`git.commit_landed`](#gitcommit_landed), [`git.ref_forced`](#gitref_forced), [`git.commits_skipped`](#gitcommits_skipped) |
@@ -68,10 +68,10 @@ found, with failures among them, repeated ones too. Quiet reports come last.
 
 | Record | `wake` | Written again until acknowledged |
 | --- | --- | --- |
-| A new event | `true` | yes |
+| A new event, but for the two below | `true` | yes |
 | A replay, until a run that wrote it as a replay has ended normally | `true` | yes |
 | A replay after that | `false` | yes |
-| [`botwatch.source_quiet`](#botwatchsource_quiet) | `false` | yes |
+| [`slack.threads_dropped`](#slackthreads_dropped), [`botwatch.source_quiet`](#botwatchsource_quiet) | `false` | yes |
 | A source's failure that's news: [`botwatch.source_failed`](#botwatchsource_failed), [`botwatch.source_down`](#botwatchsource_down) | `true` | yes, while the source is broken, as a new record |
 | A source's failure that isn't | `false` | only if it says again what you haven't acknowledged |
 | [`botwatch.doorbell_failed`](#botwatchdoorbell_failed) | `false` | no |
@@ -133,7 +133,8 @@ Deleted messages and reactions aren't reported.
 
 ### slack.message_posted
 
-Someone posted a message, or a reply in a watched thread.
+Someone posted a message, or a reply in a thread that's watched or
+[followed](config.md#follow_threads). A reply's `source` is the thread's own key.
 
 ```json
 {
@@ -231,6 +232,46 @@ A thread can be announced more than once in a run. Use the earliest `since`.
 
 [`exclude`](config.md#exclude) rules don't apply, so your agent's own reply in a
 thread it doesn't watch is announced too.
+
+### slack.threads_dropped
+
+More old threads were followed than [`follow_threads.limit`](config.md#follow_threads)
+allows, so the quietest had to make room. botwatch no longer watches them. One that's dropped
+for going quiet, or because it was deleted, isn't reported.
+
+```json
+{
+  "type": "slack.threads_dropped",
+  "id": "1785600000.000200/1785600126.000400",
+  "time": "2026-08-01T16:02:07.000Z",
+  "conversation": "C0123456789",
+  "limit": 10,
+  "threads": [
+    {
+      "thread_ts": "1785600000.000200",
+      "since": "1785600126.000400"
+    }
+  ]
+}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `id` | string | `<thread_ts>/<since>` of the first of `threads`. |
+| `time` | string | When they were dropped. |
+| `conversation` | string | The conversation's ID. |
+| `limit` | integer | The limit they were over. |
+| `threads` | list | The threads dropped together, the one that was quiet for longest first. |
+
+Each entry in `threads`:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `thread_ts` | string | The `ts` of the thread's first message. |
+| `since` | string | The newest message read there. To go on watching the thread, add it to the config with this as its [`start_after`](config.md#start_after). |
+
+[`exclude`](config.md#exclude) rules don't apply. Nothing in it was written by anyone in the
+conversation.
 
 ## GitHub events
 
@@ -747,13 +788,15 @@ arriving again. Nothing is missed: the source carries on from where it was.
 | Command | It fails three times in a row. |
 
 Slack sources on one conversation share calls, so their outage is reported once,
-under one of them.
+under one of them. A [followed thread](config.md#follow_threads) never has a failure of
+its own: an outage is reported as its conversation's, even if the conversation's own
+messages still arrive, and anything else only on stderr.
 
 ### botwatch.doorbell_failed
 
 The [doorbell](config.md#doorbell) is down. Slack sources go back to polling at
 their own pace, so messages arrive later. [Replies in old
-threads](config.md#slack) aren't announced meanwhile. Its record's `source` is
+threads](config.md#slack) aren't noticed meanwhile. Its record's `source` is
 `botwatch:doorbell`.
 
 ```json
@@ -774,7 +817,8 @@ threads](config.md#slack) aren't announced meanwhile. Its record's `source` is
 
 A source has had no events for its [`quiet_after`](config.md#quiet_after). It's
 written only at the end of a run that something else woke, and is repeated until
-you acknowledge it.
+you acknowledge it. A [followed thread](config.md#follow_threads) is dropped once it's
+quiet, without a record, and until then its events count as its conversation's.
 
 ```json
 {

@@ -195,11 +195,29 @@ impl ListenerShared {
         self.lock().thread_heard.push(heard);
         self.changed.notify_one();
     }
+
+    /// Takes the rings heard for `thread_ts`, a thread that had no listener.
+    fn take_thread(&self, thread_ts: Option<Ts>) -> Vec<Heard> {
+        let mut rings = self.lock();
+
+        let (taken, kept): (Vec<Heard>, Vec<Heard>) = rings
+            .thread_heard
+            .drain(..)
+            .partition(|heard| heard.ring.thread_ts == thread_ts);
+
+        rings.thread_heard = kept;
+
+        taken
+    }
 }
 
 /// A view of a conversation: its ID, and a thread's parent `ts`, or `None` for its top
 /// level.
 type View = (String, Option<Ts>);
+
+/// Each view's listener. Rings move between listeners only under one lock on all of them, so
+/// that none goes to a listener that has just handed its rings on.
+type Listeners = BTreeMap<View, Arc<ListenerShared>>;
 
 /// What the ring source, its runner and its listeners share.
 struct RingShared {
@@ -207,7 +225,7 @@ struct RingShared {
     poll_interval: Duration,
     engine: Engine,
     status: Mutex<Status>,
-    listeners: Mutex<BTreeMap<View, Arc<ListenerShared>>>,
+    listeners: Mutex<Listeners>,
 
     /// The conversations whose top-level listener hears unwatched threads.
     discovering: Mutex<BTreeSet<String>>,
@@ -261,56 +279,60 @@ impl RingShared {
         }
     }
 
-    /// The top-level listener that hears `ring`, a ring for a thread with no listener of its
-    /// own, if its conversation's top level discovers threads and `ring` is a new reply's.
-    fn find_discoverer(&self, ring: &Ring) -> Option<Arc<ListenerShared>> {
+    /// The top-level listener among `listeners` that hears `ring`, a ring for a thread with no
+    /// listener of its own, if its conversation's top level discovers threads and `ring` is a
+    /// new reply's.
+    fn find_discoverer<'listeners>(
+        &self,
+        listeners: &'listeners Listeners,
+        ring: &Ring,
+    ) -> Option<&'listeners Arc<ListenerShared>> {
         let is_discovered = ring.thread_ts.is_some()
             && ring.edited.is_none()
             && lock(&self.discovering).contains(&ring.conversation);
 
-        is_discovered
-            .then(|| {
-                lock(&self.listeners)
-                    .get(&(ring.conversation.clone(), None))
-                    .cloned()
-            })
-            .flatten()
+        listeners
+            .get(&(ring.conversation.clone(), None))
+            .filter(|_top| is_discovered)
+    }
+
+    /// Hands `heard` to the one of `listeners` for its view, or else to the top level that
+    /// discovers its thread, returning its ack ID if no listener wants it.
+    fn hand(&self, listeners: &Listeners, heard: Heard) -> Option<String> {
+        let view = (heard.ring.conversation.clone(), heard.ring.thread_ts);
+
+        match (
+            listeners.get(&view),
+            self.find_discoverer(listeners, &heard.ring),
+        ) {
+            (Some(listener), _) => {
+                listener.hear(heard);
+
+                None
+            }
+            (None, Some(discoverer)) => {
+                discoverer.hear_thread(heard);
+
+                None
+            }
+            (None, None) => Some(heard.ack_id),
+        }
     }
 
     /// Hands `message` to the listener for its view, returning its ack ID if no listener
     /// wants it.
     fn route(&self, message: ReceivedMessage, heard_at: Instant) -> Option<String> {
-        let ring = Ring::parse(&message.attributes);
+        match Ring::parse(&message.attributes) {
+            Some(ring) => {
+                let heard = Heard {
+                    ring,
+                    ack_id: message.ack_id,
+                    heard_at,
+                };
 
-        let listener = ring.as_ref().and_then(|ring| {
-            lock(&self.listeners)
-                .get(&(ring.conversation.clone(), ring.thread_ts))
-                .cloned()
-        });
-
-        let discoverer = match (&ring, &listener) {
-            (Some(ring), None) => self.find_discoverer(ring),
-            _ => None,
-        };
-
-        let heard = |ring: Ring| Heard {
-            ring,
-            ack_id: message.ack_id.clone(),
-            heard_at,
-        };
-
-        match (ring, listener, discoverer) {
-            (Some(ring), Some(listener), _) => {
-                listener.hear(heard(ring));
-
-                None
+                self.hand(&lock(&self.listeners), heard)
             }
-            (Some(ring), None, Some(discoverer)) => {
-                discoverer.hear_thread(heard(ring));
-
-                None
-            }
-            _ => Some(message.ack_id.clone()),
+            None => Some(message.ack_id),
         }
     }
 
@@ -475,6 +497,14 @@ impl Listener {
             .acknowledge(answered.into_iter().map(|heard| heard.ack_id).collect());
     }
 
+    /// Acknowledges every ring heard for `thread_ts`, an unwatched thread.
+    pub fn acknowledge_thread(&self, thread_ts: Ts) {
+        let heard = self.shared.take_thread(Some(thread_ts));
+
+        self.ring_source
+            .acknowledge(heard.into_iter().map(|heard| heard.ack_id).collect());
+    }
+
     /// Waits up to `timeout` for a ring, or for the doorbell to go up or down.
     pub async fn wait(&self, timeout: Duration) {
         let _woken = tokio::time::timeout(timeout, self.shared.changed.notified()).await;
@@ -560,7 +590,8 @@ impl RingSource {
 
     /// The listener for a conversation's top level, or with `thread_ts`, one thread. A
     /// top-level listener that `discovers_threads` also hears new replies' rings for the
-    /// conversation's threads that have no listener of their own.
+    /// conversation's threads that have no listener of their own. A thread's listener takes
+    /// over those it has heard for that thread and not yet acknowledged.
     pub fn listen(
         &self,
         conversation: &str,
@@ -572,15 +603,50 @@ impl RingSource {
         }
 
         let view = (conversation.to_owned(), thread_ts);
-        let listener = lock(&self.shared.listeners)
-            .entry(view)
-            .or_default()
-            .clone();
+        let mut listeners = lock(&self.shared.listeners);
+        let listener = listeners.entry(view).or_default().clone();
+
+        let top = listeners
+            .get(&(conversation.to_owned(), None))
+            .filter(|_top| thread_ts.is_some());
+
+        let taken = top
+            .map(|top| top.take_thread(thread_ts))
+            .unwrap_or_default();
+
+        for heard in taken {
+            listener.hear(heard);
+        }
+
+        drop(listeners);
 
         Listener {
             shared: listener,
             ring_source: self.shared.clone(),
         }
+    }
+
+    /// Ends the listener for the thread `thread_ts` of `conversation`, whose source is over.
+    /// Each ring it hasn't acknowledged is heard again as one for a thread with no listener:
+    /// by the conversation's top level if that discovers threads and the ring is a new
+    /// reply's, and otherwise acknowledged, as nothing wants it.
+    pub fn stop_listening(&self, conversation: &str, thread_ts: Ts) {
+        let view = (conversation.to_owned(), Some(thread_ts));
+        let mut listeners = lock(&self.shared.listeners);
+
+        let left = listeners
+            .remove(&view)
+            .map(|listener| std::mem::take(&mut listener.lock().heard))
+            .unwrap_or_default();
+
+        let unwanted = left
+            .into_iter()
+            .filter_map(|heard| self.shared.hand(&listeners, heard))
+            .collect();
+
+        drop(listeners);
+
+        self.shared.acknowledge(unwanted);
     }
 
     pub fn is_up(&self) -> bool {
@@ -947,6 +1013,42 @@ mod tests {
 
         assert_eq!(rung, [ts("1785600001.000000")]);
         assert_eq!(before, Vec::<String>::new());
+        assert_eq!(acked(&fake), [edit]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn listen_takes_over_a_threads_rings_and_stop_listening_hands_them_back() {
+        let fake = FakePubSub::new();
+        let (_engine, _outages, ring_source) = ring_source(&fake);
+        let top_level = ring_source.listen(CHANNEL, None, true);
+        start(&ring_source, &top_level).await;
+        let reply = Ring {
+            conversation: CHANNEL.to_owned(),
+            thread_ts: Some(ts(THREAD)),
+            ts: ts("1785600002.000000"),
+            edited: None,
+        };
+        ring(&fake, CHANNEL, Some(THREAD), "1785600002.000000", None);
+        let edit = ring(
+            &fake,
+            CHANNEL,
+            Some(THREAD),
+            "1785600002.000000",
+            Some("1785600003.000000"),
+        );
+        top_level.wait(WAIT).await;
+        settle().await;
+
+        let thread = ring_source.listen(CHANNEL, Some(ts(THREAD)), false);
+        let left = top_level.rung_threads(None);
+        let taken = thread.announced(Ts::EPOCH, None);
+        ring_source.stop_listening(CHANNEL, ts(THREAD));
+        top_level.wait(Duration::ZERO).await;
+        settle().await;
+
+        assert_eq!(left, Vec::<Ring>::new());
+        assert_eq!(taken, [reply.ts]);
+        assert_eq!(top_level.rung_threads(None), [reply]);
         assert_eq!(acked(&fake), [edit]);
     }
 

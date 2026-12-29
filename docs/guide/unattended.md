@@ -199,6 +199,11 @@ Then narrow down who can make it act.
       started the thread, not whoever just replied. So leave `discover_threads` off. An
       event with no author, such as `github.checks_concluded`, is left alone, so it has a
       rule of its own above.
+    - **It lets strangers' threads be followed.** With
+      [`follow_threads`](watch-set.md#let-threads-come-and-go), botwatch follows a thread
+      whoever started it, and whoever's reply it noticed, but skips whatever a stranger writes
+      there. To leave alone the threads that strangers start, give `follow_threads.exclude`
+      the same rule.
     - **A name isn't proof.** An ID says which account acted, not who was using it. And
       the `user` of a `github.head_changed` is only what the commit claims, so pushes have
       a rule of their own too.

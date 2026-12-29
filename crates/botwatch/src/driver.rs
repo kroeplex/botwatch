@@ -16,6 +16,7 @@ use crate::delay::Held;
 use crate::network::Reach;
 use crate::source;
 use crate::source::BoxError;
+use crate::source::Changes;
 use crate::source::Fault;
 use crate::source::Next;
 use crate::source::Source;
@@ -51,6 +52,30 @@ pub struct Detected<S> {
 
     /// Whether there's anything new since the state last saved.
     pub is_new: bool,
+}
+
+/// Whether a source works, as far as its poller can tell after a poll that succeeded.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Condition {
+    Working,
+
+    /// Part of what it watches hasn't been read yet in this run.
+    Unknown,
+
+    /// An API it reads is down for part of what it watches: a call's retries ran out, however
+    /// far it got. The poll itself reached its service.
+    Down(Fault),
+}
+
+impl Condition {
+    /// The condition of a source with one part in this condition, and another in `other`.
+    pub fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Down(fault), _) | (_, Self::Down(fault)) => Self::Down(fault),
+            (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
+            (Self::Working, Self::Working) => Self::Working,
+        }
+    }
 }
 
 /// Why a poll failed.
@@ -124,6 +149,19 @@ pub trait Poller: Send {
                 is_new: !polled.events.is_empty(),
             })
         }
+    }
+
+    /// What it does to the sources beside it, for the driver to hand the run with an update:
+    /// asked for with its start, and after each full poll. By default, nothing.
+    fn changes(&mut self) -> Changes<Self::State> {
+        Changes::default()
+    }
+
+    /// Whether the source works, as of its last poll, if that succeeded: by default, yes. One
+    /// that doesn't, for a part its poll doesn't read, counts as a source whose polls fail,
+    /// but what the poll found is delivered.
+    fn condition(&self) -> Condition {
+        Condition::Working
     }
 
     /// Tells the poller that the run has saved what its last poll found, so a poller that keeps
@@ -235,18 +273,23 @@ impl Failures {
             reach,
             is_shared,
         };
+
+        Ok(self.note(fault, is_due))
+    }
+
+    /// Records `fault`, and logs it, returning the step that says so. If it `is_due`, the
+    /// source is down.
+    fn note<S, E>(&mut self, fault: Fault, is_due: bool) -> Step<S, E> {
         let is_newly_down = is_due && !self.is_down;
 
         tracing::warn!("{}", fault.error);
         self.is_down = self.is_down || is_due;
 
-        let step = if is_newly_down {
+        if is_newly_down {
             Step::Down(fault)
         } else {
             Step::Failing(fault)
-        };
-
-        Ok(step)
+        }
     }
 }
 
@@ -264,8 +307,11 @@ pub struct Driver<P: Poller> {
     /// From when the run is owed word of its next poll that succeeds, if it is.
     followed_from: Option<Instant>,
 
-    /// What the poll that gave the run that word makes, to deliver next.
+    /// What the last poll makes, to deliver next, after a step that says how the source is.
     ready: Option<DriverUpdate<P>>,
+
+    /// What the poller does to the sources beside it, to go with the next update.
+    changes: Changes<P::State>,
 
     /// Whether the poller is owed a `saved` once the run saves the last update.
     is_owed_saved: bool,
@@ -298,6 +344,7 @@ impl<P: Poller> Driver<P> {
             failures: Failures::default(),
             followed_from: None,
             ready: None,
+            changes: Changes::default(),
             is_owed_saved: false,
             checkpointed_at: Instant::now(),
             polled_at: Instant::now(),
@@ -319,11 +366,13 @@ impl<P: Poller> Driver<P> {
         }
     }
 
-    /// A checkpoint of `state`, if it's progress and one is allowed.
+    /// A checkpoint of `state`, if it's progress and one is allowed, or if changes to the
+    /// sources beside it wait for an update to go with.
     fn progress(&self, state: P::State) -> Option<DriverUpdate<P>> {
         let may_checkpoint = self.checkpointed_at.elapsed() >= self.poller.checkpoint_interval();
+        let is_progress = state != self.saved && may_checkpoint;
 
-        (state != self.saved && may_checkpoint).then(|| Update::checkpoint(state))
+        (is_progress || !self.changes.is_empty()).then(|| Update::checkpoint(state))
     }
 
     /// What a full poll delivers: what it found, or a checkpoint of progress.
@@ -363,6 +412,7 @@ impl<P: Poller> Driver<P> {
         let update = if self.has_tried_due {
             let polled = self.poller.poll(&self.saved).await?;
             self.interval = self.pacing.interval(polled.active_at, Time::now());
+            self.changes = self.poller.changes();
 
             self.report(polled)
         } else {
@@ -383,6 +433,22 @@ impl<P: Poller> Driver<P> {
         Step::Update(update)
     }
 
+    /// The step a poll that succeeded makes: `word` of it, if the run is owed that, with
+    /// `update`, if any, to come next, or else that at once.
+    fn deliver_after(
+        &mut self,
+        word: DriverStep<P>,
+        update: Option<DriverUpdate<P>>,
+    ) -> Option<DriverStep<P>> {
+        if self.take_followed() {
+            self.ready = update;
+
+            Some(word)
+        } else {
+            update.map(|update| self.deliver(update))
+        }
+    }
+
     /// Whether the run is owed word of a poll that has just succeeded, which it's then given.
     fn take_followed(&mut self) -> bool {
         self.followed_from
@@ -394,6 +460,7 @@ impl<P: Poller> Driver<P> {
     /// works, if its start was itself a poll.
     fn start(&mut self) -> DriverStep<P> {
         let start = Update::checkpoint(self.saved.clone());
+        self.changes = self.poller.changes();
 
         self.phase = match (self.is_start_polled, self.pacing.once) {
             (true, true) => Phase::Ended,
@@ -411,27 +478,30 @@ impl<P: Poller> Driver<P> {
     }
 
     /// The step a poll's outcome makes, if any: how it failed, or its update, after word that
-    /// the source works if the run follows it. In one-pass mode any failure but an outage fails
-    /// the source.
+    /// the source works, or that its service was reached, if the run follows it, or that part
+    /// of it is down. In one-pass mode any failure but an outage fails the source.
     fn step_after(
         &mut self,
         polled: Result<Option<DriverUpdate<P>>, PollError>,
     ) -> Result<Option<DriverStep<P>>, SourceError> {
-        match polled {
-            Ok(update) => {
+        match (polled, self.poller.condition()) {
+            (Ok(update), Condition::Working) => {
                 self.failures = Failures::default();
 
-                let step = if self.take_followed() {
-                    self.ready = update;
+                Ok(self.deliver_after(Step::Up, update))
+            }
+            (Ok(update), Condition::Unknown) => Ok(self.deliver_after(Step::Reached, update)),
+            (Ok(update), Condition::Down(fault)) => {
+                self.ready = update;
 
-                    Some(Step::Up)
-                } else {
-                    update.map(|update| self.deliver(update))
+                let fault = Fault {
+                    reach: Reach::Reached,
+                    ..fault
                 };
 
-                Ok(step)
+                Ok(Some(self.failures.note(fault, true)))
             }
-            Err(error) => self.failures.fail(error, self.pacing.once).map(Some),
+            (Err(error), _) => self.failures.fail(error, self.pacing.once).map(Some),
         }
     }
 
@@ -495,6 +565,10 @@ impl<P: Poller> Source for Driver<P> {
             (None, Phase::Polling { is_first }) => self.poll_until_step(is_first).await,
             (None, Phase::Ended) => Ok(Step::Done),
         }
+    }
+
+    fn changes(&mut self) -> Changes<P::State> {
+        std::mem::take(&mut self.changes)
     }
 
     fn saved(&mut self) {
@@ -713,6 +787,13 @@ impl<P: Poller + 'static> Source for Deferred<P> {
         }
     }
 
+    fn changes(&mut self) -> Changes<P::State> {
+        self.driver
+            .as_mut()
+            .map(Driver::changes)
+            .unwrap_or_default()
+    }
+
     fn saved(&mut self) {
         if let Some(driver) = self.driver.as_mut() {
             driver.saved();
@@ -797,13 +878,15 @@ mod tests {
 
     /// A poller that replays scripted results, each the number of events found or how it
     /// fails, and reports everything found since the state last saved, as active now when
-    /// `is_active`. It counts its full polls, and it's prompted through `prompt`.
+    /// `is_active`. It counts its full polls, it's prompted through `prompt`, and it's in
+    /// `condition` after a poll that succeeds.
     struct Script {
         results: VecDeque<Result<u64, Failure>>,
         found: u64,
         polls: u32,
         is_active: bool,
         prompt: Arc<Notify>,
+        condition: Condition,
     }
 
     impl Script {
@@ -814,6 +897,7 @@ mod tests {
                 polls: 0,
                 is_active: false,
                 prompt: Arc::new(Notify::new()),
+                condition: Condition::Working,
             }
         }
 
@@ -866,6 +950,10 @@ mod tests {
             let prompt = Arc::clone(&self.prompt);
 
             async move { prompt.notified().await }
+        }
+
+        fn condition(&self) -> Condition {
+            self.condition.clone()
         }
     }
 
@@ -1156,6 +1244,53 @@ mod tests {
 
         assert_eq!(up, Step::Up);
         assert_eq!(found.events, vec![0]);
+    }
+
+    #[tokio::test]
+    async fn next_delivers_what_it_finds_while_part_of_its_source_is_down() {
+        let fault = Failure::Down.fault();
+        let mut driver = driver(vec![Ok(1), Ok(1), Ok(1)], Duration::ZERO, false);
+
+        // The part couldn't be connected to, unlike what the poll itself read.
+        driver.poller.condition = Condition::Down(Fault {
+            reach: Reach::Unconnected,
+            ..fault.clone()
+        });
+        driver.follow(Instant::now());
+        next_update(&mut driver).await;
+
+        let down = driver.next().await.unwrap();
+        let found = next_update(&mut driver).await;
+        let still_down = driver.next().await.unwrap();
+        let found_next = next_update(&mut driver).await;
+        driver.poller.condition = Condition::Working;
+        let up = driver.next().await.unwrap();
+        let found_last = next_update(&mut driver).await;
+
+        assert_eq!(down, Step::Down(fault.clone()));
+        assert_eq!(found.events, vec![0]);
+        assert_eq!(still_down, Step::Failing(fault));
+        assert_eq!(found_next.events, vec![1]);
+        assert_eq!(up, Step::Up);
+        assert_eq!(found_last.events, vec![2]);
+    }
+
+    #[tokio::test]
+    async fn next_says_a_source_works_only_once_all_of_it_has_been_read() {
+        let mut driver = driver(vec![Ok(1), Ok(1)], Duration::ZERO, false);
+        driver.poller.condition = Condition::Unknown;
+        driver.follow(Instant::now());
+        next_update(&mut driver).await;
+
+        let reached = driver.next().await.unwrap();
+        let found = next_update(&mut driver).await;
+        driver.follow(Instant::now());
+        driver.poller.condition = Condition::Working;
+        let up = driver.next().await.unwrap();
+
+        assert_eq!(reached, Step::Reached);
+        assert_eq!(found.events, vec![0]);
+        assert_eq!(up, Step::Up);
     }
 
     #[tokio::test]

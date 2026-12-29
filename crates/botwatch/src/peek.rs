@@ -224,29 +224,50 @@ fn unchecked_reason(error: &SourceError) -> Option<UncheckedReason> {
     }
 }
 
-/// Writes one source's step, returning the source to resume while it's still looking: after
-/// a checkpoint, which a peek ignores, or after going down. A source that reported events,
-/// finished, failed or panicked is done.
-fn handle(
-    look: &mut Look,
-    key: &str,
-    source: BoxSource,
-    step: engine::StepResult,
-) -> Option<BoxSource> {
+/// What a source's step leaves a peek to look at: the source itself, while it's still
+/// looking, and the sources it started, by key.
+#[derive(Default)]
+struct Rest {
+    source: Option<BoxSource>,
+    started: Vec<(String, BoxSource)>,
+}
+
+impl Rest {
+    /// `source` still looking, having started none.
+    fn of(source: BoxSource) -> Self {
+        Self {
+            source: Some(source),
+            started: Vec::new(),
+        }
+    }
+}
+
+/// Writes one source's step, returning what there still is to look at. A source looks on
+/// after a checkpoint, of which a peek takes in only the sources it starts, or after going
+/// down. One that reported events, finished, failed or panicked is done.
+fn handle(look: &mut Look, key: &str, mut source: BoxSource, step: engine::StepResult) -> Rest {
     match step {
-        Ok(Ok(Step::Update(update))) if update.events.is_empty() => Some(source),
+        Ok(Ok(Step::Update(update))) if update.events.is_empty() => Rest {
+            started: source
+                .changes()
+                .started
+                .into_iter()
+                .map(|started| (started.key, started.source))
+                .collect(),
+            source: Some(source),
+        },
         Ok(Ok(Step::Update(update))) => {
             look.deliver(key, update.events);
 
-            None
+            Rest::default()
         }
         Ok(Ok(Step::Down(fault))) => {
             look.take_notice(key, Notice::Down(fault));
 
-            Some(source)
+            Rest::of(source)
         }
-        Ok(Ok(Step::Failing(_) | Step::Up)) => Some(source),
-        Ok(Ok(Step::Done)) => None,
+        Ok(Ok(Step::Failing(_) | Step::Up | Step::Reached)) => Rest::of(source),
+        Ok(Ok(Step::Done)) => Rest::default(),
         Ok(Err(error)) => {
             match unchecked_reason(&error) {
                 Some(reason) => look.report(key, unchecked(reason)),
@@ -258,21 +279,22 @@ fn handle(
                 }
             }
 
-            None
+            Rest::default()
         }
         Err(payload) => {
             let message = engine::panic_message(payload.as_ref());
             tracing::error!("source {key} {message}");
             look.report(key, failed(message));
 
-            None
+            Rest::default()
         }
     }
 }
 
-/// Looks once at every source, all at once, until one would wake the caller, every one has
-/// finished, `stop` is cancelled, or `timeout` passes, when each source still looking is
-/// reported unchecked. Beside them, it writes each of `reports` as it comes.
+/// Looks once at every source, all at once, and at each that one of them starts, until one
+/// would wake the caller, every one has finished, `stop` is cancelled, or `timeout` passes,
+/// when each source still looking is reported unchecked. Beside them, it writes each of
+/// `reports` as it comes.
 async fn look_at_sources(
     look: &mut Look,
     sources: Vec<(String, BoxSource)>,
@@ -281,7 +303,7 @@ async fn look_at_sources(
     timeout: Duration,
     stop: &CancellationToken,
 ) {
-    let keys: Vec<String> = sources.iter().map(|(key, _source)| key.clone()).collect();
+    let mut keys: Vec<String> = sources.iter().map(|(key, _source)| key.clone()).collect();
     let mut looking: BTreeSet<String> = keys.iter().cloned().collect();
 
     let mut pending: FuturesUnordered<Pending> = sources
@@ -304,11 +326,19 @@ async fn look_at_sources(
             }
             (key, notice) = engine::next_report(&mut reports) => look.take_notice(&key, notice),
             Some((key, source, step)) = pending.next() => {
-                match handle(look, &key, source, step) {
+                let rest = handle(look, &key, source, step);
+
+                match rest.source {
                     Some(source) => pending.push(engine::pend(key, source)),
                     None => {
                         looking.remove(&key);
                     }
+                }
+
+                for (key, source) in rest.started {
+                    keys.push(key.clone());
+                    looking.insert(key.clone());
+                    pending.push(engine::pend(key, source));
                 }
             }
         }
@@ -410,10 +440,12 @@ mod tests {
     use futures::future::BoxFuture;
 
     use crate::network::Reach;
+    use crate::source::Changes;
     use crate::source::ErasedSource;
     use crate::source::ErasedStep;
     use crate::source::Fault;
     use crate::source::SourceError;
+    use crate::source::Started;
     use crate::source::Update;
 
     #[derive(Clone, Default)]
@@ -545,6 +577,74 @@ mod tests {
         assert_eq!(lines[0]["wake"], false);
         assert_eq!(lines[1]["event"]["id"], "0:0");
         assert!(lines[1].get("seq").is_none());
+    }
+
+    /// A source that delivers a checkpoint, starting `started` with it, and is done.
+    struct Starting(Option<Started<Value>>);
+
+    impl ErasedSource for Starting {
+        fn next(&mut self) -> BoxFuture<'_, Result<ErasedStep, SourceError>> {
+            let is_done = self.0.is_none();
+
+            Box::pin(async move { Ok(if is_done { Step::Done } else { checkpoint() }) })
+        }
+
+        fn changes(&mut self) -> Changes<Value> {
+            Changes {
+                started: self.0.take().into_iter().collect(),
+                ended: Vec::new(),
+            }
+        }
+
+        fn saved(&mut self) {
+            panic!("a peek told a source it was saved");
+        }
+
+        fn follow(&mut self, _from: Instant) {
+            panic!("a peek followed a source");
+        }
+    }
+
+    /// Peeks at a source that starts one that takes `steps`.
+    async fn peek_starting(steps: Vec<ErasedStep>) -> (PeekOutcome, Vec<Value>) {
+        let started = Started {
+            key: "file:/home/me/started.jsonl".to_owned(),
+            state: Value::Null,
+            source: Box::new(Script {
+                steps: steps.into_iter().map(Ok).collect(),
+            }),
+        };
+        let plan = Peek {
+            sources: vec![(KEY.to_owned(), Box::new(Starting(Some(started))))],
+            services: Services::default(),
+            timeout: Duration::from_millis(100),
+        };
+        let out = Shared::default();
+
+        let outcome = peek(
+            plan,
+            &[],
+            Writer::spawn(out.clone()),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+        (outcome, out.lines())
+    }
+
+    #[tokio::test]
+    async fn peek_looks_at_a_source_that_another_starts() {
+        let (found, found_lines) = peek_starting(vec![checkpoint(), appended(0)]).await;
+        let (nothing, _lines) = peek_starting(vec![checkpoint(), Step::Done]).await;
+        let (unchecked, unchecked_lines) = peek_starting(vec![checkpoint()]).await;
+
+        assert_eq!(found, PeekOutcome::Woken);
+        assert_eq!(found_lines[0]["source"], "file:/home/me/started.jsonl");
+        assert_eq!(nothing, PeekOutcome::Nothing);
+        assert_eq!(unchecked, PeekOutcome::Incomplete);
+        assert_eq!(unchecked_lines[0]["source"], "file:/home/me/started.jsonl");
+        assert_eq!(unchecked_lines[0]["event"]["type"], SOURCE_UNCHECKED);
     }
 
     #[tokio::test]

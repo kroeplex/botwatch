@@ -2352,6 +2352,7 @@ mod tests {
                 Step::Failing(_) => "failing",
                 Step::Down(_) => "down",
                 Step::Up => "up",
+                Step::Reached => "reached",
                 Step::Update(_) => "update",
                 Step::Done => "done",
             })
