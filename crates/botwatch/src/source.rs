@@ -9,6 +9,9 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Map;
 use serde_json::Value;
+use tokio::time::Instant;
+
+use crate::network::Reach;
 
 /// Any error, boxed, as a source or a poller fails with.
 pub type BoxError = Box<dyn Error + Send + Sync>;
@@ -34,6 +37,30 @@ impl<S, E> Update<S, E> {
     }
 }
 
+/// Why a read of a source failed, short of failing the source.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Fault {
+    /// What went wrong, as a record gives it.
+    pub error: String,
+
+    /// How far the read got on the network.
+    pub reach: Reach,
+
+    /// Whether another source reports it, such as an outage of a page that sources share.
+    pub is_shared: bool,
+}
+
+impl Fault {
+    /// A fault of the source's own, that `error` says, of a read that got as far as `reach`.
+    pub fn new(error: String, reach: Reach) -> Self {
+        Self {
+            error,
+            reach,
+            is_shared: false,
+        }
+    }
+}
+
 /// What a source's `next` resolves to, short of failing.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step<S, E> {
@@ -43,7 +70,15 @@ pub enum Step<S, E> {
 
     /// The source has gone down, such as after three failed polls in a row, and keeps trying.
     /// The run reports it as `botwatch.source_down`. Coming back up writes nothing.
-    Down(String),
+    Down(Fault),
+
+    /// A read failed, short of taking the source down, or once it's down already.
+    Failing(Fault),
+
+    /// A read succeeded, whether or not it found anything new. Only a source the run
+    /// [follows](Source::follow) says so, once for each time it's asked, before any update
+    /// that read makes.
+    Up,
 
     /// A one-pass source has made its look.
     Done,
@@ -62,6 +97,20 @@ pub enum SourceError {
     /// It failed, as its own error says.
     #[error(transparent)]
     Failed(BoxError),
+
+    /// Its service was reached, and refused it, as its own error says.
+    #[error(transparent)]
+    Refused(BoxError),
+}
+
+impl SourceError {
+    /// How far the read that failed it got on the network, as far as it says.
+    pub fn reach(&self) -> Reach {
+        match self {
+            Self::Refused(_) => Reach::Reached,
+            Self::Failed(_) | Self::State(_) => Reach::Unknown,
+        }
+    }
 }
 
 /// `error` and each error under it, joined with ": ", as a record or a log line gives it,
@@ -96,6 +145,12 @@ pub trait Source: Send {
 
     /// Tells the source that the run has saved the update it last delivered.
     fn saved(&mut self);
+
+    /// Asks the source to say [`Step::Up`] at its first read that succeeds from `from` on. The
+    /// run asks it of a source that's broken, as far as it knows, since it would otherwise take
+    /// the source's next failure for the one it knows of; and of one that uses the network,
+    /// every few minutes, since that shows that the machine is online.
+    fn follow(&mut self, from: Instant);
 }
 
 /// A step with its state and events as JSON values, as the engine handles them.
@@ -109,6 +164,9 @@ pub trait ErasedSource: Send {
 
     /// As [`Source::saved`].
     fn saved(&mut self);
+
+    /// As [`Source::follow`].
+    fn follow(&mut self, from: Instant);
 }
 
 /// A source the engine selects over.
@@ -147,7 +205,9 @@ fn erase_step<S: Serialize, E: Serialize>(
                 state: tag_state(kind, serde_json::to_value(&update.state)?),
             })
         }
-        Step::Down(error) => Step::Down(error),
+        Step::Down(fault) => Step::Down(fault),
+        Step::Failing(fault) => Step::Failing(fault),
+        Step::Up => Step::Up,
         Step::Done => Step::Done,
     };
 
@@ -165,6 +225,10 @@ impl<S: Source> ErasedSource for Erased<S> {
 
     fn saved(&mut self) {
         self.source.saved();
+    }
+
+    fn follow(&mut self, from: Instant) {
+        self.source.follow(from);
     }
 }
 
@@ -222,6 +286,8 @@ mod tests {
         }
 
         fn saved(&mut self) {}
+
+        fn follow(&mut self, _from: Instant) {}
     }
 
     #[tokio::test]

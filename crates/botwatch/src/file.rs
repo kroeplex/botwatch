@@ -1256,6 +1256,8 @@ mod tests {
             Watched {
                 key: "file:/var/log/app.jsonl".to_owned(),
                 quiet_after: Some(Duration::from_secs(3 * 86_400)),
+                start_after: None,
+                uses_network: false,
             }
         );
         assert_eq!(own.quiet_after, Some(Duration::from_secs(3600)));

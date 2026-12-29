@@ -33,9 +33,6 @@ const KEY: &str = "pubsub:projects/my-project/subscriptions/botwatch-alerts";
 /// The OAuth scope a Pub/Sub source's token is granted for.
 const SCOPE: &str = "https://www.googleapis.com/auth/pubsub";
 
-/// A quiet timeout long enough for a source to fail after its third try, a second apart.
-const FAILING: &str = "6s";
-
 /// Google's side of a test: the token endpoint the runs are authorized by, and Pub/Sub, with
 /// [`SUBSCRIPTION`] on [`TOPIC`].
 struct Google {
@@ -221,13 +218,13 @@ fn pubsub_fails_after_three_tries_find_no_credentials() {
             "GOOGLE_APPLICATION_CREDENTIALS",
             missing.to_str().expect("the scratch path is UTF-8"),
         );
-        let records = report(harness, &source(), FAILING);
+        let records = report(harness, &source(), config::AWAKE);
 
         assert_eq!(
             record::kinds_and_sources(&records),
             [("botwatch.source_failed", KEY)]
         );
-        assert!(!records[0].wake);
+        assert!(records[0].wake);
         assert_eq!(google.tokens.grants().len(), 0);
         assert_eq!(google.pubsub.exchanges().len(), 0);
     });
@@ -582,7 +579,7 @@ fn pubsub_fails_a_source_on_a_400_403_or_404() {
         google.pubsub.serve(forbidden, TOPIC);
         google.pubsub.fail(forbidden, Call::Get, 403, None);
         google.pubsub.serve_missing(missing);
-        harness.configure(&config::watching(&sources, config::ASLEEP));
+        configure_lingering(harness, &sources, config::AWAKE, config::AWAKE);
         let finished = harness.watch(&[]);
 
         finished.assert_code(0);
@@ -602,7 +599,30 @@ fn pubsub_fails_a_source_on_a_400_403_or_404() {
                 ),
             ],
         );
-        assert!(records.iter().all(|record| !record.wake));
+        assert!(records.iter().all(|record| record.wake));
+    });
+}
+
+/// The subscription opens each time, which doesn't show that it can be pulled from.
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn pubsub_that_opens_but_cannot_be_pulled_from_wakes_the_caller_once() {
+    Harness::test(|harness| {
+        let google = serve_google(harness);
+        google.pubsub.fail(SUBSCRIPTION, Call::Pull, 403, None);
+
+        let first = report(harness, &source(), config::AWAKE);
+        harness.configure(&config::watching(&[source()], config::ASLEEP));
+        let second = harness.watch(&["--ack", &first[0].seq().to_string()]);
+
+        assert!(first[0].wake);
+        second.assert_code(0);
+        assert_eq!(
+            record::kinds_and_sources(&second.records()),
+            [("botwatch.source_failed", KEY)]
+        );
+        assert!(!second.records()[0].wake);
+        assert!(second.elapsed >= config::ASLEEP_FOR);
     });
 }
 

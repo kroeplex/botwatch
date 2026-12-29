@@ -254,6 +254,32 @@ fn command_reports_its_third_failed_run_in_a_row_once_as_source_down() {
     });
 }
 
+/// An earlier run saved that the command had been down for half an hour already.
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn command_down_for_half_an_hour_over_several_runs_wakes_the_caller() {
+    Harness::test(|harness| {
+        let source = config::command("status", &["false"]);
+        harness.watch_alone(&source, config::ASLEEP);
+        let mut state = harness.state();
+        assert!(state["failures"][KEY]["down_for"].is_string());
+        state["failures"][KEY]["down_for"] = serde_json::json!("30m");
+        harness.replace_state(&state);
+
+        let woken = harness.watch_alone(&source, config::AWAKE);
+        harness.configure(&config::watching(&[source], config::ASLEEP));
+        let told = harness.watch(&["--ack", &woken.records()[0].seq().to_string()]);
+
+        assert_eq!(
+            record::kinds_and_sources(&woken.records()),
+            [("botwatch.source_down", KEY)]
+        );
+        assert!(woken.records()[0].wake);
+        assert!(told.records().iter().all(|record| !record.wake));
+        assert!(told.elapsed >= config::ASLEEP_FOR);
+    });
+}
+
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn command_fails_its_source_when_its_program_is_missing() {
@@ -261,17 +287,14 @@ fn command_fails_its_source_when_its_program_is_missing() {
         let missing = harness.path("no-such-program");
         let source = config::command("status", &[missing.to_str().expect("the path is UTF-8")]);
 
-        harness.watch_alone(&source, config::ASLEEP);
+        let finished = harness.watch_alone(&source, config::AWAKE);
 
-        let finished = harness.watch(&[]);
-
-        finished.assert_code(0);
         let records = finished.records();
 
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].kind(), "botwatch.source_failed");
         assert_eq!(records[0].source, KEY);
-        assert!(!records[0].wake);
+        assert!(records[0].wake);
         assert!(!records[0].replay);
         assert!(records[0].event["error"].is_string());
     });

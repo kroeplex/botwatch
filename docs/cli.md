@@ -44,7 +44,8 @@ $ botwatch [run] --config CONFIG [--state STATE] [--ack SEQ]
 
 Writes the events you haven't acknowledged, then waits. When something happens,
 it collects for a further [`linger`](config.md#top-level), and exits. If nothing
-does, it exits after [`quiet_timeout`](config.md#top-level). See
+does, it exits after [`quiet_timeout`](config.md#top-level). A source that breaks
+[ends the wait too](events.md#what-wakes-the-agent), when that's news. See
 [Events and output](events.md) for what it writes.
 
 | Option | Meaning |
@@ -55,8 +56,8 @@ does, it exits after [`quiet_timeout`](config.md#top-level). See
 
 **Without `--state`,** every run starts each source afresh, from its
 [`start_after`](config.md#start_after) or from now, so anything that happens
-between runs is missed. A [`pubsub`](config.md#pubsub) source refuses to run
-without it.
+between runs is missed. No source's failure ends the wait, since a run can't tell
+whether it's news. A [`pubsub`](config.md#pubsub) source refuses to run without it.
 
 **A wrong `SEQ` never fails a run.** `0` acknowledges nothing, and an old `SEQ` has no
 further effect. One that was never issued acknowledges nothing, with a warning.
@@ -423,7 +424,7 @@ Each source has:
 | File | What it is |
 | --- | --- |
 | `CONFIG` | [What to watch](config.md). Only `add`, `defaults` and `remove` write it. |
-| `STATE` | Where each source got to, and the events not yet acknowledged, in YAML. Only a run writes it. |
+| `STATE` | Where each source got to, which are broken, and the events not yet acknowledged, in YAML. Only a run writes it. |
 | `STATE.lock` | Marks the state file as in use, and by which process. Leave it there: it's meant to stay when nothing is running, and it's empty then. |
 | `STATE.0x` | A copy of a state file from botwatch 0.x, kept when a 1.0 run converts it. |
 
@@ -488,7 +489,7 @@ These point botwatch at stand-ins for the APIs it calls, for testing.
 | `BOTWATCH_PUBSUB_API_URL` | `https://pubsub.googleapis.com/v1/`, for `pubsub` sources and the doorbell |
 | `BOTWATCH_RESOURCE_MANAGER_API_URL` | `https://cloudresourcemanager.googleapis.com/v3/`, for `gcp_iam` sources on projects |
 | `BOTWATCH_STORAGE_API_URL` | `https://storage.googleapis.com/storage/v1/`, for `gcp_iam` sources on buckets |
-| `BOTWATCH_RETRY_BACKOFF` | `1s`, the wait before the first retry of a Slack or GitHub call when the API is failing. Each later wait doubles, and the call gives up after the fifth retry. |
+| `BOTWATCH_RETRY_BACKOFF` | `1s`, the wait before the first retry of a Slack, GitHub or Google Cloud IAM call when the API is failing. Each later wait doubles, and the call gives up after the fifth retry. |
 
 A URL can end with a slash or not. `run` and `peek` read these, and an empty one
 counts as unset.

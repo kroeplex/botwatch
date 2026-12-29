@@ -486,6 +486,8 @@ impl TypedSourceType for SlackType {
 
     const KIND: &'static str = TYPE;
 
+    const USES_NETWORK: bool = true;
+
     fn reads_token(&self) -> bool {
         true
     }

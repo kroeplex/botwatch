@@ -111,7 +111,8 @@ fn check_unacknowledged(run: &Run, written: &BTreeMap<u64, Record>, acked: u64) 
 
 /// Checks that `run` writes, after its replays, only events never written before, under
 /// `seq`s never issued before, each waking the caller but quiet reports, which come last, and
-/// only with a record that wakes it; and adds them to `written`.
+/// only with a record that wakes it, and none of them a failure, since nothing breaks; and adds
+/// them to `written`.
 fn check_new(run: &Run, written: &mut BTreeMap<u64, Record>) {
     let new = &run.lines[run.replays.len().min(run.lines.len())..];
 
@@ -127,6 +128,10 @@ fn check_new(run: &Run, written: &mut BTreeMap<u64, Record>) {
     assert!(
         new.iter()
             .all(|line| !line.replay && line.wake != is_quiet(line)),
+        "{new:?}"
+    );
+    assert!(
+        !new.iter().any(|line| record::is_failure(&line.event)),
         "{new:?}"
     );
     assert!(reports.windows(2).all(|pair| pair[0] <= pair[1]), "{new:?}");

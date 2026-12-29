@@ -82,8 +82,10 @@ past](delivery.md#lost-events-what-can-still-slip-past).
 
 Sleep is safe, but nothing gets through until the machine wakes. The run
 carries on where it was and catches up at its next poll. Its timeouts count only the
-time awake, so have the agent check real deadlines against the clock. To keep a Mac awake while it's plugged in, start the loop as
-`caffeinate -is ./loop.sh`.
+time awake, so have the agent check real deadlines against the clock. A laptop that's
+awake but has no network [doesn't wake the agent for what it can't connect
+to](runs.md#while-the-computer-is-offline). To keep a Mac awake while it's plugged in,
+start the loop as `caffeinate -is ./loop.sh`.
 
 ## Know that it's alive
 
@@ -101,9 +103,10 @@ nobody acknowledged them: when the agent starts waiting again, its run replaces 
 stray one and prints them. But until then, nobody hears of them, and `peek` sees a
 healthy wait. So have the same check make sure that the agent itself is running.
 
-**Nor does `peek` notice a token that stops working** while a run is waiting. The agent
-hears of it when the run ends, but if it would tell you with that same token, you never
-will. So have the check also look for new `ERROR source` lines in `loop.log`.
+**Nor does `peek` notice a token that stops working** while a run is waiting. That [wakes
+the agent](runs.md#when-a-source-breaks), but if it would tell you with that same token,
+you never hear of it. So have the check also look for new `ERROR source` lines in
+`loop.log`.
 
 **If a token expires by design,** name [the command that prints a fresh
 one](install.md#tokens) in the config. botwatch runs it again when the token expires,

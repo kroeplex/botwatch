@@ -47,6 +47,7 @@ use crate::filter::FieldPath;
 use crate::filter::Filter;
 use crate::filter::IncludeRule;
 use crate::filter::Object;
+use crate::network::Reach;
 use crate::registry::Built;
 use crate::registry::Configs;
 use crate::registry::Policy;
@@ -60,6 +61,7 @@ use crate::settings::InvalidSetting;
 use crate::settings::LocalPath;
 use crate::source;
 use crate::source::BoxSource;
+use crate::source::Fault;
 use crate::source::Source;
 use crate::source::SourceError;
 use crate::source::Step;
@@ -1344,7 +1346,7 @@ impl Poller for CommandPoller {
 }
 
 /// How long a stream's start has to stay up to count as a success, which resets its backoff.
-const STAYED_UP: Duration = Duration::from_secs(60);
+const STAYED_UP: Duration = Duration::from_secs(5 * 60);
 
 /// How long a stream waits before its first restart; it doubles with each.
 const FIRST_BACKOFF: Duration = Duration::from_secs(1);
@@ -1482,6 +1484,13 @@ struct StreamSource {
     read_cursor: Option<String>,
 
     failures: u32,
+
+    /// From when the run is owed word that the command works, if it is.
+    followed_from: Option<tokio::time::Instant>,
+
+    /// The update that the lines that showed it works make, to deliver next.
+    ready: Option<Update<CommandState, CommandEvent>>,
+
     backoff: Duration,
     restart_at: Option<tokio::time::Instant>,
     checkpointed_at: tokio::time::Instant,
@@ -1502,6 +1511,8 @@ impl StreamSource {
             running: None,
             held: Vec::new(),
             failures: 0,
+            followed_from: None,
+            ready: None,
             backoff: FIRST_BACKOFF,
             restart_at: None,
             checkpointed_at: tokio::time::Instant::now(),
@@ -1509,9 +1520,10 @@ impl StreamSource {
     }
 
     /// Takes in the records among `lines`, dropping a first line at the cursor it started
-    /// from.
-    fn take_lines(&mut self, lines: Vec<String>) {
+    /// from. Returns whether there were any others.
+    fn take_lines(&mut self, lines: Vec<String>) -> bool {
         let now = Time::now();
+        let mut has_records = false;
 
         for line in lines {
             let Some(running) = self.running.as_mut() else {
@@ -1532,12 +1544,15 @@ impl StreamSource {
                     }
 
                     self.read_cursor = Some(id);
+                    has_records = true;
                 }
                 Err(error) => {
                     tracing::warn!("{}: skipped a line: {error}", self.spec.invocation.key)
                 }
             }
         }
+
+        has_records
     }
 
     /// The update that reports what's held, with the cursor past it.
@@ -1595,6 +1610,13 @@ impl StreamSource {
         Some(tokio::time::Instant::now() + wait)
     }
 
+    /// Whether the run is owed word that the command has just worked, which it's then given.
+    fn take_followed(&mut self) -> bool {
+        self.followed_from
+            .take_if(|from| *from <= tokio::time::Instant::now())
+            .is_some()
+    }
+
     /// Handles the command's end: in one-pass mode, the end of the look; otherwise a restart
     /// after the backoff, counting a failed start. Returns the step to take, if any.
     async fn end(&mut self) -> Result<Option<Step<CommandState, CommandEvent>>, SourceError> {
@@ -1642,10 +1664,16 @@ impl StreamSource {
                 self.choose(true)
                     .map_or(Step::Done, |update| self.deliver(update)),
             )
-        } else if is_failure && self.failures == DOWN_AFTER {
-            Some(Step::Down(describe_status(status)))
+        } else if is_failure {
+            let fault = Fault::new(describe_status(status), Reach::Unknown);
+
+            Some(if self.failures == DOWN_AFTER {
+                Step::Down(fault)
+            } else {
+                Step::Failing(fault)
+            })
         } else {
-            None
+            self.take_followed().then_some(Step::Up)
         };
 
         Ok(step)
@@ -1673,6 +1701,15 @@ impl StreamSource {
         Ok(())
     }
 
+    /// When the command will have stayed up long enough to count as working without a record,
+    /// if the run follows the source.
+    fn proven(&self) -> Option<tokio::time::Instant> {
+        let from = self.followed_from?;
+        let running = self.running.as_ref()?;
+
+        Some(from.max(running.started + STAYED_UP))
+    }
+
     /// Streams until there's a step to take.
     async fn stream(&mut self) -> Result<Step<CommandState, CommandEvent>, SourceError> {
         loop {
@@ -1680,7 +1717,15 @@ impl StreamSource {
                 self.start().await?;
             }
 
-            let due = self.due();
+            let proven = self.proven();
+
+            if proven.is_some_and(|proven| proven <= tokio::time::Instant::now()) {
+                self.followed_from = None;
+
+                break Ok(Step::Up);
+            }
+
+            let due = [self.due(), proven].into_iter().flatten().min();
             let spec = self.spec.clone();
 
             let read = match (self.running.as_mut(), due) {
@@ -1695,9 +1740,20 @@ impl StreamSource {
 
             let step = match read {
                 Some(Read::Lines(lines)) => {
-                    self.take_lines(lines);
+                    let has_records = self.take_lines(lines);
+                    let update = self.choose(false);
 
-                    self.choose(false).map(|update| self.deliver(update))
+                    if has_records {
+                        self.failures = 0;
+                    }
+
+                    if has_records && self.take_followed() {
+                        self.ready = update;
+
+                        Some(Step::Up)
+                    } else {
+                        update.map(|update| self.deliver(update))
+                    }
                 }
                 Some(Read::Ended) => self.end().await?,
                 None => self.choose(false).map(|update| self.deliver(update)),
@@ -1722,12 +1778,18 @@ impl Source for StreamSource {
             self.is_started = true;
 
             Ok(Step::Update(Update::checkpoint(self.saved.clone())))
+        } else if let Some(update) = self.ready.take() {
+            Ok(self.deliver(update))
         } else {
             self.stream().await
         }
     }
 
     fn saved(&mut self) {}
+
+    fn follow(&mut self, from: tokio::time::Instant) {
+        self.followed_from = Some(from);
+    }
 }
 
 /// The command source type, whose sources are each built on their own, under the run's
@@ -2239,6 +2301,94 @@ mod tests {
         assert_eq!(read.events.len(), 1);
         assert_eq!(read.events[0]["id"], "b");
         assert_eq!(read.state["cursor"], "b");
+    }
+
+    /// The steps, past its start, that a followed stream of `script` takes, up to `count`.
+    async fn steps_followed(script: &str, count: usize) -> Vec<source::ErasedStep> {
+        let config: CommandConfig = serde_json::from_value(serde_json::json!({
+            "name": "log",
+            "mode": "stream",
+            "argv": ["sh", "-c", script],
+        }))
+        .unwrap();
+        let mut source = config
+            .watch(
+                None,
+                Policy::Run {
+                    has_state_file: true,
+                },
+                &std::env::temp_dir(),
+                &Supervisor::default(),
+            )
+            .unwrap();
+        source.follow(tokio::time::Instant::now());
+        source.next().await.unwrap();
+        source.saved();
+
+        let mut steps = Vec::new();
+
+        for _ in 0..count {
+            steps.push(source.next().await.unwrap());
+        }
+
+        steps
+    }
+
+    /// A second start prints a record, and each after it fails.
+    #[tokio::test]
+    async fn watch_reports_a_stream_down_again_after_it_has_worked_for_a_record() {
+        let directory = tempfile::tempdir().unwrap();
+        let tries = directory.path().join("tries");
+        let script = format!(
+            r#"echo >> {tries}; [ "$(wc -l < {tries})" -ne 2 ] || echo '{{"id": "a"}}'; exit 3"#,
+            tries = tries.display()
+        );
+
+        let steps = steps_followed(&script, 6).await;
+
+        let kinds: Vec<&str> = steps
+            .iter()
+            .map(|step| match step {
+                Step::Failing(_) => "failing",
+                Step::Down(_) => "down",
+                Step::Up => "up",
+                Step::Update(_) => "update",
+                Step::Done => "done",
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            ["failing", "up", "update", "failing", "failing", "down"]
+        );
+    }
+
+    #[tokio::test]
+    async fn watch_says_how_a_followed_streams_starts_go() {
+        let failing = steps_followed("exit 3", 2).await;
+        let ended = steps_followed("exit 0", 1).await;
+        let printing = steps_followed(r#"echo '{"id": "a"}'; exit 3"#, 2).await;
+
+        assert!(matches!(
+            failing.as_slice(),
+            [Step::Failing(_), Step::Failing(_)]
+        ));
+        assert_eq!(ended, [Step::Up]);
+        assert_eq!(printing[0], Step::Up);
+        assert!(
+            matches!(&printing[1], Step::Update(update) if update.events[0]["id"] == "a"),
+            "{printing:?}"
+        );
+    }
+
+    /// Paused, time skips to when the command has stayed up for long enough.
+    #[tokio::test(start_paused = true)]
+    async fn watch_says_a_followed_stream_works_once_it_has_stayed_up() {
+        let started = tokio::time::Instant::now();
+
+        let staying = steps_followed("sleep 30", 1).await;
+
+        assert_eq!(staying, [Step::Up]);
+        assert_eq!(started.elapsed(), STAYED_UP);
     }
 
     #[tokio::test]

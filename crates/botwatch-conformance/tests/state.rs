@@ -79,6 +79,33 @@ fn state_records_each_sources_state_and_the_buffer() {
     });
 }
 
+/// A botwatch from before the state file kept `failures` refuses a file that has it.
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn state_keeps_failures_only_once_a_source_has_broken() {
+    Harness::test(|harness| {
+        let directory = harness.path("directory");
+        let key = harness.file_key("directory");
+        let source = config::file_from_start(&directory);
+        harness.write("directory", &transcript::turn(1));
+
+        harness.watch_alone(&source, config::AWAKE);
+        let working = harness.state();
+        std::fs::remove_file(&directory).expect("removing the log");
+        std::fs::create_dir(&directory).expect("creating a directory");
+        let told = harness.watch(&["--ack", &working["buffer"][0]["seq"].to_string()]);
+        let broken = harness.state();
+
+        assert!(working.get("failures").is_none());
+        assert_eq!(broken["version"], working["version"]);
+        assert_eq!(broken["failures"][&key]["told"], "failed");
+        assert_eq!(
+            broken["failures"][&key]["unacknowledged"],
+            told.records()[0].seq()
+        );
+    });
+}
+
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn state_lets_the_next_run_resume_where_the_last_left_off() {

@@ -21,6 +21,7 @@ use crate::gcp::CredentialsError;
 use crate::http;
 use crate::http::HttpError;
 use crate::http::Response;
+use crate::network::Reach;
 use crate::pubsub::api;
 use crate::pubsub::api::NewSubscription;
 use crate::pubsub::api::PubSubApi;
@@ -28,9 +29,6 @@ use crate::pubsub::api::PubSubError;
 use crate::pubsub::api::ReceivedMessage;
 use crate::pubsub::api::Subscription;
 use crate::source;
-
-/// How long a call may take to connect.
-pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a call may wait for a byte of its response: long enough to outlast a pull that
 /// Pub/Sub holds open until a message arrives, for which it documents no bound, so a hung one
@@ -42,7 +40,11 @@ pub const READ_TIMEOUT: Duration = Duration::from_secs(120);
 fn credentials_error(error: CredentialsError) -> PubSubError {
     match error {
         CredentialsError::Missing(_) => PubSubError::MissingCredentials(error.to_string()),
-        CredentialsError::Unreachable(_) | CredentialsError::Rejected(_) => {
+        CredentialsError::Unreachable {
+            reach: Reach::Unconnected,
+            ..
+        } => PubSubError::Unconnected(error.to_string()),
+        CredentialsError::Unreachable { .. } | CredentialsError::Rejected(_) => {
             PubSubError::Failed(error.to_string())
         }
     }
@@ -58,13 +60,16 @@ fn is_os_failure(error: &(dyn Error + 'static)) -> bool {
     })
 }
 
-/// The network failing on `call`: the client's own timeout, such as a pull that hung, or else
-/// a failure that may pass. reqwest counts the OS timing a connection out as a timeout too,
-/// but that says nothing of how long the call had been failing, so it's one that may pass.
+/// The network failing on `call`: no connection made, the client's own timeout, such as a pull
+/// that hung, or else a failure that may pass. reqwest counts the OS timing a connection out
+/// as a timeout too, but that says nothing of how long the call had been failing, so it's one
+/// that may pass.
 fn network_error(call: &str, error: &reqwest::Error) -> PubSubError {
     let message = format!("{call}: {}", source::chain(error));
 
-    if error.is_timeout() && !is_os_failure(error) {
+    if http::reach_of(error) == Reach::Unconnected {
+        PubSubError::Unconnected(message)
+    } else if error.is_timeout() && !is_os_failure(error) {
         PubSubError::Timeout(message)
     } else {
         PubSubError::Failed(message)
@@ -86,7 +91,7 @@ impl PubSubClient {
     /// A client authorized by `authorizer`, calling the API at `base_url`.
     pub fn new(authorizer: Arc<dyn Authorizer>, base_url: &str) -> Result<Self, HttpError> {
         Ok(Self {
-            http: http::client(CONNECT_TIMEOUT, READ_TIMEOUT)?,
+            http: http::client(READ_TIMEOUT)?,
             base_url: base_url.to_owned(),
             authorizer,
             is_rejected: AtomicBool::new(false),
@@ -444,9 +449,10 @@ mod tests {
             ..Credentials::default()
         });
         let unreachable = Arc::new(Credentials {
-            failure: Some(CredentialsError::Unreachable(
-                "connection refused".to_owned(),
-            )),
+            failure: Some(CredentialsError::Unreachable {
+                reason: "connection refused".to_owned(),
+                reach: Reach::Unconnected,
+            }),
             ..Credentials::default()
         });
 
@@ -458,19 +464,29 @@ mod tests {
             .await;
 
         assert!(matches!(looked, Err(PubSubError::MissingCredentials(_))));
-        assert!(matches!(refreshed, Err(PubSubError::Failed(_))));
+        assert!(matches!(refreshed, Err(PubSubError::Unconnected(_))));
     }
 
     #[tokio::test]
-    async fn send_reports_the_network_failing() {
+    async fn send_tells_a_service_it_never_reached() {
         let credentials: Arc<Credentials> = Arc::default();
         let client = PubSubClient::new(credentials, "http://127.0.0.1:9/v1/").unwrap();
 
         let pulled = client.pull(SUBSCRIPTION.to_owned(), 1, false).await;
 
         assert!(
-            matches!(pulled, Err(PubSubError::Failed(message)) if message.starts_with("POST "))
+            matches!(pulled, Err(PubSubError::Unconnected(message)) if message.starts_with("POST "))
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn send_tells_a_network_that_drops_every_packet_from_a_slow_answer() {
+        let (_server, url) = http::testing::silent_server().await;
+        let client = PubSubClient::new(Arc::<Credentials>::default(), &url).unwrap();
+
+        let pulled = client.pull(SUBSCRIPTION.to_owned(), 1, false).await;
+
+        assert!(matches!(pulled, Err(PubSubError::Unconnected(_))));
     }
 
     /// A connection's failure as hyper reports one, caused by the OS's error.
@@ -496,7 +512,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
             .mount(&server)
             .await;
-        let http_client = http::client(CONNECT_TIMEOUT, Duration::from_millis(200)).unwrap();
+        let http_client = http::client(Duration::from_millis(200)).unwrap();
         let path = format!("{SUBSCRIPTION}:pull");
         let request = http_client.post(format!("{}/v1/{path}", server.uri()));
         let call = format!("POST {path}");
@@ -514,7 +530,7 @@ mod tests {
         ));
         assert!(matches!(
             network_error(&call, &refused),
-            PubSubError::Failed(_)
+            PubSubError::Unconnected(_)
         ));
         assert!(!is_os_failure(&hung));
         assert!(is_os_failure(&refused));

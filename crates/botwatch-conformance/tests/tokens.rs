@@ -708,6 +708,35 @@ fn a_command_that_fails_takes_its_source_down_until_it_prints_a_token() {
     });
 }
 
+/// An earlier run saved that the source had been down for half an hour already, and that
+/// GitHub couldn't be reached then, as while the machine is offline. It's online by now, but
+/// there's no token to find that out with.
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn a_command_that_fails_for_half_an_hour_over_several_runs_wakes_the_caller() {
+    Harness::test(|harness| {
+        let _github = GitHub::start(harness);
+        let tokens = serde_json::json!({"github": printing("github")});
+        configure(harness, &tokens, &[pull(26)], config::ASLEEP);
+        let first = watch(harness);
+        let mut state = harness.state();
+        assert!(state["failures"][PULL_KEY]["down_for"].is_string());
+        state["failures"][PULL_KEY]["down_for"] = serde_json::json!("30m");
+        state["failures"][PULL_KEY]["unconnected"] = serde_json::json!(true);
+        harness.replace_state(&state);
+
+        configure(harness, &tokens, &[pull(26)], config::AWAKE);
+        let woken = watch(harness).records();
+
+        assert!(first.records().iter().all(|record| !record.wake));
+        assert_eq!(
+            only_error(&woken, "botwatch.source_down"),
+            "tokens.github: sh: exit status 1: cat: github-token: No such file or directory"
+        );
+        assert!(woken[0].wake);
+    });
+}
+
 /// The first token has expired by the time the command fails.
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]

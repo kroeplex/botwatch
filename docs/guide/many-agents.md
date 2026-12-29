@@ -202,8 +202,9 @@ nothing is waiting, and a typo would hide a stuck agent for good.
   question meanwhile, if it [starts its next wait before it
   acts](agent-loop.md#claude-code). To catch that, check the agent itself, such as a
   transcript that has stopped growing halfway through a task. Nor does it mean that
-  every source can be read. The agent hears of a broken one when the run ends, and
-  stderr says so at once.
+  every source can be read. A broken one [wakes the agent
+  once](runs.md#when-a-source-breaks), and after that, `peek` still exits 3 while a run
+  waits. The run's stderr names it.
 - **Report each stuck agent once,** not at every check, and look less often at one
   that has stopped with nothing waiting.
 - **Make `--idle` longer than the agent's longest turn.** An agent at work isn't

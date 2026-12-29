@@ -44,8 +44,8 @@ read. The timeout is there for two reasons:
 
 If you need neither, run botwatch again without waking the agent, as
 [`wait.sh`](agent-loop.md#write-the-wait) does. The default is 20 minutes. A few hours
-is fine, but don't set days: you learn of a failed source only when the run ends, and
-a run keeps the config it started with, and any token from its environment.
+is fine, but don't set days: a run keeps the config it started with, and any token from
+its environment.
 
 **To look once and carry on,** set `quiet_timeout: 10s`. The run prints everything
 that's new and exits. [`botwatch peek`](../cli.md#peek) is quicker, but stops at the
@@ -70,17 +70,79 @@ the linger. With the defaults:
 
 Each source's `poll_interval` is [yours to change](../config.md#poll_interval).
 
-## What doesn't end the wait
+## When a source breaks
 
-Some things are worth printing, but not worth waking for:
+Silence from a broken source looks like a quiet day. So a source that breaks ends the
+wait too, as an event does:
 
-- **A source that breaks**, such as a Slack channel the bot was removed from. It
-  prints `botwatch.source_failed`, and the other sources go on being watched.
-- **An outage**, such as GitHub not answering. It prints `botwatch.source_down`,
-  and the source recovers by itself.
+- **A failure**, such as the bot being removed from a Slack channel, ends it at once.
+  The run prints `botwatch.source_failed`, and stops watching that source. The next run
+  tries it again.
+- **An outage**, such as GitHub not answering, usually passes by itself. The run
+  prints `botwatch.source_down` with `"wake":false`, keeps trying, and goes on
+  waiting. If the source still can't be read after 30 minutes, it prints the record
+  again, with `"wake":true`, and that ends the wait. If other sources have been down for
+  almost as long, it prints theirs too, so that your agent hears of them all at once.
 
-If every source breaks, the run still lasts the whole quiet timeout. A loop
-around botwatch therefore never spins, however wrong things go.
+Each ends the wait once, and an outage that turns into a failure ends it once more. While
+the source stays broken, runs go on reporting it, but with `"wake":false`, and they last
+their whole quiet timeout. So a loop around botwatch doesn't spin, even if every source is
+broken. It ends a wait again only if:
+
+- **your agent didn't [acknowledge](delivery.md#acknowledge-what-youve-handled) the
+  record.** It may have missed it, so the next run tells it once more. If it doesn't
+  acknowledge that either, later runs don't end sooner for it, but mark what they report
+  with `"replay":true`, until it does.
+- **the source worked, and then broke again.** Each source ends a wait at most once an
+  hour for that, so one that comes and goes can't keep your agent busy.
+
+This takes a [state file](delivery.md). Without `--state`, botwatch can't tell what's
+new, and no failure ends the wait.
+
+### While the computer is offline
+
+A laptop without a network can't reach anything, but none of that is news. So the 30
+minutes of an outage don't count the time offline, just as they don't count [the time
+asleep](unattended.md#laptops-that-sleep). That goes for commands too, since many need
+the network.
+
+botwatch takes the computer to be offline while at least one Slack, GitHub, Pub/Sub or
+Google Cloud IAM source couldn't connect at its last try, and no other got through at its
+own in the last 15 minutes. An error from the service, or no answer once connected, counts
+as getting through. While the computer looks offline:
+
+- **A source that can't connect** doesn't wake your agent, however long that lasts.
+- **Any other outage** wakes it once it has lasted 12 hours, not counting the time asleep,
+  since it may have a cause of its own, such as a login that has expired. So a command
+  that needs the network can wake your agent once, after 12 hours offline.
+
+> [!NOTE]
+> botwatch can't tell everything apart:
+>
+> - **A service that can't be connected to at all,** if it's the only one you watch, looks
+>   the same as being offline. Runs print its `botwatch.source_down`, but always with
+>   `"wake":false`, so your agent isn't woken for it.
+> - **A [command that prints a token](install.md#tokens),** if it needs the network, looks
+>   the same as one whose login has expired. If all your sources depend on it, nothing
+>   shows that the computer is offline, and your agent is woken after 30 minutes.
+> - **Commands, files and local git repositories** don't show it either. If you watch
+>   nothing else, all the time awake counts.
+
+### Check a fix with peek
+
+After a fix, the next run won't say whether it worked, since a source that's still
+failing is no longer news. To find out, stop the run that's waiting, and look:
+
+```console
+$ botwatch peek --config watch.yaml --state state.yaml
+$ echo $?
+1
+```
+
+[`peek`](../cli.md#peek) tries every source once. Status 1 means that it could read
+them all. Status 4 comes with a line for each that still fails. At 0, it found an event
+and stopped there, so it may not have got to the source you fixed.
+
 [Troubleshooting](troubleshooting.md) says what to do about each failure.
 
 ## How a run can end

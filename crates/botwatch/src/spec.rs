@@ -3,8 +3,9 @@
 //! and commands, while every source type sees activity, over every way the runs end and every
 //! way the caller acknowledges their output.
 //!
-//! The cases take minutes, so they're ignored unless asked for, as `scripts/ci` and CI ask:
-//! `cargo test -p botwatch --lib spec:: -- --ignored`.
+//! Those cases take minutes, so they're ignored unless asked for, as `scripts/ci` and CI ask:
+//! `cargo test -p botwatch --lib spec:: -- --ignored`. The spec of how often a broken source
+//! wakes the caller has a harness of its own, in [`failures`], and takes seconds.
 
 mod activity;
 mod output;
@@ -15,6 +16,7 @@ mod commands;
 mod local;
 mod caller;
 mod checks;
+mod failures;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

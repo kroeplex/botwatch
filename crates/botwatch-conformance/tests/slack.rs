@@ -995,12 +995,12 @@ fn slack_fails_on_a_conversation_it_cannot_read() {
         let refusal = serde_json::json!({"ok": false, "error": "not_in_channel"});
 
         fake.serve("/conversations.history", Response::json(&refusal));
-        let records = report(harness, &[top_level(CONVERSATION)], config::ASLEEP);
+        let records = report(harness, &[top_level(CONVERSATION)], config::AWAKE);
 
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].kind(), "botwatch.source_failed");
         assert_eq!(records[0].source, KEY);
-        assert!(!records[0].wake);
+        assert!(records[0].wake);
         assert!(records[0].event["error"].is_string());
     });
 }

@@ -4,6 +4,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::files;
 use crate::time::Time;
 
 /// The `type` of a source that failed.
@@ -25,7 +26,7 @@ pub const DOORBELL_KEY: &str = "botwatch:doorbell";
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "type")]
 pub enum RunEvent {
-    /// A source failed. It stays down for the rest of the run.
+    /// A source failed. The run no longer reads it.
     #[serde(rename = "botwatch.source_failed")]
     SourceFailed {
         id: String,
@@ -61,7 +62,30 @@ pub enum RunEvent {
     },
 }
 
+/// A fresh id for a failure, or one from the clock if the system has no randomness to give.
+pub(crate) fn failure_id() -> String {
+    files::fresh_id().unwrap_or_else(|_| format!("{:032x}", Time::now().millis()))
+}
+
 impl RunEvent {
+    /// A source's failure, now, as `error` says.
+    pub fn source_failed(error: String) -> Self {
+        Self::SourceFailed {
+            id: failure_id(),
+            time: Time::now(),
+            error,
+        }
+    }
+
+    /// A source gone down, now, as `error` says.
+    pub fn source_down(error: String) -> Self {
+        Self::SourceDown {
+            id: failure_id(),
+            time: Time::now(),
+            error,
+        }
+    }
+
     /// The event as the output and the buffer hold it.
     pub fn to_value(&self) -> Value {
         // A tagged enum of strings and times always serializes.
@@ -82,8 +106,9 @@ pub fn is_failure(event: &Value) -> bool {
     )
 }
 
-/// Whether `event`, new or replayed for the first time, wakes the caller: all but failures
-/// and reports that a source has gone quiet.
+/// Whether `event`, new or replayed for the first time, wakes the caller whatever else is
+/// going on: all but failures, which do only when they're news, and reports that a source has
+/// gone quiet.
 pub fn wakes(event: &Value) -> bool {
     !is_failure(event) && kind(event) != Some(SOURCE_QUIET)
 }
@@ -95,11 +120,13 @@ pub struct Record {
     /// one before it.
     pub seq: u64,
 
-    /// Whether it repeats a buffered event, written by an earlier run and not yet acknowledged.
+    /// Whether it repeats something that an earlier run wrote and that isn't acknowledged yet:
+    /// a buffered event, or that a source is broken, as the caller was told.
     pub replay: bool,
 
-    /// Whether it can end the wait: true for a new event, and for a replay that hasn't woken
-    /// the caller before; false for a replay riding along, a failure and a quiet report.
+    /// Whether it can end the wait: true for a new event, for a replay that hasn't woken the
+    /// caller before, and for a source's failure that's news; false for a replay riding along,
+    /// any other failure and a quiet report.
     pub wake: bool,
 
     pub source: String,

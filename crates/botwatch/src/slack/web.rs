@@ -25,8 +25,8 @@ use crate::token::Tokens;
 /// The Web API's base URL, unless a test gives its own.
 pub const BASE_URL: &str = "https://slack.com/api/";
 
-/// How long a call waits to connect, and then for each part of its response.
-const TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a call waits for each part of its response.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The codes of an `ok: false` answer that say Slack itself is failing, as its methods'
 /// error lists describe them, which a call retries as it does a server error.
@@ -113,7 +113,7 @@ impl WebApi {
     /// call retrying the API failing within `budget`.
     pub fn new(tokens: Tokens, base_url: Option<&str>, budget: Budget) -> Result<Self, HttpError> {
         Ok(Self {
-            http: http::client(TIMEOUT, TIMEOUT)?,
+            http: http::client(READ_TIMEOUT)?,
             base_url: base_url.unwrap_or(BASE_URL).to_owned(),
             tokens,
             budget,
@@ -169,6 +169,7 @@ mod tests {
     use wiremock::ResponseTemplate;
     use wiremock::matchers;
 
+    use crate::network::Reach;
     use crate::source;
 
     fn params() -> Params {
@@ -358,5 +359,16 @@ mod tests {
 
         assert_eq!(answered, answer);
         assert!(started.elapsed() < http::INITIAL_BACKOFF);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn call_tells_a_network_that_drops_every_packet_from_a_slow_answer() {
+        let (_server, url) = http::testing::silent_server().await;
+        let api = WebApi::new(fixed(), Some(&url), Budget::default()).unwrap();
+
+        let error = api.call(Method::History, params()).await.unwrap_err();
+
+        assert!(error.is_outage());
+        assert_eq!(error.reach(), Reach::Unconnected);
     }
 }

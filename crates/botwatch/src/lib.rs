@@ -5,6 +5,7 @@
 
 pub mod time;
 pub mod duration;
+pub mod network;
 pub mod source;
 pub mod pattern;
 pub mod settings;
@@ -30,6 +31,7 @@ pub mod gcp_iam;
 pub mod github;
 pub mod slack;
 pub mod quiet;
+pub mod health;
 pub mod state;
 pub mod writer;
 pub mod engine;

@@ -11,6 +11,7 @@ use futures::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::network::Reach;
 use crate::time::Time;
 
 /// The OAuth scope the client's credentials need.
@@ -30,7 +31,11 @@ pub enum PubSubError {
     #[error("{0}")]
     Timeout(String),
 
-    /// Pub/Sub couldn't be reached, or the credentials couldn't be refreshed.
+    /// No connection could be made, to Pub/Sub or for the credentials.
+    #[error("{0}")]
+    Unconnected(String),
+
+    /// The network failed otherwise, or the credentials couldn't be refreshed.
     #[error("{0}")]
     Failed(String),
 
@@ -67,6 +72,21 @@ impl PubSubError {
         match self {
             Self::Status { status, .. } => Some(*status),
             _ => None,
+        }
+    }
+
+    /// How far the call got on the network. Credentials that aren't there say nothing of it.
+    pub fn reach(&self) -> Reach {
+        match self {
+            Self::Unconnected(_) => Reach::Unconnected,
+            Self::MissingCredentials(_) | Self::Unsendable(_) => Reach::Unknown,
+            Self::Status { .. }
+            | Self::Timeout(_)
+            | Self::Failed(_)
+            | Self::Invalid(_)
+            | Self::MissingSubscription(_)
+            | Self::WrongTopic(_)
+            | Self::DeadLetterPolicy(_) => Reach::Reached,
         }
     }
 }

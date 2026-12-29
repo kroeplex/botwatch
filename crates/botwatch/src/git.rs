@@ -1649,6 +1649,8 @@ mod tests {
             Watched {
                 key: format!("git:/home/me/src/botwatch#{MAIN}"),
                 quiet_after: Some(Duration::from_secs(3 * 86_400)),
+                start_after: None,
+                uses_network: false,
             }
         );
         assert!(refused.is_err());

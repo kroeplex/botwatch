@@ -30,6 +30,7 @@ use crate::gcp::CredentialsError;
 use crate::http;
 use crate::http::HttpError;
 use crate::http::Response;
+use crate::network::Reach;
 use crate::source;
 use crate::time::Time;
 
@@ -53,9 +54,7 @@ const ASSERTION_LIFETIME: Duration = Duration::from_secs(3600);
 /// How long before its expiry a token is refreshed, as google-auth's threshold has it.
 const REFRESH_MARGIN: Duration = Duration::from_secs(225);
 
-/// How long a token request may take to connect, and to answer.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-
+/// How long a token request waits for each part of its response.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long the metadata server has to answer, as google-auth gives it, since on a machine
@@ -65,10 +64,13 @@ const METADATA_TIMEOUT: Duration = Duration::from_secs(3);
 /// The header the metadata server's requests and answers carry.
 const METADATA_FLAVOR: &str = "Metadata-Flavor";
 
-/// A request that got no answer, such as to an unreachable host.
+/// A request that got no answer, such as to an unreachable host, and how far it got.
 #[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct TransportError(pub String);
+#[error("{reason}")]
+pub struct TransportError {
+    pub reason: String,
+    pub reach: Reach,
+}
 
 /// What a token endpoint, or the metadata server, answered.
 #[derive(Clone, Eq, PartialEq)]
@@ -115,9 +117,15 @@ fn to_token_response(response: Response) -> TokenResponse {
 async fn attempt(request: RequestBuilder) -> Result<Response, TransportError> {
     let outcome = http::attempt(request)
         .await
-        .map_err(|error| TransportError(source::chain(&error)))?;
+        .map_err(|error| TransportError {
+            reason: source::chain(&error),
+            reach: error.reach(),
+        })?;
 
-    outcome.map_err(|error| TransportError(source::chain(&error)))
+    outcome.map_err(|error| TransportError {
+        reason: source::chain(&error),
+        reach: http::reach_of(&error),
+    })
 }
 
 /// ADC's requests over the shared HTTP client, one attempt each: the clients whose calls need
@@ -129,7 +137,7 @@ pub struct HttpTransport {
 impl HttpTransport {
     pub fn new() -> Result<Self, HttpError> {
         Ok(Self {
-            http: http::client(CONNECT_TIMEOUT, READ_TIMEOUT)?,
+            http: http::client(READ_TIMEOUT)?,
         })
     }
 
@@ -155,9 +163,10 @@ impl HttpTransport {
         if response.header(METADATA_FLAVOR) == Some("Google") {
             Ok(to_token_response(response))
         } else {
-            Err(TransportError(
-                "the answer isn't the metadata server's".to_owned(),
-            ))
+            Err(TransportError {
+                reason: "the answer isn't the metadata server's".to_owned(),
+                reach: Reach::Reached,
+            })
         }
     }
 }
@@ -488,7 +497,10 @@ impl Adc {
 
     /// Sends one token request, returning its answer.
     async fn request(&self, credentials: &Credentials) -> Result<Token, CredentialsError> {
-        let unreachable = |error: TransportError| CredentialsError::Unreachable(error.0);
+        let unreachable = |error: TransportError| CredentialsError::Unreachable {
+            reason: error.reason,
+            reach: error.reach,
+        };
 
         let (url, response) = match credentials {
             Credentials::ServiceAccount(account) => {
@@ -678,6 +690,14 @@ mod tests {
                     .map(|(_field, value)| value.clone()),
                 Self::Metadata { .. } => None,
             }
+        }
+    }
+
+    /// A request that couldn't connect, for `reason`.
+    fn unconnected(reason: &str) -> TransportError {
+        TransportError {
+            reason: reason.to_owned(),
+            reach: Reach::Unconnected,
         }
     }
 
@@ -912,7 +932,7 @@ mod tests {
     async fn authorize_looks_again_for_missing_credentials() {
         let directory = tempfile::tempdir().unwrap();
         let transport = Fake::new(Box::new(|sent| match sent {
-            Sent::Metadata { .. } => Err(TransportError("no such host".to_owned())),
+            Sent::Metadata { .. } => Err(unconnected("no such host")),
             Sent::Form { .. } => Ok(TokenResponse {
                 status: 200,
                 body: br#"{"access_token": "ya29.user", "expires_in": 3600}"#.to_vec(),
@@ -975,9 +995,7 @@ mod tests {
                         .to_vec(),
             })
         }));
-        let unreachable = Fake::new(Box::new(|_sent| {
-            Err(TransportError("connection refused".to_owned()))
-        }));
+        let unreachable = Fake::new(Box::new(|_sent| Err(unconnected("connection refused"))));
 
         let rejected = adc(places.clone(), rejecting).authorize(false).await;
         let unanswered = adc(places, unreachable).authorize(false).await;
@@ -986,7 +1004,13 @@ mod tests {
             "{TOKEN_URI}: HTTP 400: invalid_grant: Invalid JWT Signature."
         ));
         assert_eq!(rejected, Err(expected));
-        assert!(matches!(unanswered, Err(CredentialsError::Unreachable(_))));
+        assert!(matches!(
+            unanswered,
+            Err(CredentialsError::Unreachable {
+                reach: Reach::Unconnected,
+                ..
+            })
+        ));
     }
 
     #[tokio::test]
@@ -1023,6 +1047,16 @@ mod tests {
         let authorization = credentials.authorize(false).await.unwrap();
 
         assert_eq!(authorization.token, "ya29.granted");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn http_transport_tells_a_network_that_drops_every_packet_from_a_slow_answer() {
+        let (_server, url) = http::testing::silent_server().await;
+        let transport = HttpTransport::new().unwrap();
+
+        let error = transport.post_form(url, Vec::new()).await.unwrap_err();
+
+        assert_eq!(error.reach, Reach::Unconnected);
     }
 
     #[tokio::test]

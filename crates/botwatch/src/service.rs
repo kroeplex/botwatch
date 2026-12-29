@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::record::RunEvent;
 use crate::source::BoxError;
+use crate::source::Fault;
 
 /// A per-run resource that sources share, which a source type finds by its name in
 /// [`Services`] as it builds them.
@@ -31,10 +32,22 @@ pub trait Service: Any + Send + Sync {
     fn close(self: Box<Self>) -> BoxFuture<'static, ()>;
 }
 
-/// What a service reports to the run as it happens, such as a subscription gone down: each a
-/// run event, with the key it's written under. The run writes each with a `seq`, and never
-/// buffers it.
-pub type Reports = BoxStream<'static, (String, RunEvent)>;
+/// What a service has to tell the run, as it happens.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Notice {
+    /// A read of a source failed, short of taking the source down, or once it's down already.
+    Failing(Fault),
+
+    /// A source has gone down, and keeps trying.
+    Down(Fault),
+
+    /// An event for the run to write, with a `seq`, and never to buffer.
+    Event(RunEvent),
+}
+
+/// What a service reports to the run as it happens, such as a subscription gone down, each
+/// with the key of the source it's about, or that it's written under.
+pub type Reports = BoxStream<'static, (String, Notice)>;
 
 /// A service as it started: itself, and what it reports to the run, if anything.
 pub struct Started {
@@ -248,12 +261,12 @@ pub async fn start(
 mod tests {
     use super::*;
 
+    use crate::network::Reach;
+
     use std::sync::Arc;
     use std::sync::Mutex;
 
     use futures::StreamExt;
-
-    use crate::time::Time;
 
     /// What the test services did, in order, such as `started supervisor`.
     type Log = Arc<Mutex<Vec<String>>>;
@@ -284,14 +297,10 @@ mod tests {
     }
 
     /// A source gone down, as a service reports it.
-    fn down(key: &str) -> (String, RunEvent) {
-        let event = RunEvent::SourceDown {
-            id: "4b0c7e1f".to_owned(),
-            time: Time::now(),
-            error: "HTTP 503: down".to_owned(),
-        };
+    fn down(key: &str) -> (String, Notice) {
+        let fault = Fault::new("HTTP 503: down".to_owned(), Reach::Reached);
 
-        (key.to_owned(), event)
+        (key.to_owned(), Notice::Down(fault))
     }
 
     impl ServiceType for LoggedType {
@@ -380,7 +389,7 @@ mod tests {
             .unwrap();
         let found: Option<&Logged> = services.get("pubsub");
         let found = found.map(|service| service.name);
-        let reported: Vec<String> = services.reports().map(|(key, _event)| key).collect().await;
+        let reported: Vec<String> = services.reports().map(|(key, _notice)| key).collect().await;
         services.close().await;
 
         assert_eq!(found, Some("pubsub"));

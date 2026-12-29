@@ -320,7 +320,9 @@ fn gcp_iam_fails_on_a_403_or_404() {
         google
             .iam
             .serve(BUCKET_POLICY, google_error(404, "NOT_FOUND"));
-        harness.configure(&config::watching(&sources, config::ASLEEP));
+        let mut watching = config::watching(&sources, config::AWAKE);
+        watching["linger"] = serde_json::json!(config::AWAKE);
+        harness.configure(&watching);
         let finished = harness.watch(&[]);
 
         finished.assert_code(0);
@@ -333,7 +335,7 @@ fn gcp_iam_fails_on_a_403_or_404() {
                 ("botwatch.source_failed", PROJECT_KEY),
             ],
         );
-        assert!(records.iter().all(|record| !record.wake));
+        assert!(records.iter().all(|record| record.wake));
     });
 }
 
@@ -372,6 +374,41 @@ fn gcp_iam_retries_server_errors_and_rate_limits() {
             [("gcp_iam.binding_added", "added:1:3763931320aca613")]
         );
         assert_eq!(statuses, [503, 429, 200]);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn gcp_iam_reports_the_api_down_once_and_carries_on() {
+    Harness::test(|harness| {
+        let google = serve_google(harness);
+        let viewers = policy(
+            "BwYxAAAAAAE=",
+            &[binding("roles/viewer", &["user:ada@example.com"])],
+        );
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        harness.set_env(config::RETRY_BACKOFF, config::BRIEF_BACKOFF);
+        google.iam.serve_with(PROJECT_POLICY, move |_request| {
+            let call = calls.fetch_add(1, Ordering::SeqCst);
+            let response = if call < config::TWO_POLLS_DOWN {
+                google_error(503, "UNAVAILABLE")
+            } else {
+                answered(&viewers, 60)
+            };
+
+            async move { response }
+        });
+        let records = report(harness, &reporting_every_binding(PROJECT), config::AWAKE);
+
+        assert_eq!(
+            record::kinds_and_sources(&records),
+            [
+                ("botwatch.source_down", PROJECT_KEY),
+                ("gcp_iam.binding_added", PROJECT_KEY),
+            ]
+        );
+        assert!(!records[0].wake);
     });
 }
 

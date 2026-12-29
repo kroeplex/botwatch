@@ -20,6 +20,7 @@ use futures::future::BoxFuture;
 use serde_json::Value;
 use tokio::sync::Notify;
 use tokio::sync::watch;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::command::CommandType;
@@ -294,6 +295,10 @@ impl ErasedSource for Observed {
         } else {
             self.source.saved();
         }
+    }
+
+    fn follow(&mut self, from: Instant) {
+        self.source.follow(from);
     }
 }
 

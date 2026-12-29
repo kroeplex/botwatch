@@ -19,8 +19,8 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::engine;
 use crate::gcp::MAX_AUTH_FAILURES;
+use crate::network::Reach;
 use crate::pubsub::api::NewSubscription;
 use crate::pubsub::api::PubSubApi;
 use crate::pubsub::api::PubSubError;
@@ -29,12 +29,14 @@ use crate::pubsub::api::Subscription;
 use crate::record;
 use crate::record::RunEvent;
 use crate::service::Needs;
+use crate::service::Notice;
 use crate::service::Reports;
 use crate::service::Service;
 use crate::service::ServiceType;
 use crate::service::Services;
 use crate::service::Started;
 use crate::source::BoxError;
+use crate::source::Fault;
 use crate::time::Time;
 
 /// How long a feed may take to open its subscription before it's down.
@@ -87,36 +89,33 @@ const FIRST_BACKOFF: Duration = Duration::from_secs(1);
 
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 
-/// A subscription gone down, for the run to write as it happens, never buffered.
+/// A subscription that fails or has gone down, for the run to hear of as it happens.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Outage {
-    /// A source's, under its key, as `botwatch.source_down`.
-    Source { key: String, error: String },
+    /// A call for the source `key` failed, short of taking it down, or once it's down already.
+    Failing { key: String, fault: Fault },
 
-    /// The doorbell's, as `botwatch.doorbell_failed`: each time it goes down, and when it
-    /// gives up for the run.
+    /// The source `key` is down, reported as `botwatch.source_down`.
+    Source { key: String, fault: Fault },
+
+    /// The doorbell is, reported as `botwatch.doorbell_failed`: each time it goes down, and
+    /// when it gives up for the run.
     Doorbell { error: String },
 }
 
 impl Outage {
-    /// The source key it's written under, and its event.
-    pub fn into_event(self) -> (String, RunEvent) {
+    /// The key it's reported under, and what the run hears of it.
+    pub fn into_notice(self) -> (String, Notice) {
         match self {
-            Self::Source { key, error } => (
-                key,
-                RunEvent::SourceDown {
-                    id: engine::failure_id(),
-                    time: Time::now(),
-                    error,
-                },
-            ),
+            Self::Failing { key, fault } => (key, Notice::Failing(fault)),
+            Self::Source { key, fault } => (key, Notice::Down(fault)),
             Self::Doorbell { error } => (
                 record::DOORBELL_KEY.to_owned(),
-                RunEvent::DoorbellFailed {
-                    id: engine::failure_id(),
+                Notice::Event(RunEvent::DoorbellFailed {
+                    id: record::failure_id(),
                     time: Time::now(),
                     error,
-                },
+                }),
             ),
         }
     }
@@ -238,6 +237,13 @@ struct FeedState {
 
     is_closed: bool,
 
+    /// From when its source is owed word of the next pull that succeeds, even an empty one,
+    /// if it is.
+    followed_from: Option<Instant>,
+
+    /// Whether that pull has succeeded, until the source asks.
+    is_up: bool,
+
     /// Whether a pull request is in flight, as opposed to waiting to try again.
     is_requesting: bool,
 
@@ -249,11 +255,33 @@ struct FeedState {
     renewer: Option<AbortHandle>,
 }
 
-/// What a feed calls when it goes down, with why.
-type OnDown = Box<dyn Fn(String) + Send + Sync>;
+impl FeedState {
+    /// Has its source told of the first pull to succeed from `from` on, or sooner if it's to
+    /// be told sooner already.
+    fn follow(&mut self, from: Instant) {
+        let earlier = self.followed_from.unwrap_or(from);
 
-/// What a feed calls when it comes back up after going down.
-type OnUp = Box<dyn Fn() + Send + Sync>;
+        self.followed_from = Some(earlier.min(from));
+    }
+
+    /// Whether its source is owed word of a pull that succeeds now.
+    fn is_followed(&self) -> bool {
+        self.followed_from
+            .is_some_and(|from| from <= Instant::now())
+    }
+}
+
+/// What a feed calls as its calls fail, and as it goes down and comes back up.
+pub(crate) struct Hooks {
+    /// A call failed, short of taking the feed down, or once it's down already.
+    pub(crate) on_failing: Box<dyn Fn(Fault) + Send + Sync>,
+
+    /// It has gone down.
+    pub(crate) on_down: Box<dyn Fn(Fault) + Send + Sync>,
+
+    /// It has come back up after going down.
+    pub(crate) on_up: Box<dyn Fn() + Send + Sync>,
+}
 
 /// One subscription, a source's or the ring source's, as its feed's handle and the tasks it
 /// runs share it.
@@ -274,8 +302,7 @@ struct FeedShared {
 
     api: Arc<dyn PubSubApi>,
     calls: Calls,
-    on_down: OnDown,
-    on_up: OnUp,
+    hooks: Hooks,
 
     /// The calls setting leases still in flight, which a hand-back waits for.
     leasing: TaskTracker,
@@ -327,11 +354,31 @@ impl FeedShared {
             || state.unauthorized >= MAX_AUTH_FAILURES
     }
 
-    fn go_down(&self, error: String) {
-        tracing::warn!("subscription {} is down: {error}", self.subscription);
-        self.lock().is_down = true;
+    /// Has a source's feed say when a pull next succeeds, now that a call has failed. The run
+    /// can't ask it to while the source waits for a pull.
+    fn follow_itself(&self) {
+        if self.mode == Mode::Report {
+            self.lock().follow(Instant::now());
+        }
+    }
 
-        (self.on_down)(error);
+    /// Says that a call failed with `error`, short of taking the feed down, or once it's down.
+    fn note_failure(&self, error: &PubSubError) {
+        self.follow_itself();
+        (self.hooks.on_failing)(Fault::new(error.to_string(), error.reach()));
+    }
+
+    /// Goes down, as `fault` says.
+    fn go_down(&self, fault: Fault) {
+        tracing::warn!(
+            "subscription {} is down: {}",
+            self.subscription,
+            fault.error
+        );
+
+        self.lock().is_down = true;
+        self.follow_itself();
+        (self.hooks.on_down)(fault);
     }
 
     /// What a subscription created on `topic` is created with.
@@ -413,12 +460,12 @@ impl FeedShared {
             match self.open_once().await {
                 Ok(opened) => break opened,
                 Err(error) if self.is_lasting(&error) => return Err(error),
-                Err(_error) => {}
+                Err(error) => self.note_failure(&error),
             }
         };
 
         self.lock().is_down = false;
-        (self.on_up)();
+        (self.hooks.on_up)();
 
         Ok(opened)
     }
@@ -434,6 +481,7 @@ impl FeedShared {
                     Ok(opened) => break Ok(opened),
                     Err(error) if self.is_lasting(&error) => break Err(error),
                     Err(error) => {
+                        self.note_failure(&error);
                         last_error = Some(error);
                         tokio::time::sleep(RETRY_PAUSE).await;
                     }
@@ -446,14 +494,18 @@ impl FeedShared {
         match attempted {
             Ok(opened) => opened,
             Err(_elapsed) => {
-                let reason =
-                    last_error.map_or_else(|| "no answer".to_owned(), |error| error.to_string());
+                let (reason, reach) = last_error.map_or_else(
+                    || ("no answer".to_owned(), Reach::Unknown),
+                    |error| (error.to_string(), error.reach()),
+                );
 
-                self.go_down(format!(
+                let error = format!(
                     "{}: not open within {}s: {reason}",
                     self.subscription,
                     OPEN_TIMEOUT.as_secs()
-                ));
+                );
+
+                self.go_down(Fault::new(error, reach));
 
                 self.reopen().await
             }
@@ -578,7 +630,8 @@ impl FeedShared {
 
     /// Pulls until a pull succeeds, and `until_any`, until it gets messages, and leases them.
     /// While up, a pull that fails is tried again, and once pulls have failed for
-    /// [`DOWN_AFTER`], the feed is down, and reopens with backoff.
+    /// [`DOWN_AFTER`], the feed is down, and reopens with backoff. A feed that's followed takes
+    /// the first pull that succeeds, answered at once, so that its source hears of it.
     async fn pull_some(
         self: Arc<Self>,
         until_any: bool,
@@ -594,25 +647,35 @@ impl FeedShared {
             }
 
             let started = Instant::now();
+            let until_any = until_any && !self.lock().is_followed();
 
             match self.request_pull(until_any).await {
                 Err(error) if self.is_lasting(&error) => return Err(error),
                 Err(error) => {
                     if failing.fail(&error, started) <= DOWN_AFTER {
+                        self.note_failure(&error);
                         tokio::time::sleep(RETRY_PAUSE).await;
                     } else {
-                        self.go_down(error.to_string());
+                        self.go_down(Fault::new(error.to_string(), error.reach()));
                     }
                 }
                 Ok(messages) => {
                     let mut state = self.lock();
                     state.unauthorized = 0;
                     state.next_backoff = None;
+
+                    let is_followed = state.is_followed();
+
+                    if is_followed {
+                        state.followed_from = None;
+                        state.is_up = true;
+                    }
+
                     drop(state);
 
                     failing.end();
 
-                    if !messages.is_empty() || !until_any {
+                    if is_followed || !messages.is_empty() || !until_any {
                         break messages;
                     }
                 }
@@ -770,6 +833,18 @@ impl Feed {
         self.shared.acknowledge(ack_ids);
     }
 
+    /// Asks for word of the first pull that succeeds from `from` on, which [`Self::pull`] then
+    /// returns with even if it's empty, and [`Self::take_up`] gives. A feed whose call fails
+    /// asks by itself.
+    pub fn follow(&self, from: Instant) {
+        self.shared.lock().follow(from);
+    }
+
+    /// Whether the pull asked for with [`Self::follow`] has succeeded, saying so once.
+    pub fn take_up(&self) -> bool {
+        std::mem::take(&mut self.shared.lock().is_up)
+    }
+
     /// Whether it holds as many messages leased as it may.
     pub fn is_full(&self) -> bool {
         self.shared.lock().leased.len() >= MAX_OUTSTANDING
@@ -799,7 +874,7 @@ pub(crate) struct FeedSpec<'spec> {
     pub(crate) may_create: bool,
 }
 
-/// Sends `outage` for the run to write, logging it if nothing drains them. A feed's report
+/// Sends `outage` for the run to hear of, logging it if nothing drains them. A feed's report
 /// holds only the sender, since one holding the engine would keep it from ever dropping.
 fn report(outages: &mpsc::UnboundedSender<Outage>, outage: Outage) {
     if outages.send(outage).is_err() {
@@ -851,9 +926,8 @@ impl Engine {
         report(&self.shared.outages, outage);
     }
 
-    /// A new feed as `spec` has it, reporting going down to `on_down` and coming back up to
-    /// `on_up`.
-    pub(crate) fn feed_with(&self, spec: FeedSpec<'_>, on_down: OnDown, on_up: OnUp) -> Feed {
+    /// A new feed as `spec` has it, calling `hooks` as it goes.
+    pub(crate) fn feed_with(&self, spec: FeedSpec<'_>, hooks: Hooks) -> Feed {
         let shared = Arc::new(FeedShared {
             subscription: spec.subscription.to_owned(),
             key: spec.key.map(str::to_owned),
@@ -862,8 +936,7 @@ impl Engine {
             may_create: spec.may_create,
             api: self.shared.api.clone(),
             calls: self.shared.calls.clone(),
-            on_down,
-            on_up,
+            hooks,
             leasing: TaskTracker::new(),
             state: Mutex::new(FeedState::default()),
         });
@@ -889,18 +962,24 @@ impl Engine {
         topic: Option<&str>,
         may_create: bool,
     ) -> Feed {
-        let outages = self.shared.outages.clone();
-        let reported = key.to_owned();
+        let failing = self.shared.outages.clone();
+        let down = failing.clone();
+        let failing_key = key.to_owned();
+        let down_key = key.to_owned();
 
-        let on_down = Box::new(move |error| {
-            report(
-                &outages,
-                Outage::Source {
-                    key: reported.clone(),
-                    error,
-                },
-            );
-        });
+        let hooks = Hooks {
+            on_failing: Box::new(move |fault| {
+                let key = failing_key.clone();
+
+                report(&failing, Outage::Failing { key, fault });
+            }),
+            on_down: Box::new(move |fault| {
+                let key = down_key.clone();
+
+                report(&down, Outage::Source { key, fault });
+            }),
+            on_up: Box::new(|| {}),
+        };
 
         let spec = FeedSpec {
             key: Some(key),
@@ -910,7 +989,7 @@ impl Engine {
             may_create,
         };
 
-        self.feed_with(spec, on_down, Box::new(|| {}))
+        self.feed_with(spec, hooks)
     }
 
     /// Whether closing the feed of the source `key` abandoned a pull request in flight.
@@ -982,12 +1061,12 @@ impl Service for Engine {
 /// The name the Pub/Sub engine's service is started by.
 pub const SERVICE: &str = "pubsub";
 
-/// `outages`, as the reports a run writes.
+/// `outages`, as the reports a run takes in.
 pub fn reports(outages: Outages) -> Reports {
     Box::pin(futures::stream::unfold(outages, |mut outages| async move {
         let outage = outages.recv().await?;
 
-        Some((outage.into_event(), outages))
+        Some((outage.into_notice(), outages))
     }))
 }
 
@@ -1072,6 +1151,14 @@ mod tests {
         assert_eq!(opened, Time::parse("2026-08-01T16:00:00Z").unwrap());
     }
 
+    /// Why the source [`KEY`] is next down, among what `outages` holds, if it is.
+    fn next_down(outages: &mut Outages) -> Option<Fault> {
+        std::iter::from_fn(|| outages.try_recv().ok()).find_map(|outage| match outage {
+            Outage::Source { key, fault } if key == KEY => Some(fault),
+            _ => None,
+        })
+    }
+
     #[tokio::test(start_paused = true)]
     async fn open_creates_a_missing_subscription_on_its_topic() {
         let fake = FakePubSub::new();
@@ -1084,7 +1171,12 @@ mod tests {
             mode: Mode::Ring,
             may_create: true,
         };
-        let ring = engine.feed_with(spec, Box::new(|_error| {}), Box::new(|| {}));
+        let hooks = Hooks {
+            on_failing: Box::new(|_fault| {}),
+            on_down: Box::new(|_fault| {}),
+            on_up: Box::new(|| {}),
+        };
+        let ring = engine.feed_with(spec, hooks);
 
         feed(&engine, Some(TOPIC)).open().await.unwrap();
         ring.open().await.unwrap();
@@ -1159,7 +1251,7 @@ mod tests {
 
         assert!(opened.is_ok());
         assert_eq!(fake.state().created.len(), 1);
-        assert!(outages.try_recv().is_err());
+        assert_eq!(next_down(&mut outages), None);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1171,17 +1263,16 @@ mod tests {
 
         let opening = tokio::spawn(async move { feed.open().await });
         tokio::time::sleep(OPEN_TIMEOUT + Duration::from_secs(1)).await;
-        let outage = outages.try_recv();
+        let outage = next_down(&mut outages);
         fake.state().failing = false;
         let opened = opening.await.unwrap();
 
-        let Ok(Outage::Source { key, error }) = outage else {
-            panic!("not down: {outage:?}");
+        let Some(fault) = outage else {
+            panic!("not down");
         };
-        assert_eq!(key, KEY);
         assert!(
-            error.contains("not open within 10s: HTTP 503: down"),
-            "{error}"
+            fault.error.contains("not open within 10s: HTTP 503: down"),
+            "{fault:?}"
         );
         assert!(opened.is_ok());
     }
@@ -1195,7 +1286,7 @@ mod tests {
         let opened = feed(&engine, Some(TOPIC)).open().await;
 
         assert!(opened.is_ok());
-        assert!(outages.try_recv().is_err());
+        assert_eq!(next_down(&mut outages), None);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1279,18 +1370,18 @@ mod tests {
 
         let pulling = tokio::spawn(async move { feed.pull(None, true).await });
         tokio::time::sleep(DOWN_AFTER + Duration::from_secs(2)).await;
-        let outage = outages.try_recv();
+        let outage = next_down(&mut outages);
         fake.state().failing = false;
         let message_id = fake.publish(b"back", &[]);
         let pulled = pulling.await.unwrap().unwrap();
 
-        assert!(matches!(outage, Ok(Outage::Source { key, .. }) if key == KEY));
+        assert!(outage.is_some());
         assert_eq!(pulled[0].message_id, message_id);
     }
 
-    /// What a feed reports, if anything, by the time its first pull, held past
-    /// [`DOWN_AFTER`], has failed with `failure`.
-    async fn outage_after_a_held_pull(failure: PubSubError) -> Option<Outage> {
+    /// Why a feed is down, if it is, by the time its first pull, held past [`DOWN_AFTER`], has
+    /// failed with `failure`.
+    async fn outage_after_a_held_pull(failure: PubSubError) -> Option<Fault> {
         let fake = FakePubSub::new();
         fake.state().hanging = true;
         fake.state().hold = DOWN_AFTER + Duration::from_secs(1);
@@ -1302,7 +1393,7 @@ mod tests {
             .pull(Some(DOWN_AFTER + Duration::from_secs(2)), true)
             .await;
 
-        outages.try_recv().ok()
+        next_down(&mut outages)
     }
 
     #[tokio::test(start_paused = true)]
@@ -1312,7 +1403,7 @@ mod tests {
 
         let outage = outage_after_a_held_pull(timeout).await;
 
-        assert!(matches!(outage, Some(Outage::Source { .. })));
+        assert!(outage.is_some());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1326,6 +1417,31 @@ mod tests {
         assert_eq!(outage, None);
     }
 
+    /// It reopens for five minutes, waiting at most one between tries.
+    #[tokio::test(start_paused = true)]
+    async fn pull_says_each_time_it_fails_to_reopen() {
+        let fake = FakePubSub::new();
+        fake.state().failing = true;
+        fake.state().failure = PubSubError::Unconnected("connection refused".to_owned());
+        let (engine, mut outages) = Engine::new(fake);
+        let mut feed = feed(&engine, Some(TOPIC));
+        let pulling = tokio::spawn(async move { feed.pull(None, true).await });
+        tokio::time::sleep(DOWN_AFTER + Duration::from_secs(2)).await;
+        next_down(&mut outages).unwrap();
+
+        tokio::time::sleep(5 * MAX_BACKOFF).await;
+        pulling.abort();
+
+        let fault = Fault::new("connection refused".to_owned(), Reach::Unconnected);
+        let said: Vec<Outage> = std::iter::from_fn(|| outages.try_recv().ok()).collect();
+        assert!(said.len() >= 5, "{said:?}");
+        assert!(said.iter().all(|outage| *outage
+            == Outage::Failing {
+                key: KEY.to_owned(),
+                fault: fault.clone(),
+            }));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn pull_stays_up_through_a_blip() {
         let fake = FakePubSub::new();
@@ -1337,7 +1453,7 @@ mod tests {
         let pulled = feed.pull(None, true).await.unwrap();
 
         assert_eq!(pulled.len(), 1);
-        assert!(outages.try_recv().is_err());
+        assert_eq!(next_down(&mut outages), None);
     }
 
     #[tokio::test(start_paused = true)]

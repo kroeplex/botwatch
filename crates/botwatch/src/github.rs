@@ -44,6 +44,7 @@ use crate::github::events::ReviewComment;
 use crate::github::events::StateName;
 use crate::github::exclude::ExcludeRule;
 use crate::http::Budget;
+use crate::network::Reach;
 use crate::registry::Built;
 use crate::registry::Configs;
 use crate::registry::Policy;
@@ -55,7 +56,6 @@ use crate::service::Services;
 use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::source;
-use crate::source::BoxError;
 use crate::source::BoxSource;
 use crate::source::SourceError;
 use crate::source::Update;
@@ -547,13 +547,18 @@ impl PullRequest {
 
 /// `error` as a failed poll's: GitHub down, or else an error that fails the source.
 fn poll_error(error: GitHubError) -> PollError {
-    let failure: fn(BoxError) -> PollError = if error.is_outage() {
-        PollError::Down
-    } else {
-        PollError::Fatal
-    };
+    let reach = error.reach();
 
-    failure(Box::new(error))
+    if error.is_outage() {
+        PollError::Down {
+            error: Box::new(error),
+            reach,
+        }
+    } else if reach == Reach::Reached {
+        PollError::Refused(Box::new(error))
+    } else {
+        PollError::Fatal(Box::new(error))
+    }
 }
 
 /// The GitHub poller: each poll reads the pull request through the API, and drops the
@@ -796,6 +801,8 @@ impl TypedSourceType for GitHubType {
 
     const KIND: &'static str = TYPE;
 
+    const USES_NETWORK: bool = true;
+
     fn reads_token(&self) -> bool {
         true
     }
@@ -845,6 +852,8 @@ mod tests {
     use crate::github::fake::FakeGitHub;
     use crate::github::fake::HEAD;
     use crate::github::fake::at;
+    use crate::network::Reach;
+    use crate::source::Fault;
     use crate::source::Source;
     use crate::source::Step;
 
@@ -926,20 +935,23 @@ mod tests {
         source_of(fake, fake::PULL, start, exclude, once)
     }
 
-    /// The source's next update, saved as the run saves it.
+    /// The source's next update, saved as the run saves it, after any polls that only failed.
     async fn next(source: &mut Deferred<GitHubPoller>) -> Update<GitHubState, GitHubEvent> {
-        let step = tokio::time::timeout(TIMEOUT, source.next())
-            .await
-            .unwrap()
-            .unwrap();
+        loop {
+            let step = tokio::time::timeout(TIMEOUT, source.next())
+                .await
+                .unwrap()
+                .unwrap();
 
-        match step {
-            Step::Update(update) => {
-                source.saved();
+            match step {
+                Step::Update(update) => {
+                    source.saved();
 
-                update
+                    break update;
+                }
+                Step::Failing(_) => {}
+                other => panic!("not an update: {other:?}"),
             }
-            other => panic!("not an update: {other:?}"),
         }
     }
 
@@ -1128,7 +1140,7 @@ mod tests {
         let checkpoint = next(&mut source).await;
 
         let error = "/rate_limit: HTTP 503, after 5 retries".to_owned();
-        assert_eq!(down, Step::Down(error));
+        assert_eq!(down, Step::Down(Fault::new(error, Reach::Reached)));
         assert_eq!(checkpoint.state.head.as_deref(), Some(HEAD));
     }
 
@@ -1146,7 +1158,7 @@ mod tests {
         let update = next(&mut source).await;
 
         let error = "/rate_limit: HTTP 503, after 5 retries".to_owned();
-        assert_eq!(down, Step::Down(error));
+        assert_eq!(down, Step::Down(Fault::new(error, Reach::Reached)));
         assert_eq!(bodies(&update.events), ["Ready for review."]);
     }
 
@@ -1157,7 +1169,7 @@ mod tests {
 
         let failed = tokio::time::timeout(TIMEOUT, source.next()).await.unwrap();
 
-        assert!(matches!(failed, Err(SourceError::Failed(_))));
+        assert!(matches!(failed, Err(SourceError::Refused(_))));
     }
 
     #[tokio::test]
@@ -1564,7 +1576,7 @@ mod tests {
 
         let failed = source.next().await;
 
-        let Err(SourceError::Failed(error)) = failed else {
+        let Err(SourceError::Refused(error)) = failed else {
             panic!("not a failure: {failed:?}");
         };
         assert_eq!(

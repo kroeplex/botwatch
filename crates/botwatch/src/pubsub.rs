@@ -21,6 +21,7 @@ use serde::Deserialize;
 use serde::Deserializer;
 use serde::Serialize;
 use serde_json::Value;
+use tokio::time::Instant;
 
 use crate::config::Config;
 use crate::config::ConfigError;
@@ -30,6 +31,7 @@ use crate::filter::FieldPath;
 use crate::filter::Filter;
 use crate::filter::IncludeRule;
 use crate::filter::Object;
+use crate::network::Reach;
 use crate::pubsub::api::PubSubError;
 use crate::pubsub::api::ReceivedMessage;
 use crate::pubsub::engine::Engine;
@@ -491,7 +493,11 @@ enum Phase {
 
 /// A failed call, as the source's failure.
 fn fail(error: PubSubError) -> SourceError {
-    SourceError::Failed(Box::new(error))
+    if error.reach() == Reach::Reached {
+        SourceError::Refused(Box::new(error))
+    } else {
+        SourceError::Failed(Box::new(error))
+    }
 }
 
 /// A Pub/Sub source, as [`PubsubConfig::watch`] describes it.
@@ -510,6 +516,9 @@ struct PubsubSource {
     opened: Time,
 
     held: Vec<Held>,
+
+    /// What the pull that showed the subscription working again found, to deliver next.
+    ready: Option<Update<PubsubState, PubsubEvent>>,
 
     /// The ack IDs of the messages last reported, acknowledged once the run saves them.
     owed: Vec<String>,
@@ -562,8 +571,15 @@ impl PubsubSource {
         loop {
             let wait = find_wait(&saved, &self.held, self.delay, Time::now());
             let messages = self.feed.pull(wait, true).await.map_err(fail)?;
+            let update = self.take(messages, &saved);
 
-            if let Some(update) = self.take(messages, &saved) {
+            if self.feed.take_up() {
+                self.ready = update;
+
+                break Ok(Step::Up);
+            }
+
+            if let Some(update) = update {
                 break Ok(self.deliver(update));
             }
         }
@@ -629,18 +645,19 @@ impl PubsubSource {
     }
 
     async fn step(&mut self) -> Next<PubsubState, PubsubEvent> {
-        match (self.phase, self.saved.clone()) {
-            (Phase::Starting, _) | (_, None) => self.start().await,
-            (Phase::Opening, Some(saved)) => {
+        match (self.ready.take(), self.phase, self.saved.clone()) {
+            (Some(update), _, _) => Ok(self.deliver(update)),
+            (None, Phase::Starting, _) | (None, _, None) => self.start().await,
+            (None, Phase::Opening, Some(saved)) => {
                 self.feed.open().await.map_err(fail)?;
                 self.opened = Time::now();
                 self.phase = Phase::Pulling;
 
                 self.pull_until_update(saved).await
             }
-            (Phase::Pulling, Some(saved)) if self.once => self.look(saved).await,
-            (Phase::Pulling, Some(saved)) => self.pull_until_update(saved).await,
-            (Phase::Ended, Some(_saved)) => Ok(Step::Done),
+            (None, Phase::Pulling, Some(saved)) if self.once => self.look(saved).await,
+            (None, Phase::Pulling, Some(saved)) => self.pull_until_update(saved).await,
+            (None, Phase::Ended, Some(_saved)) => Ok(Step::Done),
         }
     }
 }
@@ -660,6 +677,10 @@ impl Source for PubsubSource {
         let owed = std::mem::take(&mut self.owed);
 
         self.feed.acknowledge(owed);
+    }
+
+    fn follow(&mut self, from: Instant) {
+        self.feed.follow(from);
     }
 }
 
@@ -733,6 +754,7 @@ impl PubsubConfig {
             saved: start,
             opened: Time::now(),
             held: Vec::new(),
+            ready: None,
             owed: Vec::new(),
         };
 
@@ -760,6 +782,8 @@ impl TypedSourceType for PubsubType {
     type Settings = PubsubConfig;
 
     const KIND: &'static str = TYPE;
+
+    const USES_NETWORK: bool = true;
 
     /// Checks the doorbell, and that no source shares its subscription, since they'd split its
     /// messages.
@@ -824,6 +848,7 @@ mod tests {
 
     use std::sync::Arc;
 
+    use crate::pubsub::engine::Outage;
     use crate::pubsub::testing::FakePubSub;
     use crate::pubsub::testing::SUBSCRIPTION;
     use crate::pubsub::testing::TOPIC;
@@ -882,7 +907,9 @@ mod tests {
 
     fn failure(outcome: Result<ErasedStep, SourceError>) -> PubSubError {
         match outcome {
-            Err(SourceError::Failed(error)) => error.downcast_ref::<PubSubError>().unwrap().clone(),
+            Err(SourceError::Failed(error) | SourceError::Refused(error)) => {
+                error.downcast_ref::<PubSubError>().unwrap().clone()
+            }
             other => panic!("not a Pub/Sub failure: {other:?}"),
         }
     }
@@ -1224,6 +1251,86 @@ mod tests {
         assert_eq!(reported.events.len(), 1);
         assert_eq!(before, Vec::<String>::new());
         assert_eq!(fake.state().acked, ["ack-1", "ack-1.1"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn watch_says_a_followed_source_works_once_a_pull_succeeds_even_an_empty_one() {
+        let fake = FakePubSub::new();
+        let (_engine, mut quiet) = source(&fake, serde_json::json!({}), None, false);
+        let (_other_engine, mut busy) = source(&fake, serde_json::json!({}), None, false);
+        quiet.follow(Instant::now());
+        busy.follow(Instant::now());
+
+        update(step(&mut quiet).await);
+        let empty = step(&mut quiet).await;
+        drop(quiet);
+        update(step(&mut busy).await);
+        fake.publish(b"new", &[]);
+        let full = step(&mut busy).await;
+        let reported = update(step(&mut busy).await);
+
+        assert_eq!(empty, Step::Up);
+        assert_eq!(full, Step::Up);
+        assert_eq!(data(&reported.events), ["new"]);
+    }
+
+    /// Pub/Sub holds each pull open until a message comes, or for a while.
+    #[tokio::test(start_paused = true)]
+    async fn watch_says_a_followed_source_works_no_sooner_than_asked() {
+        let started = Instant::now();
+        let from = Duration::from_secs(300);
+        let fake = FakePubSub::new();
+        let (_engine, mut source) = source(&fake, serde_json::json!({}), None, false);
+        source.follow(started + from);
+        update(step(&mut source).await);
+
+        let up = step(&mut source).await;
+
+        assert_eq!(up, Step::Up);
+        assert!((from..2 * from).contains(&started.elapsed()));
+    }
+
+    /// The subscription opens, which doesn't show that it can be pulled from.
+    #[tokio::test(start_paused = true)]
+    async fn watch_never_says_a_source_works_that_cannot_be_pulled_from() {
+        let fake = FakePubSub::new();
+        let (_engine, mut source) = source(&fake, serde_json::json!({}), None, false);
+        source.follow(Instant::now());
+        update(step(&mut source).await);
+        fake.state().failure = PubSubError::Status {
+            status: 403,
+            message: "HTTP 403: denied".to_owned(),
+        };
+        fake.state().fail_verbs = Some(vec![Verb::Pull]);
+        fake.state().failing = true;
+
+        let failed = failure(source.next().await);
+
+        assert_eq!(failed.status(), Some(403));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn watch_says_a_source_works_after_it_went_down_unasked() {
+        let fake = FakePubSub::new();
+        let (engine, mut outages) = Engine::new(fake.clone());
+        let mut source = config(serde_json::json!({}))
+            .watch(&engine, None, policy(false))
+            .unwrap();
+        update(step(&mut source).await);
+        fake.state().failing = true;
+
+        let watching = tokio::spawn(async move { step(&mut source).await });
+        tokio::time::sleep(engine::DOWN_AFTER + Duration::from_secs(5)).await;
+        let outages: Vec<Outage> = std::iter::from_fn(|| outages.try_recv().ok()).collect();
+        fake.state().failing = false;
+        let recovered = watching.await.unwrap();
+
+        assert!(
+            outages
+                .iter()
+                .any(|outage| matches!(outage, Outage::Source { .. }))
+        );
+        assert_eq!(recovered, Step::Up);
     }
 
     #[tokio::test(start_paused = true)]

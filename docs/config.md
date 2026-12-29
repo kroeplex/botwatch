@@ -619,11 +619,12 @@ sources:
 
 **Failures.** A poll fails if the command exits with a status other than 0, runs
 past `timeout` or prints more than `max_output`. A stream fails if it exits with
-a status other than 0 within a minute. botwatch logs a failure and tries again,
-and reports the third in a row as
-[`botwatch.source_down`](events.md#botwatchsource_down). A command that can't be
-started at all fails the source. If a command's exit status carries meaning, have
-it print the status and exit 0.
+a status other than 0 within 5 minutes, and a record it prints starts the count of
+failures again. botwatch logs a failure and tries again, and reports the third in a
+row as [`botwatch.source_down`](events.md#botwatchsource_down). That wakes the agent
+only once 30 minutes have passed since the first of them. A command that can't be
+started at all fails the source, which wakes the agent at once. If a command's exit
+status carries meaning, have it print the status and exit 0.
 
 **Input and output.** The command's stdin is empty. Its stderr goes to
 botwatch's, with the source's key in front of each line.
