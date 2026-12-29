@@ -185,8 +185,9 @@ pub struct AddArgs {
     pub quiet_after: Option<String>,
 
     /// Slack and GitHub only: skip matching events: a YAML mapping of user and text (a regex),
-    /// plus bot_id and username for slack, and type (such as github.head_changed) for github,
-    /// e.g. "{user: U0123BOT}"; repeatable, together replacing the whole list.
+    /// plus bot_id, username and top_level (true for the conversation itself, false for its
+    /// threads) for slack, and type (such as github.head_changed) for github, e.g.
+    /// "{user: U0123BOT}"; repeatable, together replacing the whole list.
     #[arg(long, value_name = "RULE")]
     pub exclude: Vec<String>,
 }

@@ -313,6 +313,7 @@ An `exclude` rule can set:
 | `bot_id` | The ID of the app that posted it, exactly. |
 | `username` | The display name the app posted under, exactly. |
 | `text` | A [pattern](#patterns), found anywhere in the message's raw text, where `&`, `<` and `>` are `&amp;`, `&lt;` and `&gt;`. |
+| `top_level` | With `true`, whatever the conversation itself reports, which includes a reply that's also sent to it. With `false`, whatever a thread reports. |
 
 Rules don't apply to `slack.thread_active`. An edit is matched by its new text,
 whatever became of the message before. A skipped message still makes its conversation
@@ -352,7 +353,7 @@ sources:
 | --- | --- | --- | --- |
 | `quiet_after` | duration | `7d` | How long a thread can go without a message before it's dropped. More than zero. |
 | `limit` | integer | `10` | How many old threads to follow at once. At least 1. Only a thread whose first message is older than the conversation's newest 200 counts. |
-| `exclude` | list | none | Threads to leave alone, by their **first** message. The rules are like the source's own, above. |
+| `exclude` | list | none | Threads to leave alone, by their **first** message. The rules are like the source's own, above, without `top_level`. |
 
 For all the defaults, write `follow_threads: {}`. With nothing after it, the config is
 refused.

@@ -31,6 +31,11 @@ pub struct ExcludeFields {
     /// `(?i)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<Search>,
+
+    /// Whether the conversation's top level reports it, rather than one of its threads. A
+    /// reply that's also sent to the conversation is reported by both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_level: Option<bool>,
 }
 
 impl RuleFields for ExcludeFields {
@@ -45,9 +50,10 @@ impl RuleFields for ExcludeFields {
             self.text.as_ref().map(Search::as_str),
         ];
 
-        fields
-            .into_iter()
-            .all(|field| field.is_none_or(str::is_empty))
+        self.top_level.is_none()
+            && fields
+                .into_iter()
+                .all(|field| field.is_none_or(str::is_empty))
     }
 }
 
@@ -57,9 +63,10 @@ fn is_unset_or(expected: Option<&String>, actual: Option<&String>) -> bool {
 }
 
 impl ExcludeFields {
-    /// Whether every field set matches `message`. One the message doesn't have, such as an
-    /// app's post without a `user`, doesn't.
-    fn matches(&self, message: &MessageFields) -> bool {
+    /// Whether every field set matches `message`, as the top level reports it if
+    /// `is_top_level`, or else a thread. One the message doesn't have, such as an app's post
+    /// without a `user`, doesn't.
+    fn matches(&self, message: &MessageFields, is_top_level: bool) -> bool {
         is_unset_or(self.user.as_ref(), message.user.as_ref())
             && is_unset_or(self.bot_id.as_ref(), message.bot_id.as_ref())
             && is_unset_or(self.username.as_ref(), message.username.as_ref())
@@ -67,6 +74,9 @@ impl ExcludeFields {
                 .text
                 .as_ref()
                 .is_none_or(|text| text.is_match(&message.text))
+            && self
+                .top_level
+                .is_none_or(|expected| expected == is_top_level)
     }
 }
 
@@ -74,18 +84,26 @@ impl ExcludeFields {
 pub type ExcludeRule = Rule<ExcludeFields>;
 
 impl ExcludeRule {
-    /// Whether it matches `message`.
-    pub fn matches(&self, message: &MessageFields) -> bool {
-        self.fields.matches(message) && !self.is_excepted(|exception| exception.matches(message))
+    /// Whether it matches `message`, as the top level reports it if `is_top_level`, or else a
+    /// thread.
+    pub fn matches(&self, message: &MessageFields, is_top_level: bool) -> bool {
+        self.fields.matches(message, is_top_level)
+            && !self.is_excepted(|exception| exception.matches(message, is_top_level))
+    }
+
+    /// Whether it or an exception to it tells the top level from threads.
+    pub fn sets_top_level(&self) -> bool {
+        self.fields.top_level.is_some()
+            || self.is_excepted(|exception| exception.top_level.is_some())
     }
 }
 
-/// Whether any of `rules` skips `event`: a posted or edited message one matches. An
-/// announcement is never skipped.
-pub fn is_excluded(rules: &[ExcludeRule], event: &SlackEvent) -> bool {
+/// Whether any of `rules` skips `event`, which the top level reports if `is_top_level`, or else
+/// a thread: a posted or edited message one matches. An announcement is never skipped.
+pub fn is_excluded(rules: &[ExcludeRule], event: &SlackEvent, is_top_level: bool) -> bool {
     event
         .message()
-        .is_some_and(|message| rules.iter().any(|rule| rule.matches(message)))
+        .is_some_and(|message| rules.iter().any(|rule| rule.matches(message, is_top_level)))
 }
 
 #[cfg(test)]
@@ -115,9 +133,9 @@ mod tests {
     fn matches_when_every_field_set_matches() {
         let own = rule(serde_json::json!({"user": "U0123BOT", "text": "^\\[bot\\]"})).unwrap();
 
-        assert!(own.matches(&message("U0123BOT", None, "[bot] on it")));
-        assert!(!own.matches(&message("U0123BOT", None, "on it [bot]")));
-        assert!(!own.matches(&message("U0456ABC", None, "[bot] on it")));
+        assert!(own.matches(&message("U0123BOT", None, "[bot] on it"), true));
+        assert!(!own.matches(&message("U0123BOT", None, "on it [bot]"), true));
+        assert!(!own.matches(&message("U0456ABC", None, "[bot] on it"), true));
     }
 
     #[test]
@@ -125,9 +143,9 @@ mod tests {
         let loud = rule(serde_json::json!({"text": "(?i)deploy"})).unwrap();
         let app = rule(serde_json::json!({"bot_id": "B0789XYZ"})).unwrap();
 
-        assert!(loud.matches(&message("U0456ABC", None, "Starting a DEPLOY now")));
-        assert!(app.matches(&message("U0456ABC", Some("B0789XYZ"), "hello")));
-        assert!(!app.matches(&message("U0456ABC", None, "hello")));
+        assert!(loud.matches(&message("U0456ABC", None, "Starting a DEPLOY now"), true));
+        assert!(app.matches(&message("U0456ABC", Some("B0789XYZ"), "hello"), true));
+        assert!(!app.matches(&message("U0456ABC", None, "hello"), true));
     }
 
     /// A message an app posted as `username`, without a `user`, as a webhook's are.
@@ -147,9 +165,9 @@ mod tests {
         }))
         .unwrap();
 
-        assert!(passing.matches(&posted_as("ci-bot", "Build 118 passed")));
-        assert!(!passing.matches(&posted_as("ci-bot", "Build 119 failed")));
-        assert!(!passing.matches(&posted_as("deploy-bot", "Deployed 2.4.1")));
+        assert!(passing.matches(&posted_as("ci-bot", "Build 118 passed"), true));
+        assert!(!passing.matches(&posted_as("ci-bot", "Build 119 failed"), true));
+        assert!(!passing.matches(&posted_as("deploy-bot", "Deployed 2.4.1"), true));
     }
 
     #[test]
@@ -159,9 +177,9 @@ mod tests {
         }))
         .unwrap();
 
-        assert!(!unless_ada_asks.matches(&message("U0ADA", None, "Is it out?")));
-        assert!(unless_ada_asks.matches(&message("U0ADA", None, "It's out.")));
-        assert!(unless_ada_asks.matches(&message("U0GRACE", None, "Is it out?")));
+        assert!(!unless_ada_asks.matches(&message("U0ADA", None, "Is it out?"), true));
+        assert!(unless_ada_asks.matches(&message("U0ADA", None, "It's out."), true));
+        assert!(unless_ada_asks.matches(&message("U0GRACE", None, "Is it out?"), true));
     }
 
     #[test]
@@ -172,9 +190,9 @@ mod tests {
         }))
         .unwrap();
 
-        assert!(!minor.matches(&posted_as("ci-bot", "Build 119 failed")));
-        assert!(!minor.matches(&posted_as("ci-bot", "Started a deploy to production")));
-        assert!(minor.matches(&posted_as("ci-bot", "Started a deploy to staging")));
+        assert!(!minor.matches(&posted_as("ci-bot", "Build 119 failed"), true));
+        assert!(!minor.matches(&posted_as("ci-bot", "Started a deploy to production"), true));
+        assert!(minor.matches(&posted_as("ci-bot", "Started a deploy to staging"), true));
     }
 
     #[test]
@@ -184,12 +202,12 @@ mod tests {
         }))
         .unwrap();
 
-        assert!(!others.matches(&message("U0456ABC", None, "hello")));
-        assert!(!others.matches(&message("U0789DEF", None, "hello")));
-        assert!(others.matches(&message("U0GRACE", None, "hello")));
+        assert!(!others.matches(&message("U0456ABC", None, "hello"), true));
+        assert!(!others.matches(&message("U0789DEF", None, "hello"), true));
+        assert!(others.matches(&message("U0GRACE", None, "hello"), true));
 
         // An app's post has no user to be one of the two.
-        assert!(others.matches(&posted_as("ci-bot", "Build 118 passed")));
+        assert!(others.matches(&posted_as("ci-bot", "Build 118 passed"), true));
     }
 
     #[test]
@@ -211,13 +229,50 @@ mod tests {
         let skipped = event("Build 119 failed on a flaky test");
         let kept = event("Build 120 failed");
 
-        assert!(is_excluded(&rules, &skipped));
-        assert!(!is_excluded(&rules, &kept));
+        assert!(is_excluded(&rules, &skipped, true));
+        assert!(!is_excluded(&rules, &kept, true));
 
         let [first, second] = rules;
 
-        assert!(is_excluded(&[second.clone(), first.clone()], &skipped));
-        assert!(!is_excluded(&[second, first], &kept));
+        assert!(is_excluded(
+            &[second.clone(), first.clone()],
+            &skipped,
+            true
+        ));
+        assert!(!is_excluded(&[second, first], &kept, true));
+    }
+
+    #[test]
+    fn matches_tells_the_top_level_from_a_thread() {
+        let top = rule(serde_json::json!({"top_level": true})).unwrap();
+        let threads = rule(serde_json::json!({"top_level": false})).unwrap();
+        let unless_mentioned = rule(serde_json::json!({
+            "top_level": true,
+            "unless": {"text": "<@U0123BOT>"},
+        }))
+        .unwrap();
+        let hello = message("U0456ABC", None, "hello");
+        let mention = message("U0456ABC", None, "<@U0123BOT> hello");
+
+        assert!(top.matches(&hello, true));
+        assert!(!top.matches(&hello, false));
+        assert!(!threads.matches(&hello, true));
+        assert!(threads.matches(&hello, false));
+        assert!(unless_mentioned.matches(&hello, true));
+        assert!(!unless_mentioned.matches(&mention, true));
+        assert!(!unless_mentioned.matches(&hello, false));
+    }
+
+    #[test]
+    fn matches_leaves_out_the_threads_of_what_it_skips_with_an_unless() {
+        let bots = rule(serde_json::json!({
+            "bot_id": "B0123CI",
+            "unless": {"top_level": false},
+        }))
+        .unwrap();
+
+        assert!(bots.matches(&message("U0456ABC", Some("B0123CI"), "passed"), true));
+        assert!(!bots.matches(&message("U0456ABC", Some("B0123CI"), "passed"), false));
     }
 
     /// Every text of up to `length` characters from `alphabet`.
@@ -256,7 +311,7 @@ mod tests {
             .filter(|text| {
                 let message = message("U0123BOT", Some("B0123BOT"), text);
 
-                spelled_out.matches(&message) != with_unless.matches(&message)
+                spelled_out.matches(&message, true) != with_unless.matches(&message, true)
             })
             .collect();
 
@@ -319,6 +374,7 @@ mod tests {
             serde_json::json!({"user": "U0123BOT", "text": "^\\[bot\\]"}),
             serde_json::json!({"username": "ci-bot", "unless": {"text": "failed"}}),
             serde_json::json!({"unless": [{"user": "U0456ABC"}, {"bot_id": "B0789XYZ"}]}),
+            serde_json::json!({"top_level": true, "unless": {"text": "<@U0123BOT>"}}),
         ];
 
         for written in as_given {

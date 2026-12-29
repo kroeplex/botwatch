@@ -678,6 +678,11 @@ mod tests {
                 .is_err()
         );
         assert!(following(serde_json::json!({"limit": 0})).check().is_err());
+        assert!(
+            following(serde_json::json!({"exclude": [{"unless": {"top_level": false}}]}))
+                .check()
+                .is_err()
+        );
         assert!(following(serde_json::json!({})).check().is_ok());
         assert!(
             following(serde_json::json!({"quiet_after": "7d", "limit": 1}))

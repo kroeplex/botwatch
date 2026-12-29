@@ -144,7 +144,44 @@ about it:
 dropped can have a source of its own, as above.
 
 **When not to.** Your agent is woken for every thread in the channel. If most of them
-aren't its business, let it choose.
+aren't its business, let it choose, or follow only [its own](#hear-replies-to-your-own-posts).
+
+### Hear replies to your own posts
+
+An agent that posts updates in a shared channel wants the answers to them, and not the rest of
+the channel. Skip whatever the channel itself reports, and follow only the threads that
+the agent opened:
+
+```yaml
+sources:
+  - type: slack
+    conversation: C0123456789
+    exclude:
+      - top_level: true
+      - text: '^\[op k4m2p\]'
+    follow_threads:
+      exclude:
+        - unless: {text: '^\[op k4m2p\]'}
+```
+
+Here, the agent starts whatever it posts with `[op k4m2p]`, and the second rule keeps its own
+replies from waking it. If it has a Slack account of its own, use `user: U0123BOT` in both
+places instead. There's nothing to add after a post, and nothing to remove once its thread
+is done.
+
+**A late answer can be missed.** Without a [doorbell](sources/slack.md#the-doorbell), once a
+post has left the channel's newest 200 messages, the agent doesn't hear the first reply to
+it, nor one after its thread has been quiet for a week. In a busy channel, that can be
+within a day or two. So give a post its own source if its answer may come late, or make
+[`quiet_after`](../config.md#follow_threads) longer if threads there pause for long.
+
+To hear posts that mention the agent too, and the replies to them, make an exception for them
+in both places. The first rule becomes `{top_level: true, unless: {text: '<@U0123BOT>'}}`, and
+the last `{unless: [{text: '^\[op k4m2p\]'}, {text: '<@U0123BOT>'}]}`.
+
+Posts that are skipped still make the channel active, so it's polled every 10 seconds while
+others talk. If many agents share a token, set `active_window: 0s`, or [add a
+doorbell](sources/slack.md#the-doorbell).
 
 ### Choose which threads to join
 
