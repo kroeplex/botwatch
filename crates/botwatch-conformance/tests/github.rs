@@ -1243,6 +1243,19 @@ fn github_asks_a_new_peek_or_run_only_for_what_changed() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn a_run_without_a_pull_request_deletes_what_an_earlier_one_read() {
+    Harness::test(|harness| {
+        let cache = harness.write(&format!("{STATE}.github.json"), "{}");
+        let log = harness.write("log.jsonl", "");
+
+        harness.watch_alone(&config::file(&log), config::ASLEEP);
+
+        assert!(!cache.exists());
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn github_reads_in_full_after_a_cache_it_cannot_read() {
     Harness::test(|harness| {
         let mut pull = Pull::opened();

@@ -1482,19 +1482,20 @@ file with the others'.
 - **The client** (`github/api.rs`) counts a list's pages, since a 304 carries
   no `Link` header, and keeps each page's `ETag` to ask again conditionally.
   An unchanged poll is then answered with 304s, which GitHub doesn't count
-  against the rate limit. It keeps them [across runs](#the-github-cache) too. It waits out rate limiting, honouring `Retry-After`,
-  the rate limit's reset, or a minute for a secondary limit, and retries server
-  errors, network errors and timeouts within its budget
-  ([outages](#slack-and-github-outages)). It retries a 401, since GitHub now and then
-  briefly rejects a valid token, but only three times, so a bad or revoked
-  token still fails. A command that prints the token is asked for [another
-  one](#tokens-from-a-command) first. It follows redirects. Any other error is
-  a `GitHubError` that fails the source, with one exception. GitHub answers
-  422 for a pull request's head ref until it has created the ref, a few seconds after the
-  pull request opens, and also when no pull request has that number. So on a
-  422 the client reads the pull request itself, which fails with a 404 for a
-  missing one and gives a new one's head. A source added as its pull request
-  opens would otherwise fail as it starts.
+  against the rate limit. It keeps them [across runs](#the-github-cache) too.
+  It waits out rate limiting, honouring `Retry-After`, the rate limit's reset,
+  or a minute for a secondary limit, and retries server errors, network errors
+  and timeouts within its budget ([outages](#slack-and-github-outages)). It
+  retries a 401, since GitHub now and then briefly rejects a valid token, but
+  only three times, so a bad or revoked token still fails. A command that
+  prints the token is asked for [another one](#tokens-from-a-command) first.
+  It follows redirects. Any other error is a `GitHubError` that fails the
+  source, with one exception. GitHub answers 422 for a pull request's head ref
+  until it has created the ref, a few seconds after the pull request opens,
+  and also when no pull request has that number. So on a 422 the client reads
+  the pull request itself, which fails with a 404 for a missing one and gives
+  a new one's head. A source added as its pull request opens would otherwise
+  fail as it starts.
 
 ### The GitHub cache
 
@@ -1508,10 +1509,10 @@ The logic is in `github/cache.rs`.
   such as `since`, which moves only when an event is reported. An `ETag` holds
   only for the token it was got with, so a new token costs one full read.
 - **What a poll keeps.** As a poll succeeds, the pages it used replace the
-  source's others. So an old head's checks go by themselves, and so do the
-  pages of a source that's no longer in the config, as the next run loads the
-  file. They're saved if they differ, before the poll hands over its events,
-  which can end the run.
+  source's others, so an old head's checks go by themselves. They're saved if
+  they differ, before the poll hands over its events, which can end the run.
+- **A source that's no longer in the config** goes from the file as the next run
+  loads it. A run without a GitHub source deletes the file.
 - **It never decides what's reported.** A 304 gives the poll the same page as a
   full answer would, and the state alone says what's new. So the file may be
   newer than the state, as after a kill, or older, or gone.

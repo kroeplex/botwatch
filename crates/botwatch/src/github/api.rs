@@ -1,8 +1,8 @@
-//! A thin client for the parts of the GitHub REST API that a GitHub source reads. It
-//! keeps each page's `ETag`, in its source's cache, and asks for it again conditionally, so
-//! a poll that finds nothing changed is answered with 304s, which GitHub doesn't count
-//! against its rate limit. It waits out rate limiting, retries GitHub failing within a budget, and calls
-//! with another token once GitHub refuses one that a command printed.
+//! A thin client for the parts of the GitHub REST API that a GitHub source reads. It keeps
+//! each page's `ETag`, in its source's cache, and asks for it again conditionally, so a
+//! poll that finds nothing changed is answered with 304s, which GitHub doesn't count
+//! against its rate limit. It waits out rate limiting, retries GitHub failing within a
+//! budget, and calls with another token once GitHub refuses one that a command printed.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -360,12 +360,12 @@ fn read_list<T: DeserializeOwned>(content: &[u8]) -> Result<Vec<T>, serde_json::
     serde_json::from_slice(content)
 }
 
-/// A source's client for the GitHub REST API, which shares its connections and its token with
-/// those of the run's other GitHub sources, and asks again conditionally for what its cache
-/// holds. Rate limiting is waited out, server errors, network errors and timeouts are retried within
-/// a budget, and then are a [`GitHubError::Unavailable`]. A call answered with a 401 is
-/// made again with another token, if a command prints one, and is otherwise retried a few
-/// times. Each retry is logged as a warning. Any other error response is a
+/// A source's client for the GitHub REST API, which shares its connections and its token
+/// with those of the run's other GitHub sources, and asks again conditionally for what its
+/// cache holds. Rate limiting is waited out, server errors, network errors and timeouts are
+/// retried within a budget, and then are a [`GitHubError::Unavailable`]. A call answered
+/// with a 401 is made again with another token, if a command prints one, and is otherwise
+/// retried a few times. Each retry is logged as a warning. Any other error response is a
 /// [`GitHubError::Status`], except a 422 for a pull request's head (see
 /// [`Client::fetch_head`]).
 pub struct Client {

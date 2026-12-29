@@ -98,6 +98,19 @@ fn write(path: &Path, contents: &Contents) -> io::Result<()> {
     std::fs::rename(&temporary, path)
 }
 
+/// Deletes the cache file of the state file at `state`, if there's one, for a run that watches
+/// no pull request.
+pub fn discard(state: &Path) {
+    let path = files::suffixed(state, SUFFIX);
+
+    match std::fs::remove_file(&path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            tracing::warn!("{}: {error}", path.display());
+        }
+        _ => {}
+    }
+}
+
 /// The cache file of a run, which every GitHub source of the run shares. The run holds its
 /// state file's lock, so no other run writes it. Failing to read or write it is a warning,
 /// and nothing more.
@@ -111,7 +124,7 @@ pub struct CacheFile {
 
 impl CacheFile {
     /// The cache file of the state file at `state`, as the last run left it, without the
-    /// sources that aren't among `keys`.
+    /// sources that aren't among `keys`, which it's rid of at once.
     pub fn beside(state: &Path, keys: &BTreeSet<String>) -> Self {
         let path = files::suffixed(state, SUFFIX);
 
@@ -124,13 +137,36 @@ impl CacheFile {
             Contents::default()
         });
 
+        let held = contents.sources.len();
+
         contents.version = VERSION.to_owned();
         contents.sources.retain(|key, _pages| keys.contains(key));
 
-        Self {
+        let file = Self {
             path,
-            contents: Mutex::new(contents),
+            contents: Mutex::new(Contents::default()),
             has_failed: AtomicBool::new(false),
+        };
+
+        if contents.sources.len() < held {
+            file.write(&contents);
+        }
+
+        Self {
+            contents: Mutex::new(contents),
+            ..file
+        }
+    }
+
+    /// Writes `contents` over the file. Failing to is a warning, once.
+    fn write(&self, contents: &Contents) {
+        if let Err(error) = write(&self.path, contents)
+            && !self.has_failed.swap(true, Ordering::Relaxed)
+        {
+            tracing::warn!(
+                "{}: {error}; the next run reads each pull request in full",
+                self.path.display()
+            );
         }
     }
 
@@ -146,14 +182,7 @@ impl CacheFile {
 
         contents.sources.insert(source, pages);
 
-        if let Err(error) = write(&self.path, &contents)
-            && !self.has_failed.swap(true, Ordering::Relaxed)
-        {
-            tracing::warn!(
-                "{}: {error}; the next run reads each pull request in full",
-                self.path.display()
-            );
-        }
+        self.write(&contents);
     }
 }
 
@@ -340,17 +369,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn beside_forgets_a_source_no_longer_watched() {
+    async fn beside_rids_the_file_of_a_source_no_longer_watched() {
         let directory = tempfile::tempdir().unwrap();
         let state = directory.path().join("state.yaml");
         leave(&state, URL, "\"a\"").await;
 
-        let other = "github:octo-org/octo-repo#27".to_owned();
-        let file = Arc::new(CacheFile::beside(&state, &BTreeSet::from([other.clone()])));
-        let cache = Cache::of(other, Some(file));
-        cache.keep(URL, page("\"b\""));
-        cache.settle().await;
+        CacheFile::beside(
+            &state,
+            &BTreeSet::from(["github:octo-org/octo-repo#27".to_owned()]),
+        );
 
+        let text = std::fs::read_to_string(files::suffixed(&state, SUFFIX)).unwrap();
+        assert!(!text.contains("octo-repo"), "{text}");
         assert_eq!(open(&state).find(URL), None);
+    }
+
+    #[tokio::test]
+    async fn discard_deletes_the_file_if_there_is_one() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("state.yaml");
+        leave(&state, URL, "\"a\"").await;
+
+        discard(&state);
+        discard(&state);
+
+        assert!(!files::suffixed(&state, SUFFIX).exists());
     }
 }

@@ -135,7 +135,7 @@ pub fn registry_beside(state_path: Option<&Path>) -> anyhow::Result<Registry> {
 }
 
 /// Whether `config` watches a source of the type `kind`.
-fn watches(config: &Config, kind: &str) -> bool {
+pub fn watches(config: &Config, kind: &str) -> bool {
     config.sources().iter().any(|source| source.kind() == kind)
 }
 

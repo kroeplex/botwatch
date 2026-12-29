@@ -4,7 +4,7 @@
 
 pub mod api;
 pub mod events;
-mod cache;
+pub mod cache;
 mod checks;
 pub mod exclude;
 

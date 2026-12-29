@@ -16,6 +16,8 @@ use botwatch::engine;
 use botwatch::engine::Outcome;
 use botwatch::engine::Run;
 use botwatch::engine::RunError;
+use botwatch::github;
+use botwatch::github::cache;
 use botwatch::pubsub::rings;
 use botwatch::registry::Registry;
 use botwatch::state::Lock;
@@ -119,18 +121,26 @@ pub fn config_directory(config_path: &Path) -> anyhow::Result<PathBuf> {
 }
 
 /// What the run runs, as [`engine::plan`] has it, for the config at `config_path`. It fails
-/// if a token a source reads isn't set.
+/// if a token a source reads isn't set. It deletes what the GitHub sources of an earlier run
+/// left beside the state file at `state_path`, if this one has none.
 pub async fn plan(
     registry: &Registry,
     config: &Config,
     config_path: &Path,
     state: &StateFile,
-    has_state_file: bool,
+    state_path: Option<&Path>,
     stop: &CancellationToken,
 ) -> anyhow::Result<Run> {
     types::check_tokens(config)?;
 
+    if let Some(state_path) = state_path
+        && !types::watches(config, github::TYPE)
+    {
+        cache::discard(state_path);
+    }
+
     let directory = config_directory(config_path)?;
+    let has_state_file = state_path.is_some();
     let run = engine::plan(registry, config, &directory, state, has_state_file, stop).await?;
 
     Ok(run)
@@ -213,14 +223,13 @@ async fn watch(
     }
 
     let output = open_output()?;
-    let has_state_file = args.state.is_some();
 
     let run = plan(
         registry,
         config,
         &args.config,
         &state,
-        has_state_file,
+        args.state.as_deref(),
         &stop,
     )
     .await?;

@@ -539,7 +539,15 @@ impl Waiting {
                 Some(Ack::Last) => acknowledge_last(state, owner.as_ref()),
             };
 
-            let run = run::plan(&registry, &config, &config_path, &state, true, &stop).await?;
+            let run = run::plan(
+                &registry,
+                &config,
+                &config_path,
+                &state,
+                Some(&state_path),
+                &stop,
+            )
+            .await?;
             let writer = Writer::spawn(run::open_output()?);
             let outcome = engine::run_round(run, state, store, writer, stop.clone(), wait).await;
 
