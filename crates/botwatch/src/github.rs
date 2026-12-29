@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod events;
+mod cache;
 mod checks;
 pub mod exclude;
 
@@ -12,6 +13,8 @@ pub(crate) mod fake;
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -36,6 +39,8 @@ use crate::github::api::GitHubError;
 use crate::github::api::IssueComment;
 use crate::github::api::IssueEvent;
 use crate::github::api::Review;
+use crate::github::cache::Cache;
+use crate::github::cache::CacheFile;
 use crate::github::checks::Verdict;
 use crate::github::events::Conclusion;
 use crate::github::events::Detail;
@@ -245,7 +250,7 @@ fn review_id(review: &Review) -> String {
 
 /// The pull request a source watches, and the client it reads it through.
 struct PullRequest {
-    client: Arc<Client>,
+    client: Client,
     repo: String,
     number: u64,
 }
@@ -506,7 +511,8 @@ impl PullRequest {
         Some(self.event(id, time, detail))
     }
 
-    /// One poll from `current`: the events it finds, if any, and the state after them.
+    /// One poll from `current`: the events it finds, if any, and the state after them. What it
+    /// read is saved first, as its events can end the run.
     async fn poll(
         &self,
         current: &GitHubState,
@@ -530,6 +536,8 @@ impl PullRequest {
         let (verdict, checks) = self.fetch_checks(&head, started_at).await?;
         let is_concluded = verdict.is_some();
         let checks_concluded = self.checks_event(current, &head, verdict, &checks, started_at);
+
+        self.client.settle().await;
 
         // Without a verdict, the last result stays: a workflow re-running on a head whose
         // checks concluded mustn't make them conclude again.
@@ -745,7 +753,7 @@ impl GitHubConfig {
         &self,
         stored: Option<&Value>,
         policy: Policy,
-        client: Arc<Client>,
+        client: Client,
     ) -> Result<BoxSource, SourceError> {
         let stored: Option<GitHubState> = source::untag_state(TYPE, stored)?;
         let start = stored.or_else(|| self.start_state());
@@ -776,11 +784,15 @@ impl GitHubConfig {
     }
 }
 
-/// The GitHub source type: it builds every GitHub source of a run on one client.
+/// The GitHub source type: every GitHub source of a run shares its connections, its token and
+/// its cache file.
 pub struct GitHubType {
     token: String,
     base_url: Option<String>,
     budget: Budget,
+
+    /// The state file, beside which the sources keep what they last read.
+    state_path: Option<PathBuf>,
 }
 
 impl GitHubType {
@@ -792,6 +804,16 @@ impl GitHubType {
             token,
             base_url,
             budget,
+            state_path: None,
+        }
+    }
+
+    /// This type, with its sources keeping what they last read in a file beside the state file
+    /// at `state_path`, so that the next run asks GitHub only for what has changed.
+    pub fn caching_beside(self, state_path: &Path) -> Self {
+        Self {
+            state_path: Some(state_path.to_path_buf()),
+            ..self
         }
     }
 }
@@ -836,10 +858,16 @@ impl TypedSourceType for GitHubType {
                 }
             })?;
 
-        let client = Arc::new(client);
+        let file = self.state_path.as_deref().map(|state_path| {
+            let keys = configs.sources.iter().map(GitHubConfig::key).collect();
+
+            Arc::new(CacheFile::beside(state_path, &keys))
+        });
 
         Built::of(&configs.sources, &stored, |config, state| {
-            config.watch(state, policy, Arc::clone(&client))
+            let cache = Cache::of(config.key(), file.clone());
+
+            config.watch(state, policy, client.with_cache(cache))
         })
     }
 }
@@ -847,6 +875,8 @@ impl TypedSourceType for GitHubType {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::collections::BTreeSet;
 
     use crate::github::fake;
     use crate::github::fake::FakeGitHub;
@@ -908,7 +938,7 @@ mod tests {
         once: bool,
     ) -> Deferred<GitHubPoller> {
         let pull = PullRequest {
-            client: Arc::new(fake.client()),
+            client: fake.client(),
             repo: fake::REPO.to_owned(),
             number,
         };
@@ -1362,6 +1392,113 @@ mod tests {
 
         // The head, comments, reviews, issue events, check runs, check suites and statuses.
         assert_eq!(idle, vec![304; 7]);
+    }
+
+    /// The fake's pull request, as a run whose state file is at `state_path` first reads it.
+    fn reopened(fake: &FakeGitHub, state_path: &Path) -> PullRequest {
+        let key = format!("{TYPE}:{}#{}", fake::REPO, fake::PULL);
+        let file = CacheFile::beside(state_path, &BTreeSet::from([key.clone()]));
+
+        PullRequest {
+            client: fake
+                .client()
+                .with_cache(Cache::of(key, Some(Arc::new(file)))),
+            repo: fake::REPO.to_owned(),
+            number: fake::PULL,
+        }
+    }
+
+    /// The paths, apart from the clock's, that a run's first poll from `state` was answered in
+    /// full, each without its part up to the pull request's or commit's own, and what the poll
+    /// found.
+    async fn first_poll(
+        fake: &FakeGitHub,
+        state_path: &Path,
+        state: &GitHubState,
+    ) -> (Vec<String>, Update<GitHubState, GitHubEvent>) {
+        let before = fake.served().len();
+        let update = reopened(fake, state_path).poll(state).await.unwrap();
+
+        let read = fake.served()[before..]
+            .iter()
+            .filter(|served| served.status == 200 && served.path != "/rate_limit")
+            .filter_map(|served| served.path.rsplit('/').next().map(str::to_owned))
+            .collect();
+
+        (read, update)
+    }
+
+    #[tokio::test]
+    async fn poll_reads_only_what_changed_since_the_run_before() {
+        let directory = tempfile::tempdir().unwrap();
+        let state_path = directory.path().join("state.yaml");
+        let fake = FakeGitHub::start().await;
+        fake.with(|pull| {
+            pull.now = Some(at(60));
+            pull.comment(3, "octocat", "hello");
+        });
+
+        let start = with_head(state(at(2), &[]));
+        let (cold, first) = first_poll(&fake, &state_path, &start).await;
+        let (after_event, second) = first_poll(&fake, &state_path, &first.state).await;
+        let (idle, third) = first_poll(&fake, &state_path, &second.state).await;
+        fake.with(|pull| pull.review(9, "looks good"));
+        let (after_review, fourth) = first_poll(&fake, &state_path, &third.state).await;
+
+        assert_eq!(cold.len(), 7);
+        assert_eq!(ids(&first.events), vec!["comment-1001"]);
+
+        // An event moves the time that the comments are listed from.
+        assert_eq!(after_event, vec!["comments"]);
+        assert!(second.events.is_empty());
+
+        assert!(idle.is_empty());
+        assert!(third.events.is_empty());
+
+        // The reviews, and the comments that came with the new one.
+        assert_eq!(after_review, vec!["reviews", "comments"]);
+        assert_eq!(ids(&fourth.events), vec!["review-1002"]);
+    }
+
+    #[tokio::test]
+    async fn poll_reports_again_from_an_older_state_than_the_cache() {
+        let directory = tempfile::tempdir().unwrap();
+        let state_path = directory.path().join("state.yaml");
+        let fake = FakeGitHub::start().await;
+        fake.with(|pull| {
+            pull.comment(3, "octocat", "hello");
+            pull.review(4, "looks good");
+            pull.act(5, "merged", "octocat");
+        });
+
+        let start = with_head(state(at(2), &[]));
+        let (_read, first) = first_poll(&fake, &state_path, &start).await;
+        let (read, again) = first_poll(&fake, &state_path, &start).await;
+
+        assert_eq!(first.events.len(), 3);
+        assert_eq!(again.events, first.events);
+        assert_eq!(again.state, first.state);
+        assert!(read.is_empty(), "{read:?}");
+    }
+
+    #[tokio::test]
+    async fn poll_follows_checks_that_go_on_across_runs() {
+        let directory = tempfile::tempdir().unwrap();
+        let state_path = directory.path().join("state.yaml");
+        let fake = FakeGitHub::start().await;
+        fake.with(|pull| pull.check("build", None));
+
+        let start = with_head(state(at(0), &[]));
+        let (_read, first) = first_poll(&fake, &state_path, &start).await;
+        fake.with(|pull| pull.check("build", Some("success")));
+        let (read, second) = first_poll(&fake, &state_path, &first.state).await;
+        let (idle, third) = first_poll(&fake, &state_path, &second.state).await;
+
+        assert!(first.events.is_empty());
+        assert_eq!(read, vec!["check-runs"]);
+        assert_eq!(second.events.len(), 1);
+        assert!(idle.is_empty());
+        assert!(third.events.is_empty());
     }
 
     #[tokio::test]

@@ -235,9 +235,9 @@ fn read(path: &Path) -> anyhow::Result<String> {
 
 /// The config in `text`, which the file at `path` holds, and what runs it: afresh, so that a
 /// round takes nothing over from the one before it, such as a token. It fails if a token that
-/// a source reads isn't set.
-fn load(path: &Path, text: &str) -> anyhow::Result<(Registry, Config)> {
-    let mut registry = types::registry()?;
+/// a source reads isn't set. A round gives its `state_path`.
+fn load(path: &Path, text: &str, state_path: Option<&Path>) -> anyhow::Result<(Registry, Config)> {
+    let mut registry = types::registry_beside(state_path)?;
 
     let config = registry
         .parse(text, config::is_json(path))
@@ -315,7 +315,7 @@ struct Contents {
 impl Contents {
     /// What `text` holds, which is the config at `path`, unless it doesn't load.
     fn of(path: &Path, text: String) -> anyhow::Result<Self> {
-        let (_registry, config) = load(path, &text)?;
+        let (_registry, config) = load(path, &text, None)?;
         let mut places = BTreeSet::new();
 
         for source in config.sources() {
@@ -377,8 +377,9 @@ impl ConfigFile {
         })
     }
 
-    fn load(&self) -> anyhow::Result<(Registry, Config)> {
-        load(&self.path, &self.contents.text)
+    /// What a round on the state file at `state_path` runs.
+    fn load(&self, state_path: &Path) -> anyhow::Result<(Registry, Config)> {
+        load(&self.path, &self.contents.text, Some(state_path))
     }
 
     /// What has become of it, if a look finds `text`, `now`: nothing, if that's what the round
@@ -511,7 +512,7 @@ impl Waiting {
     /// Runs botwatch once, first acknowledging `ack`, if given. Returns what ended the wait,
     /// if that kept the round from ending normally with something to read.
     async fn run_round(&mut self, ack: Option<Ack>) -> anyhow::Result<Option<End>> {
-        let (registry, config) = self.config_file.load()?;
+        let (registry, config) = self.config_file.load(&self.state)?;
         let owner = self.wait.owner.clone();
 
         let stop = CancellationToken::new();

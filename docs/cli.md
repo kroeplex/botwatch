@@ -226,7 +226,8 @@ as [`botwatch.source_failed`](events.md#botwatchsource_failed),
 
 - **The agent's runs.** A peek never disturbs a run or a wait. One that starts during a
   peek ends it at once.
-- **The state file.** Never saved, so every source stays where it was.
+- **The state file.** Never saved, so every source stays where it was. Only
+  [`STATE.github.json`](#files) is.
 - **Pub/Sub.** Messages it pulls are handed back for the next run. Those that a
   run would drop, such as one that no `include` rule matches, are acknowledged.
 - **Commands.** It runs each source's command once, as a run would, with
@@ -234,9 +235,9 @@ as [`botwatch.source_failed`](events.md#botwatchsource_failed),
   [the tokens](config.md#tokens) its sources need.
 - **Rate limits.** It uses the agent's tokens. A peek costs one call for each
   Slack conversation, one more for each watched or followed thread whose first
-  message is older than the conversation's newest 200, and about 8 for each pull request, 7 of which
-  count against GitHub's limit. For an agent with 30 pull requests, a peek every 5
-  minutes uses about half of that limit, so peek minutes apart, with `--idle`.
+  message is older than the conversation's newest 200, and about 8 for each pull request. Only
+  those for what has changed since the last run or peek count against GitHub's limit. With [a new
+  token](config.md#tokens) each time, 7 of the 8 do.
 
 It ignores any `delay`, writes no quiet reports, and doesn't use the
 [doorbell](config.md#doorbell), so it can't see what only a doorbell shows, such
@@ -553,6 +554,7 @@ Each source has:
 | `CONFIG` | [What to watch](config.md). Only `add`, `defaults` and `remove` write it. |
 | `STATE` | Where each source got to, which are broken, the events not yet acknowledged, and what the last wait wrote for whom, in YAML. Only a run or a wait writes it. |
 | `STATE.lock` | Marks the state file as in use, and by which process. Leave it there: it's meant to stay when nothing is running, and it's empty then. |
+| `STATE.github.json` | What the GitHub sources last read, so that the next run asks GitHub only for what has changed. It holds text from pull requests, so only you can read it. You can delete it at any time: the next run then reads each pull request in full. |
 | `STATE.0x` | A copy of a state file from botwatch 0.x, kept when a 1.0 run converts it. |
 
 - **Give each agent its own state file.** Two runs can't share one, nor can two waits.

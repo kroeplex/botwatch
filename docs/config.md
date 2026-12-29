@@ -421,8 +421,8 @@ read checks, and the source fails without them.
 | `exclude` | list | none | Events to skip, by the fields below. See [`exclude`](#exclude). |
 | `quiet_after` | duration | never | See [`quiet_after`](#quiet_after). |
 
-A poll that finds nothing new doesn't count against GitHub's hourly rate limit. It's
-still about eight requests, so don't poll every second.
+A poll that finds nothing new doesn't count against GitHub's hourly rate limit, a run's
+first included. It's still about eight requests, so don't poll every second.
 
 An `exclude` rule can set:
 
@@ -724,6 +724,9 @@ environment of whatever starts botwatch.
   expire. If the command prints the same token again, or the new one is refused too, the
   source [fails](events.md#botwatchsource_failed). GitHub gets a few more tries first,
   since it sometimes refuses a good token for a moment.
+- **Have it print the same token until that nearly expires.** GitHub counts a pull request that
+  hasn't changed against your rate limit once for each new token, as about seven requests. A
+  command that makes a new token each time has every run pay that.
 - **If you keep the token in a file,** it's best to renew it before it expires. A source
   that polls in between can fail, and is then read again only in the next run.
 - **When the command fails,** its sources are reported

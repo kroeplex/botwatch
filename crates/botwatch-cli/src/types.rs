@@ -3,6 +3,8 @@
 //! prints one, and each source read as its type reads it, for the editing commands and
 //! `show`.
 
+use std::path::Path;
+
 use anyhow::Context;
 use anyhow::ensure;
 use botwatch::command;
@@ -91,6 +93,12 @@ fn read_budget() -> anyhow::Result<Budget> {
 /// sources and token commands need. The doorbell's service is a run's to register, once
 /// its config sets one.
 pub fn registry() -> anyhow::Result<Registry> {
+    registry_beside(None)
+}
+
+/// The same source types, for a run or a peek on the state file at `state_path`, if it has
+/// one, beside which its GitHub sources keep what they last read.
+pub fn registry_beside(state_path: Option<&Path>) -> anyhow::Result<Registry> {
     let budget = read_budget()?;
 
     let github = GitHubType::new(
@@ -98,6 +106,11 @@ pub fn registry() -> anyhow::Result<Registry> {
         read_env(GITHUB_API_URL),
         budget,
     );
+
+    let github = match state_path {
+        Some(state_path) => github.caching_beside(state_path),
+        None => github,
+    };
 
     let slack = SlackType::web(
         read_env(SLACK_TOKEN).unwrap_or_default(),

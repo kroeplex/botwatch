@@ -239,7 +239,7 @@ pub async fn run(args: RunArgs) -> anyhow::Result<i32> {
         bail!("--ack needs --state, which holds what it acknowledges");
     }
 
-    let mut registry = types::registry()?;
+    let mut registry = types::registry_beside(args.state.as_deref())?;
 
     let config = registry
         .load(&args.config)

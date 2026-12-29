@@ -9,6 +9,30 @@
 
 ## [Unreleased]
 
+### What's new
+
+#### Start runs without spending GitHub's rate limit
+
+Each run used to read every pull request it watches in full once, as about seven requests
+that count against your hourly limit. Now a run or a peek asks only for what has changed since the
+last one, and GitHub doesn't count the rest. That matters most with many agents on one login,
+or with runs that are short. There's nothing to set up. [What it
+costs](docs/guide/sources/github.md#what-it-costs) has the details.
+
+### Deployment notes
+
+#### A new file beside the state file
+
+botwatch now writes `state.yaml.github.json` next to a `state.yaml` that has GitHub sources. It
+holds text from the pull requests, so keep it out of version control. It can be deleted at
+any time, and needn't be copied when you move an agent.
+
+#### Reuse GitHub tokens that a command prints
+
+If your [token command](docs/config.md#tokens) makes a new token each time it runs, have it print
+the same one until that nearly expires. GitHub counts each pull request in full once for every new
+token, so otherwise runs cost as much as before.
+
 ## <span id="1-0-0-beta-6" /> [1.0.0-beta.6](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.5...1.0.0-beta.6) - 2026-12-29
 
 ### Changes
