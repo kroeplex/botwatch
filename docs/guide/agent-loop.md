@@ -368,10 +368,10 @@ with the same `ack`.
 | `botwatch.source_quiet` | Nothing there for as long as [you asked](../config.md#quiet_after) | Remove the source, or keep it |
 | `slack.threads_dropped` | A busy channel had [too many threads to follow](watch-set.md#let-threads-come-and-go), so the quietest are no longer watched | Add any that the agent is still waiting on |
 
-`"wake": false` marks a line that wouldn't wake the agent by itself: a quiet report, a report
-of threads dropped, a failure that's too short or that the agent knows of, or a replay it has
-already been woken for. It's there to be read with the rest. Of these, the replay and the
-threads dropped do end a wait, but only at the `quiet_timeout`.
+`"wake": false` marks a line that's no reason to wake the agent at once: a quiet report, a
+report of threads dropped, a failure that's too short or that the agent knows of, or a replay
+it has already been woken for. It's there to be read with the rest. If nothing else comes, a
+replay or a report of threads dropped ends the wait at the `quiet_timeout`.
 
 **Keep to one agent per directory.** Two that share a state file, such as two sessions in
 one project, [take over from each other](delivery.md#one-run-at-a-time), and only the

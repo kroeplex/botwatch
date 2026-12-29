@@ -388,7 +388,8 @@ of whatever you missed.
 - **Let people call it into any thread.** It hears replies only in threads it
   watches. Put `follow_threads: {}` under the channel in `watch.yaml`, and it hears
   [every thread someone replies in](watch-set.md#let-threads-come-and-go). Then say in
-  `instructions.md` that in a thread it hasn't joined, only a mention is for it.
+  `instructions.md` that in a thread it hasn't joined, only a mention is for it. It needn't
+  add or remove threads any more, so take that out.
 - **Move it to a busier channel**, once you've read how to
   [keep wakes few](fewer-wakes.md). `say.sh` and `watch.yaml` name the channel.
 - **Leave it running** on a machine that stays awake, and decide whose requests it
