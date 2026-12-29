@@ -1,6 +1,7 @@
 //! Scripted sources that break and are mended over hours of virtual time, and a caller that
 //! runs botwatch on them again and again, carrying the state file from run to run. A test
-//! that uses them runs with the clock paused, so nothing sleeps for real.
+//! that uses them runs with the clock paused, so nothing sleeps for real, and starts no
+//! thread, so that it goes the same way each time, however busy the machine is.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -208,14 +209,6 @@ impl Write for Output {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
-    }
-}
-
-/// Waits, for real, until nothing but the test holds `shared`: until the thread it was given
-/// to is done.
-fn wait_for_sole<T>(shared: &Arc<T>) {
-    while Arc::strong_count(shared) > 1 {
-        std::thread::sleep(Duration::from_micros(20));
     }
 }
 
@@ -450,7 +443,7 @@ impl World {
     }
 
     /// What saves the state file, noting when each `seq` is issued, counting each save in
-    /// `saves` as it lands.
+    /// `saves` as it lands. The run hears of that on its next turn, at the same time.
     fn saver(&self, saves: watch::Sender<usize>) -> Saver {
         let state = Arc::clone(&self.state);
         let issued = Arc::clone(&self.issued);
@@ -460,22 +453,24 @@ impl World {
             let first = lock(&state).next_seq;
             let next = saving.next_seq.unwrap_or_default();
 
-            // Virtual time stands still while a save is on its way.
             for seq in first.unwrap_or(next.saturating_sub(100))..next {
                 lock(&issued).entry(seq).or_insert(started.elapsed());
             }
 
-            *lock(&state) = saving.clone();
+            *lock(&state) = saving;
             saves.send_modify(|count| *count += 1);
 
-            Ok(())
+            Box::pin(async {
+                tokio::task::yield_now().await;
+
+                Ok(())
+            })
         })
     }
 
     /// Runs botwatch once, as `call` says, and reads what it wrote.
     pub async fn run(&mut self, call: Call) -> Left {
         let output = Output::default();
-        let alive = Arc::new(());
         let (saves, mut landed) = watch::channel(0);
         let begun = Instant::now();
 
@@ -487,24 +482,13 @@ impl World {
             self.state()
         };
 
-        let saver = call.has_state_file.then(|| {
-            let mut save = self.saver(saves);
-            let alive = Arc::clone(&alive);
-
-            let saver: Saver = Box::new(move |state| {
-                let _alive = &alive;
-
-                save(state)
-            });
-
-            saver
-        });
+        let saver = call.has_state_file.then(|| self.saver(saves));
 
         let running = engine::drive(
             self.run_plan(call, &state),
             state,
             saver,
-            Writer::spawn(output.clone()),
+            Writer::inline(output.clone()),
             clock(self.started),
             CancellationToken::new(),
         );
@@ -537,10 +521,6 @@ impl World {
         };
 
         let lasted = begun.elapsed();
-
-        // A save in flight lands, and what was queued is written.
-        wait_for_sole(&alive);
-        wait_for_sole(&output.0);
 
         let text = String::from_utf8(lock(&output.0).clone()).expect("the output is UTF-8");
 

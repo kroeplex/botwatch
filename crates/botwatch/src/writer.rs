@@ -23,30 +23,27 @@ enum Item {
 /// Writes lines to an output from a thread of its own. Once a write fails, the rest are
 /// dropped, and [`Writer::drain`] says why.
 pub struct Writer {
-    sender: mpsc::Sender<Item>,
+    /// Queues an item for the thread, or in a test, takes it at once.
+    queue: Box<dyn Fn(Item) + Send + Sync>,
+
     failure: Arc<Mutex<Option<OutputError>>>,
 }
 
-/// Writes each line to `out` until the writer is dropped, keeping the first failure.
-fn write_lines<W: Write>(
-    mut out: W,
-    receiver: &mpsc::Receiver<Item>,
-    failure: &Mutex<Option<OutputError>>,
-) {
-    for item in receiver {
-        match item {
-            Item::Line(line) => {
-                let mut failure = failure.lock().unwrap_or_else(PoisonError::into_inner);
+/// Writes `item`'s line to `out`, keeping the first failure, or says that every line before it
+/// has been written.
+fn take<W: Write>(item: Item, out: &mut W, failure: &Mutex<Option<OutputError>>) {
+    match item {
+        Item::Line(line) => {
+            let mut failure = failure.lock().unwrap_or_else(PoisonError::into_inner);
 
-                if failure.is_none()
-                    && let Err(error) = out.write_all(line.as_bytes()).and_then(|()| out.flush())
-                {
-                    *failure = Some(OutputError(Arc::new(error)));
-                }
+            if failure.is_none()
+                && let Err(error) = out.write_all(line.as_bytes()).and_then(|()| out.flush())
+            {
+                *failure = Some(OutputError(Arc::new(error)));
             }
-            Item::Drained(drained) => {
-                let _ = drained.send(());
-            }
+        }
+        Item::Drained(drained) => {
+            let _ = drained.send(());
         }
     }
 }
@@ -54,33 +51,60 @@ fn write_lines<W: Write>(
 impl Writer {
     /// A writer to `out`, with its thread started. The thread ends once the writer is
     /// dropped and it has written what was queued; nothing waits for it.
-    pub fn spawn<W: Write + Send + 'static>(out: W) -> Self {
+    pub fn spawn<W: Write + Send + 'static>(mut out: W) -> Self {
         let (sender, receiver) = mpsc::channel();
         let failure = Arc::new(Mutex::new(None));
 
         let shared = Arc::clone(&failure);
         let spawned = std::thread::Builder::new()
             .name("botwatch-output".to_owned())
-            .spawn(move || write_lines(out, &receiver, &shared));
+            .spawn(move || {
+                for item in receiver {
+                    take(item, &mut out, &shared);
+                }
+            });
 
         if let Err(error) = spawned {
             *failure.lock().unwrap_or_else(PoisonError::into_inner) =
                 Some(OutputError(Arc::new(error)));
         }
 
-        Self { sender, failure }
+        Self {
+            queue: Box::new(move |item| {
+                let _ = sender.send(item);
+            }),
+            failure,
+        }
+    }
+
+    /// A writer that writes each line to `out` as it's queued, with no thread, for a test
+    /// whose clock is paused: such a clock runs on while something waits for a thread.
+    #[cfg(test)]
+    pub(crate) fn inline<W: Write + Send + 'static>(out: W) -> Self {
+        let out = Mutex::new(out);
+        let failure = Arc::new(Mutex::new(None));
+        let shared = Arc::clone(&failure);
+
+        Self {
+            queue: Box::new(move |item| {
+                let mut out = out.lock().unwrap_or_else(PoisonError::into_inner);
+
+                take(item, &mut *out, &shared);
+            }),
+            failure,
+        }
     }
 
     /// Queues `line`, which ends in a newline.
     pub fn write(&self, line: String) {
-        let _ = self.sender.send(Item::Line(line));
+        (self.queue)(Item::Line(line));
     }
 
     /// Waits until every line queued so far has been written, and says why a write failed,
     /// if one did.
     pub async fn drain(&self) -> Result<(), OutputError> {
         let (drained, waited) = oneshot::channel();
-        let _ = self.sender.send(Item::Drained(drained));
+        (self.queue)(Item::Drained(drained));
         let _ = waited.await;
 
         let failure = self

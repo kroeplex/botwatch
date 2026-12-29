@@ -11,6 +11,9 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use futures::FutureExt;
@@ -147,36 +150,35 @@ pub(crate) fn panic_message(payload: &(dyn Any + Send)) -> String {
     format!("panicked: {message}")
 }
 
-/// What a run saves its state file with, on a blocking thread: its store's `save`, or a
-/// test's stand-in.
-pub(crate) type Saver = Box<dyn FnMut(&StateFile) -> Result<(), StateError> + Send>;
+/// A save in flight. Once it's been polled, it lands even if it's dropped.
+pub(crate) type Saving = BoxFuture<'static, Result<(), RunError>>;
+
+/// What a run saves its state file with, one state at a time: its store, on a blocking
+/// thread, or a test's stand-in.
+pub(crate) type Saver = Box<dyn FnMut(StateFile) -> Saving + Send>;
 
 /// The local clock, or a test's stand-in, by which a source that breaks again may wake the
 /// caller again.
 pub(crate) type Clock = Box<dyn Fn() -> Time + Send>;
 
-/// A save in flight, which hands back its saver as it lands, unless it didn't finish.
-type Saving = BoxFuture<'static, (Option<Saver>, Result<(), RunError>)>;
+/// A saver that calls `save` on a blocking thread.
+fn save_on_thread(
+    save: impl FnMut(&StateFile) -> Result<(), StateError> + Send + 'static,
+) -> Saver {
+    let save = Arc::new(Mutex::new(save));
 
-/// Saves `state` with `saver`, on a blocking thread, or at once for a run without a state
-/// file.
-fn save(saver: Option<Saver>, state: StateFile) -> Saving {
-    Box::pin(async move {
-        match saver {
-            None => (None, Ok(())),
-            Some(mut saver) => {
-                let saving = tokio::task::spawn_blocking(move || {
-                    let saved = saver(&state);
+    Box::new(move |state| {
+        let save = Arc::clone(&save);
 
-                    (saver, saved)
-                });
+        Box::pin(async move {
+            let saving = tokio::task::spawn_blocking(move || {
+                let mut save = save.lock().unwrap_or_else(PoisonError::into_inner);
 
-                match saving.await {
-                    Ok((saver, saved)) => (Some(saver), saved.map_err(RunError::from)),
-                    Err(error) => (None, Err(RunError::from(error))),
-                }
-            }
-        }
+                save(&state)
+            });
+
+            Ok(saving.await??)
+        })
     })
 }
 
@@ -199,7 +201,7 @@ struct Ledger {
     loaded: StateFile,
     writer: Writer,
 
-    /// What it saves with, while no save is in flight, for a run with a state file.
+    /// What it saves with, for a run with a state file.
     saver: Option<Saver>,
 
     /// The save in flight, if any.
@@ -683,6 +685,16 @@ impl Ledger {
         self.saving.is_none() && self.queued.is_empty() && !self.is_unsaved
     }
 
+    /// Starts saving `state`, which a run without a state file has nowhere to save.
+    fn save(&mut self, state: StateFile) {
+        let saving: Saving = match &mut self.saver {
+            Some(saver) => saver(state),
+            None => Box::pin(futures::future::ready(Ok(()))),
+        };
+
+        self.saving = Some(saving);
+    }
+
     /// Starts saving the state as it stands, carrying what it has taken in, unless a save is
     /// in flight already or there's nothing new to save.
     fn start(&mut self) {
@@ -690,22 +702,21 @@ impl Ledger {
             let snapshot = self.snapshot();
 
             self.saved_failures.clone_from(&snapshot.failures);
-            self.saving = Some(save(self.saver.take(), snapshot));
+            self.save(snapshot);
             self.carried = std::mem::take(&mut self.queued);
             self.is_unsaved = false;
         }
     }
 
-    /// Waits for the save in flight to land, taking back its saver; with none in flight,
-    /// never. Dropped before then, it leaves the save in flight.
+    /// Waits for the save in flight to land; with none in flight, never. Dropped before then,
+    /// it leaves the save in flight.
     async fn landing(&mut self) -> Result<(), RunError> {
-        let (saver, saved) = match &mut self.saving {
+        let saved = match &mut self.saving {
             Some(saving) => saving.await,
             None => futures::future::pending().await,
         };
 
         self.saving = None;
-        self.saver = saver;
 
         saved
     }
@@ -876,7 +887,7 @@ impl Ledger {
             ..self.snapshot()
         };
 
-        self.saving = Some(save(self.saver.take(), state.clone()));
+        self.save(state.clone());
         self.landing().await?;
 
         Ok(state)
@@ -1138,7 +1149,7 @@ pub async fn run(
     writer: Writer,
     stop: CancellationToken,
 ) -> Result<Outcome, RunError> {
-    let saver = store.map(|mut store| -> Saver { Box::new(move |state| store.save(state)) });
+    let saver = store.map(|mut store| save_on_thread(move |state| store.save(state)));
 
     drive(run, state, saver, writer, Box::new(Time::now), stop).await
 }
@@ -1150,8 +1161,6 @@ mod tests {
     use std::collections::VecDeque;
     use std::io;
     use std::io::Write;
-    use std::sync::Arc;
-    use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::Ordering;
     use std::sync::mpsc;
@@ -1762,7 +1771,7 @@ mod tests {
             ..StateFile::default()
         };
         let (plan, _) = plan(vec![], false, Ack::Explicit);
-        let refusing: Saver = Box::new(|_state| {
+        let refusing = save_on_thread(|_state| {
             Err(StateError::Conflict {
                 path: "state.yaml".into(),
             })
@@ -1980,7 +1989,7 @@ mod tests {
         let kept = Arc::clone(&saved);
         let mut hold = Some(hold);
 
-        let saver: Saver = Box::new(move |state| {
+        let saver = save_on_thread(move |state| {
             if let Some(hold) = hold.take() {
                 hold();
             }
