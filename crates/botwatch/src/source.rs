@@ -80,6 +80,10 @@ pub enum Step<S, E> {
     /// that read makes.
     Up,
 
+    /// As [`Self::Up`], for a read that reached the source's service and left part of the source
+    /// unread, so that there's no telling yet whether all of it works.
+    Reached,
+
     /// A one-pass source has made its look.
     Done,
 }
@@ -192,10 +196,11 @@ pub trait Source: Send {
     /// Tells the source that the run has saved the update it last delivered.
     fn saved(&mut self);
 
-    /// Asks the source to say [`Step::Up`] at its first read that succeeds from `from` on. The
-    /// run asks it of a source that's broken, as far as it knows, since it would otherwise take
-    /// the source's next failure for the one it knows of; and of one that uses the network,
-    /// every few minutes, since that shows that the machine is online.
+    /// Asks the source to say [`Step::Up`], or [`Step::Reached`] while part of it is unread, at
+    /// its first read that succeeds from `from` on. The run asks it of a source that's broken,
+    /// as far as it knows, since it would otherwise take the source's next failure for the one
+    /// it knows of; and of one that uses the network, every few minutes, since that shows that
+    /// the machine is online.
     fn follow(&mut self, from: Instant);
 }
 
@@ -262,6 +267,7 @@ fn erase_step<S: Serialize, E: Serialize>(
         Step::Down(fault) => Step::Down(fault),
         Step::Failing(fault) => Step::Failing(fault),
         Step::Up => Step::Up,
+        Step::Reached => Step::Reached,
         Step::Done => Step::Done,
     };
 

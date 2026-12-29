@@ -24,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::Ack;
 use crate::delay::Delay;
 use crate::delay::Held;
+use crate::driver;
 use crate::driver::Driver;
 use crate::driver::Pacing;
 use crate::driver::PollError;
@@ -42,6 +43,7 @@ use crate::registry::Watched;
 use crate::service::Services;
 use crate::source;
 use crate::source::BoxSource;
+use crate::source::Fault;
 use crate::state::StateError;
 use crate::state::StateFile;
 use crate::time::Time;
@@ -86,6 +88,13 @@ pub enum Condition {
 
     /// The poll fails the source, as this says.
     Failed(String),
+
+    /// Each poll succeeds, and leaves part of the source unread.
+    PartUnread,
+
+    /// Each poll succeeds, but for part of the source, whose own service can't be connected
+    /// to, as this says.
+    PartUnreachable(String),
 }
 
 /// How a source is read.
@@ -183,7 +192,7 @@ impl Poller for Script {
         }
 
         match content.condition {
-            Condition::Works => Ok(Polled {
+            Condition::Works | Condition::PartUnread | Condition::PartUnreachable(_) => Ok(Polled {
                 state: Seen {
                     seen: content.happened,
                     held_since: None,
@@ -200,6 +209,16 @@ impl Poller for Script {
                 Err(PollError::Refused(error.into()))
             }
             Condition::Failed(error) => Err(PollError::Fatal(error.into())),
+        }
+    }
+
+    fn condition(&self) -> driver::Condition {
+        match &lock(&self.0).condition {
+            Condition::PartUnread => driver::Condition::Unknown,
+            Condition::PartUnreachable(error) => {
+                driver::Condition::Down(Fault::new(error.clone(), Reach::Unconnected))
+            }
+            _ => driver::Condition::Working,
         }
     }
 }

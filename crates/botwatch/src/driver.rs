@@ -62,7 +62,8 @@ pub enum Condition {
     /// Part of what it watches hasn't been read yet in this run.
     Unknown,
 
-    /// An API it reads is down for part of what it watches: a call's retries ran out.
+    /// An API it reads is down for part of what it watches: a call's retries ran out, however
+    /// far it got. The poll itself reached its service.
     Down(Fault),
 }
 
@@ -303,11 +304,10 @@ pub struct Driver<P: Poller> {
     phase: Phase,
     failures: Failures,
 
-    /// From when the run is owed word of its next poll that finds that it works, if it is.
+    /// From when the run is owed word of its next poll that succeeds, if it is.
     followed_from: Option<Instant>,
 
-    /// What the last poll makes, to deliver next, after a step that says whether the source
-    /// works.
+    /// What the last poll makes, to deliver next, after a step that says how the source is.
     ready: Option<DriverUpdate<P>>,
 
     /// What the poller does to the sources beside it, to go with the next update.
@@ -433,6 +433,22 @@ impl<P: Poller> Driver<P> {
         Step::Update(update)
     }
 
+    /// The step a poll that succeeded makes: `word` of it, if the run is owed that, with
+    /// `update`, if any, to come next, or else that at once.
+    fn deliver_after(
+        &mut self,
+        word: DriverStep<P>,
+        update: Option<DriverUpdate<P>>,
+    ) -> Option<DriverStep<P>> {
+        if self.take_followed() {
+            self.ready = update;
+
+            Some(word)
+        } else {
+            update.map(|update| self.deliver(update))
+        }
+    }
+
     /// Whether the run is owed word of a poll that has just succeeded, which it's then given.
     fn take_followed(&mut self) -> bool {
         self.followed_from
@@ -462,8 +478,8 @@ impl<P: Poller> Driver<P> {
     }
 
     /// The step a poll's outcome makes, if any: how it failed, or its update, after word that
-    /// the source works if the run follows it, or that part of it is down. In one-pass mode any
-    /// failure but an outage fails the source.
+    /// the source works, or that its service was reached, if the run follows it, or that part
+    /// of it is down. In one-pass mode any failure but an outage fails the source.
     fn step_after(
         &mut self,
         polled: Result<Option<DriverUpdate<P>>, PollError>,
@@ -472,19 +488,16 @@ impl<P: Poller> Driver<P> {
             (Ok(update), Condition::Working) => {
                 self.failures = Failures::default();
 
-                let step = if self.take_followed() {
-                    self.ready = update;
-
-                    Some(Step::Up)
-                } else {
-                    update.map(|update| self.deliver(update))
-                };
-
-                Ok(step)
+                Ok(self.deliver_after(Step::Up, update))
             }
-            (Ok(update), Condition::Unknown) => Ok(update.map(|update| self.deliver(update))),
+            (Ok(update), Condition::Unknown) => Ok(self.deliver_after(Step::Reached, update)),
             (Ok(update), Condition::Down(fault)) => {
                 self.ready = update;
+
+                let fault = Fault {
+                    reach: Reach::Reached,
+                    ..fault
+                };
 
                 Ok(Some(self.failures.note(fault, true)))
             }
@@ -1237,7 +1250,12 @@ mod tests {
     async fn next_delivers_what_it_finds_while_part_of_its_source_is_down() {
         let fault = Failure::Down.fault();
         let mut driver = driver(vec![Ok(1), Ok(1), Ok(1)], Duration::ZERO, false);
-        driver.poller.condition = Condition::Down(fault.clone());
+
+        // The part couldn't be connected to, unlike what the poll itself read.
+        driver.poller.condition = Condition::Down(Fault {
+            reach: Reach::Unconnected,
+            ..fault.clone()
+        });
         driver.follow(Instant::now());
         next_update(&mut driver).await;
 
@@ -1264,12 +1282,14 @@ mod tests {
         driver.follow(Instant::now());
         next_update(&mut driver).await;
 
-        let found = next_step(&mut driver).await;
-        driver.saved();
+        let reached = driver.next().await.unwrap();
+        let found = next_update(&mut driver).await;
+        driver.follow(Instant::now());
         driver.poller.condition = Condition::Working;
         let up = driver.next().await.unwrap();
 
-        assert!(matches!(found, Step::Update(update) if update.events == vec![0]));
+        assert_eq!(reached, Step::Reached);
+        assert_eq!(found.events, vec![0]);
         assert_eq!(up, Step::Up);
     }
 

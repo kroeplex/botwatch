@@ -93,10 +93,12 @@ pub trait Source: Send {
   on the network, and whether it's an outage that another source reports.
 - **Followed.** A read that succeeds and finds nothing is silent, unless the run
   follows the source: `follow` asks it to say `Up` for the first read that
-  succeeds from a given time on, or for a source with parts, once all of them
-  have been read. The run asks that at once of a source that's
-  broken, as far as it knows, and every few minutes of one that uses the network
-  ([when a failure is news](#when-a-failure-is-news)).
+  succeeds from a given time on. While part of the source is still unread, it
+  says `Reached` instead: its service answered, which ends no outage. The run
+  asks at once of a source that's broken, as far as it knows, and every few
+  minutes of one that uses the network
+  ([when a failure is news](#when-a-failure-is-news)). Being asked makes no
+  source read any sooner.
 - **One pass.** Built for a [peek](#peek), a source makes its opening poll
   from its state, delivers an update if the poll found anything, and is then
   done.
@@ -126,8 +128,10 @@ fail, and that one succeeded, if the run follows the source.
   top level's leaves the [threads it follows](#following-threads). The poller's
   `condition` says so: `Working`; `Unknown`, while a part hasn't been read yet
   in the run; or `Down`, with the outage of a part. The driver delivers what the
-  poll found either way. It ends an outage, or says `Up`, only at `Working`, and
-  at `Down` reports as after a failed poll.
+  poll found either way. It ends an outage, or says `Up`, only at `Working`. At
+  `Unknown`, it says `Reached` in its place. At `Down`, it reports as after a
+  failed poll that reached its service, since this one did, however far the
+  part's own read got.
 - **Progress** a poll makes without events, such as past records no rule
   matches, is saved as a checkpoint at once, or for a file, at most once a
   minute (`checkpoint_interval`). A poll that changes nothing delivers
@@ -584,7 +588,9 @@ nor does one in a peek, whose exit status covers it.
   - **To hear of reads that succeed,** a run
     [follows](#sources-updates-and-events) each source that uses the network:
     until it has reached its service, and then again from 5 minutes after each
-    such read, so that a source that goes on working goes on showing it.
+    such read, so that a source that goes on working goes on showing it. A
+    source that's only partly read shows it too, with `Reached` or with the
+    outage of a part, though it doesn't count as working.
   - **A client gives up on connecting** after 10s (`http.rs`), sooner than on an
     answer. Otherwise a network that drops every packet would look like a service
     that doesn't answer.
@@ -1151,7 +1157,9 @@ the poller.
   meanwhile. Its `condition` is `Down` while the last read of any thread it
   follows, or the last check, met an outage. It's `Unknown` until each has been
   read in the run, so a run too short to read them doesn't end an outage that an
-  earlier one found. A thread that's dropped takes its outage with it.
+  earlier one found. Either way, each time the page is read shows that the
+  [machine is online](#when-a-failure-is-news), even if the threads' own calls
+  can't connect. A thread that's dropped takes its outage with it.
 
 ## The doorbell
 

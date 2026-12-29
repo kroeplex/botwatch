@@ -2028,7 +2028,7 @@ mod tests {
         next_update(&mut source).await.unwrap();
         let posted = testing::ago(5);
         fake.post(posted, None, USER, "tea?");
-        fake.take_replies_down(true);
+        fake.answer_replies(Answers::Down);
         fake.take_calls();
 
         let started = Instant::now();
@@ -2051,7 +2051,7 @@ mod tests {
         fake.post(seeded, Some(thread_ts), USER, "on it");
         fake.post(testing::ago(400), None, USER, "lunch?");
         fake.post(read, None, USER, "coffee?");
-        fake.take_replies_down(true);
+        fake.answer_replies(Answers::Down);
         let mut source = source(
             watch(&client, None, discovering(&[], &[(thread_ts, seeded)])),
             Some(SlackState::after(read)),
@@ -2500,7 +2500,7 @@ mod tests {
         for thread_ts in &threads[..3] {
             fake.answer_thread(*thread_ts, Answers::Down);
         }
-        fake.take_replies_down(true);
+        fake.answer_replies(Answers::Down);
         let mut source = source(
             watch(&client, None, discovering(&[], &seeds)),
             Some(SlackState::after(newest)),
@@ -2512,7 +2512,11 @@ mod tests {
         let started = Instant::now();
 
         while started.elapsed() < Duration::from_secs(600) && found.len() < 3 {
-            fake.take_replies_down(started.elapsed() < Duration::from_secs(120));
+            fake.answer_replies(if started.elapsed() < Duration::from_secs(120) {
+                Answers::Down
+            } else {
+                Answers::Usual
+            });
 
             if let Ok(Step::Update(update)) = source.next().await {
                 source.saved();
@@ -2522,6 +2526,61 @@ mod tests {
 
         assert_eq!(found, threads[3..].iter().copied().collect());
         assert!(started.elapsed() < Duration::from_secs(240));
+    }
+
+    /// The answer about the channel's one thread doesn't come in all this time. The channel is
+    /// asked to say so again as a run asks a source that works: 5 minutes after it last did.
+    #[tokio::test(start_paused = true)]
+    async fn next_says_it_reached_slack_while_a_thread_is_unread_without_another_call() {
+        let mut calls = Vec::new();
+        let mut said_at = Vec::new();
+
+        for is_asked in [false, true] {
+            let (fake, client) = fake(2);
+            let (seeds, newest) = leave_page(&fake, 1);
+            fake.answer_thread(seeds[0].0, Answers::Late(2 * NOTHING_FOR));
+            let mut source = source(
+                watch(&client, None, discovering(&[], &seeds)),
+                Some(SlackState::after(newest)),
+            );
+            next_update(&mut source).await.unwrap();
+            let started = Instant::now();
+
+            let watching = async {
+                let mut from = started;
+
+                loop {
+                    if is_asked {
+                        source.follow(from);
+                    }
+
+                    match source.next().await.unwrap() {
+                        Step::Update(_) => source.saved(),
+                        step => {
+                            assert_eq!(step, Step::Reached);
+
+                            said_at.push(started.elapsed());
+                            from = Instant::now() + Duration::from_secs(300);
+                        }
+                    }
+                }
+            };
+
+            let ended = tokio::time::timeout(NOTHING_FOR, watching).await;
+
+            assert!(ended.is_err());
+            calls.push(methods(&fake.take_calls()));
+        }
+
+        let gaps: Vec<Duration> = said_at.windows(2).map(|pair| pair[1] - pair[0]).collect();
+
+        assert!(said_at[0] < Duration::from_secs(60), "{said_at:?}");
+        assert!(gaps.len() >= 8, "{said_at:?}");
+        assert!(
+            gaps.iter().all(|gap| *gap <= Duration::from_secs(400)),
+            "{said_at:?}"
+        );
+        assert_eq!(calls[0], calls[1]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -2602,7 +2661,7 @@ mod tests {
     async fn count_polls_in_an_outage(is_following: bool) -> usize {
         let (fake, client) = fake(2);
         let (seeds, newest) = leave_page(&fake, 1);
-        fake.take_replies_down(true);
+        fake.answer_replies(Answers::Down);
         let following = Arc::new(Following::new(&FollowThreads::default(), None));
         let mut source = source(
             Watch {

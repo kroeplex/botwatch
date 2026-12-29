@@ -11,7 +11,7 @@
 //!
 //! Beside it, what no number of threads changes: how soon the channel's own messages are
 //! written, that the liveliest threads stay followed, and that an outage of the threads is told
-//! once.
+//! once, or if the caller doesn't acknowledge it, again.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -330,9 +330,9 @@ impl Channel {
                 self.slack.fail(0);
             }
             Trouble::RepliesDown { lasts } => {
-                self.slack.take_replies_down(true);
+                self.slack.answer_replies(Answers::Down);
                 tokio::time::sleep(lasts).await;
-                self.slack.take_replies_down(false);
+                self.slack.answer_replies(Answers::Usual);
             }
             Trouble::Refused { thread_ts, lasts } => {
                 self.slack.answer_thread(thread_ts, Answers::Refused);
@@ -1102,10 +1102,11 @@ async fn run_keeps_following_the_liveliest_threads_however_their_answers_come() 
     check_liveliest_stay(100, Duration::from_secs(10)).await;
 }
 
-/// Runs botwatch while Slack's replies are down for an hour and the channel's page isn't, on a
-/// thread that has left the page, followed if `is_followed`, or else waiting for a check.
-/// Checks that the outage is told as any source's is, while the channel's messages come.
-async fn check_outage(is_followed: bool) {
+/// Runs botwatch while Slack's replies fail for an hour, as `answers` says, and the channel's
+/// page doesn't, on a thread that has left the page, followed if `is_followed`, or else waiting
+/// for a check. Checks that the outage is told as any source's is, while the channel's messages
+/// come.
+async fn check_outage(is_followed: bool, answers: Answers) {
     let mut backlog = Backlog::new(1, is_followed);
     let key = slack::key(CONVERSATION, None);
     let apart = 5 * MINUTE;
@@ -1122,7 +1123,7 @@ async fn check_outage(is_followed: bool) {
         state.failures.get(&key).is_some_and(Failure::is_broken)
     };
 
-    backlog.channel.slack.take_replies_down(true);
+    backlog.channel.slack.answer_replies(answers);
     let mut runs = backlog
         .run_until(call, apart, |_runs, now| now > 60 * MINUTE)
         .await;
@@ -1160,7 +1161,7 @@ async fn check_outage(is_followed: bool) {
     assert!(was_broken);
     backlog.check_prompt(&runs, apart);
 
-    backlog.channel.slack.take_replies_down(false);
+    backlog.channel.slack.answer_replies(Answers::Usual);
     runs.push(
         run_once(
             &mut backlog.runner,
@@ -1185,6 +1186,72 @@ async fn check_outage(is_followed: bool) {
 
 #[tokio::test(start_paused = true)]
 async fn run_tells_once_of_an_outage_of_a_channels_threads_while_its_own_messages_come() {
-    check_outage(true).await;
-    check_outage(false).await;
+    for answers in [Answers::Down, Answers::Unreachable] {
+        check_outage(true, answers).await;
+        check_outage(false, answers).await;
+    }
+}
+
+/// Runs botwatch until the outage of a thread's replies is news, and then again and again, by a
+/// caller that first doesn't acknowledge it, then does. The thread is followed if `is_followed`,
+/// or else waiting for a check.
+async fn check_outage_repeats(is_followed: bool) {
+    let mut backlog = Backlog::new(1, is_followed);
+    let key = slack::key(CONVERSATION, None);
+
+    let acking = Call {
+        quiet_timeout: 40 * MINUTE,
+        linger: MINUTE / 2,
+        ..Call::default()
+    };
+    let unacked = Call {
+        is_acking: false,
+        ..acking
+    };
+
+    backlog.channel.slack.answer_replies(Answers::Down);
+
+    let mut told = Vec::new();
+
+    // The first run ends early, for what's new on the channel's page.
+    for call in [acking, acking, unacked, unacked, acking] {
+        let left = run_once(
+            &mut backlog.runner,
+            &backlog.channel,
+            &backlog.settings,
+            call,
+        )
+        .await;
+
+        let downs: Vec<(bool, bool)> = left
+            .records
+            .iter()
+            .filter(|record| record.event["type"] == record::SOURCE_DOWN)
+            .map(|record| {
+                assert_eq!(record.source, key);
+
+                (record.replay, record.wake)
+            })
+            .collect();
+
+        told.push(downs);
+    }
+
+    // It's found, and then news. Until it's acknowledged, it's told again, as news once.
+    assert_eq!(
+        told,
+        [
+            vec![],
+            vec![(false, false), (false, true)],
+            vec![(true, true)],
+            vec![(true, false)],
+            vec![(false, false)],
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_repeats_an_outage_of_a_channels_threads_that_was_never_acknowledged() {
+    check_outage_repeats(true).await;
+    check_outage_repeats(false).await;
 }

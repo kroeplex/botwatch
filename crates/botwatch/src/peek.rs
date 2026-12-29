@@ -266,7 +266,7 @@ fn handle(look: &mut Look, key: &str, mut source: BoxSource, step: engine::StepR
 
             Rest::of(source)
         }
-        Ok(Ok(Step::Failing(_) | Step::Up)) => Rest::of(source),
+        Ok(Ok(Step::Failing(_) | Step::Up | Step::Reached)) => Rest::of(source),
         Ok(Ok(Step::Done)) => Rest::default(),
         Ok(Err(error)) => {
             match unchecked_reason(&error) {

@@ -70,6 +70,9 @@ pub enum Answers {
     /// As Slack being down for them does.
     Down,
 
+    /// As Slack that can't be connected to for them does.
+    Unreachable,
+
     /// With an error that's neither an outage nor says that the thread is gone.
     Refused,
 }
@@ -89,8 +92,8 @@ struct Conversation {
     /// How many more calls fail as Slack being down does.
     failing: usize,
 
-    /// Whether every call for replies fails so.
-    are_replies_down: bool,
+    /// How every call for replies is answered, if not as its thread's are.
+    all_replies: Option<Answers>,
 
     /// How the calls for a thread's replies are answered, by its first message's `ts`, if not
     /// as usual.
@@ -273,13 +276,12 @@ impl Conversation {
     /// How a call for the replies of `thread_ts` is answered, or one for the history without
     /// it.
     fn answers(&self, thread_ts: Option<Ts>) -> Answers {
-        let own = thread_ts.and_then(|thread_ts| self.threads.get(&thread_ts).copied());
-
-        if thread_ts.is_some() && self.are_replies_down {
-            Answers::Down
-        } else {
-            own.unwrap_or(Answers::Usual)
-        }
+        thread_ts
+            .and_then(|thread_ts| {
+                self.all_replies
+                    .or_else(|| self.threads.get(&thread_ts).copied())
+            })
+            .unwrap_or(Answers::Usual)
     }
 
     /// How long a call of `method` made now waits before it's answered, or before it tries
@@ -323,14 +325,22 @@ impl Conversation {
         let first = thread_ts.and_then(|thread_ts| self.first_message(thread_ts));
         let answers = self.answers(thread_ts);
 
-        if self.failing > 0 || answers == Answers::Down {
+        let is_unreachable = answers == Answers::Unreachable;
+
+        if self.failing > 0 || is_unreachable || answers == Answers::Down {
             self.failing = self.failing.saturating_sub(1);
+
+            let (reason, reach) = if is_unreachable {
+                ("connection refused", Reach::Unconnected)
+            } else {
+                ("HTTP 503", Reach::Reached)
+            };
 
             Err(SlackError::Http {
                 method: method.as_str(),
                 error: HttpError::OutOfRetries {
-                    reason: "HTTP 503".to_owned(),
-                    reach: Reach::Reached,
+                    reason: reason.to_owned(),
+                    reach,
                 },
             })
         } else if params.get("channel").map(String::as_str) != Some(CONVERSATION) {
@@ -415,9 +425,10 @@ impl FakeSlack {
         self.conversation().failing = calls;
     }
 
-    /// Fails every call for replies from now on, or none.
-    pub fn take_replies_down(&self, are_down: bool) {
-        self.conversation().are_replies_down = are_down;
+    /// Answers every call for replies as `answers` says from now on, or if that's as usual, as
+    /// its thread's are.
+    pub fn answer_replies(&self, answers: Answers) {
+        self.conversation().all_replies = Some(answers).filter(|all| *all != Answers::Usual);
     }
 
     /// Answers calls for the replies of `thread_ts` as `answers` says from now on.
@@ -458,7 +469,7 @@ impl SlackApi for FakeSlack {
 
             let answers = self.conversation().answers(thread_ts);
 
-            if answers == Answers::Down {
+            if matches!(answers, Answers::Down | Answers::Unreachable) {
                 tokio::time::sleep(RETRYING_FOR).await;
             }
 

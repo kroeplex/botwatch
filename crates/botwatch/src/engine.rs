@@ -987,6 +987,11 @@ fn take(
 
             vec![(key, source)]
         }
+        Ok(Ok(Step::Reached)) => {
+            ledger.network.note(&key, Reach::Reached, Instant::now());
+
+            vec![(key, source)]
+        }
         Ok(Ok(Step::Done)) => Vec::new(),
         Ok(Err(error)) => {
             let message = source::chain(&error);
