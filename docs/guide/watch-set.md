@@ -167,7 +167,8 @@ sources:
 Here, the agent starts whatever it posts with `[op k4m2p]`, and the second rule keeps its own
 replies from waking it. If it has a Slack account of its own, use `user: U0123BOT` in both
 places instead. There's nothing to add after a post, and nothing to remove once its thread
-is done.
+is done. Since most updates never get an answer, that beats giving each post a source of its
+own.
 
 **A late answer can be missed.** Without a [doorbell](sources/slack.md#the-doorbell), once a
 post has left the channel's newest 200 messages, the agent doesn't hear the first reply to
