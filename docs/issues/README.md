@@ -7,6 +7,7 @@ Conventions and how to write a good issue: **[the shared issue tracker guide](ht
 
 | # | Title | Kind | Status |
 |---|---|---|---|
+| [0034](0034.md) | Have a running wait move to a new version by itself | RFC | Open |
 | [0033](0033.md) | Keep GitHub's ETags across runs | RFC | Resolved |
 | [0032](0032.md) | Wait until there's something to read, with `botwatch wait` | Enhancement | Resolved |
 | [0031](0031.md) | Follow a Slack channel's threads | Enhancement | Resolved |
