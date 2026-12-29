@@ -64,6 +64,10 @@ To match a rule, an event must match every field in it, and one matching rule is
 enough. So the second Slack rule drops the deploy bot's posts about staging, but
 not its posts about production, nor a colleague's question about staging.
 
+If your Slack source [follows threads](watch-set.md#let-threads-come-and-go), its `exclude`
+rules apply to the replies there too. A rule under `follow_threads.exclude` skips whole
+threads, by their first message.
+
 `include` combines the same way. This keeps an agent's finished turns, and any
 error:
 
@@ -294,12 +298,15 @@ On a Mac, `timeout` comes with `brew install coreutils`.
 ## Stop watching what's gone quiet
 
 A quiet source doesn't wake anyone, but it still costs API calls, and a finished
-thread can come back with something you've stopped caring about. With
-`quiet_after`, botwatch points out the ones to drop:
+thread can come back with something you've stopped caring about. Threads that botwatch
+[follows by itself](watch-set.md#let-threads-come-and-go) are dropped by themselves too.
+For the threads and pull requests in your config, set `quiet_after`, and botwatch points
+out the ones to drop:
 
 ```yaml
 defaults:
   slack: {quiet_after: 3d}
+  github: {quiet_after: 3d}
 ```
 
 The report never ends the wait. It comes along with the next wake, and the

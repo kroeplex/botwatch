@@ -19,13 +19,21 @@ script around botwatch for that. It also:
 
 - **leaves a wait alone if the agent already has one.** A second one exits at once with
   status 3. If another session starts one, that takes over.
-- **notices a changed config,** so a thread that the agent adds is watched at once.
+- **notices a changed config,** so a thread that the agent adds is watched within seconds.
 - **remembers what it printed.** With `--ack last`, the agent acknowledges that without
   keeping track of a number. A new session is shown again what the old one may not have read.
 - **ends with its agent,** so a crashed session leaves nothing waiting.
 
 [Connect your agent](docs/guide/agent-loop.md) has new, shorter instructions to give your
 agent, and [the reference](docs/cli.md#wait) has the options and exit statuses.
+
+#### Follow a Slack channel's threads
+
+With `follow_threads` on a Slack channel, your agent hears the replies in its threads
+without adding each one. botwatch starts watching a thread when someone replies in it, and
+stops when it's gone quiet. Use it wherever your agent added every thread it was told of.
+[Let threads come and go](docs/guide/watch-set.md#let-threads-come-and-go) shows how to set
+it up, and when to have the agent choose its threads instead.
 
 ### Deployment notes
 
@@ -48,13 +56,38 @@ exits 143, so tell the agent beforehand. The new status 3 means that another wai
 and none should be started. Unlike `wait.sh`, a wait doesn't wake the agent for a
 `botwatch.doorbell_failed`: Slack is polled meanwhile, and stderr has the reason.
 
-#### Going back to an earlier 1.0 beta after using `botwatch wait`
+#### Moving from `discover_threads` to `follow_threads`
 
-Once a wait has had something to read, the state file has a `waited` field, which earlier
-versions refuse with exit status 2. To go back, stop the wait, and delete `waited` and
-everything under it from the state file. That loses no events. Go back to your old script
-too, since earlier versions have no `wait`. To go back further than 1.0.0-beta.5, also see
-[its notes](#1-0-0-beta-5).
+Nothing changes unless you ask for it. If your agent answers each `slack.thread_active` by
+adding the thread, botwatch can now do that:
+
+1. Have your agent deal with every `slack.thread_active` that it's been told of, as it does
+   now, and acknowledge them. botwatch follows a thread from its next reply on, so it never
+   prints the replies that such an event stood for.
+2. In the config, replace `discover_threads: true` with `follow_threads: {}` on the channel's
+   source. The two can't be used together. If `discover_threads` is under `defaults`, it can
+   stay there for your other channels.
+3. In your agent's instructions, take out what to do about `slack.thread_active`, and about
+   `botwatch.source_quiet` for a thread. Take out adding a thread before replying in it, too,
+   if you exclude the agent's own messages. Add what to do about
+   [`slack.threads_dropped`](docs/guide/watch-set.md#let-threads-come-and-go).
+4. Threads already in the config stay there, with their own settings. To have botwatch look
+   after those too, remove them with `botwatch remove`. It then follows them from where they
+   were, apart from any that have been quiet for a week. But of the threads older than the
+   channel's newest 200 messages, it follows only ten at once. If you have more of those, raise
+   [`limit`](docs/config.md#follow_threads) first, or leave them in the config.
+
+#### Going back to an earlier 1.0 beta
+
+Stop the wait first. Earlier versions have no `botwatch wait`, so go back to your old script
+too. Then undo what they refuse, with exit status 2:
+
+- **`waited` in the state file.** It's there once a wait has had something to read. Delete it
+  and everything under it. That loses no events.
+- **`follow_threads` in the config.** Take it out. The threads that botwatch followed are then
+  no longer watched, but events you haven't acknowledged are kept.
+
+The notes for [1.0.0-beta.5](#1-0-0-beta-5) say what else to undo before going back beyond it.
 
 ## <span id="1-0-0-beta-5" /> [1.0.0-beta.5](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.4...1.0.0-beta.5) - 2026-12-28
 

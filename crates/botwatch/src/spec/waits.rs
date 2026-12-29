@@ -20,7 +20,7 @@ use crate::health::testing::World;
 use crate::process::Process;
 use crate::record;
 use crate::record::Record;
-use crate::spec::failures::Chance;
+use crate::spec::chance::Chance;
 use crate::spec::failures::KEYS;
 use crate::spec::failures::choose_condition;
 use crate::spec::failures::choose_reading;
@@ -205,7 +205,7 @@ async fn wait(world: &mut World, script: &Script, owner: &Process) -> Printed {
     let mut records = Vec::new();
     let mut is_killed = false;
 
-    world.read = world.state().last_for(owner).unwrap_or_default();
+    world.runner.read = world.state().last_for(owner).unwrap_or_default();
 
     for (number, turn) in script.turns.iter().enumerate() {
         // A cut round would last long past the cut.
@@ -251,8 +251,8 @@ async fn wait(world: &mut World, script: &Script, owner: &Process) -> Printed {
     }
 }
 
-/// Whether the guide's `wait.sh` gives the agent `record`, rather than keeping it back: not that
-/// a source is broken, unless that's news, or hasn't been acknowledged.
+/// Whether a caller's loop gives the agent `record`, rather than keeping it back: not that a
+/// source is broken, unless that's news, or hasn't been acknowledged.
 fn is_given(record: &Record) -> bool {
     record.wake || record.replay || !record::is_failure(&record.event)
 }
@@ -263,7 +263,7 @@ async fn run_loop(world: &mut World, script: &Script, read: u64) -> Printed {
     let mut records: Vec<Record> = Vec::new();
     let mut is_killed = false;
 
-    world.read = read;
+    world.runner.read = read;
 
     for (number, turn) in script.turns.iter().enumerate() {
         plan_changes(world, turn);
@@ -377,7 +377,7 @@ async fn catch_up(world: &mut World, owner: &Process, read: &mut BTreeSet<(Strin
 /// Runs the case of `seed`, and returns how many waits ended with something to read, and how
 /// many failures they were spared.
 async fn check_case(seed: u64) -> (usize, usize) {
-    let mut chance = Chance(seed);
+    let mut chance = Chance::new(seed);
     let sources: [(&str, Reading); 3] = KEYS.map(|key| (key, choose_reading(&mut chance, key)));
     let mut numbers = BTreeMap::new();
 

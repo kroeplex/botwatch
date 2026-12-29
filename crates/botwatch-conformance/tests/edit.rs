@@ -110,6 +110,42 @@ fn add_writes_start_after_as_the_type_its_source_needs() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn add_keeps_follow_threads_and_refuses_discovery_beside_it() {
+    Harness::test(|harness| {
+        let follow_threads = serde_json::json!({
+            "limit": 5,
+            "exclude": [{"user": "U0STANDUP"}],
+        });
+        harness.configure(&serde_json::json!({
+            "sources": [{
+                "type": "slack",
+                "conversation": "C0123456789",
+                "follow_threads": follow_threads,
+            }],
+        }));
+
+        let updated = add(harness, "slack C0123456789 --poll-interval 1m");
+        let refused = add(harness, "slack C0123456789 --discover-threads");
+
+        assert_eq!(outcomes(&updated), [("updated", "slack:C0123456789")]);
+        refused.assert_code(2);
+        assert!(refused.stderr.contains("follow_threads"));
+        assert_eq!(
+            harness.yaml(CONFIG),
+            serde_json::json!({
+                "sources": [{
+                    "type": "slack",
+                    "conversation": "C0123456789",
+                    "poll_interval": "1m",
+                    "follow_threads": follow_threads,
+                }],
+            }),
+        );
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn add_updates_a_source_already_watched_keeping_the_settings_not_given() {
     Harness::test(|harness| {
         let key = harness.file_key("log.jsonl");

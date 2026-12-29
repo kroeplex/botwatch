@@ -847,15 +847,17 @@ mod tests {
         assert!(waited <= 12 * MINUTE);
     }
 
-    /// The other service is reached, whatever it answers, so the machine is online. It has
-    /// nothing new, and is read as often as a source is by default, or as seldom as while a
-    /// doorbell rings for it, or less.
+    /// The other service is reached, whatever it answers, and however much of its source is
+    /// still unread, so the machine is online. It has nothing new, and is read as often as a
+    /// source is by default, or as seldom as while a doorbell rings for it, or less.
     #[tokio::test(start_paused = true)]
     async fn run_wakes_the_caller_for_a_service_it_cannot_connect_to_while_online() {
         for (condition, poll_interval) in [
             (Condition::Works, MINUTE),
             (Condition::Works, 5 * MINUTE),
             (Condition::Works, 12 * MINUTE),
+            (Condition::PartUnread, MINUTE),
+            (Condition::PartUnread, 12 * MINUTE),
             (Condition::Down("HTTP 503".to_owned()), MINUTE),
         ] {
             let mut world = World::reading(&[(KEY, SERVICE), (OTHER, polled_every(poll_interval))]);
@@ -876,6 +878,22 @@ mod tests {
                 "{condition:?}, {poll_interval:?}: {waited:?}"
             );
         }
+    }
+
+    /// The source's own service goes on answering, so the machine is online.
+    #[tokio::test(start_paused = true)]
+    async fn run_wakes_the_caller_for_part_of_a_source_that_it_cannot_connect_to() {
+        let mut world = World::reading(&[(KEY, SERVICE)]);
+        let error = "connection refused".to_owned();
+        world.set(KEY, Condition::PartUnreachable(error));
+
+        let (left, _earlier, waited) = run_until_woken(&mut world, waiting(20 * MINUTE)).await;
+
+        assert!(
+            left.failures()
+                .contains(&(KEY, record::SOURCE_DOWN, true, "connection refused"))
+        );
+        assert!(is_soon_after(30 * MINUTE, waited), "{waited:?}");
     }
 
     /// The service that refused the other source shows, at the start of each run, that the

@@ -46,9 +46,11 @@ use crate::slack::SlackType;
 use crate::slack::api::SlackApi;
 use crate::slack::testing::FakeSlack;
 use crate::source::BoxSource;
+use crate::source::Changes;
 use crate::source::ErasedSource;
 use crate::source::ErasedStep;
 use crate::source::SourceError;
+use crate::source::Started;
 use crate::source::Step;
 use crate::spec::iam::FakeIam;
 use crate::state::Buffered;
@@ -245,7 +247,8 @@ impl Observations {
     }
 }
 
-/// A source whose saved states and updates the caller observes.
+/// A source whose saved states and updates the caller observes, with those of each source it
+/// starts.
 struct Observed {
     source: BoxSource,
 
@@ -277,6 +280,21 @@ impl ErasedSource for Observed {
 
             step
         })
+    }
+
+    fn changes(&mut self) -> Changes<Value> {
+        let changes = self.source.changes();
+
+        let started = changes
+            .started
+            .into_iter()
+            .map(|started| Started {
+                source: observe(started.source, &self.observations),
+                ..started
+            })
+            .collect();
+
+        Changes { started, ..changes }
     }
 
     fn saved(&mut self) {

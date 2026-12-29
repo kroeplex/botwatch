@@ -49,9 +49,11 @@ use crate::service::Reports;
 use crate::service::Services;
 use crate::source;
 use crate::source::BoxSource;
+use crate::source::Changes;
 use crate::source::ErasedStep;
 use crate::source::Fault;
 use crate::source::SourceError;
+use crate::source::Started;
 use crate::source::Step;
 use crate::source::Update;
 use crate::state;
@@ -224,11 +226,14 @@ struct Ledger<'wait> {
     /// The `seq` the next event takes, once the state file has issued one.
     next_seq: Option<u64>,
 
-    /// Each configured source's latest state.
+    /// The latest state of each configured source, and of each that another has started.
     latest: BTreeMap<String, Value>,
 
     /// Each configured source's activity: as loaded, or else from the run's start.
     active: BTreeMap<String, Activity>,
+
+    /// The source that started each of those started beside it, whose activity theirs is.
+    started_by: BTreeMap<String, String>,
 
     /// Each configured source's health, for a run with a state file. Without one, there's no
     /// telling whether a failure is news, so none is.
@@ -372,6 +377,7 @@ impl<'wait> Ledger<'wait> {
             queued: Vec::new(),
             latest,
             active,
+            started_by: BTreeMap::new(),
             health,
             network,
             clock,
@@ -431,8 +437,8 @@ impl<'wait> Ledger<'wait> {
             .is_some_and(|needed_by| !self.started.contains(needed_by))
     }
 
-    /// The source states to save: each configured source's latest, and the stored states its
-    /// type still needs kept.
+    /// The source states to save: the latest of each configured source, and of each that
+    /// another has started, and the stored states their types still need kept.
     fn kept_sources(&self) -> BTreeMap<String, Value> {
         let mut sources: BTreeMap<String, Value> = self
             .loaded
@@ -530,18 +536,48 @@ impl<'wait> Ledger<'wait> {
         records
     }
 
+    /// Takes in what the source `starter` does to those beside it, to save with its update:
+    /// the state of each it starts, and none for each that's over. Returns the sources it
+    /// starts.
+    fn take_changes(&mut self, starter: &str, changes: Changes<Value>) -> Vec<(String, BoxSource)> {
+        for key in &changes.ended {
+            self.latest.remove(key);
+            self.started_by.remove(key);
+        }
+
+        let mut started = Vec::new();
+
+        for Started { key, state, source } in changes.started {
+            self.latest.insert(key.clone(), state);
+            self.started_by.insert(key.clone(), starter.to_owned());
+            started.push((key, source));
+        }
+
+        started
+    }
+
     /// Takes in `key`'s update, to save with its events in the buffer, holding its source
-    /// until that save lands. Nothing else moves a source's state. An update with events is
-    /// activity, which restarts the source's quiet time.
-    fn take_update(&mut self, key: String, source: BoxSource, update: Update<Value, Value>) {
+    /// until that save lands. Nothing else moves a source's state. An update with an event
+    /// that wakes the caller is activity, the source's own or that of the source that started
+    /// it, which restarts its quiet time. Returns the sources it starts.
+    fn take_update(
+        &mut self,
+        key: String,
+        mut source: BoxSource,
+        update: Update<Value, Value>,
+    ) -> Vec<(String, BoxSource)> {
         self.started.insert(key.clone());
         self.latest.insert(key.clone(), update.state);
 
-        if !update.events.is_empty()
-            && let Some(activity) = self.active.get_mut(&key)
+        let active = self.started_by.get(&key).unwrap_or(&key);
+
+        if update.events.iter().any(record::wakes)
+            && let Some(activity) = self.active.get_mut(active)
         {
             activity.at = Time::now();
         }
+
+        let started = self.take_changes(&key, source.changes());
 
         let events = update
             .events
@@ -555,6 +591,8 @@ impl<'wait> Ledger<'wait> {
             records,
             source: Some((key, source)),
         });
+
+        started
     }
 
     /// Takes in `report`, if any, about `key`, to save its `seq`, and that the caller has been
@@ -947,38 +985,45 @@ enum Departure {
 }
 
 /// Takes in one source's step: an update, holding the source until it's saved, a report of
-/// the source down or failed, or how its last read went. Returns the source's next step to
-/// wait on, if it goes on at once.
-fn take(ledger: &mut Ledger, key: String, source: BoxSource, step: StepResult) -> Option<Pending> {
+/// the source down or failed, or how its last read went. Returns the sources to wait on from
+/// here: this one, if it goes on at once, and those its update starts, whose own first
+/// updates wait for a save in turn, so none polls before its state is saved.
+fn take(
+    ledger: &mut Ledger,
+    key: String,
+    source: BoxSource,
+    step: StepResult,
+) -> Vec<(String, BoxSource)> {
     match step {
-        Ok(Ok(Step::Update(update))) => {
-            ledger.take_update(key, source, update);
-
-            None
-        }
+        Ok(Ok(Step::Update(update))) => ledger.take_update(key, source, update),
         Ok(Ok(Step::Down(fault))) => {
             ledger.take_fault(&key, fault, true);
 
-            Some(ledger.resume(key, source))
+            vec![(key, source)]
         }
         Ok(Ok(Step::Failing(fault))) => {
             ledger.take_fault(&key, fault, false);
 
-            Some(ledger.resume(key, source))
+            vec![(key, source)]
         }
         Ok(Ok(Step::Up)) => {
             ledger.take_up(&key);
 
-            Some(ledger.resume(key, source))
+            vec![(key, source)]
         }
-        Ok(Ok(Step::Done)) => None,
+        Ok(Ok(Step::Reached)) => {
+            ledger.network.note(&key, Reach::Reached, Instant::now());
+
+            vec![(key, source)]
+        }
+        Ok(Ok(Step::Done)) => Vec::new(),
         Ok(Err(error)) => {
             let message = source::chain(&error);
 
             tracing::error!("source {key} failed: {message}");
             ledger.take_failure(&key, message, error.reach());
 
-            None
+            Vec::new()
         }
         Err(payload) => {
             let message = panic_message(payload.as_ref());
@@ -986,7 +1031,7 @@ fn take(ledger: &mut Ledger, key: String, source: BoxSource, step: StepResult) -
             tracing::error!("source {key} {message}");
             ledger.take_failure(&key, message, Reach::Unknown);
 
-            None
+            Vec::new()
         }
     }
 }
@@ -1081,8 +1126,8 @@ async fn select(
             }
             (key, notice) = next_report(&mut reports) => ledger.take_notice(&key, notice),
             Some((key, source, step)) = pending.next(), if !pending.is_empty() => {
-                if let Some(resumed) = take(ledger, key, source, step) {
-                    pending.push(resumed);
+                for (key, source) in take(ledger, key, source, step) {
+                    pending.push(ledger.resume(key, source));
                 }
             }
             () = wait_until(next_review) => {}
@@ -1416,6 +1461,109 @@ mod tests {
         assert_eq!(state.sources[KEY]["offset"], 20);
         assert_eq!(state.buffer.len(), 2);
         assert_eq!(state.next_seq, Some(seqs[1] + 1));
+    }
+
+    const STARTED: &str = "file:/home/me/started.jsonl";
+
+    /// A source that delivers `changes`, each with an update of its own, and then waits
+    /// forever.
+    struct Starting(VecDeque<Changes<Value>>);
+
+    impl ErasedSource for Starting {
+        fn next(&mut self) -> BoxFuture<'_, Result<ErasedStep, SourceError>> {
+            let is_waiting = self.0.is_empty();
+
+            Box::pin(async move {
+                if is_waiting {
+                    futures::future::pending().await
+                } else {
+                    // Long enough for the source started before it to have delivered.
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+
+                    Ok(update(1, vec![]))
+                }
+            })
+        }
+
+        fn changes(&mut self) -> Changes<Value> {
+            self.0.pop_front().unwrap_or_default()
+        }
+
+        fn saved(&mut self) {}
+
+        fn follow(&mut self, _from: Instant) {}
+    }
+
+    /// Runs a source that starts one beside it, which delivers a record, and then makes
+    /// `later` changes. Returns every state saved, and the records written.
+    async fn run_starting(later: Vec<Changes<Value>>) -> (Vec<StateFile>, Vec<Record>) {
+        let (mut plan, _) = plan(vec![], false, Ack::Explicit);
+        plan.policy.linger = Duration::from_millis(200);
+        let started = Script {
+            steps: vec![update(0, vec![]), update(10, vec![appended(0)])].into(),
+            panics: false,
+            saves: Arc::default(),
+            updates: 0,
+        };
+        let first = Changes {
+            started: vec![Started {
+                key: STARTED.to_owned(),
+                state: serde_json::json!({"type": "file", "offset": 0}),
+                source: Box::new(started),
+            }],
+            ended: Vec::new(),
+        };
+        let changes = std::iter::once(first).chain(later).collect();
+        plan.sources = vec![(KEY.to_owned(), Box::new(Starting(changes)))];
+        let (saver, saved) = holding(|| {});
+        let out = Shared::default();
+
+        drive(
+            plan,
+            StateFile::default(),
+            Some(saver),
+            Writer::spawn(out.clone()),
+            Box::new(Time::now),
+            CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let saved = saved.lock().unwrap().clone();
+
+        (saved, out.records())
+    }
+
+    #[tokio::test]
+    async fn run_saves_a_started_source_with_the_update_that_starts_it_and_runs_it() {
+        let (saved, records) = run_starting(Vec::new()).await;
+
+        let start = saved
+            .iter()
+            .find(|state| state.sources.contains_key(KEY))
+            .unwrap();
+        let last = saved.last().unwrap();
+        assert_eq!(start.sources[STARTED]["offset"], 0);
+        assert_eq!(last.sources[STARTED]["offset"], 10);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].source, STARTED);
+    }
+
+    #[tokio::test]
+    async fn run_forgets_an_ended_source_but_not_its_events() {
+        let ended = Changes {
+            started: Vec::new(),
+            ended: vec![STARTED.to_owned()],
+        };
+
+        let (saved, _records) = run_starting(vec![Changes::default(), ended]).await;
+
+        let last = saved.last().unwrap();
+        assert!(!last.sources.contains_key(STARTED));
+        assert!(!last.active.contains_key(STARTED));
+        assert_eq!(last.buffer.len(), 1);
+        assert_eq!(last.buffer[0].source, STARTED);
     }
 
     #[tokio::test]

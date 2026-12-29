@@ -1,11 +1,12 @@
-//! Scripted sources that break and are mended over hours of virtual time, and a caller that
-//! runs botwatch on them again and again, carrying the state file from run to run. A test
-//! that uses them runs with the clock paused, so nothing sleeps for real, and starts no
+//! A caller that runs botwatch again and again over hours of virtual time, carrying the state
+//! file from run to run, and scripted sources that break and are mended for it to run on. A
+//! test that uses them runs with the clock paused, so nothing sleeps for real, and starts no
 //! thread, so that it goes the same way each time, however busy the machine is.
 
 use std::collections::BTreeMap;
 use std::io;
 use std::io::Write;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
@@ -23,6 +24,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::Ack;
 use crate::delay::Delay;
 use crate::delay::Held;
+use crate::driver;
 use crate::driver::Driver;
 use crate::driver::Pacing;
 use crate::driver::PollError;
@@ -32,6 +34,7 @@ use crate::engine;
 use crate::engine::Clock;
 use crate::engine::Policy;
 use crate::engine::Run;
+use crate::engine::RunError;
 use crate::engine::Saver;
 use crate::network::Reach;
 use crate::record::Record;
@@ -40,6 +43,8 @@ use crate::registry::Watched;
 use crate::service::Services;
 use crate::source;
 use crate::source::BoxSource;
+use crate::source::Fault;
+use crate::state::StateError;
 use crate::state::StateFile;
 use crate::time::Time;
 use crate::wait::Wait;
@@ -84,6 +89,13 @@ pub enum Condition {
 
     /// The poll fails the source, as this says.
     Failed(String),
+
+    /// Each poll succeeds, and leaves part of the source unread.
+    PartUnread,
+
+    /// Each poll succeeds, but for part of the source, whose own service can't be connected
+    /// to, as this says.
+    PartUnreachable(String),
 }
 
 /// How a source is read.
@@ -181,7 +193,7 @@ impl Poller for Script {
         }
 
         match content.condition {
-            Condition::Works => Ok(Polled {
+            Condition::Works | Condition::PartUnread | Condition::PartUnreachable(_) => Ok(Polled {
                 state: Seen {
                     seen: content.happened,
                     held_since: None,
@@ -198,6 +210,16 @@ impl Poller for Script {
                 Err(PollError::Refused(error.into()))
             }
             Condition::Failed(error) => Err(PollError::Fatal(error.into())),
+        }
+    }
+
+    fn condition(&self) -> driver::Condition {
+        match &lock(&self.0).condition {
+            Condition::PartUnread => driver::Condition::Unknown,
+            Condition::PartUnreachable(error) => {
+                driver::Condition::Down(Fault::new(error.clone(), Reach::Unconnected))
+            }
+            _ => driver::Condition::Working,
         }
     }
 }
@@ -223,6 +245,9 @@ impl Write for Output {
 pub enum Kill {
     /// This long after it starts.
     At(Duration),
+
+    /// As it makes its save of this number, which is lost.
+    BeforeSaved(usize),
 
     /// As its save of this number lands, before it writes what the save carried.
     AsSaved(usize),
@@ -289,28 +314,6 @@ impl Left {
     }
 }
 
-/// The scripted sources, by key, and what the caller keeps between runs.
-pub struct World {
-    contents: BTreeMap<String, Arc<Mutex<Content>>>,
-
-    /// The changes to come to them.
-    changes: JoinSet<()>,
-
-    started: Instant,
-
-    /// The `start_after` the config gives each source.
-    pub start_after: Option<Value>,
-
-    /// The state file as last saved.
-    state: Arc<Mutex<StateFile>>,
-
-    /// When each `seq` was issued, after the world started.
-    issued: Arc<Mutex<BTreeMap<u64, Duration>>>,
-
-    /// The last `seq` the caller has read.
-    pub read: u64,
-}
-
 /// The local clock, which here goes by the paused one, from the time `started`.
 fn clock(started: Instant) -> Clock {
     let base = Time::parse("2026-08-01T09:00:00Z").expect("a time");
@@ -319,6 +322,198 @@ fn clock(started: Instant) -> Clock {
         base.checked_add(started.elapsed())
             .expect("within the range of times")
     })
+}
+
+/// What a caller keeps between its runs of botwatch.
+pub struct Runner {
+    started: Instant,
+
+    /// The state file as last saved.
+    state: Arc<Mutex<StateFile>>,
+
+    /// When each `seq` was issued, after `started`.
+    issued: Arc<Mutex<BTreeMap<u64, Duration>>>,
+
+    /// The last `seq` the caller has read.
+    pub read: u64,
+}
+
+impl Runner {
+    /// A caller about to make its first run, with no state file yet.
+    pub fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            state: Arc::default(),
+            issued: Arc::default(),
+            read: 0,
+        }
+    }
+
+    /// The state file as last saved.
+    pub fn state(&self) -> StateFile {
+        lock(&self.state).clone()
+    }
+
+    /// The state file, for what goes on beside a run to read as it's saved.
+    pub fn share_state(&self) -> Arc<Mutex<StateFile>> {
+        Arc::clone(&self.state)
+    }
+
+    /// What saves the state file, noting when each `seq` is issued, counting each save in
+    /// `saves` as it lands. The run hears of that on its next turn, at the same time. A save
+    /// past the first `kept` is lost, and never lands: it fails, so that the run writes
+    /// nothing it carried.
+    fn saver(&self, saves: watch::Sender<usize>, kept: usize) -> Saver {
+        let state = Arc::clone(&self.state);
+        let issued = Arc::clone(&self.issued);
+        let started = self.started;
+
+        Box::new(move |saving| {
+            let is_lost = *saves.borrow() >= kept;
+
+            if !is_lost {
+                let first = lock(&state).next_seq;
+                let next = saving.next_seq.unwrap_or_default();
+
+                for seq in first.unwrap_or(next.saturating_sub(100))..next {
+                    lock(&issued).entry(seq).or_insert(started.elapsed());
+                }
+
+                *lock(&state) = saving;
+                saves.send_modify(|count| *count += 1);
+            }
+
+            Box::pin(async move {
+                tokio::task::yield_now().await;
+
+                if is_lost {
+                    Err(RunError::from(StateError::Conflict {
+                        path: PathBuf::new(),
+                    }))
+                } else {
+                    Ok(())
+                }
+            })
+        })
+    }
+
+    /// How long after its start the caller was issued the record of `seq`.
+    pub fn issued_at(&self, seq: u64) -> Duration {
+        lock(&self.issued)[&seq]
+    }
+
+    /// How long ago it started.
+    pub fn now(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    /// The state a run starts from, as `call` gives it.
+    pub fn open(&self, call: Call) -> StateFile {
+        if !call.has_state_file {
+            StateFile::default()
+        } else if call.is_acking {
+            self.state().acknowledge(self.read)
+        } else {
+            self.state()
+        }
+    }
+
+    /// Makes the run `plan`, from `state`, as `call` says, as a round of `wait`, if given, and
+    /// reads what it wrote.
+    pub async fn run(
+        &mut self,
+        call: Call,
+        plan: Run,
+        state: StateFile,
+        wait: Option<&mut Wait>,
+    ) -> Left {
+        let output = Output::default();
+        let (saves, mut landed) = watch::channel(0);
+        let begun = Instant::now();
+
+        let kept = match call.kill {
+            Some(Kill::BeforeSaved(number)) => number.saturating_sub(1),
+            _ => usize::MAX,
+        };
+
+        let saver = call.has_state_file.then(|| self.saver(saves, kept));
+
+        let running = engine::drive(
+            plan,
+            state,
+            saver,
+            Writer::inline(output.clone()),
+            clock(self.started),
+            CancellationToken::new(),
+            wait,
+        );
+
+        let killing = async {
+            match call.kill {
+                // A lost save ends its run.
+                None | Some(Kill::BeforeSaved(_)) => std::future::pending().await,
+                Some(Kill::At(after)) => tokio::time::sleep(after).await,
+                Some(Kill::AsSaved(number)) => {
+                    let _ = landed.wait_for(|count| *count >= number).await;
+                }
+                Some(Kill::AfterSaved(number)) => {
+                    let _ = landed.wait_for(|count| *count >= number).await;
+
+                    tokio::time::sleep(MOMENT).await;
+                }
+            }
+        };
+
+        // The run is dropped as this ends, whether it's over or killed.
+        let is_killed = tokio::select! {
+            biased;
+
+            () = killing => true,
+            outcome = running => {
+                let is_lost = outcome.is_err() && kept < usize::MAX;
+
+                if !is_lost {
+                    outcome.expect("the run ends normally");
+                }
+
+                is_lost
+            }
+        };
+
+        let lasted = begun.elapsed();
+
+        let text = String::from_utf8(lock(&output.0).clone()).expect("the output is UTF-8");
+
+        let records: Vec<Record> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("each line is a record"))
+            .collect();
+
+        if let Some(last) = records.last()
+            && call.has_state_file
+        {
+            self.read = last.seq;
+        }
+
+        Left {
+            records,
+            lasted,
+            is_killed,
+        }
+    }
+}
+
+/// The scripted sources, by key, and the caller that runs botwatch on them.
+pub struct World {
+    contents: BTreeMap<String, Arc<Mutex<Content>>>,
+
+    /// The changes to come to them.
+    changes: JoinSet<()>,
+
+    /// The `start_after` the config gives each source.
+    pub start_after: Option<Value>,
+
+    pub runner: Runner,
 }
 
 impl World {
@@ -349,27 +544,24 @@ impl World {
         Self {
             contents,
             changes: JoinSet::new(),
-            started: Instant::now(),
             start_after: None,
-            state: Arc::default(),
-            issued: Arc::default(),
-            read: 0,
+            runner: Runner::new(),
         }
     }
 
     /// How long ago the world started.
     pub fn now(&self) -> Duration {
-        self.started.elapsed()
+        self.runner.now()
     }
 
     /// The state file as last saved.
     pub fn state(&self) -> StateFile {
-        lock(&self.state).clone()
+        self.runner.state()
     }
 
     /// When `record` was issued, after the world started.
     pub fn issued_at(&self, record: &Record) -> Duration {
-        lock(&self.issued)[&record.seq]
+        self.runner.issued_at(record.seq)
     }
 
     fn content(&self, key: &str) -> MutexGuard<'_, Content> {
@@ -467,106 +659,13 @@ impl World {
         }
     }
 
-    /// What saves the state file, noting when each `seq` is issued, counting each save in
-    /// `saves` as it lands. The run hears of that on its next turn, at the same time.
-    fn saver(&self, saves: watch::Sender<usize>) -> Saver {
-        let state = Arc::clone(&self.state);
-        let issued = Arc::clone(&self.issued);
-        let started = self.started;
-
-        Box::new(move |saving| {
-            let first = lock(&state).next_seq;
-            let next = saving.next_seq.unwrap_or_default();
-
-            for seq in first.unwrap_or(next.saturating_sub(100))..next {
-                lock(&issued).entry(seq).or_insert(started.elapsed());
-            }
-
-            *lock(&state) = saving;
-            saves.send_modify(|count| *count += 1);
-
-            Box::pin(async {
-                tokio::task::yield_now().await;
-
-                Ok(())
-            })
-        })
-    }
-
     /// Runs botwatch once, as `call` says, as a round of `wait`, if given, and reads what it
     /// wrote.
     async fn run_as(&mut self, call: Call, wait: Option<&mut Wait>) -> Left {
-        let output = Output::default();
-        let (saves, mut landed) = watch::channel(0);
-        let begun = Instant::now();
+        let state = self.runner.open(call);
+        let plan = self.run_plan(call, &state);
 
-        let state = if !call.has_state_file {
-            StateFile::default()
-        } else if call.is_acking {
-            self.state().acknowledge(self.read)
-        } else {
-            self.state()
-        };
-
-        let saver = call.has_state_file.then(|| self.saver(saves));
-
-        let running = engine::drive(
-            self.run_plan(call, &state),
-            state,
-            saver,
-            Writer::inline(output.clone()),
-            clock(self.started),
-            CancellationToken::new(),
-            wait,
-        );
-
-        let killing = async {
-            match call.kill {
-                None => std::future::pending().await,
-                Some(Kill::At(after)) => tokio::time::sleep(after).await,
-                Some(Kill::AsSaved(number)) => {
-                    let _ = landed.wait_for(|count| *count >= number).await;
-                }
-                Some(Kill::AfterSaved(number)) => {
-                    let _ = landed.wait_for(|count| *count >= number).await;
-
-                    tokio::time::sleep(MOMENT).await;
-                }
-            }
-        };
-
-        // The run is dropped as this ends, whether it's over or killed.
-        let is_killed = tokio::select! {
-            biased;
-
-            () = killing => true,
-            outcome = running => {
-                outcome.expect("the run ends normally");
-
-                false
-            }
-        };
-
-        let lasted = begun.elapsed();
-
-        let text = String::from_utf8(lock(&output.0).clone()).expect("the output is UTF-8");
-
-        let records: Vec<Record> = text
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("each line is a record"))
-            .collect();
-
-        if let Some(last) = records.last()
-            && call.has_state_file
-        {
-            self.read = last.seq;
-        }
-
-        Left {
-            records,
-            lasted,
-            is_killed,
-        }
+        self.runner.run(call, plan, state, wait).await
     }
 
     /// Runs botwatch once, as `call` says, and reads what it wrote.

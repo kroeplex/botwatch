@@ -708,6 +708,66 @@ fn a_command_that_fails_takes_its_source_down_until_it_prints_a_token() {
     });
 }
 
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn a_command_that_fails_is_one_outage_of_a_slack_channel_and_the_threads_it_follows() {
+    Harness::test(|harness| {
+        let service = start_slack(harness, "token_expired");
+        let (reply_ts, thread_key) = ("1785600120.000300", format!("{CONVERSATION_KEY}/{POSTED}"));
+        let state = serde_json::json!({"type": "slack", "after": POSTED});
+        let mut source = conversation("C0123456789");
+        source["follow_threads"] = serde_json::json!({"quiet_after": "36500d"});
+        harness.replace_state(&serde_json::json!({
+            "version": 1,
+            "sources": {CONVERSATION_KEY: state, &thread_key: state},
+        }));
+        set_token(harness, "slack", TOKEN);
+        configure(
+            harness,
+            &serde_json::json!({"slack": printing("slack")}),
+            &[source],
+            config::AWAKE,
+        );
+
+        let mut running = harness.start_watch(&[]);
+        process::wait_for("the first read", || !service.tokens().is_empty());
+        std::fs::remove_file(harness.path("slack-token")).expect("removing the token");
+        service.accept(RENEWED);
+        let down = running.next_record();
+
+        // Each of its sources polls and fails some more, before there's a token again.
+        let failed = runs(harness, "slack");
+        process::wait_for("more tries", || runs(harness, "slack") > failed + 5);
+        let first = serde_json::json!({
+            "type": "message", "ts": POSTED, "user": "U0GRACE", "text": "Ready for review.",
+            "thread_ts": POSTED, "reply_count": 1, "latest_reply": reply_ts,
+        });
+        let reply = serde_json::json!({
+            "type": "message", "ts": reply_ts, "user": "U0ADA", "text": "On it.",
+            "thread_ts": POSTED,
+        });
+        let page = |messages: &[&serde_json::Value]| {
+            Response::json(&serde_json::json!({
+                "ok": true, "messages": messages, "has_more": false,
+            }))
+        };
+        service.serve("/conversations.history", page(&[&first]));
+        service.serve("/conversations.replies", page(&[&first, &reply]));
+        set_token(harness, "slack", RENEWED);
+        let finished = running.wait();
+
+        finished.assert_code(0);
+        assert!(!down.wake);
+        assert_eq!(
+            record::kinds_and_sources(&finished.records()),
+            [
+                ("botwatch.source_down", CONVERSATION_KEY),
+                ("slack.message_posted", thread_key.as_str()),
+            ]
+        );
+    });
+}
+
 /// An earlier run saved that the source had been down for half an hour already, and that
 /// GitHub couldn't be reached then, as while the machine is offline. It's online by now, but
 /// there's no token to find that out with.

@@ -8,10 +8,11 @@ Conventions and how to write a good issue: **[the shared issue tracker guide](ht
 | # | Title | Kind | Status |
 |---|---|---|---|
 | [0032](0032.md) | Wait until there's something to read, with `botwatch wait` | Enhancement | Resolved |
+| [0031](0031.md) | Follow a Slack channel's threads | Enhancement | Resolved |
 | [0030](0030.md) | Fetch tokens with a command | Enhancement | Resolved |
 | [0029](0029.md) | Let an exclude rule say "unless" | Enhancement | Resolved |
 | [0028](0028.md) | End the wait when a source fails | Enhancement | Resolved |
-| [0027](0027.md) | Wait with one command, so callers needn't wrap runs in a loop of their own | RFC | In progress |
+| [0027](0027.md) | Wait with one command, so callers needn't wrap runs in a loop of their own | RFC | Resolved |
 | [0026](0026.md) | Rewrite botwatch in Rust | RFC | Open |
 | [0025](0025.md) | Watch a command's output as a source | RFC | Resolved |
 | [0024](0024.md) | Watch a Google Cloud resource's IAM policy as a source | Enhancement | Resolved |

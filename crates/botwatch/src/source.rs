@@ -80,6 +80,10 @@ pub enum Step<S, E> {
     /// that read makes.
     Up,
 
+    /// As [`Self::Up`], for a read that reached the source's service and left part of the source
+    /// unread, so that there's no telling yet whether all of it works.
+    Reached,
+
     /// A one-pass source has made its look.
     Done,
 }
@@ -127,6 +131,46 @@ pub fn chain(error: &dyn Error) -> String {
     text
 }
 
+/// A source that another has started beside itself, as a Slack channel's top level starts one
+/// for a thread it follows.
+pub struct Started<S> {
+    /// Its key, under which its records are written and its state is saved.
+    pub key: String,
+
+    /// The state it starts from.
+    pub state: S,
+
+    pub source: BoxSource,
+}
+
+/// What a source does to the sources beside it with an update: those of its own type it
+/// starts, and those that are over. The run saves both with the update, so that no kill
+/// comes between them.
+pub struct Changes<S> {
+    /// The sources to run from here on, which no config names.
+    pub started: Vec<Started<S>>,
+
+    /// The keys of started sources whose states the run forgets: another's, or its own, as
+    /// one that finds that what it watches is gone says.
+    pub ended: Vec<String>,
+}
+
+impl<S> Changes<S> {
+    pub fn is_empty(&self) -> bool {
+        self.started.is_empty() && self.ended.is_empty()
+    }
+}
+
+// Derived, it would ask for a default state, which starting nothing doesn't need.
+impl<S> Default for Changes<S> {
+    fn default() -> Self {
+        Self {
+            started: Vec::new(),
+            ended: Vec::new(),
+        }
+    }
+}
+
 /// A source: one thing being watched.
 ///
 /// The run calls `saved` right after it saves an update, before writing its records, and
@@ -143,13 +187,20 @@ pub trait Source: Send {
     /// The next step: an update, a change in whether it's up, or the end of a one-pass look.
     fn next(&mut self) -> impl Future<Output = Next<Self::State, Self::Event>> + Send;
 
+    /// What it does to the sources beside it with the update it has just delivered, which the
+    /// run takes in with that update: nothing, unless it says.
+    fn changes(&mut self) -> Changes<Self::State> {
+        Changes::default()
+    }
+
     /// Tells the source that the run has saved the update it last delivered.
     fn saved(&mut self);
 
-    /// Asks the source to say [`Step::Up`] at its first read that succeeds from `from` on. The
-    /// run asks it of a source that's broken, as far as it knows, since it would otherwise take
-    /// the source's next failure for the one it knows of; and of one that uses the network,
-    /// every few minutes, since that shows that the machine is online.
+    /// Asks the source to say [`Step::Up`], or [`Step::Reached`] while part of it is unread, at
+    /// its first read that succeeds from `from` on. The run asks it of a source that's broken,
+    /// as far as it knows, since it would otherwise take the source's next failure for the one
+    /// it knows of; and of one that uses the network, every few minutes, since that shows that
+    /// the machine is online.
     fn follow(&mut self, from: Instant);
 }
 
@@ -161,6 +212,11 @@ pub type ErasedStep = Step<Value, Value>;
 pub trait ErasedSource: Send {
     /// As [`Source::next`].
     fn next(&mut self) -> BoxFuture<'_, Result<ErasedStep, SourceError>>;
+
+    /// As [`Source::changes`].
+    fn changes(&mut self) -> Changes<Value> {
+        Changes::default()
+    }
 
     /// As [`Source::saved`].
     fn saved(&mut self);
@@ -176,6 +232,9 @@ pub type BoxSource = Box<dyn ErasedSource>;
 struct Erased<S> {
     kind: &'static str,
     source: S,
+
+    /// What came with the update it has just delivered.
+    changes: Changes<Value>,
 }
 
 /// `state` as an object with its `type` first, as a state file keeps it.
@@ -208,10 +267,34 @@ fn erase_step<S: Serialize, E: Serialize>(
         Step::Down(fault) => Step::Down(fault),
         Step::Failing(fault) => Step::Failing(fault),
         Step::Up => Step::Up,
+        Step::Reached => Step::Reached,
         Step::Done => Step::Done,
     };
 
     Ok(erased)
+}
+
+/// `changes` with their states as JSON values, tagged as `kind`.
+fn erase_changes<S: Serialize>(
+    kind: &str,
+    changes: Changes<S>,
+) -> Result<Changes<Value>, SourceError> {
+    let started: Result<Vec<Started<Value>>, serde_json::Error> = changes
+        .started
+        .into_iter()
+        .map(|started| {
+            Ok(Started {
+                key: started.key,
+                state: tag_state(kind, serde_json::to_value(&started.state)?),
+                source: started.source,
+            })
+        })
+        .collect();
+
+    Ok(Changes {
+        started: started?,
+        ended: changes.ended,
+    })
 }
 
 impl<S: Source> ErasedSource for Erased<S> {
@@ -219,8 +302,16 @@ impl<S: Source> ErasedSource for Erased<S> {
         Box::pin(async move {
             let step = self.source.next().await?;
 
+            if matches!(step, Step::Update(_)) {
+                self.changes = erase_changes(self.kind, self.source.changes())?;
+            }
+
             erase_step(self.kind, step)
         })
+    }
+
+    fn changes(&mut self) -> Changes<Value> {
+        std::mem::take(&mut self.changes)
     }
 
     fn saved(&mut self) {
@@ -234,7 +325,11 @@ impl<S: Source> ErasedSource for Erased<S> {
 
 /// `source`, type-erased, with its states tagged as `kind`.
 pub fn erase<S: Source + 'static>(kind: &'static str, source: S) -> BoxSource {
-    Box::new(Erased { kind, source })
+    Box::new(Erased {
+        kind,
+        source,
+        changes: Changes::default(),
+    })
 }
 
 /// A stored state as `kind`'s typed state, or `None` without one, or for a state of another

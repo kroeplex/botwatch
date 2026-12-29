@@ -215,8 +215,8 @@ as [`botwatch.source_failed`](events.md#botwatchsource_failed),
   `BOTWATCH_ONCE=1` set for a stream, and the commands that print
   [the tokens](config.md#tokens) its sources need.
 - **Rate limits.** It uses the agent's tokens. A peek costs one call for each
-  Slack conversation, one more for each thread whose first message is older than
-  the conversation's newest 200, and about 8 for each pull request, 7 of which
+  Slack conversation, one more for each watched or followed thread whose first
+  message is older than the conversation's newest 200, and about 8 for each pull request, 7 of which
   count against GitHub's limit. For an agent with 30 pull requests, a peek every 5
   minutes uses about half of that limit, so peek minutes apart, with `--idle`.
 
@@ -285,6 +285,9 @@ IDs](config.md#slack) says how to read it from one. The options set the keys of 
 | `--active-poll-interval DURATION` | `active_poll_interval` |
 | `--active-window DURATION` | `active_window` |
 | `--edit-window DURATION` | `edit_window` |
+
+To [follow the channel's threads](config.md#follow_threads), edit the config: there's no
+option for it. `add` keeps the setting when it changes others.
 
 ### add github
 
@@ -440,7 +443,8 @@ are still written until you acknowledge them.
 
 After you remove a thread, a source on the same conversation with
 [`discover_threads`](config.md#slack) reports any reply that comes after the last
-one you were shown.
+one you were shown. A source with [`follow_threads`](config.md#follow_threads) goes on
+watching the thread instead, until it's quiet.
 
 ## show
 
@@ -470,6 +474,18 @@ In state.yaml but no longer configured, dropped on the next run:
   github:octo-org/octo-repo#26
 ```
 
+A thread that a source [follows](config.md#follow_threads) isn't in the config. With
+`--state`, it's listed below that source, marked `followed`. It runs with that source's
+settings:
+
+```console
+$ botwatch show --config watch.yaml --state state.yaml
+quiet_timeout 20m, linger 5s, ack explicit
+  slack:C0123456789                    every 30s, 10s while active, edits within 15m, follows threads  after 2026-08-01 16:02:03 UTC, quiet since 2026-08-01 16:02:13 UTC
+  slack:C0123456789/1785600000.000200  followed  after 2026-08-01 16:02:01 UTC
+no events awaiting acknowledgement
+```
+
 After the settings comes where the source is up to:
 
 | Source | Such as |
@@ -495,7 +511,8 @@ After the settings comes where the source is up to:
 | `defaults` | Every type's defaults. One that isn't set is `null`, or `[]` for `exclude`. |
 | `doorbell` | The doorbell's settings, or `null`. |
 | `sources` | One object per source, below. |
-| `unconfigured_state` | The keys of sources that are in the state file but not in the config. |
+| `followed` | One object per [followed thread](config.md#follow_threads), with its `key`, the key of the source that follows it (`followed_by`) and its `state`. Empty without `--state`. |
+| `unconfigured_state` | The keys of sources that are in the state file but neither in the config nor followed. |
 | `buffered` | How many events are waiting to be acknowledged: [the tray](guide/delivery.md). |
 | `oldest_buffered` | The oldest of them, with its `seq`, `source` and `event`, and `replayed` once it has had its one [wake as a replay](events.md#what-wakes-the-agent). `null` if there are none. |
 
