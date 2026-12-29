@@ -88,6 +88,9 @@ If you use the guide's new `wait.sh`, also set `news='.'` in it until you upgrad
 the guide's Python loop, set `news = records`. Earlier versions mark every failure with
 `"wake":false` and `"replay":false`, which both would keep from your agent.
 
+Earlier versions also refuse a config that has `tokens` or an `unless`, so take those out
+first.
+
 #### Replace patterns that spell out "doesn't start with"
 
 This is optional: such a pattern goes on working. But an `unless` says the same, and can be
