@@ -616,7 +616,8 @@ impl Waiting {
             });
         };
 
-        // The process exits without waiting for its threads, and its name would stay in the sidecar.
+        // The process exits without waiting for its threads, and the wait's name would
+        // stay in the sidecar.
         if let (Some(disowning), Some(leave_at)) = (disowning, leave_at) {
             let _ = tokio::time::timeout_at(leave_at, disowning).await;
         }
