@@ -19,17 +19,28 @@ const FAILED_SUITE_CONCLUSIONS: [&str; 3] = ["failure", "timed_out", "startup_fa
 
 const FAILED_STATES: [&str; 2] = ["failure", "error"];
 
-/// How long a queued check suite with no checks may still be about to start some. An app can
-/// create a suite that never runs any, and it stays queued for good.
+/// How long a queued check suite with no checks may still be about to start some, from its last
+/// update. An app can create a suite that never runs any, and it stays queued for good. But
+/// re-running a workflow empties its suite too, and some ten seconds pass before it lists its
+/// jobs again, the passed ones included.
 const EMPTY_SUITE_GRACE: Duration = Duration::from_secs(60);
+
+/// The `slug` of the app whose checks are GitHub Actions jobs.
+const ACTIONS: &str = "github-actions";
+
+/// Checks that failed or were cancelled, by name. A GitHub Actions job comes with when it
+/// finished, which is later only if it has run again: a job copied into another attempt keeps
+/// its time, but not its ID. Another app's check or a status comes with `None`, as some apps
+/// report the same failure over and over.
+pub type Failures = BTreeMap<String, Option<Time>>;
 
 /// The checks' conclusion, and what it's made of.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Verdict {
     pub conclusion: Conclusion,
 
-    /// The checks and statuses that failed or were cancelled, by name.
-    pub failed: Vec<String>,
+    /// The checks and statuses that failed or were cancelled.
+    pub failed: Failures,
 
     /// The checks and statuses still running, by name, when a failure is reached before they
     /// finish.
@@ -52,7 +63,7 @@ fn is_empty(suite: &CheckSuite) -> bool {
 fn is_running(suite: &CheckSuite, now: Time) -> bool {
     match suite.status.as_str() {
         "completed" => suite.conclusion.as_deref() == Some("action_required") && is_empty(suite),
-        "queued" if is_empty(suite) => now.since(suite.created_at) < EMPTY_SUITE_GRACE,
+        "queued" if is_empty(suite) => now.since(suite.updated_at) < EMPTY_SUITE_GRACE,
         _ => true,
     }
 }
@@ -129,7 +140,7 @@ fn finished_at(
     let graces = suites
         .iter()
         .filter(|suite| suite.status == "queued" && is_empty(suite))
-        .filter_map(|suite| suite.created_at.checked_add(EMPTY_SUITE_GRACE));
+        .filter_map(|suite| suite.updated_at.checked_add(EMPTY_SUITE_GRACE));
 
     runs.chain(finished_statuses)
         .chain(completed_suites)
@@ -163,6 +174,17 @@ pub fn conclude(
         .map(|run| run.name.clone())
         .collect();
 
+    let job_finished_at = |name: &str| {
+        latest
+            .get(name)
+            .filter(|run| {
+                run.app
+                    .as_ref()
+                    .is_some_and(|app| app.slug.as_deref() == Some(ACTIONS))
+            })
+            .and_then(|run| run.completed_at)
+    };
+
     let pending: BTreeSet<String> = latest
         .values()
         .filter(|run| run.status != "completed")
@@ -179,12 +201,10 @@ pub fn conclude(
     // others, so the checks haven't finished even when every check created so far has.
     let is_running = !pending.is_empty() || suites.iter().any(|suite| is_running(suite, now));
 
-    let failed: Vec<String> = failures
+    let failed: Failures = failures
         .keys()
-        .cloned()
-        .chain(cancellations.iter().cloned())
-        .collect::<BTreeSet<String>>()
-        .into_iter()
+        .chain(&cancellations)
+        .map(|name| (name.clone(), job_finished_at(name)))
         .collect();
 
     let first_failure = failures.values().min().copied();
@@ -239,6 +259,18 @@ mod tests {
             .to_owned(),
             conclusion: conclusion.map(str::to_owned),
             completed_at: conclusion.map(|_| at(90 + id)),
+            app: None,
+        }
+    }
+
+    /// `run`, as a GitHub Actions job.
+    fn job(name: &str, conclusion: Option<&str>, id: u64) -> CheckRun {
+        CheckRun {
+            app: Some(App {
+                name: "GitHub Actions".to_owned(),
+                slug: Some(ACTIONS.to_owned()),
+            }),
+            ..run(name, conclusion, id)
         }
     }
 
@@ -259,6 +291,7 @@ mod tests {
             updated_at: at(NOW - age),
             app: Some(App {
                 name: "CI".to_owned(),
+                slug: None,
             }),
         }
     }
@@ -275,8 +308,11 @@ mod tests {
 
     /// The conclusion, failed and pending checks that `conclude` reaches.
     fn concluded(runs: &[CheckRun], suites: &[CheckSuite], statuses: &[Status]) -> Concluded {
-        conclude(runs, suites, statuses, at(NOW))
-            .map(|verdict| (verdict.conclusion, verdict.failed, verdict.pending))
+        conclude(runs, suites, statuses, at(NOW)).map(|verdict| {
+            let failed = verdict.failed.into_keys().collect();
+
+            (verdict.conclusion, failed, verdict.pending)
+        })
     }
 
     fn verdict(conclusion: Conclusion, failed: &[&str], pending: &[&str]) -> Concluded {
@@ -367,6 +403,26 @@ mod tests {
     }
 
     #[test]
+    fn conclude_waits_for_a_rerun_to_list_its_jobs() {
+        let emptied = |age| CheckSuite {
+            created_at: at(0),
+            ..suite("queued", 0, None, age)
+        };
+
+        // One re-run while the poll was going on, and one ten seconds before.
+        let during = CheckSuite {
+            updated_at: at(NOW + 1),
+            ..emptied(0)
+        };
+        assert_eq!(concluded(&[passed("docs")], &[during], &[]), None);
+        assert_eq!(concluded(&[passed("docs")], &[emptied(10)], &[]), None);
+        assert_eq!(
+            concluded(&[passed("docs")], &[emptied(60)], &[]),
+            verdict(Conclusion::Success, &[], &[])
+        );
+    }
+
+    #[test]
     fn conclude_reads_an_empty_completed_suite() {
         let broken = [suite("completed", 0, Some("startup_failure"), 0)];
         let awaiting_approval = [suite("completed", 0, Some("action_required"), 0)];
@@ -394,5 +450,31 @@ mod tests {
 
         assert_eq!(failure.reached_at, at(91));
         assert_eq!(success.reached_at, at(95));
+    }
+
+    #[test]
+    fn conclude_times_only_the_jobs_that_failed_or_were_cancelled() {
+        let runs = [
+            job("build", Some("success"), 1),
+            job("test", Some("failure"), 2),
+            job("macos", Some("cancelled"), 3),
+            run("coverage", Some("failure"), 4),
+        ];
+
+        let verdict = conclude(&runs, &[], &[status("ci/legacy", "error")], at(NOW)).unwrap();
+
+        let expected = [
+            ("ci/legacy", None),
+            ("coverage", None),
+            ("macos", Some(at(93))),
+            ("test", Some(at(92))),
+        ];
+        assert_eq!(
+            verdict.failed,
+            expected
+                .into_iter()
+                .map(|(name, finished_at)| (name.to_owned(), finished_at))
+                .collect()
+        );
     }
 }

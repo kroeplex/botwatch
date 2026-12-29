@@ -419,7 +419,9 @@ ready for review.
 
 The checks and commit statuses on the pull request's head reached a result.
 `failure` is reported as soon as one fails, and any other result once all have
-finished. If a re-run changes the result, that's reported too.
+finished. If a re-run changes the result, that's reported too, and so is a GitHub Actions
+job that fails or is cancelled again when it's re-run. Another app's check that fails
+again isn't, since some apps report the same failure over and over.
 
 ```json
 {

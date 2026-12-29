@@ -184,9 +184,7 @@ on the rest, so that a follow-up or a "stop" reaches you while you work.
 
 **When you write on Slack or GitHub,** start every message, comment and review
 with `[agent]`, or it wakes you. Reply on Slack with `./say.sh THREAD_TS`, which
-takes the text on stdin. After re-running a failed check, wait for it in the
-background, with `gh pr checks --watch`: botwatch doesn't report a second
-failure.
+takes the text on stdin.
 
 **To change what you watch,** use these. Never edit `watch.yaml`. A wait that's
 already running picks up the change by itself.

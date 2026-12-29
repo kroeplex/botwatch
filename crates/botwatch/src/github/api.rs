@@ -216,11 +216,18 @@ pub struct CheckRun {
 
     #[serde(default)]
     pub completed_at: Option<Time>,
+
+    #[serde(default)]
+    pub app: Option<App>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct App {
     pub name: String,
+
+    /// Its name in URLs, such as `github-actions`.
+    #[serde(default)]
+    pub slug: Option<String>,
 }
 
 /// One app's checks on a commit, such as a GitHub Actions workflow run. It stays incomplete
