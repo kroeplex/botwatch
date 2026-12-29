@@ -50,7 +50,8 @@ stream runs only while botwatch does, so it can miss what happens in between unl
 
 **Slack or the system itself?** If a tool already posts to a Slack channel, watching
 the channel is the least work. But botwatch reports a message's text only, and
-many apps put the details in a card that isn't part of the text. So treat the post as
+many apps put the details in a card that isn't part of the text. `also_has` [says that
+there is one](../../events.md#slackmessage_posted), and not what's in it. So treat the post as
 a nudge, and have your agent ask the tool itself how things stand before it acts.
 
 ## A system botwatch has no source for

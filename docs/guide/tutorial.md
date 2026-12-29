@@ -236,6 +236,9 @@ Do nothing about other messages. THREAD is the message's `thread_ts`, or its
 If they ask about one you're watching already, look it up the same way, and
 answer.
 
+You see only a message's text. If its `also_has` isn't empty, there's more, such
+as a file or a table. Say in your answer that you can't see it.
+
 ## When something happens on it
 
 Tell the thread that asked, if it's what they're waiting for or they need to do

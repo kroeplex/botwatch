@@ -27,7 +27,9 @@ $ botwatch --config watch.yaml --state state.yaml | jq .event
   "username": null,
   "subtype": null,
   "text": "<@U0123BOT> can you look at the checkout test?",
-  "also_has": ["file"]
+  "also_has": [
+    "file"
+  ]
 }
 ```
 
@@ -260,7 +262,7 @@ $ botwatch --config watch.yaml --state state.yaml | jq .event
 }
 ```
 
-The `user` and `text` are from the thread's **first** message, so that your agent
+The `user`, `text` and `also_has` are from the thread's **first** message, so that your agent
 can judge whether it cares. To hear the replies, it adds the thread, starting from
 `since`. [Choose which threads to join](../watch-set.md#choose-which-threads-to-join)
 follows one from here until it goes quiet and is dropped again.

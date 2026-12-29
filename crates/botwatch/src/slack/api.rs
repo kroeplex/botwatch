@@ -182,7 +182,8 @@ pub struct Message {
     #[serde(default, rename = "attachments", deserialize_with = "has_card")]
     pub has_attachment: bool,
 
-    #[serde(default, rename = "files", deserialize_with = "is_filled")]
+    /// Whether it has a file that hasn't been deleted.
+    #[serde(default, rename = "files", deserialize_with = "has_file")]
     pub has_file: bool,
 }
 
@@ -197,17 +198,25 @@ fn block_types<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeSet<St
         .collect())
 }
 
-/// Whether a message's `attachments` have a card of an app's own, or a message that someone
-/// shared. The rest are previews of links, which Slack adds and takes away by itself.
+/// Whether a message's `attachments` have an app's card, or a message that someone shared. The
+/// rest are previews of links, which come and go by themselves.
 fn has_card<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
     let attachments = Value::deserialize(deserializer)?;
 
-    Ok(items(&attachments).any(|card| card["from_url"].is_null() || card["is_share"] == true))
+    Ok(items(&attachments).any(|card| !is_preview(card)))
 }
 
-/// Whether a list has anything in it.
-fn is_filled<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-    Ok(items(&Value::deserialize(deserializer)?).next().is_some())
+/// Whether an attachment is a link's preview: Slack's own names the link in `from_url`, as a
+/// shared message does, and an app's is marked `is_app_unfurl`.
+fn is_preview(card: &Value) -> bool {
+    card["is_share"] != true && (!card["from_url"].is_null() || card["is_app_unfurl"] == true)
+}
+
+/// Whether a message's `files` have one that's still there. A deleted one leaves a tombstone.
+fn has_file<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    let files = Value::deserialize(deserializer)?;
+
+    Ok(items(&files).any(|file| file["mode"] != "tombstone"))
 }
 
 /// A list's items, or none of anything else.
@@ -217,14 +226,18 @@ fn items(list: &Value) -> impl Iterator<Item = &Value> {
 
 impl Message {
     /// What it has besides its text, each kind once: a block by its type, an `attachment` or a
-    /// `file`. Rich text is what Slack makes `text` from, and context blocks hold small print,
-    /// such as the name of the app that sent it.
+    /// `file`. Beside a text, rich text usually says the same, and a context block holds small
+    /// print, such as the name of the app that sent it.
     pub fn also_has(&self) -> BTreeSet<String> {
         let blocks = self
             .blocks
             .iter()
             .map(String::as_str)
-            .filter(|kind| !matches!(*kind, "rich_text" | "context" | "divider"));
+            .filter(|kind| match *kind {
+                "rich_text" | "context" => self.text.is_empty(),
+                "divider" => false,
+                _ => true,
+            });
         let attachment = self.has_attachment.then_some("attachment");
         let file = self.has_file.then_some("file");
 
@@ -1150,12 +1163,26 @@ mod tests {
             ["file", "table"],
         );
 
+        assert_eq!(
+            also_has(serde_json::json!({
+                "text": "",
+                "blocks": [{"type": "rich_text"}, {"type": "context"}, {"type": "divider"}],
+            })),
+            ["context", "rich_text"],
+        );
+        assert_eq!(
+            also_has(serde_json::json!({"files": [{"id": "F1", "mode": "tombstone"}]})),
+            nothing,
+        );
+
         let preview = serde_json::json!({"from_url": "https://example.com"});
+        let app_preview =
+            serde_json::json!({"app_unfurl_url": "https://example.com", "is_app_unfurl": true});
         let shared = serde_json::json!({"from_url": "https://example.com", "is_share": true});
         let card = serde_json::json!({"title": "Build 62 failed"});
 
         assert_eq!(
-            also_has(serde_json::json!({"attachments": [preview]})),
+            also_has(serde_json::json!({"attachments": [preview, app_preview]})),
             nothing
         );
         for attachment in [shared, card] {

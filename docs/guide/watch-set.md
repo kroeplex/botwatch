@@ -246,10 +246,10 @@ updated defaults for slack
 ```
 
 ```text
-- `slack.thread_active`: someone wrote in a thread you don't watch. The `user`
-  and `text` are from its first message, not the new one. Unless it can't
-  concern you, add the thread, and start it after the event's `since`. If a
-  thread is announced twice, use the earlier `since`.
+- `slack.thread_active`: someone wrote in a thread you don't watch. The `user`,
+  `text` and `also_has` are from its first message, not the new one. Unless it
+  can't concern you, add the thread, and start it after the event's `since`. If
+  a thread is announced twice, use the earlier `since`.
 - `botwatch.source_quiet`: remove that thread, unless you're waiting for an
   answer.
 ```

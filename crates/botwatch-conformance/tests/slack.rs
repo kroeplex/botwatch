@@ -574,7 +574,8 @@ fn slack_records_but_never_reports_a_thread_reply_edited_outside_its_window() {
 fn slack_announces_a_reply_in_a_thread_no_source_watches() {
     Harness::test(|harness| {
         let fake = serve_slack(harness);
-        let unwatched = message(FIRST, "U0GRACE", "Can someone review #26?");
+        let mut unwatched = message(FIRST, "U0GRACE", "Can someone review #26?");
+        unwatched["files"] = serde_json::json!([{"id": "F0123456789", "name": "cart.png"}]);
         let watched = message(SECOND, "U0ADA", "Release notes draft is up.");
         let mut discovering = top_level(CONVERSATION);
         discovering["discover_threads"] = serde_json::json!(true);
@@ -627,6 +628,7 @@ fn slack_announces_a_reply_in_a_thread_no_source_watches() {
         assert_eq!(announcement.time(), time_of("1785600180.000500"));
         assert_eq!(announcement.event["user"], "U0GRACE");
         assert_eq!(announcement.event["text"], "Can someone review #26?");
+        assert_eq!(announcement.event["also_has"], serde_json::json!(["file"]));
     });
 }
 

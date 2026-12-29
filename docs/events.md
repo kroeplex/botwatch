@@ -170,7 +170,16 @@ Someone posted a message, or a reply in a thread that's watched or
 | `username` | string or null | The display name the app posted under, if it set one. |
 | `subtype` | string or null | Slack's [message subtype](https://docs.slack.dev/reference/events/message/), such as `thread_broadcast`. `null` for an ordinary message. |
 | `text` | string | The raw text. `&`, `<` and `>` arrive as `&amp;`, `&lt;` and `&gt;`, and a mention as `<@U0456ABC>`. |
-| `also_has` | array of strings | What the message has that `text` may not show, each kind once: `file`, `attachment` for a card or a message shared from elsewhere, or the type of a [layout block](https://docs.slack.dev/reference/block-kit/blocks/), such as `table` or `section`. Links' previews don't count. To see any of it, read the message by its `ts`. |
+| `also_has` | array of strings | What the message has that `text` may not show, each kind once: `file`, `attachment` for a card or a message shared from elsewhere, or the type of a [layout block](https://docs.slack.dev/reference/block-kit/blocks/), such as `table` or `section`. [Some things aren't named](#what-also_has-leaves-out). To see any of it, read the message by its `ts`. |
+
+#### What `also_has` leaves out
+
+- **Links' previews, dividers and deleted files.**
+- **`context` blocks,** which hold small print, such as the name of the app that sent the
+  message. They're named if `text` is empty.
+- **`rich_text` blocks,** which are what people type, so `text` says the same. They're named if
+  `text` is empty. An app writes its `text` itself, and can make it shorter than its
+  `rich_text`. Nothing tells you so.
 
 ### slack.message_edited
 
@@ -236,7 +245,7 @@ Someone replied in a thread that no source watches. Only from a source with
 | `thread_ts` | string | The `ts` of the thread's first message. |
 | `since` | string | Every reply after this `ts` is one you haven't been told about. To read them, watch the thread with this as its [`start_after`](config.md#start_after). |
 | `latest_reply` | string | The newest reply's `ts`. |
-| `user`, `bot_id`, `username`, `text`, `also_has` | as in [`slack.message_posted`](#slackmessage_posted) | From the thread's **first** message, not the reply. |
+| `user`, `bot_id`, `username`, `text`, `also_has` | as in [`slack.message_posted`](#slackmessage_posted) | From the thread's **first** message, not the reply. To see what's in `also_has`, read the message at `thread_ts`. |
 
 A thread can be announced more than once in a run. Use the earliest `since`.
 
