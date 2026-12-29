@@ -25,7 +25,6 @@ use crate::pubsub::rings::Ring;
 use crate::slack;
 use crate::slack::api::Client;
 use crate::slack::api::Message;
-use crate::slack::api::Method;
 use crate::slack::api::RecentHistory;
 use crate::slack::api::SlackError;
 use crate::slack::api::ThreadReplies;
@@ -1146,7 +1145,7 @@ impl SlackPoller {
             }
             Err(error) if error.is_outage() => {
                 // The top level reads the shared page too, so it finds an outage of that itself.
-                if error.is_of(Method::Replies) {
+                if !matches!(error, SlackError::SharedOutage { .. }) {
                     let outage = Fault::new(source::chain(&error), error.reach());
 
                     following.note_outage(thread_ts, outage);
@@ -2377,6 +2376,69 @@ mod tests {
         assert_eq!(rung.state.after, posted);
         assert!(started.elapsed() < Duration::from_secs(30));
         assert_eq!(pubsub.state().acked, [ack_id]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_follows_a_thread_dropped_at_the_limit_again_on_a_ring_for_a_reply() {
+        let (slack, client) = fake(2);
+        let (quieter, livelier) = (testing::ago(3600), testing::ago(3500));
+        let (quieter_after, livelier_after) = (testing::ago(3400), testing::ago(3300));
+        let newest = testing::ago(3100);
+        slack.post(quieter, None, USER, "deploy?");
+        slack.post(livelier, None, USER, "lunch?");
+        slack.post(quieter_after, Some(quieter), USER, "on it");
+        slack.post(livelier_after, Some(livelier), USER, "at noon");
+        slack.post(testing::ago(3200), None, USER, "coffee?");
+        slack.post(newest, None, USER, "tea?");
+        let (pubsub, ring_source) = doorbell().await;
+        let listener = ring_source.listen(CONVERSATION, None, true);
+        ring_source.open().await;
+        let limit: FollowThreads = serde_json::from_value(serde_json::json!({"limit": 1})).unwrap();
+        let mut top = source(
+            Watch {
+                following: Some(Arc::new(Following::new(&limit, Some(ring_source)))),
+                followed: [(quieter, quieter_after), (livelier, livelier_after)]
+                    .map(|(thread_ts, after)| (thread_ts, SlackState::after(after)))
+                    .into(),
+                doorbell: Some(listener),
+                ..watch(&client, None, discovering(&[], &[]))
+            },
+            Some(SlackState::after(newest)),
+        );
+        next_update(&mut top).await.unwrap();
+        let mut followed = top.changes().started;
+        for thread in &mut followed {
+            next_ids(thread).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(1), thread.source.next())
+                .await
+                .unwrap_err();
+        }
+        next_update(&mut top).await.unwrap();
+        let ended = top.changes().ended;
+
+        // The run goes on, and someone answers in the thread that made room.
+        let reply = testing::ago(5);
+        slack.post(reply, Some(quieter), USER, "done");
+        pubsub.publish(
+            b"",
+            &[
+                ("botwatch", "1"),
+                ("type", "slack"),
+                ("conversation", CONVERSATION),
+                ("ts", &reply.to_string()),
+                ("thread_ts", &quieter.to_string()),
+            ],
+        );
+        let rung_at = Instant::now();
+        next_update(&mut top).await.unwrap();
+        let mut again = top.changes().started;
+        next_ids(&mut again[0]).await.unwrap();
+        let read = next_ids(&mut again[0]).await;
+
+        assert_eq!(ended, [key_of(quieter)]);
+        assert_eq!(again[0].key, key_of(quieter));
+        assert_eq!(read, Some(vec![reply.to_string()]));
+        assert!(rung_at.elapsed() < Duration::from_secs(15));
     }
 
     #[tokio::test(start_paused = true)]

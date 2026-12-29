@@ -1,10 +1,14 @@
 //! The design spec "with `follow_threads`, no reply is lost or repeated", as a property test: a
 //! Slack channel posted to at random, while a caller runs botwatch again and again, some runs
 //! killed, and changes the config between them. In some cases every thread is on the channel's
-//! newest page. In the others the page is tiny, so that threads scroll off it and more are
+//! newest page. In others the page is tiny, so that threads scroll off it and more are
 //! followed than the limit allows, with a doorbell to ring for each reply, or without one, when
-//! only the replies in threads already followed are sure to be found. It's all in virtual time,
-//! and each case follows from its seed, so that a failure reproduces.
+//! only the replies in threads already followed are sure to be found. In the rest, many
+//! threads leave the page at once, and Slack limits how fast they can be read. It's all in
+//! virtual time, and each case follows from its seed, so that a failure reproduces.
+//!
+//! Beside it, what no number of threads changes: how soon the channel's own messages are
+//! written, and that an outage of its threads is told once.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -20,6 +24,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::engine;
+use crate::health::Failure;
 use crate::health::testing::Call;
 use crate::health::testing::Kill;
 use crate::health::testing::Left;
@@ -49,7 +54,7 @@ use crate::spec::chance::Chance;
 use crate::state::StateFile;
 
 /// How many cases there are, each from its own seed.
-const CASES: u64 = 60;
+const CASES: u64 = 64;
 
 /// How many times a caller runs botwatch in a case, before the runs that catch up.
 const RUNS: usize = 40;
@@ -61,6 +66,21 @@ const MINUTE: Duration = Duration::from_secs(60);
 
 /// How many messages a tiny page holds.
 const TINY_PAGE: usize = 3;
+
+/// How many messages a page holds that many threads leave at once.
+const FLOODED_PAGE: usize = 20;
+
+/// How many calls for replies Slack answers an app a minute.
+const REPLIES_LIMIT: usize = 50;
+
+/// The number of the first message posted while botwatch runs on a [`Backlog`], and how many
+/// there may be, past every number that the backlog itself uses.
+const FIRST_POST: usize = 1000;
+const MOST_POSTS: u32 = 100;
+
+/// How soon after it's posted a channel's message is written: within two polls of a quiet
+/// channel, and the time one gives the checks it starts.
+const PROMPT: Duration = Duration::from_secs(65);
 
 /// How long the fake Pub/Sub holds an empty pull open.
 const PULL_HOLD: Duration = Duration::from_secs(90);
@@ -92,6 +112,27 @@ enum View {
 
     /// Its page is tiny, and there's no doorbell.
     Tiny,
+
+    /// Its page holds many threads, which a burst of posts pushes off it all at once, while
+    /// Slack limits how fast they can be read, and there's no doorbell.
+    Flooded,
+}
+
+impl View {
+    /// How many messages the channel's page holds.
+    fn page_size(self) -> usize {
+        match self {
+            Self::Whole => 1000,
+            Self::Rung | Self::Tiny => TINY_PAGE,
+            Self::Flooded => FLOODED_PAGE,
+        }
+    }
+
+    /// Whether the page shows a thread long enough for a reply in it to be found even if the
+    /// thread isn't followed yet, or a ring finds it.
+    fn finds_every_reply(self) -> bool {
+        matches!(self, Self::Whole | Self::Rung)
+    }
 }
 
 /// A message posted to the channel.
@@ -124,7 +165,7 @@ struct Channel {
 impl Channel {
     /// An empty channel that shows `view` of itself, to a caller that keeps `state`.
     fn new(view: View, state: Arc<Mutex<StateFile>>) -> Self {
-        let page_size = if view == View::Whole { 1000 } else { TINY_PAGE };
+        let slack = FakeSlack::new(view.page_size());
         let first = testing::ago(FIRST_POSTED_AGO).to_string();
         let seconds = first.split('.').next().and_then(|text| text.parse().ok());
 
@@ -132,9 +173,13 @@ impl Channel {
         let pubsub = FakePubSub::new();
         pubsub.state().hold = PULL_HOLD;
 
+        if view == View::Flooded {
+            slack.limit_replies(REPLIES_LIMIT);
+        }
+
         Self {
             view,
-            slack: Arc::new(FakeSlack::new(page_size)),
+            slack: Arc::new(slack),
             pubsub,
             first: seconds.expect("a ts starts with its seconds"),
             posted: Mutex::default(),
@@ -163,9 +208,13 @@ impl Channel {
             .map(|message| message.ts)
             .collect();
 
-        // Half the replies go to one of the newest threads, which even a tiny page shows.
+        // Half the replies go to one of the newest threads, which the page shows.
         let is_near = (choice / 4).is_multiple_of(2);
-        let reach = if is_near { TINY_PAGE } else { usize::MAX };
+        let reach = if is_near {
+            self.view.page_size().min(FLOODED_PAGE)
+        } else {
+            usize::MAX
+        };
         let place =
             usize::try_from(choice / 64).unwrap_or_default() % reach.min(threads.len()).max(1);
 
@@ -197,7 +246,7 @@ impl Channel {
             ts,
             thread_ts,
             user,
-            is_found: is_top_level || is_followed || self.view != View::Tiny,
+            is_found: is_top_level || is_followed || self.view.finds_every_reply(),
         });
 
         let texts = (ts.to_string(), thread_ts.map(|ts| ts.to_string()));
@@ -540,7 +589,8 @@ fn check_messages(seed: u64, channel: &Channel, seen: &Seen) {
 /// Runs the case of `seed`, and returns what its runs came to.
 async fn check_case(seed: u64) -> Seen {
     let mut chance = Chance::new(seed);
-    let view = [View::Whole, View::Rung, View::Tiny][usize::try_from(seed % 3).unwrap_or(0)];
+    let views = [View::Whole, View::Rung, View::Tiny, View::Flooded];
+    let view = views[usize::try_from(seed % 4).unwrap_or(0)];
     let mut runner = Runner::new();
     let channel = Arc::new(Channel::new(view, runner.share_state()));
     let mut seen = Seen::default();
@@ -561,9 +611,21 @@ async fn check_case(seed: u64) -> Seen {
         let burst = chance.within(call.quiet_timeout);
         let is_burst = chance.pick(&[true, false]);
 
-        for _post in 0..chance.next() % 8 {
+        // Every fourth post is at the top level, and so is all of a flood.
+        let flood = if view == View::Flooded && chance.next().is_multiple_of(4) {
+            FLOODED_PAGE
+        } else {
+            0
+        };
+        let most = if view == View::Flooded { 24 } else { 8 };
+
+        let mut choices: Vec<u64> = (0..chance.next() % most)
+            .map(|_post| chance.next())
+            .collect();
+        choices.extend((0..flood).map(|_post| chance.next() / 4 * 4));
+
+        for choice in choices {
             let channel = Arc::clone(&channel);
-            let choice = chance.next();
 
             let after = if is_burst {
                 burst + chance.within(MINUTE / 2)
@@ -646,4 +708,285 @@ async fn run_loses_and_repeats_nothing_in_the_threads_it_follows() {
     assert!(dropped > 300, "{dropped}");
     assert!(crowded_out > 100, "{crowded_out}");
     assert!(killed > 300, "{killed}");
+}
+
+/// A channel whose newest page, full of its own messages, all of its `threads` threads have
+/// left, and a caller that hasn't run since. Each thread has a reply that came meanwhile, and
+/// Slack limits how fast they can be read. The caller's last run left them followed, if
+/// `are_followed`, or else waiting for a check, as threads that went quiet do.
+struct Backlog {
+    channel: Channel,
+    runner: Runner,
+    settings: Settings,
+}
+
+impl Backlog {
+    fn new(threads: usize, are_followed: bool) -> Self {
+        let runner = Runner::new();
+        let channel = Channel::new(View::Flooded, runner.share_state());
+        let slack = &channel.slack;
+        let end = threads + 1;
+
+        // Each thread's first message, one reply read, and one since.
+        for number in 1..end {
+            let thread_ts = channel.ts(number);
+
+            slack.post(thread_ts, None, USER, "Is it fixed?");
+            slack.post(channel.ts(end + number), Some(thread_ts), USER, "Not yet.");
+            slack.post(
+                channel.ts(end * 3 + number),
+                Some(thread_ts),
+                USER,
+                "It is.",
+            );
+        }
+
+        for number in 1..=FLOODED_PAGE {
+            slack.post(channel.ts(end * 2 + number), None, USER, "Lunch?");
+        }
+
+        let read = |number: usize| (channel.ts(number), channel.ts(end + number));
+        let records: BTreeMap<Ts, Ts> = (1..end).map(read).collect();
+
+        let mut top = serde_json::json!({"type": slack::TYPE, "after": channel.ts(end * 2)});
+        let mut sources = BTreeMap::new();
+
+        if are_followed {
+            sources.extend(records.iter().map(|(thread_ts, after)| {
+                (
+                    slack::key(CONVERSATION, Some(*thread_ts)),
+                    serde_json::json!({"type": slack::TYPE, "after": after}),
+                )
+            }));
+        } else {
+            top["threads"] = serde_json::json!(records);
+            top["unchecked"] = records.keys().map(Ts::to_string).collect();
+        }
+
+        sources.insert(slack::key(CONVERSATION, None), top);
+
+        *channel.state.lock().unwrap_or_else(PoisonError::into_inner) = StateFile {
+            sources,
+            ..StateFile::default()
+        };
+
+        Self {
+            channel,
+            runner,
+            settings: Settings {
+                view: View::Flooded,
+                quiet_after: NONE_QUIET,
+                limit: 10,
+                configured: BTreeSet::new(),
+            },
+        }
+    }
+
+    /// The message that's posted to the channel as the `count`th, from 1.
+    fn posted(&self, count: u32) -> Ts {
+        self.channel
+            .ts(FIRST_POST + usize::try_from(count).unwrap_or(0))
+    }
+
+    /// Runs botwatch as `call` says, one run right after another, while a message is posted to
+    /// the channel every `apart`, until `is_done` says so of the runs so far.
+    async fn run_until(
+        &mut self,
+        call: Call,
+        apart: Duration,
+        mut is_done: impl FnMut(&[Left], Duration) -> bool,
+    ) -> Vec<Left> {
+        let slack = Arc::clone(&self.channel.slack);
+        let posts: Vec<Ts> = (1..MOST_POSTS).map(|count| self.posted(count)).collect();
+
+        let posting = async {
+            for ts in posts {
+                tokio::time::sleep(apart).await;
+                slack.post(ts, None, USER, "Coffee?");
+            }
+        };
+
+        let running = async {
+            let mut runs = Vec::new();
+
+            while !is_done(&runs, self.runner.now()) {
+                runs.push(run_once(&mut self.runner, &self.channel, &self.settings, call).await);
+            }
+
+            runs
+        };
+
+        tokio::select! {
+            () = posting => panic!("{MOST_POSTS} messages weren't enough"),
+            runs = running => runs,
+        }
+    }
+
+    /// When the messages posted to the channel were written, from the first on, among the
+    /// records of `runs`.
+    fn written(&self, runs: &[Left]) -> Vec<Option<Duration>> {
+        let records: Vec<_> = runs.iter().flat_map(|left| &left.records).collect();
+
+        (1..MOST_POSTS)
+            .map(|count| {
+                let ts = self.posted(count).to_string();
+
+                records
+                    .iter()
+                    .find(|record| record.event["ts"] == ts.as_str())
+                    .map(|record| self.runner.issued_at(record.seq))
+            })
+            .collect()
+    }
+
+    /// Checks that every message posted to the channel `apart` was written promptly by
+    /// `runs`, but for those there wasn't time for.
+    fn check_prompt(&self, runs: &[Left], apart: Duration) {
+        for (count, written_at) in (1..).zip(self.written(runs)) {
+            let due_at = apart * count + PROMPT;
+
+            assert!(
+                written_at.map_or(due_at > self.runner.now(), |at| at <= due_at),
+                "message {count}, due at {due_at:?}, was written at {written_at:?}"
+            );
+        }
+    }
+}
+
+/// Runs botwatch on `threads` threads that have left the channel's page, for `quiet_timeout`
+/// at a time or until it wakes the caller, until every thread's reply has come, in no more
+/// than `within`. A message is posted to the channel every `apart`, and must be written
+/// promptly all the while.
+async fn check_backlog(
+    threads: usize,
+    are_followed: bool,
+    quiet_timeout: Duration,
+    apart: Duration,
+    within: Duration,
+) {
+    let mut backlog = Backlog::new(threads, are_followed);
+    let top_level = slack::key(CONVERSATION, None);
+
+    let call = Call {
+        quiet_timeout,
+        linger: Duration::from_secs(5),
+        ..Call::default()
+    };
+
+    let answered = |runs: &[Left]| {
+        let records = runs.iter().flat_map(|left| &left.records);
+        let replies = records.filter(|record| record.event["text"] == "It is.");
+
+        replies
+            .map(|record| record.source.clone())
+            .filter(|source| *source != top_level)
+            .collect::<BTreeSet<_>>()
+            .len()
+    };
+
+    let runs = backlog
+        .run_until(call, apart, |runs, now| {
+            answered(runs) == threads || now > within
+        })
+        .await;
+
+    assert_eq!(answered(&runs), threads, "after {} runs", runs.len());
+    backlog.check_prompt(&runs, apart);
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_writes_a_channels_messages_promptly_as_a_hundred_threads_leave_its_page() {
+    check_backlog(100, true, 20 * MINUTE, 3 * MINUTE, 30 * MINUTE).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_writes_a_channels_messages_promptly_and_gets_through_its_checks_in_short_runs() {
+    check_backlog(150, false, MINUTE * 2 / 3, 3 * MINUTE, 30 * MINUTE).await;
+}
+
+/// Runs botwatch while Slack's replies are down for an hour and the channel's page isn't, on a
+/// thread that has left the page, followed if `is_followed`, or else waiting for a check.
+/// Checks that the outage is told as any source's is, while the channel's messages come.
+async fn check_outage(is_followed: bool) {
+    let mut backlog = Backlog::new(1, is_followed);
+    let key = slack::key(CONVERSATION, None);
+    let apart = 5 * MINUTE;
+
+    let call = Call {
+        quiet_timeout: 20 * MINUTE,
+        linger: MINUTE / 2,
+        ..Call::default()
+    };
+
+    let is_broken = |backlog: &Backlog| {
+        let state = backlog.runner.state();
+
+        state.failures.get(&key).is_some_and(Failure::is_broken)
+    };
+
+    backlog.channel.slack.take_replies_down(true);
+    let mut runs = backlog
+        .run_until(call, apart, |_runs, now| now > 60 * MINUTE)
+        .await;
+    let was_broken = is_broken(&backlog);
+
+    let downs: Vec<Vec<_>> = runs
+        .iter()
+        .map(|left| {
+            left.records
+                .iter()
+                .filter(|record| record.event["type"] == record::SOURCE_DOWN)
+                .map(|record| {
+                    assert_eq!(record.source, key);
+
+                    (record.wake, backlog.runner.issued_at(record.seq))
+                })
+                .collect()
+        })
+        .collect();
+
+    let told: Vec<_> = downs.iter().flatten().collect();
+    let news: Vec<_> = told.iter().filter(|(wake, _at)| *wake).collect();
+
+    // A run says so once as it finds it, and it's news once.
+    assert!(
+        downs
+            .iter()
+            .all(|run| run.iter().filter(|(wake, _at)| !wake).count() <= 1),
+        "{downs:?}"
+    );
+    assert_eq!(news.len(), 1, "{downs:?}");
+    assert!(told[0].1 < 2 * MINUTE, "{downs:?}");
+    assert!(news[0].1 - told[0].1 >= 30 * MINUTE, "{downs:?}");
+    assert!(news[0].1 < 35 * MINUTE, "{downs:?}");
+    assert!(was_broken);
+    backlog.check_prompt(&runs, apart);
+
+    backlog.channel.slack.take_replies_down(false);
+    runs.push(
+        run_once(
+            &mut backlog.runner,
+            &backlog.channel,
+            &backlog.settings,
+            call,
+        )
+        .await,
+    );
+    let back = runs.last().map(|left| left.records.as_slice());
+
+    assert!(!is_broken(&backlog));
+    assert!(back.is_some_and(|records| {
+        records
+            .iter()
+            .any(|record| record.event["text"] == "It is.")
+            && records
+                .iter()
+                .all(|record| record.event["type"] != record::SOURCE_DOWN)
+    }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_tells_once_of_an_outage_of_a_channels_threads_while_its_own_messages_come() {
+    check_outage(true).await;
+    check_outage(false).await;
 }

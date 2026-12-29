@@ -1,13 +1,17 @@
 //! An in-memory Slack conversation for tests, answering `conversations.history` and
 //! `conversations.replies` as Slack does: history newest first, replies oldest first with the
-//! first message atop every page, both in pages of `page_size`. It can be down for a while.
+//! first message atop every page, both in pages of `page_size`. It can be down for a while,
+//! or for replies alone, and it can keep the calls for replies past a limit waiting, as a call
+//! waits out Slack's rate limiting.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::PoisonError;
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use serde_json::Value;
+use tokio::time::Instant;
 
 use crate::http::HttpError;
 use crate::network::Reach;
@@ -20,6 +24,12 @@ use crate::slack::ts::Ts;
 
 /// The conversation the fake holds.
 pub const CONVERSATION: &str = "C0123456789";
+
+/// How long a call for replies takes to fail while those are down, as its retries run out.
+const RETRYING_FOR: Duration = Duration::from_secs(31);
+
+/// The span of time that the limit on calls for replies counts them over.
+const LIMITED_OVER: Duration = Duration::from_secs(60);
 
 /// The author of the fake's messages, unless a test names another.
 pub const USER: &str = "U0456ABC";
@@ -62,6 +72,15 @@ struct Conversation {
 
     /// How many more calls fail as Slack being down does.
     failing: usize,
+
+    /// Whether every call for replies fails so.
+    are_replies_down: bool,
+
+    /// How many calls for replies it answers a minute, if there's a limit.
+    replies_limit: Option<usize>,
+
+    /// When it answered those.
+    replies_answered: Vec<Instant>,
 }
 
 /// `text` as a `ts`, for a test's literal.
@@ -223,6 +242,30 @@ impl Conversation {
         })
     }
 
+    /// How long a call of `method` made now waits before it's answered, or before it tries
+    /// again to be: until there's room for it within the limit, taking its place if there is.
+    fn wait_for_room(&mut self, method: Method) -> Duration {
+        let now = Instant::now();
+        let limit = self
+            .replies_limit
+            .filter(|_limit| method == Method::Replies);
+
+        self.replies_answered
+            .retain(|answered| now.duration_since(*answered) < LIMITED_OVER);
+
+        match (limit, self.replies_answered.first()) {
+            (Some(limit), Some(oldest)) if self.replies_answered.len() >= limit => {
+                *oldest + LIMITED_OVER - now
+            }
+            (Some(_), _) => {
+                self.replies_answered.push(now);
+
+                Duration::ZERO
+            }
+            (None, _) => Duration::ZERO,
+        }
+    }
+
     /// The answer to a call, which it records: an outage, while it's failing.
     fn answer(&mut self, method: Method, params: Params) -> Result<Value, SlackError> {
         let params: BTreeMap<String, String> = params
@@ -238,8 +281,10 @@ impl Conversation {
         let thread_ts = params.get("ts").and_then(|text| Ts::parse(text).ok());
         let first = thread_ts.and_then(|thread_ts| self.first_message(thread_ts));
 
-        if self.failing > 0 {
-            self.failing -= 1;
+        let is_down = method == Method::Replies && self.are_replies_down;
+
+        if self.failing > 0 || is_down {
+            self.failing = self.failing.saturating_sub(1);
 
             Err(SlackError::Http {
                 method: method.as_str(),
@@ -328,6 +373,16 @@ impl FakeSlack {
         self.conversation().failing = calls;
     }
 
+    /// Fails every call for replies from now on, or none.
+    pub fn take_replies_down(&self, are_down: bool) {
+        self.conversation().are_replies_down = are_down;
+    }
+
+    /// Answers no more than `calls` calls for replies a minute.
+    pub fn limit_replies(&self, calls: usize) {
+        self.conversation().replies_limit = Some(calls);
+    }
+
     /// The calls answered so far, and forgets them.
     pub fn take_calls(&self) -> Vec<Call> {
         std::mem::take(&mut self.conversation().calls)
@@ -336,8 +391,24 @@ impl FakeSlack {
 
 impl SlackApi for FakeSlack {
     fn call(&self, method: Method, params: Params) -> BoxFuture<'_, Result<Value, SlackError>> {
-        let answer = self.conversation().answer(method, params);
+        Box::pin(async move {
+            loop {
+                let wait = self.conversation().wait_for_room(method);
 
-        Box::pin(async move { answer })
+                if wait.is_zero() {
+                    break;
+                }
+
+                tokio::time::sleep(wait).await;
+            }
+
+            let is_retrying = method == Method::Replies && self.conversation().are_replies_down;
+
+            if is_retrying {
+                tokio::time::sleep(RETRYING_FOR).await;
+            }
+
+            self.conversation().answer(method, params)
+        })
     }
 }

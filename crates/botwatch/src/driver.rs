@@ -854,13 +854,15 @@ mod tests {
 
     /// A poller that replays scripted results, each the number of events found or how it
     /// fails, and reports everything found since the state last saved, as active now when
-    /// `is_active`. It counts its full polls, and it's prompted through `prompt`.
+    /// `is_active`. It counts its full polls, it's prompted through `prompt`, and it's in
+    /// `condition` after a poll that succeeds.
     struct Script {
         results: VecDeque<Result<u64, Failure>>,
         found: u64,
         polls: u32,
         is_active: bool,
         prompt: Arc<Notify>,
+        condition: Condition,
     }
 
     impl Script {
@@ -871,6 +873,7 @@ mod tests {
                 polls: 0,
                 is_active: false,
                 prompt: Arc::new(Notify::new()),
+                condition: Condition::Working,
             }
         }
 
@@ -923,6 +926,10 @@ mod tests {
             let prompt = Arc::clone(&self.prompt);
 
             async move { prompt.notified().await }
+        }
+
+        fn condition(&self) -> Condition {
+            self.condition.clone()
         }
     }
 
@@ -1143,6 +1150,46 @@ mod tests {
 
         assert_eq!(up, Step::Up);
         assert_eq!(found.events, vec![0]);
+    }
+
+    #[tokio::test]
+    async fn next_delivers_what_it_finds_while_part_of_its_source_is_down() {
+        let fault = Failure::Down.fault();
+        let mut driver = driver(vec![Ok(1), Ok(1), Ok(1)], Duration::ZERO, false);
+        driver.poller.condition = Condition::Down(fault.clone());
+        driver.follow();
+        next_update(&mut driver).await;
+
+        let down = driver.next().await.unwrap();
+        let found = next_update(&mut driver).await;
+        let still_down = driver.next().await.unwrap();
+        let found_next = next_update(&mut driver).await;
+        driver.poller.condition = Condition::Working;
+        let up = driver.next().await.unwrap();
+        let found_last = next_update(&mut driver).await;
+
+        assert_eq!(down, Step::Down(fault.clone()));
+        assert_eq!(found.events, vec![0]);
+        assert_eq!(still_down, Step::Failing(fault));
+        assert_eq!(found_next.events, vec![1]);
+        assert_eq!(up, Step::Up);
+        assert_eq!(found_last.events, vec![2]);
+    }
+
+    #[tokio::test]
+    async fn next_says_a_source_works_only_once_all_of_it_has_been_read() {
+        let mut driver = driver(vec![Ok(1), Ok(1)], Duration::ZERO, false);
+        driver.poller.condition = Condition::Unknown;
+        driver.follow();
+        next_update(&mut driver).await;
+
+        let found = next_step(&mut driver).await;
+        driver.saved();
+        driver.poller.condition = Condition::Working;
+        let up = driver.next().await.unwrap();
+
+        assert!(matches!(found, Step::Update(update) if update.events == vec![0]));
+        assert_eq!(up, Step::Up);
     }
 
     #[tokio::test]

@@ -97,11 +97,6 @@ impl SlackError {
         matches!(self, Self::Answered { error, .. } if error == "thread_not_found")
     }
 
-    /// Whether it's a call of `method` that couldn't be made.
-    pub fn is_of(&self, method: Method) -> bool {
-        matches!(self, Self::Http { method: called, .. } if *called == method.as_str())
-    }
-
     /// Whether Slack is down, as a call whose retries ran out finds, or the command that
     /// prints its token is failing, so that a source polls again rather than failing.
     pub fn is_outage(&self) -> bool {

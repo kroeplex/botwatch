@@ -177,7 +177,11 @@ pub struct SlackConfig {
 
     /// For a top level: also watch each of the conversation's threads that gets a reply and
     /// has no source of its own, until it goes quiet.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "follow::deserialize_given",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub follow_threads: Option<FollowThreads>,
 
     /// How long it can go without events before it's reported as `botwatch.source_quiet`.
@@ -695,6 +699,24 @@ mod tests {
 
         assert!(running.check().is_ok());
         assert!(!running.discovers_threads());
+    }
+
+    #[test]
+    fn deserialize_refuses_follow_threads_without_a_mapping_saying_what_to_write() {
+        for written in [
+            serde_json::json!(null),
+            serde_json::json!(true),
+            serde_json::json!(false),
+        ] {
+            let given: Result<SlackConfig, _> = serde_json::from_value(serde_json::json!({
+                "conversation": "C0123456789",
+                "follow_threads": written,
+            }));
+
+            let error = given.unwrap_err().to_string();
+
+            assert!(error.contains("`follow_threads: {}`"), "{error}");
+        }
     }
 
     #[test]

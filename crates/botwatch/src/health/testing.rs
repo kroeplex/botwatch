@@ -372,6 +372,16 @@ impl Runner {
         })
     }
 
+    /// How long after its start the caller was issued the record of `seq`.
+    pub fn issued_at(&self, seq: u64) -> Duration {
+        lock(&self.issued)[&seq]
+    }
+
+    /// How long ago it started.
+    pub fn now(&self) -> Duration {
+        self.started.elapsed()
+    }
+
     /// The state a run starts from, as `call` gives it.
     pub fn open(&self, call: Call) -> StateFile {
         if !call.has_state_file {
@@ -508,7 +518,7 @@ impl World {
 
     /// How long ago the world started.
     pub fn now(&self) -> Duration {
-        self.runner.started.elapsed()
+        self.runner.now()
     }
 
     /// The state file as last saved.
@@ -518,7 +528,7 @@ impl World {
 
     /// When `record` was issued, after the world started.
     pub fn issued_at(&self, record: &Record) -> Duration {
-        lock(&self.runner.issued)[&record.seq]
+        self.runner.issued_at(record.seq)
     }
 
     fn content(&self, key: &str) -> MutexGuard<'_, Content> {

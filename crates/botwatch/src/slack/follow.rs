@@ -7,7 +7,10 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use serde::Deserialize;
+use serde::Deserializer;
 use serde::Serialize;
+use serde::de::Error;
+use serde_json::Value;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -57,6 +60,25 @@ pub struct FollowThreads {
     /// The threads to leave alone: those whose first message matches any of these rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclude: Option<Vec<ExcludeRule>>,
+}
+
+/// A source's `follow_threads`, which is given if it's written at all. Left empty, it might
+/// say that threads are followed or that they aren't, so it's refused, and so is `true`.
+pub fn deserialize_given<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<FollowThreads>, D::Error> {
+    let written = Value::deserialize(deserializer)?;
+
+    if !written.is_object() {
+        return Err(D::Error::custom(format!(
+            "follow_threads takes a mapping, not {written}: for its defaults, write \
+             `follow_threads: {{}}`"
+        )));
+    }
+
+    serde_json::from_value(written)
+        .map(Some)
+        .map_err(|error| D::Error::custom(format!("follow_threads: {error}")))
 }
 
 impl FollowThreads {
@@ -356,6 +378,7 @@ impl<S: Source> Source for Followed<S> {
 mod tests {
     use super::*;
 
+    use crate::network::Reach;
     use crate::slack::testing;
     use crate::slack::testing::CONVERSATION;
 
@@ -407,5 +430,26 @@ mod tests {
         assert_eq!(within, Crowd::default());
         assert!(not_read.read.is_empty());
         assert_eq!(not_read.unread, BTreeSet::from([unread, quiet]));
+    }
+
+    #[test]
+    fn condition_forgets_an_outage_of_a_thread_no_longer_followed() {
+        let following = Following::new(&settings(serde_json::json!({})), None);
+        let (down, fine) = (
+            testing::ts("1785600000.000001"),
+            testing::ts("1785600000.000002"),
+        );
+        let fault = Fault::new("HTTP 503, after 5 retries".to_owned(), Reach::Unconnected);
+        following.start(CONVERSATION, down);
+        following.start(CONVERSATION, fine);
+        following.read(fine, fine);
+
+        following.note_outage(down, fault.clone());
+        let before = following.condition();
+        following.end(CONVERSATION, down);
+        let after = following.condition();
+
+        assert_eq!(before, Condition::Down(fault));
+        assert_eq!(after, Condition::Working);
     }
 }
