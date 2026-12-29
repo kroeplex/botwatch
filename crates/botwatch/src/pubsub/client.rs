@@ -30,9 +30,6 @@ use crate::pubsub::api::ReceivedMessage;
 use crate::pubsub::api::Subscription;
 use crate::source;
 
-/// How long a call may take to connect.
-pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-
 /// How long a call may wait for a byte of its response: long enough to outlast a pull that
 /// Pub/Sub holds open until a message arrives, for which it documents no bound, so a hung one
 /// shows here.
@@ -94,7 +91,7 @@ impl PubSubClient {
     /// A client authorized by `authorizer`, calling the API at `base_url`.
     pub fn new(authorizer: Arc<dyn Authorizer>, base_url: &str) -> Result<Self, HttpError> {
         Ok(Self {
-            http: http::client(CONNECT_TIMEOUT, READ_TIMEOUT)?,
+            http: http::client(READ_TIMEOUT)?,
             base_url: base_url.to_owned(),
             authorizer,
             is_rejected: AtomicBool::new(false),
@@ -482,6 +479,16 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn send_tells_a_network_that_drops_every_packet_from_a_slow_answer() {
+        let (_server, url) = http::testing::silent_server().await;
+        let client = PubSubClient::new(Arc::<Credentials>::default(), &url).unwrap();
+
+        let pulled = client.pull(SUBSCRIPTION.to_owned(), 1, false).await;
+
+        assert!(matches!(pulled, Err(PubSubError::Unconnected(_))));
+    }
+
     /// A connection's failure as hyper reports one, caused by the OS's error.
     #[derive(Debug)]
     struct Connection(io::Error);
@@ -505,7 +512,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
             .mount(&server)
             .await;
-        let http_client = http::client(CONNECT_TIMEOUT, Duration::from_millis(200)).unwrap();
+        let http_client = http::client(Duration::from_millis(200)).unwrap();
         let path = format!("{SUBSCRIPTION}:pull");
         let request = http_client.post(format!("{}/v1/{path}", server.uri()));
         let call = format!("POST {path}");

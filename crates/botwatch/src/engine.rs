@@ -1440,7 +1440,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_reports_a_failure_with_its_causes() {
-        let client = http::client(Duration::from_secs(5), Duration::from_secs(5)).unwrap();
+        let client = http::client(Duration::from_secs(5)).unwrap();
         let unsendable = http::attempt(client.get("api.github.com/rate_limit"))
             .await
             .unwrap_err();
