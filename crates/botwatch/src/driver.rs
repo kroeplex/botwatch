@@ -842,6 +842,28 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn next_reports_each_hold_as_it_falls_due_not_at_its_pace() {
+        let pacing = Pacing {
+            poll_interval: Duration::from_secs(3600),
+            ..pacing(Duration::from_millis(50), false)
+        };
+        let mut driver = driven(vec![Ok(1), Ok(0), Ok(1)], pacing, false);
+        next_update(&mut driver).await;
+
+        let reports = tokio::time::timeout(Duration::from_secs(5), async {
+            next_update(&mut driver).await;
+            let first = next_update(&mut driver).await;
+            driver.poller.prompt.notify_one();
+            next_update(&mut driver).await;
+            let second = next_update(&mut driver).await;
+
+            [first.events, second.events]
+        });
+
+        assert_eq!(reports.await.unwrap(), [vec![0], vec![1]]);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn next_keeps_its_pace_while_polls_fail_once_what_it_holds_is_due() {
         let pacing = Pacing {
