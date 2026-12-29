@@ -4,6 +4,7 @@
 //! among the sources watching it, and an outage of that page.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -11,6 +12,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use serde::Deserialize;
+use serde::Deserializer;
 use serde_json::Value;
 use tokio::time::Instant;
 
@@ -171,9 +173,88 @@ pub struct Message {
     /// Its last edit, if it has been edited.
     #[serde(default)]
     pub edited: Option<Edited>,
+
+    /// The types of its layout blocks, but for blank rich text.
+    #[serde(default, deserialize_with = "block_types")]
+    pub blocks: BTreeSet<String>,
+
+    /// Whether it has a card that isn't a link's preview.
+    #[serde(default, rename = "attachments", deserialize_with = "has_card")]
+    pub has_attachment: bool,
+
+    /// Whether it has a file that hasn't been deleted.
+    #[serde(default, rename = "files", deserialize_with = "has_file")]
+    pub has_file: bool,
+}
+
+/// The types in a message's `blocks`. This and the two below read what they know, and pass over
+/// the rest, since a message's text is worth reporting whatever comes with it.
+fn block_types<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeSet<String>, D::Error> {
+    let blocks = Value::deserialize(deserializer)?;
+
+    Ok(items(&blocks)
+        .filter(|block| !is_blank(block))
+        .filter_map(|block| block["type"].as_str())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Whether a block is rich text without any content, as a file posted without a comment has.
+fn is_blank(block: &Value) -> bool {
+    block["type"] == "rich_text"
+        && items(&block["elements"]).all(|part| items(&part["elements"]).next().is_none())
+}
+
+/// Whether a message's `attachments` have an app's card, or a message that someone shared. The
+/// rest are previews of links, which come and go by themselves.
+fn has_card<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    let attachments = Value::deserialize(deserializer)?;
+
+    Ok(items(&attachments).any(|card| !is_preview(card)))
+}
+
+/// Whether an attachment is a link's preview: Slack's own names the link in `from_url`, as a
+/// shared message does, and an app's is marked `is_app_unfurl`.
+fn is_preview(card: &Value) -> bool {
+    card["is_share"] != true && (!card["from_url"].is_null() || card["is_app_unfurl"] == true)
+}
+
+/// Whether a message's `files` have one that's still there. A deleted one leaves a tombstone.
+fn has_file<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    let files = Value::deserialize(deserializer)?;
+
+    Ok(items(&files).any(|file| file["mode"] != "tombstone"))
+}
+
+/// A list's items, or none of anything else.
+fn items(list: &Value) -> impl Iterator<Item = &Value> {
+    list.as_array().into_iter().flatten()
 }
 
 impl Message {
+    /// What it has besides its text, each kind once: a block by its type, an `attachment` or a
+    /// `file`. Beside a text, rich text usually says the same, and a context block holds small
+    /// print, such as the name of the app that sent it.
+    pub fn also_has(&self) -> BTreeSet<String> {
+        let blocks = self
+            .blocks
+            .iter()
+            .map(String::as_str)
+            .filter(|kind| match *kind {
+                "rich_text" | "context" => self.text.is_empty(),
+                "divider" => false,
+                _ => true,
+            });
+        let attachment = self.has_attachment.then_some("attachment");
+        let file = self.has_file.then_some("file");
+
+        blocks
+            .chain(attachment)
+            .chain(file)
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// The `ts` of its last edit, if it has been edited.
     pub fn edited_ts(&self) -> Option<Ts> {
         self.edited.as_ref().map(|edited| edited.ts)
@@ -1010,6 +1091,9 @@ mod tests {
             subtype: None,
             text: String::new(),
             edited: None,
+            blocks: BTreeSet::new(),
+            has_attachment: false,
+            has_file: false,
         };
         let page = RecentHistory {
             messages: vec![message("1785600100.000000"), message("1785600200.000000")],
@@ -1055,5 +1139,94 @@ mod tests {
             page.messages[0].latest_ts(),
             testing::ts("1785600001.000000")
         );
+    }
+
+    #[test]
+    fn also_has_names_what_the_text_leaves_out() {
+        let also_has = |parts: Value| {
+            let mut message = serde_json::json!({"ts": "1785600000.000100", "text": "look"});
+            message
+                .as_object_mut()
+                .unwrap()
+                .extend(parts.as_object().unwrap().clone());
+            let message: Message = serde_json::from_value(message).unwrap();
+
+            message.also_has().into_iter().collect::<Vec<_>>()
+        };
+        let nothing: [&str; 0] = [];
+
+        assert_eq!(also_has(serde_json::json!({})), nothing);
+        assert_eq!(
+            also_has(serde_json::json!({"blocks": [
+                {"type": "context"}, {"type": "rich_text"}, {"type": "divider"},
+            ]})),
+            nothing,
+        );
+        assert_eq!(
+            also_has(serde_json::json!({
+                "blocks": [{"type": "rich_text"}, {"type": "table"}, {"type": "table"}],
+                "files": [{"id": "F1"}, {"id": "F2"}],
+            })),
+            ["file", "table"],
+        );
+
+        let written = serde_json::json!({"type": "rich_text", "elements": [
+            {"type": "rich_text_section", "elements": [{"type": "text", "text": "look"}]},
+        ]});
+        let blank = serde_json::json!({"type": "rich_text", "elements": [
+            {"type": "rich_text_section", "elements": []},
+        ]});
+
+        assert_eq!(
+            also_has(serde_json::json!({
+                "text": "",
+                "blocks": [written, {"type": "context"}, {"type": "divider"}],
+            })),
+            ["context", "rich_text"],
+        );
+        assert_eq!(
+            also_has(serde_json::json!({"text": "", "blocks": [blank], "files": [{"id": "F1"}]})),
+            ["file"],
+        );
+        assert_eq!(
+            also_has(serde_json::json!({"files": [{"id": "F1", "mode": "tombstone"}]})),
+            nothing,
+        );
+
+        let preview = serde_json::json!({"from_url": "https://example.com"});
+        let app_preview =
+            serde_json::json!({"app_unfurl_url": "https://example.com", "is_app_unfurl": true});
+        let shared = serde_json::json!({"from_url": "https://example.com", "is_share": true});
+        let card = serde_json::json!({"title": "Build 62 failed"});
+
+        assert_eq!(
+            also_has(serde_json::json!({"attachments": [preview, app_preview]})),
+            nothing
+        );
+        for attachment in [shared, card] {
+            assert_eq!(
+                also_has(serde_json::json!({"attachments": [preview, attachment]})),
+                ["attachment"],
+            );
+        }
+    }
+
+    #[test]
+    fn a_message_is_read_whatever_comes_with_it() {
+        for odd in [
+            Value::Null,
+            serde_json::json!("?"),
+            serde_json::json!([null, 7, {"type": null}]),
+        ] {
+            let message: Result<Message, _> = serde_json::from_value(serde_json::json!({
+                "ts": "1785600000.000100",
+                "text": "deploy?",
+                "blocks": odd,
+                "attachments": odd,
+                "files": odd,
+            }));
+
+            assert_eq!(message.unwrap().text, "deploy?");
+        }
     }
 }

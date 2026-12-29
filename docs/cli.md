@@ -200,7 +200,7 @@ agent's machine, with the agent's [environment](#environment).
 
 ```console
 $ botwatch peek --config watch.yaml --state state.yaml --idle 5m
-{"replay":false,"wake":true,"source":"slack:C0123456789/1785600000.000200","event":{"type":"slack.message_posted","id":"1785600126.000400","time":"2026-08-01T16:02:06.000Z","conversation":"C0123456789","ts":"1785600126.000400","thread_ts":"1785600000.000200","user":"U0456ABC","bot_id":null,"username":null,"subtype":null,"text":"Hold off."}}
+{"replay":false,"wake":true,"source":"slack:C0123456789/1785600000.000200","event":{"type":"slack.message_posted","id":"1785600126.000400","time":"2026-08-01T16:02:06.000Z","conversation":"C0123456789","ts":"1785600126.000400","thread_ts":"1785600000.000200","user":"U0456ABC","bot_id":null,"username":null,"subtype":null,"text":"Hold off.","also_has":[]}}
 $ echo $?
 0
 ```

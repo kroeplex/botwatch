@@ -1142,14 +1142,22 @@ is listening.
   each retry to stderr. It calls again when it can get [another
   token](#tokens-from-a-command) for one that Slack refuses. Any other Slack
   error response is a `SlackError` that fails the source.
-- **Events** are botwatch's own (`slack/events.rs`).
-  `slack.message_posted` carries `conversation`, `ts`, `thread_ts`, `user`,
-  `bot_id`, `username`, `subtype` and `text`. `slack.message_edited` carries
-  the same, with the message's current text, plus `edited_ts`, the edit's own
-  `ts`; its `id` is `<ts>@<edited_ts>`, so each edit is its own event, and its
-  `time` is `edited_ts`'s. `slack.thread_active` is a discovering top level's
-  announcement ([thread discovery](#thread-discovery)). Slack's own response
-  objects never leave the Slack source.
+- **Events** are botwatch's own (`slack/events.rs`). `slack.message_posted`
+  carries `conversation`, `ts`, `thread_ts`, `user`, `bot_id`, `username`,
+  `subtype`, `text` and `also_has`, which names what the message has that
+  `text` may not show. That's only a pointer: a caller that needs a file or a
+  table reads it with tools of its own. Naming what most messages have would
+  make it worthless, so beside a text it leaves out `rich_text`, which repeats
+  what a person typed, and `context`, which holds small print. An app's `text`
+  can say less than its `rich_text`, and that goes unnoticed. Links' previews,
+  dividers and deleted files are never named: there's nothing to read. A block
+  of any other type is, so that a new one is never left out silently.
+  `slack.message_edited` carries the same, with the message's current text,
+  plus `edited_ts`, the edit's own `ts`; its `id` is `<ts>@<edited_ts>`, so
+  each edit is its own event, and its `time` is `edited_ts`'s.
+  `slack.thread_active` is a discovering top level's announcement ([thread
+  discovery](#thread-discovery)). Slack's own response objects never leave the
+  Slack source.
 
 The top level and threads are separate sources because Slack's history of a
 conversation doesn't include thread replies.
@@ -1166,8 +1174,8 @@ and the handling of its rings in the poller.
 
 - **The announcement.** `slack.thread_active` carries `conversation`,
   `thread_ts`, `since`, `latest_reply` (the newest reply's `ts` as the source
-  saw it), and the thread's first message's `user`, `bot_id`, `username` and
-  `text`. `since` is a position to pass as a new thread source's
+  saw it), and the thread's first message's `user`, `bot_id`, `username`,
+  `text` and `also_has`. `since` is a position to pass as a new thread source's
   `start_after`: every reply after it is one the caller hasn't been told
   about. Its `id` is `<thread_ts>/<latest_reply>`, and its `time` is
   `latest_reply`'s. Exclude rules describe messages, and never apply to it.

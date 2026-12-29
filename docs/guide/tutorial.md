@@ -138,7 +138,8 @@ $ botwatch --config watch.yaml | jq .event
   "bot_id": null,
   "username": null,
   "subtype": null,
-  "text": "The checkout test is flaky again. Can someone take a look at #62?"
+  "text": "The checkout test is flaky again. Can someone take a look at #62?",
+  "also_has": []
 }
 ```
 
@@ -234,6 +235,9 @@ Do nothing about other messages. THREAD is the message's `thread_ts`, or its
 
 If they ask about one you're watching already, look it up the same way, and
 answer.
+
+You see only a message's text. If its `also_has` isn't empty, there's more, such
+as a file or a table. Say in your answer that you can't see it.
 
 ## When something happens on it
 

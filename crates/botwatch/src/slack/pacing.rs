@@ -27,6 +27,8 @@ pub fn newest_ts(recent: &RecentHistory, is_in_view: bool, after: Ts) -> Ts {
 mod tests {
     use super::*;
 
+    use std::collections::BTreeSet;
+
     use crate::slack::api::Message;
     use crate::slack::testing;
 
@@ -41,6 +43,9 @@ mod tests {
             subtype: None,
             text: String::new(),
             edited: None,
+            blocks: BTreeSet::new(),
+            has_attachment: false,
+            has_file: false,
         }
     }
 

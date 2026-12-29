@@ -163,6 +163,9 @@ on the rest, so that a follow-up or a "stop" reaches you while you work.
 
 - `"replay": true`: this was printed before, or it's a source that you've been
   told is broken. Check whether you already acted on it, and don't act twice.
+- `also_has` isn't empty: the Slack message has more than its `text`, such as a
+  file or a table. Look at the message itself before you answer it. If you
+  can't, say so in your answer.
 - `botwatch.source_failed`: that source isn't being watched. Tell me which one,
   and its `error`. When I say it's fixed, stop the wait and run the command
   below, which prints each source that still fails. Then start a new wait.

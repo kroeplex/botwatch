@@ -110,6 +110,8 @@ pub fn is_excluded(rules: &[ExcludeRule], event: &SlackEvent, is_top_level: bool
 mod tests {
     use super::*;
 
+    use std::collections::BTreeSet;
+
     use crate::slack::ts::Ts;
 
     fn message(user: &str, bot_id: Option<&str>, text: &str) -> MessageFields {
@@ -122,6 +124,7 @@ mod tests {
             username: None,
             subtype: None,
             text: text.to_owned(),
+            also_has: BTreeSet::new(),
         }
     }
 

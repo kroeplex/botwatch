@@ -99,6 +99,7 @@ pub fn fields(message: &Message, conversation: &str) -> MessageFields {
         username: message.username.clone(),
         subtype: message.subtype.clone(),
         text: message.text.clone(),
+        also_has: message.also_has(),
     }
 }
 
@@ -246,6 +247,9 @@ mod tests {
                 format!("edited at {edited_ts}")
             }),
             edited: edited_ts.map(|ts| Edited { ts }),
+            blocks: BTreeSet::new(),
+            has_attachment: false,
+            has_file: false,
         }
     }
 
