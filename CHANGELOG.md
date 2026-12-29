@@ -9,6 +9,15 @@
 
 ## [Unreleased]
 
+## <span id="1-0-0-beta-8" /> [1.0.0-beta.8](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.7...1.0.0-beta.8) - 2026-12-29
+
+### Changes
+
+* Install 1.0.0-beta.7 in the guide ([#120](https://github.com/kroeplex/botwatch/pull/120))
+* Hear replies to your own posts, and nothing else in the channel ([#121](https://github.com/kroeplex/botwatch/pull/121))
+* Report re-run checks truthfully: every new failure, and no early success ([#122](https://github.com/kroeplex/botwatch/pull/122))
+* Report a reply posted as a Slack source first starts ([#123](https://github.com/kroeplex/botwatch/pull/123))
+
 ### What's new
 
 #### Hear replies to your own posts, and nothing else in the channel
