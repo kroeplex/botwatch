@@ -138,7 +138,8 @@ $ botwatch --config watch.yaml | jq .event
   "bot_id": null,
   "username": null,
   "subtype": null,
-  "text": "The checkout test is flaky again. Can someone take a look at #62?"
+  "text": "The checkout test is flaky again. Can someone take a look at #62?",
+  "also_has": []
 }
 ```
 

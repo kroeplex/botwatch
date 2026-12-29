@@ -9,6 +9,17 @@
 
 ## [Unreleased]
 
+### What's new
+
+#### Know when a Slack message has more than its text
+
+botwatch passes on only a message's text, so an agent could answer without knowing that there
+was a screenshot or a table. Slack events now have `also_has`, which names what else the
+message has, such as `["file"]` or `["table"]`. It's empty for most messages.
+
+If your agent answers people on Slack, add to its instructions that it reads the message
+itself, by `conversation` and `ts`, where `also_has` isn't empty.
+
 ## <span id="1-0-0-beta-8" /> [1.0.0-beta.8](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.7...1.0.0-beta.8) - 2026-12-29
 
 ### Changes

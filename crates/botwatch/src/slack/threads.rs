@@ -112,6 +112,7 @@ impl Found {
             thread_ts: first.ts,
             since,
             latest_reply,
+            also_has: first.also_has(),
             user: first.user,
             bot_id: first.bot_id,
             username: first.username,
@@ -327,6 +328,9 @@ mod tests {
             subtype: None,
             text: "deploy?".to_owned(),
             edited: None,
+            blocks: BTreeSet::new(),
+            has_attachment: false,
+            has_file: false,
         }
     }
 

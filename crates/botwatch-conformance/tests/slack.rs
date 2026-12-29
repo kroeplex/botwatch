@@ -338,6 +338,41 @@ fn slack_reports_the_top_level_posts_after_a_fresh_source_starts() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_names_what_a_message_has_besides_its_text() {
+    Harness::test(|harness| {
+        let fake = serve_slack(harness);
+        let earlier = message(EARLIER, "U0ADA", "Morning, all.");
+        let sources = [top_level(CONVERSATION)];
+
+        serve_history(&fake, CONVERSATION, std::slice::from_ref(&earlier));
+        assert_eq!(report(harness, &sources, config::ASLEEP), []);
+
+        let mut plain = message(FIRST, "U0GRACE", "See https://example.com");
+        plain["blocks"] = serde_json::json!([{"type": "rich_text", "elements": []}]);
+        plain["attachments"] = serde_json::json!([{"from_url": "https://example.com"}]);
+        let mut full = message(SECOND, "U0GRACE", "The numbers, and how it looks:");
+        full["blocks"] = serde_json::json!([{"type": "rich_text"}, {"type": "table"}]);
+        full["files"] = serde_json::json!([{"id": "F0123456789", "name": "cart.png"}]);
+
+        serve_history(&fake, CONVERSATION, &[earlier, plain, full]);
+        let records = report(harness, &sources, config::AWAKE);
+        let named: Vec<_> = records
+            .iter()
+            .map(|record| &record.event["also_has"])
+            .collect();
+
+        assert_eq!(
+            named,
+            [
+                &serde_json::json!([]),
+                &serde_json::json!(["file", "table"]),
+            ],
+        );
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn slack_reports_a_threads_replies_which_stay_off_the_top_level() {
     Harness::test(|harness| {
         let fake = serve_slack(harness);

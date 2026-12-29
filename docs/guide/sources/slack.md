@@ -26,13 +26,19 @@ $ botwatch --config watch.yaml --state state.yaml | jq .event
   "bot_id": null,
   "username": null,
   "subtype": null,
-  "text": "<@U0123BOT> can you look at the checkout test?"
+  "text": "<@U0123BOT> can you look at the checkout test?",
+  "also_has": ["file"]
 }
 ```
 
 The `ts` is Slack's name for the message, and what your agent needs to reply to
 it. The `text` is as Slack stores it, so a mention of `U0123BOT` is
 `<@U0123BOT>`.
+
+**`also_has` says that there's more than the text**: here a file, perhaps a screenshot. It
+can be a `table`, or a card that an app sent, too. botwatch doesn't fetch any of that. So tell
+your agent to read the message itself, by `conversation` and `ts`, before it answers one
+where `also_has` isn't empty.
 
 ## Get a token
 
@@ -249,7 +255,8 @@ $ botwatch --config watch.yaml --state state.yaml | jq .event
   "user": "U0789DEF",
   "bot_id": null,
   "username": null,
-  "text": "Release 2.4.1 goes out at 3pm. Shout if anything should hold it."
+  "text": "Release 2.4.1 goes out at 3pm. Shout if anything should hold it.",
+  "also_has": []
 }
 ```
 
@@ -355,9 +362,9 @@ old thread you don't watch, which only a ring reveals.
 ## What it doesn't report
 
 - **Reactions, pins and deleted messages.**
-- **Files and attachments.** A record carries only a message's text. If that's empty,
-  the message may be a picture, or an app's formatted card. Your agent can fetch it
-  with its own Slack tools, by `conversation` and `ts`.
+- **What's in files, tables and cards.** A record carries only a message's text, and says in
+  [`also_has`](../../events.md#slackmessage_posted) what else there is. Your agent can fetch
+  that with its own Slack tools, by `conversation` and `ts`.
 
 People joining a channel do arrive, as messages with a `subtype` of `channel_join`.
 To skip them, exclude `{text: 'has joined the channel$'}`.

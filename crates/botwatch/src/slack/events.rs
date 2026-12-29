@@ -2,6 +2,8 @@
 //! a top level that discovers threads, a reply in a thread no source watches, or from one
 //! that follows them, that it has dropped some.
 
+use std::collections::BTreeSet;
+
 use serde::Serialize;
 
 use crate::slack::ts::Ts;
@@ -32,6 +34,9 @@ pub struct MessageFields {
     pub subtype: Option<String>,
 
     pub text: String,
+
+    /// What the message has besides its text, such as a `table` or a `file`, each once.
+    pub also_has: BTreeSet<String>,
 }
 
 /// A followed thread that was dropped.
@@ -102,6 +107,9 @@ pub enum SlackEvent {
 
         /// The first message's text.
         text: String,
+
+        /// What the first message has besides its text.
+        also_has: BTreeSet<String>,
     },
 
     /// A top level that follows threads has dropped some to keep to its limit. Its `id` is the
@@ -138,7 +146,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn serialize_writes_the_fields_0x_writes() {
+    fn serialize_writes_the_documented_fields() {
         let ts = Ts::parse("1785600000.000200").unwrap();
         let edited_ts = Ts::parse("1785600060.000000").unwrap();
 
@@ -154,6 +162,7 @@ mod tests {
                 username: None,
                 subtype: None,
                 text: "edited hello".to_owned(),
+                also_has: BTreeSet::from(["file".to_owned()]),
             },
             edited_ts,
         };
@@ -170,6 +179,7 @@ mod tests {
             "username": null,
             "subtype": null,
             "text": "edited hello",
+            "also_has": ["file"],
             "edited_ts": "1785600060.000000",
         });
         assert_eq!(serde_json::to_value(&event).unwrap(), expected);
