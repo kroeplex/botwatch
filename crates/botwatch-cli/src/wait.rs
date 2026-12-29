@@ -477,10 +477,10 @@ impl ConfigFile {
 }
 
 /// Clears the sidecar of `lock`, off the event loop, as its wait is told to end.
-fn disown(lock: &Arc<Lock>) {
+fn disown(lock: &Arc<Lock>) -> JoinHandle<()> {
     let lock = Arc::clone(lock);
 
-    tokio::task::spawn_blocking(move || lock.disown());
+    tokio::task::spawn_blocking(move || lock.disown())
 }
 
 /// Waits until `due`, or with none, forever.
@@ -549,6 +549,7 @@ impl Waiting {
         tokio::pin!(round);
 
         let mut end = None;
+        let mut disowning: Option<JoinHandle<()>> = None;
         let mut leave_at: Option<Instant> = None;
 
         let is_over = loop {
@@ -557,10 +558,10 @@ impl Waiting {
 
                 ended = self.signals.next(), if end.is_none() => {
                     end = Some(ended);
-                    disown(&self.lock);
+                    disowning = Some(disown(&self.lock));
                     stop.cancel();
                 }
-                is_over = &mut round => break is_over?,
+                is_over = &mut round => break is_over,
                 () = sleep_until(leave_at) => {
                     // Its disk may hang for this too, and the lock is let go of all the same.
                     std::mem::forget(Arc::clone(&self.lock));
@@ -569,7 +570,7 @@ impl Waiting {
                         self.config_file.turn(Instant::now())?;
                     }
 
-                    break false;
+                    break Ok(false);
                 }
                 text = self.reader.finish() => {
                     self.config_file.take(text, Instant::now());
@@ -580,7 +581,7 @@ impl Waiting {
 
                     if let Some(gone) = gone {
                         end = Some(End::Orphaned(gone.clone()));
-                        disown(&self.lock);
+                        disowning = Some(disown(&self.lock));
                         stop.cancel();
                     }
 
@@ -614,6 +615,13 @@ impl Waiting {
                 leave_at.map_or(latest, |earlier| earlier.min(latest))
             });
         };
+
+        // The process exits without waiting for its threads, and its name would stay in the sidecar.
+        if let (Some(disowning), Some(leave_at)) = (disowning, leave_at) {
+            let _ = tokio::time::timeout_at(leave_at, disowning).await;
+        }
+
+        let is_over = is_over?;
 
         Ok(end.filter(|_end| !is_over))
     }

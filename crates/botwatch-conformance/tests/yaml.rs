@@ -205,7 +205,11 @@ fn config_applies_a_merge_key_under_the_mappings_own_settings() {
         ];
         let merged = format!("  - <<: *file\n    path: {}\n", config::quoted(&second));
 
-        harness.write(CONFIG, &(config::as_yaml(config::AWAKE, &source) + &merged));
+        // A linger long enough for both sources' polls to land in the run.
+        let config = config::as_yaml(config::AWAKE, &source)
+            .replace(&format!("linger: {}", config::LINGER), "linger: 2s");
+
+        harness.write(CONFIG, &(config + &merged));
 
         let finished = harness.watch(&[]);
 
