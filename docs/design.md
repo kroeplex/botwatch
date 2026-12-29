@@ -1192,7 +1192,10 @@ and the handling of its rings in the poller.
   message whose `latest_reply` is newer than its record is announced from the
   record, which moves to it. An unrecorded message older than that is
   recorded silently at its newest `ts`, which is how a fresh source, or one
-  turning discovery on, starts from now. Announcements follow a poll's posts
+  turning discovery on, starts from now. A fresh source records them from the
+  page that gives its position, so that a reply posted before its first poll is
+  announced, even if that poll reads a newer page or comes in a later run.
+  Announcements follow a poll's posts
   and edits, oldest `latest_reply` first.
 - **Seeds.** The first run without a thread source still loads its state,
   which the Slack type keeps ([saving](#the-run)), and hands its `after` to
@@ -2220,14 +2223,16 @@ reported text is as it read when it was reported, and a repeat carries the
 same text.
 
 A discovering source's announcements are held to it in this form: every reply
-that no thread source has reported, posted after the discovering source's
-first poll, is covered by at least one announcement whose `since` is before
-it, wherever runs end. It holds while the thread's first message is among the
-conversation's newest 200 top-level messages, or, once that has scrolled out,
-while the reply's ring is heard. Which announcement an earlier reply folds into depends on when polls happen. A
-fresh source starts from its first page: if that page is short, a thread it
-doesn't show is recorded silently when a later page first shows it, past any
-reply posted in between.
+that no thread source has reported, posted after the discovering source first
+started, is covered by at least one announcement whose `since` is before it,
+wherever runs end. For a source that first started from a `start_after`, or that
+turned discovery on later, that's after its first poll with discovery. It holds
+while the thread's first message is among the conversation's newest 200
+top-level messages, or, once that has scrolled out, while the reply's ring is
+heard. Which announcement an earlier reply folds into depends on when polls
+happen. A fresh source starts from its first page: if that page is short, a
+thread it doesn't show is recorded silently when a later page first shows it,
+past any reply posted in between.
 
 A source with `follow_threads` is held to it in a form of its own
 ([below](#following-threads-loses-and-repeats-nothing)).
@@ -2362,11 +2367,13 @@ everything is mended, it must have read every event.
 ### Following threads loses and repeats nothing
 
 With `follow_threads`, every reply in a followed thread, posted after the top
-level's first poll and matching no `exclude` rule, is emitted under the thread's
+level first started and matching no `exclude` rule, is emitted under the thread's
 key, and always with the same `seq`, however runs end, as threads are dropped
 and followed again, and as the caller adds them to the config and takes them
 out. It holds for a reply that comes while the thread is followed, or while its
-first message is on the conversation's newest page, or whose ring is heard. A
+first message is on the conversation's newest page, or whose ring is heard. For
+a top level that first started from a `start_after`, or that turned
+`follow_threads` on later, it holds for replies after its first poll with it. A
 thread that `follow_threads.exclude` matches is never followed.
 
 Checked by `crates/botwatch/src/spec/following.rs`, which runs the engine
