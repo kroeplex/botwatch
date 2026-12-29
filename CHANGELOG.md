@@ -28,6 +28,7 @@ without adding each one. botwatch starts watching a thread when someone replies 
 stops when it's gone quiet. Use it wherever your agent added every thread it was told of.
 [Let threads come and go](docs/guide/watch-set.md#let-threads-come-and-go) shows how to set
 it up, and when to have the agent choose its threads instead.
+
 #### A user guide
 
 The docs now have a [guide](docs/README.md): a [tutorial](docs/guide/tutorial.md), a page
@@ -73,15 +74,22 @@ you gave your agent from [the guide's](docs/guide/agent-loop.md#claude-code). Wi
 Nothing changes unless you ask for it. If your agent answers each `slack.thread_active` by
 adding the thread, botwatch can now do that:
 
-1. In the config, replace `discover_threads: true` with `follow_threads: {}` on the channel's
+1. Have your agent deal with every `slack.thread_active` that it's been told of, as it does
+   now, and acknowledge them. botwatch follows a thread from its next reply on, so it never
+   prints the replies that such an event stood for.
+2. In the config, replace `discover_threads: true` with `follow_threads: {}` on the channel's
    source. The two can't be used together. If `discover_threads` is under `defaults`, it can
    stay there for your other channels.
-2. In your agent's instructions, take out what to do about `slack.thread_active`, and about
+3. In your agent's instructions, take out what to do about `slack.thread_active`, and about
    `botwatch.source_quiet` for a thread. Take out adding a thread before replying in it, too,
-   if you exclude the agent's own messages.
-3. Threads already in the config stay there, with their own settings. To have botwatch look
+   if you exclude the agent's own messages. Add what to do about
+   [`slack.threads_dropped`](docs/guide/watch-set.md#let-threads-come-and-go).
+4. Threads already in the config stay there, with their own settings. To have botwatch look
    after those too, remove them with `botwatch remove`. The next run follows them from where
-   they were, apart from any that have been quiet for a week.
+   they were, apart from any that have been quiet for a week. But of the threads older than the
+   channel's newest 200 messages, it follows only ten at once. If you have more of those, raise
+   [`limit`](docs/config.md#follow_threads) first, or leave them in the config.
+
 #### More outages are reported
 
 - A `gcp_iam` source now prints `botwatch.source_down` when Google's API keeps failing.

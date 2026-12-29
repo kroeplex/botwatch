@@ -57,8 +57,9 @@ To match a rule, an event must match every field in it, and one matching rule is
 enough. So the second Slack rule drops the deploy bot's posts about staging, but
 not its posts about production, nor a colleague's question about staging.
 
-If your Slack source [follows threads](watch-set.md#let-threads-come-and-go), a rule under
-`follow_threads.exclude` skips whole threads, by their first message.
+If your Slack source [follows threads](watch-set.md#let-threads-come-and-go), its `exclude`
+rules apply to the replies there too. A rule under `follow_threads.exclude` skips whole
+threads, by their first message.
 
 `include` combines the same way. This keeps an agent's finished turns, and any
 error:

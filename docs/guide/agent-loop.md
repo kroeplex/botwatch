@@ -360,11 +360,12 @@ its user's next message. Cancelling it stops the run and loses nothing.
 | `botwatch.source_down`, with `"wake": false` | A service such as Slack isn't answering, or a command keeps failing. botwatch keeps trying | Nothing: it usually passes |
 | `botwatch.source_down`, with `"wake": true` | It has lasted half an hour | Tell a person, with its `error`, once |
 | `botwatch.source_quiet` | Nothing there for as long as [you asked](../config.md#quiet_after) | Remove the source, or keep it |
+| `slack.threads_dropped` | A busy channel had [too many threads to follow](watch-set.md#let-threads-come-and-go), so the quietest are no longer watched | Add any that the agent is still waiting on |
 | No output | Nothing happened before the [quiet timeout](runs.md#the-quiet-timeout-is-a-heartbeat) | Run again |
 
-`"wake": false` marks a line that didn't end the wait: a quiet report, a failure
-that's too short or that the agent knows of, or a replay it has already been woken
-for. It's there to be read with the rest.
+`"wake": false` marks a line that didn't end the wait: a quiet report, a report of threads
+dropped, a failure that's too short or that the agent knows of, or a replay it has already
+been woken for. It's there to be read with the rest.
 
 **Keep to one wait per directory.** [The newest run wins](delivery.md#one-run-at-a-time),
 so two agents, or two sessions in one project, would keep ending each other's. Give each

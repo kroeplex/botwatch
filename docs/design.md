@@ -41,7 +41,7 @@ pub enum Step<S, E> {
     Update(Update<S, E>), // the events and the state after them
     Down(Fault),          // gone down, and still trying
     Failing(Fault),       // a read failed, and it's still trying
-    Up,                   // followed, and a read succeeded
+    Up,                   // followed, and it works
     Done,                 // a one-pass source has made its look
 }
 
@@ -94,7 +94,8 @@ pub trait Source: Send {
 - **Followed.** The run calls `follow` on a source that's broken, as far as it
   knows, or that uses the network and hasn't reached its service yet, since a
   read that succeeds and finds nothing is otherwise silent. The source then
-  says `Up` for the first that succeeds
+  says `Up` for the first that succeeds, or for a source with parts, once all
+  of them have been read
   ([when a failure is news](#when-a-failure-is-news)).
 - **One pass.** Built for a [peek](#peek), a source makes its opening poll
   from its state, delivers an update if the poll found anything, and is then
@@ -121,6 +122,12 @@ fail, and that one succeeded, if the run follows the source.
   ([outages](#slack-and-github-outages)); `SharedDown`, an outage another
   source reports; or `Refused` or `Fatal`, which fail the source, `Refused`
   when its service was reached and answered with an error.
+- **A poll that succeeds** may still leave part of the source unread, as a Slack
+  top level's leaves the [threads it follows](#following-threads). The poller's
+  `condition` says so: `Working`; `Unknown`, while a part hasn't been read yet
+  in the run; or `Down`, with the outage of a part. The driver delivers what the
+  poll found either way. It ends an outage, or says `Up`, only at `Working`, and
+  at `Down` reports as after a failed poll.
 - **Progress** a poll makes without events, such as past records no rule
   matches, is saved as a checkpoint at once, or for a file, at most once a
   minute (`checkpoint_interval`). A poll that changes nothing delivers
@@ -258,8 +265,8 @@ command sources need, and any type whose token a command prints.
    left, the doorbell, and then the Pub/Sub engine, which hands back what's
    leased and drains its acknowledgements.
    - If the buffer holds an event that still wakes the caller, the linger
-     starts with the select instead. Replays riding along, and quiet reports,
-     never start it.
+     starts with the select instead. Replays riding along, quiet reports, and
+     reports of [threads dropped](#following-threads) never start it.
    - Checkpoints, failures that aren't news and the doorbell's never start
      the linger, nor move the quiet timeout.
    - Both are timed on the runtime's monotonic clock, which stops while the
@@ -282,8 +289,8 @@ command sources need, and any type whose token a command prints.
 `wake`, `source` and `event`. `wake` is true for a new event, for a replay
 that hasn't woken the caller before, and for a source's failure that's
 [news](#when-a-failure-is-news). It's false for a replay riding along, for
-any other failure and for a quiet report, so a caller can tell a run that
-printed nothing new.
+any other failure, for a quiet report and for a `slack.threads_dropped`, so a
+caller can tell a run that printed nothing new.
 
 **The engine** (`engine.rs`) runs the replay, the select, the departure, the
 report and the final save as a library with no process assumptions: it takes
@@ -436,8 +443,8 @@ acknowledges the last `seq` it read acknowledges exactly what it read. A stale
 until a run that replayed it has ended normally, which marks it `replayed` in
 the buffer; after that it only rides along with later wakes, with `wake:
 false`, until acknowledged. So a caller that never acknowledges isn't woken
-again and again by the same events. A quiet report never wakes, new or
-replayed, so a buffered one never starts the linger.
+again and again by the same events. A quiet report or a `slack.threads_dropped`
+never wakes, new or replayed, so a buffered one never starts the linger.
 
 **Delivery** is at-least-once, with acknowledgement. Every run writes the
 unacknowledged events again, first, until they are acknowledged. A replayed
@@ -474,10 +481,12 @@ config. [RFC 0016](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/00
 - **Activity.** The state file's `active` holds, for each source, an
   `Activity`: `at`, when it was last active, by the local clock to the
   millisecond, and `reported`, when its last report was made, if ever. Activity
-  is an update a source delivers in the run with events in it, after its
-  exclude rules, and is saved with that update. A replay isn't activity, nor
-  is an update whose events were all excluded, which reaches the run as a
-  checkpoint.
+  is an update a source delivers in the run with an event in it that wakes the
+  caller, after its exclude rules, and is saved with that update. A replay isn't
+  activity, nor is an update whose events were all excluded, which reaches the
+  run as a checkpoint. What a source that another
+  [started](#sources-updates-and-events) delivers is the other's activity, since
+  the two are one entry in the config.
 - **Starting.** A configured source with no entry, such as a new one, or every
   source in a state file without `active`, starts its quiet time at the run's
   start. Nothing is backfilled from its own state.
@@ -994,7 +1003,8 @@ and the handling of its rings in the poller.
   `latest_reply` last announced or recorded, or the message's own `ts` while
   it has no replies. Every first message on the shared page is recorded; a
   reply also sent to the channel isn't one. Records are kept until 200 newer
-  ones exist, by `thread_ts`. One the page doesn't show is otherwise left
+  ones exist, by `thread_ts`, and for a thread in `unchecked`, until it's been
+  checked. One the page doesn't show is otherwise left
   alone, so a short page costs nothing. A record is dropped once its thread
   has a source. A poll that changes only `threads` delivers a checkpoint.
 - **On the page.** Each poll compares each record the page shows against
@@ -1019,6 +1029,14 @@ and the handling of its rings in the poller.
   `conversations.replies` call from the seed. The pending check is saved with
   the starting state, so a run that ends before its first poll, or whose
   first page is empty, leaves it to the next poll or run.
+- **Checks** go on beside the polls (`slack/checks.rs`), three at a time, so that
+  the top level's own messages never wait for them: many threads can wait for a
+  check at once, and Slack allows an app about 50 `conversations.replies` calls a
+  minute. A poll starts them, the rung threads' first. If it found messages, they
+  make no call until those are saved. If it found nothing, it waits up to 5s for
+  those it started. One that ends later prompts a poll, which takes in what it
+  showed and drops the thread from `unchecked`, so a run that ends early keeps
+  what it got done. In a peek, a poll makes every check itself.
 - **Off the page** means older than the oldest message of an incomplete page.
   Missing from the page isn't enough, since a new message and its first reply
   can ring before the message is readable. Without a doorbell, a thread off
@@ -1074,9 +1092,17 @@ the poller.
 - **The limit** counts only the followed threads that are
   [off the page](#thread-discovery), since each costs a `conversations.replies`
   call per poll, while the others share the page. Past it, those whose newest
-  message is oldest are dropped, in the save that starts the new one, and stderr
-  says so once a run. One not yet read in the run isn't dropped, since its newest
-  message isn't known, so a run can be over the limit until it has read them all.
+  message is oldest are dropped, in the save that starts the new one. That save
+  also holds a `slack.threads_dropped` on the top level's key, one for the threads
+  a poll drops together, since the caller may be waiting on one of them. It never
+  wakes the caller, and it isn't activity. Stderr says it once a run. One not yet
+  read in the run isn't dropped, since its newest message isn't known, so a run
+  can be over the limit until it has read them all. The top level polls again a
+  second after some have been, so that a short run gets some of them dropped.
+- **What the limit doesn't cap.** A thread on the page costs calls too while its
+  last reply is within `edit_window`, since the page doesn't show an edit to a
+  reply. Dropping it would save them only until the next reply, which starts it
+  again.
 - **Threads to leave alone.** `follow_threads.exclude` is matched against a
   thread's first message as it's found, and any rings heard for the thread are
   acknowledged. A followed thread's source checks it again at each poll that
@@ -1087,10 +1113,14 @@ the poller.
 - **Failures.** Nobody chose the thread, so its source never fails in the
   output. One whose thread is gone (`thread_not_found`) ends, with its state
   removed. After any other lasting error, it does nothing more in the run and
-  keeps its state for the next. Each leaves a line on stderr. While Slack is down
-  for the threads' own `conversations.replies` calls, the top level's poll counts
-  as failed too, unless it found something, so the outage is reported once, as
-  the top level's ([outages](#slack-and-github-outages)).
+  keeps its state for the next. Each leaves a line on stderr.
+- **Outages.** While Slack is down for the threads' own `conversations.replies`
+  calls, or for the checks, the top level reports it, once, as an outage of its
+  own ([outages](#slack-and-github-outages)), and delivers what its page shows
+  meanwhile. Its `condition` is `Down` while the last read of any thread it
+  follows, or the last check, met an outage. It's `Unknown` until each has been
+  read in the run, so a run too short to read them doesn't end an outage that an
+  earlier one found. A thread that's dropped takes its outage with it.
 
 ## The doorbell
 
@@ -1878,7 +1908,7 @@ everything a run does, in `crates/botwatch/src/`:
 | `http.rs` | HTTP calls for the API clients, retried by each service's rules: rate limiting waited out, and the API failing retried within a `Budget` |
 | `gcp.rs` | What the Google Cloud clients share: their authorization, its errors, `MAX_AUTH_FAILURES`, and reading Google's responses and the `Date` header |
 | `adc.rs` | Tokens from Application Default Credentials |
-| `slack.rs`, `slack/` | The Slack source type; its client (`api.rs`, over `web.rs`), timestamps (`ts.rs`), events, the pure step that folds a poll into the state (`state.rs`), the poller, its pacing, thread discovery (`threads.rs`), following threads (`follow.rs`) and exclude rules |
+| `slack.rs`, `slack/` | The Slack source type; its client (`api.rs`, over `web.rs`), timestamps (`ts.rs`), events, the pure step that folds a poll into the state (`state.rs`), the poller, its pacing, thread discovery (`threads.rs`), the checks of threads off the page (`checks.rs`), following threads (`follow.rs`) and exclude rules |
 | `github.rs`, `github/` | The GitHub source; its client (`api.rs`), events, the head's checks, and exclude rules |
 | `file.rs` | The file source |
 | `git.rs` | Running git, and the git source |
@@ -2080,6 +2110,20 @@ Checked by `crates/botwatch/src/spec/following.rs`, which runs the engine
 in-process in virtual time. A channel is posted to at random, during runs and
 between them, and some runs are killed: at a random moment, as a save is lost,
 or as one lands, before its records are written. In some cases the newest page
-holds the whole channel. In the others it's tiny, so that threads scroll off it
-and pass the limit, with a doorbell and without one. Each case follows from its
-seed, so that a failure reproduces.
+holds the whole channel. In others it's tiny, so that threads scroll off it
+and pass the limit, with a doorbell and without one. In the rest, many threads
+leave it at once, while Slack limits how fast they can be read. Each case follows
+from its seed, so that a failure reproduces.
+
+### A channel's messages don't wait for its threads
+
+With `follow_threads` or `discover_threads`, a message to the channel is written
+within two polls of being posted, however many threads wait to be read or
+checked, and however long Slack keeps those calls waiting. And however short the
+runs are, as long as each lasts for a call or two, every reply comes in the end.
+
+Checked by the same file, with a hundred threads that leave the page at once, and
+with 150 that wait for a check while no run lasts longer than 40 seconds, at 50
+calls a minute. It also checks that an outage of the threads' calls alone is
+reported as any source's is, while the channel's messages come: once a run, and
+once as news.

@@ -117,7 +117,7 @@ quiet_timeout 55m, linger 5s, ack explicit
 no events awaiting acknowledgement
 ```
 
-Two settings are worth a thought:
+Three settings are worth a thought:
 
 - **`quiet_after`,** a week by default. A reply brings a dropped thread back, but only while
   the thread's first message is among the channel's newest 200, unless you have a
@@ -126,6 +126,17 @@ Two settings are worth a thought:
 - **`exclude`,** for threads to leave alone, such as a daily standup's, or
   [another agent's](many-agents.md#give-each-conversation-one-owner). It looks at a
   thread's first message.
+- **`limit`,** if the channel is busy. A thread whose first message is no longer among the
+  channel's newest 200 costs Slack calls of its own, so botwatch follows only so many of
+  those at once. Past the limit, the one that's been quiet for longest makes room.
+
+A thread that makes room might be one your agent is still waiting on. So botwatch says which
+it was, along with whatever wakes the agent next. Tell your agent what to do about it:
+
+```text
+- `slack.threads_dropped`: botwatch no longer watches these threads. If you're
+  waiting for an answer in one, add it, and start it after its `since`.
+```
 
 [The reference](../config.md#follow_threads) has the rest. A thread that must never be
 dropped can have a source of its own, as above.

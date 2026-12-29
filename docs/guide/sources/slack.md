@@ -217,8 +217,10 @@ go](../watch-set.md#let-threads-come-and-go) says how to set that up for your ch
 > [!NOTE]
 > **Old threads stay hidden.** If a thread's first message is no longer among the
 > channel's newest 200, a reply doesn't start or restart following it, unless you have a
-> [doorbell](#the-doorbell). Threads already followed aren't affected. Give a long-lived
-> thread a source of its own.
+> [doorbell](#the-doorbell). One that's followed by then stays followed until it's quiet, or
+> until there are more such threads than [the limit](../../config.md#follow_threads). Then
+> the quietest makes room, and botwatch [says
+> which](../../events.md#slackthreads_dropped). Give a long-lived thread a source of its own.
 
 ### Hear of a thread before joining it
 
@@ -269,7 +271,9 @@ run's sources on one conversation share each look, so ten quiet threads cost no 
 than one. [Two kinds of thread cost more](../../config.md#slack): one with a reply from
 the last 15 minutes, and one that started before the channel's newest 200 messages.
 In a busy channel, most threads are soon one or the other. `follow_threads` limits itself
-to [ten of the second kind](../../config.md#follow_threads), unless you say otherwise.
+to [ten of the second kind](../../config.md#follow_threads), unless you say otherwise. It
+doesn't limit the first kind. If dozens of threads are often busy at once, set a shorter
+[`edit_window`](../../config.md#slack).
 
 Slack allows an app about 50 calls a minute to read history in one workspace. That
 allowance covers every process that uses the app's token:
@@ -279,6 +283,7 @@ allowance covers every process that uses the app's token:
 | A quiet conversation, with its threads | 2 |
 | An active conversation, with its threads | 6 |
 | Each quiet thread older than the channel's newest 200 messages | 2 more |
+| Each thread with a reply from the last 15 minutes | 2 more |
 | The same active conversation, from five agents | 30 |
 
 Going over isn't a failure. Slack says how long to wait, botwatch waits, and
