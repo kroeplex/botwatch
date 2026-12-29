@@ -1192,7 +1192,10 @@ and the handling of its rings in the poller.
   message whose `latest_reply` is newer than its record is announced from the
   record, which moves to it. An unrecorded message older than that is
   recorded silently at its newest `ts`, which is how a fresh source, or one
-  turning discovery on, starts from now. Announcements follow a poll's posts
+  turning discovery on, starts from now. A fresh source records them from the
+  page that gives its position, so that a reply posted before its first poll is
+  announced: that poll can read a newer page, as it does when it waited for a
+  doorbell to come up. Announcements follow a poll's posts
   and edits, oldest `latest_reply` first.
 - **Seeds.** The first run without a thread source still loads its state,
   which the Slack type keeps ([saving](#the-run)), and hands its `after` to

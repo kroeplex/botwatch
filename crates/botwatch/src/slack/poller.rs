@@ -1300,9 +1300,10 @@ fn latest_on_page(recent: &RecentHistory, thread_ts: Option<Ts>) -> Option<Ts> {
     }
 }
 
-/// The state of a source that starts now: just after the newest message already there. The
-/// position comes from Slack rather than the local clock, so that clock skew can neither skip
-/// a message posted just after the start nor report one posted just before it.
+/// The state of a source that starts now: just after the newest message already there, with
+/// the records it starts from. The position comes from Slack rather than the local clock, so
+/// that clock skew can neither skip a message posted just after the start nor report one
+/// posted just before it.
 async fn fetch_start_state(watch: &Watch) -> Result<SlackState, SlackError> {
     let client = &watch.client;
     let conversation = &watch.conversation;
@@ -1321,7 +1322,21 @@ async fn fetch_start_state(watch: &Watch) -> Result<SlackState, SlackError> {
         }
     };
 
-    Ok(SlackState::after(latest))
+    let state = start_records(SlackState::after(latest), watch.discovery.as_ref());
+
+    // Each thread's record comes from the same page as the position, so that a reply posted
+    // before the first poll is new to it. A seed keeps its own, which tells what's new since.
+    let (_found, mut threads) = discover(
+        watch,
+        &state,
+        &[],
+        &recent,
+        &BTreeMap::new(),
+        &state.unchecked,
+    );
+    threads.extend(state.threads);
+
+    Ok(SlackState { threads, ..state })
 }
 
 /// `state` with the records a source starts from: for one that discovers threads, its own and
@@ -1342,12 +1357,9 @@ fn start_records(state: SlackState, discovery: Option<&Discovery>) -> SlackState
     }
 }
 
-/// Where a fresh source starts: just after the newest message already there, with the
-/// records it starts from.
+/// Where a fresh source starts, as [`fetch_start_state`] finds it.
 async fn find_start(watch: Arc<Watch>) -> Result<SlackState, PollError> {
-    let state = fetch_start_state(&watch).await.map_err(poll_error)?;
-
-    Ok(start_records(state, watch.discovery.as_ref()))
+    fetch_start_state(&watch).await.map_err(poll_error)
 }
 
 /// A Slack source watching `watch`: from `start`, or else from just after the newest message
@@ -1975,6 +1987,27 @@ mod tests {
         );
         assert_eq!(update.state.threads, BTreeMap::from([(unwatched, reply)]));
         assert!(again.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_announces_a_reply_posted_between_the_start_and_the_first_poll() {
+        let (fake, client) = fake(200);
+        let thread_ts = testing::ago(3600);
+        fake.post(thread_ts, None, USER, "deploy?");
+        fake.post(testing::ago(3500), Some(thread_ts), USER, "which one?");
+        let mut source = source(watch(&client, None, discovering(&[], &[])), None);
+        next_update(&mut source).await.unwrap();
+
+        // Long enough for the poll to read a page of its own.
+        tokio::time::advance(Duration::from_secs(60)).await;
+        let reply = testing::ago(10);
+        fake.post(reply, Some(thread_ts), USER, "on it");
+        let update = next_update(&mut source).await.unwrap();
+
+        assert_eq!(
+            testing::ids(&update.events),
+            [format!("{thread_ts}/{reply}")]
+        );
     }
 
     #[tokio::test(start_paused = true)]
