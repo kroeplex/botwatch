@@ -948,12 +948,13 @@ impl SlackPoller {
         };
 
         let Update { events, state } = state::fold(saved, messages, folding);
+        let is_top_level = self.watch.thread_ts.is_none();
 
         Update {
             state,
             events: events
                 .into_iter()
-                .filter(|event| !exclude::is_excluded(&self.watch.exclude, event))
+                .filter(|event| !exclude::is_excluded(&self.watch.exclude, event, is_top_level))
                 .collect(),
         }
     }

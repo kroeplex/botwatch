@@ -2070,7 +2070,10 @@ matches any `exclude` rule.
   `reported`, and an edit to a message whose post was excluded is reported
   unless it's excluded too. Every message has all four fields as far as rules
   go, so an app's post without a `user` doesn't match an exception for one, and
-  is skipped. An announcement is never skipped.
+  is skipped. A fifth, `top_level`, is the source's rather than the message's:
+  whether it watches the conversation or a thread, configured or followed. So a
+  reply that's also sent to the conversation matches `top_level: true` from the
+  one and `false` from the other. An announcement is never skipped.
 - **GitHub's `exclude`** (`github/exclude.rs`) is over the event `type`,
   `user`, the login, matched whatever its case, and a `text` regex, searched
   for in a comment's or review's body or a new head commit's message. A

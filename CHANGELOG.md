@@ -9,6 +9,26 @@
 
 ## [Unreleased]
 
+### What's new
+
+#### Hear replies to your own posts, and nothing else in the channel
+
+A Slack `exclude` rule can now tell a channel from its threads, with `top_level`. So an
+agent that posts updates in a shared channel can hear the answers to them without the
+channel's other traffic. One source does it, in place of one for each post. [Hear replies to
+your own posts](docs/guide/watch-set.md#hear-replies-to-your-own-posts) shows how.
+
+### Deployment notes
+
+#### Replacing a source for each post
+
+This is optional. If your agent adds a thread source after each of its posts, set up the source
+above, then take those threads out with `botwatch remove`, and the step out of the agent's
+instructions. The threads carry on from where they were, apart from any that have been quiet
+for longer than its `quiet_after`.
+
+Earlier versions refuse a config with `top_level`, so take it out before going back.
+
 ## <span id="1-0-0-beta-7" /> [1.0.0-beta.7](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.6...1.0.0-beta.7) - 2026-12-29
 
 ### Changes

@@ -1391,6 +1391,53 @@ fn slack_leaves_an_excluded_thread_alone_and_excluded_replies_out() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_reports_replies_to_an_agents_own_posts_and_nothing_else_in_the_channel() {
+    Harness::test(|harness| {
+        let fake = serve_slack(harness);
+        let own = message(FIRST, "U0123BOT", "[op k4m2p] Shipped 2.4.1.");
+        let others = message(SECOND, "U0123BOT", "[op x7r9t] Shipped 1.8.0.");
+        let chat = message("1785600170.000400", "U0GRACE", "Lunch?");
+        let mut shared = reply("1785600200.000700", FIRST, "U0ADA", "Is it in prod?");
+        shared["subtype"] = serde_json::json!("thread_broadcast");
+        let replies = [
+            reply("1785600180.000500", FIRST, "U0ADA", "Nice."),
+            shared.clone(),
+        ];
+        let elsewhere = [reply("1785600190.000600", SECOND, "U0ADA", "Nice too.")];
+        let mut source = following_with(&serde_json::json!({
+            "exclude": [{"unless": {"text": "^\\[op k4m2p\\]"}}],
+        }));
+        source["exclude"] = serde_json::json!([{"top_level": true}]);
+
+        serve_history(&fake, CONVERSATION, &[own.clone(), others.clone()]);
+        report(harness, std::slice::from_ref(&source), config::ASLEEP);
+        serve_history(
+            &fake,
+            CONVERSATION,
+            &[
+                with_replies(&own, &replies),
+                with_replies(&others, &elsewhere),
+                chat,
+                shared,
+            ],
+        );
+        serve_replies(&fake, &own, &replies);
+        serve_replies(&fake, &others, &elsewhere);
+        let records = report(harness, std::slice::from_ref(&source), config::AWAKE);
+
+        let key = thread_key(FIRST);
+        assert_eq!(
+            sources_and_ids(&records),
+            [
+                (key.as_str(), "1785600180.000500"),
+                (key.as_str(), "1785600200.000700"),
+            ]
+        );
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn slack_drops_a_quiet_thread_silently_and_follows_it_again_for_a_reply() {
     Harness::test(|harness| {
         let fake = serve_slack(harness);

@@ -83,8 +83,8 @@ pub fn deserialize_given<'de, D: Deserializer<'de>>(
 }
 
 impl FollowThreads {
-    /// Checks the settings serde can't: a `quiet_after` in range, and a `limit` that leaves
-    /// room for a thread.
+    /// Checks the settings serde can't: a `quiet_after` in range, a `limit` that leaves room for
+    /// a thread, and rules that can tell one thread from another, which `top_level` can't.
     pub fn check(&self) -> Result<(), InvalidSetting> {
         settings::check_quiet_after(self.quiet_after).map_err(|InvalidSetting(reason)| {
             InvalidSetting(format!("follow_threads: {reason}"))
@@ -93,6 +93,18 @@ impl FollowThreads {
         if self.limit == Some(0) {
             Err(InvalidSetting(
                 "follow_threads: limit is at least 1".to_owned(),
+            ))
+        } else if self
+            .exclude
+            .iter()
+            .flatten()
+            .any(ExcludeRule::sets_top_level)
+        {
+            Err(InvalidSetting(
+                "follow_threads: exclude goes by a thread's first message, which is always at \
+                 the top level, so a rule there can't set top_level; to skip the \
+                 conversation's own messages, set it in the source's exclude"
+                    .to_owned(),
             ))
         } else {
             Ok(())
@@ -219,7 +231,7 @@ impl Following {
     pub fn leaves_alone(&self, first: &Message, conversation: &str) -> bool {
         let fields = state::fields(first, conversation);
 
-        self.exclude.iter().any(|rule| rule.matches(&fields))
+        self.exclude.iter().any(|rule| rule.matches(&fields, true))
     }
 
     /// Starts following the thread `thread_ts` of `conversation`, whose source starts from
