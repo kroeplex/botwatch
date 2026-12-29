@@ -14,6 +14,7 @@ use crate::slack::api::SlackError;
 use crate::slack::api::ThreadStart;
 use crate::slack::events::SlackEvent;
 use crate::slack::ts::Ts;
+use crate::source;
 
 /// How many threads a discovering source keeps records for, the newest by `thread_ts`: as
 /// many as the shared page shows.
@@ -277,8 +278,18 @@ pub async fn check(
     })
 }
 
+/// Logs that the check of the thread `thread_ts` failed with `error`, which leaves the thread
+/// for the next run.
+pub fn log_failed_check(conversation: &str, thread_ts: Ts, error: &SlackError) {
+    tracing::error!(
+        "slack:{conversation}/{thread_ts}: checking it failed, so it isn't checked again until \
+         the next run: {}",
+        source::chain(error)
+    );
+}
+
 /// Checks each thread in `sinces` from its position, one after the other, oldest thread
-/// first.
+/// first, but for those whose check fails other than by an outage, which it leaves out.
 pub async fn check_all(
     client: &Client,
     conversation: &str,
@@ -287,10 +298,13 @@ pub async fn check_all(
     let mut checked = BTreeMap::new();
 
     for (thread_ts, since) in sinces {
-        checked.insert(
-            *thread_ts,
-            check(client, conversation, *thread_ts, *since).await?,
-        );
+        match check(client, conversation, *thread_ts, *since).await {
+            Ok(shown) => {
+                checked.insert(*thread_ts, shown);
+            }
+            Err(error) if error.is_outage() => return Err(error),
+            Err(error) => log_failed_check(conversation, *thread_ts, &error),
+        }
     }
 
     Ok(checked)

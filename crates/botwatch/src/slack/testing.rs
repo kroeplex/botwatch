@@ -58,6 +58,22 @@ impl Call {
     }
 }
 
+/// How the fake answers the calls for one thread's replies.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Answers {
+    /// As it does any other.
+    Usual,
+
+    /// So long after it's asked.
+    Late(Duration),
+
+    /// As Slack being down for them does.
+    Down,
+
+    /// With an error that's neither an outage nor says that the thread is gone.
+    Refused,
+}
+
 #[derive(Debug, Default)]
 struct Conversation {
     page_size: usize,
@@ -75,6 +91,10 @@ struct Conversation {
 
     /// Whether every call for replies fails so.
     are_replies_down: bool,
+
+    /// How the calls for a thread's replies are answered, by its first message's `ts`, if not
+    /// as usual.
+    threads: BTreeMap<Ts, Answers>,
 
     /// How many calls for replies it answers a minute, if there's a limit.
     replies_limit: Option<usize>,
@@ -134,6 +154,14 @@ fn to_json(message: &Held, latest_reply: Option<Ts>) -> Value {
     }
 
     json
+}
+
+/// The thread whose replies a call of `method` with `params` asks for, if it does.
+fn find_thread(method: Method, params: &Params) -> Option<Ts> {
+    params
+        .iter()
+        .find(|(name, _value)| *name == "ts" && method == Method::Replies)
+        .and_then(|(_name, value)| Ts::parse(value).ok())
 }
 
 impl Conversation {
@@ -242,6 +270,18 @@ impl Conversation {
         })
     }
 
+    /// How a call for the replies of `thread_ts` is answered, or one for the history without
+    /// it.
+    fn answers(&self, thread_ts: Option<Ts>) -> Answers {
+        let own = thread_ts.and_then(|thread_ts| self.threads.get(&thread_ts).copied());
+
+        if thread_ts.is_some() && self.are_replies_down {
+            Answers::Down
+        } else {
+            own.unwrap_or(Answers::Usual)
+        }
+    }
+
     /// How long a call of `method` made now waits before it's answered, or before it tries
     /// again to be: until there's room for it within the limit, taking its place if there is.
     fn wait_for_room(&mut self, method: Method) -> Duration {
@@ -268,6 +308,8 @@ impl Conversation {
 
     /// The answer to a call, which it records: an outage, while it's failing.
     fn answer(&mut self, method: Method, params: Params) -> Result<Value, SlackError> {
+        let thread_ts = find_thread(method, &params);
+
         let params: BTreeMap<String, String> = params
             .into_iter()
             .map(|(name, value)| (name.to_owned(), value))
@@ -278,12 +320,10 @@ impl Conversation {
             params: params.clone(),
         });
 
-        let thread_ts = params.get("ts").and_then(|text| Ts::parse(text).ok());
         let first = thread_ts.and_then(|thread_ts| self.first_message(thread_ts));
+        let answers = self.answers(thread_ts);
 
-        let is_down = method == Method::Replies && self.are_replies_down;
-
-        if self.failing > 0 || is_down {
+        if self.failing > 0 || answers == Answers::Down {
             self.failing = self.failing.saturating_sub(1);
 
             Err(SlackError::Http {
@@ -297,8 +337,10 @@ impl Conversation {
             Ok(serde_json::json!({"ok": false, "error": "channel_not_found"}))
         } else if method == Method::Replies && first.is_none() {
             Ok(serde_json::json!({"ok": false, "error": "thread_not_found"}))
+        } else if answers == Answers::Refused {
+            Ok(serde_json::json!({"ok": false, "error": "access_denied"}))
         } else {
-            Ok(self.page(method, &params, first.filter(|_| method == Method::Replies)))
+            Ok(self.page(method, &params, first))
         }
     }
 }
@@ -378,6 +420,11 @@ impl FakeSlack {
         self.conversation().are_replies_down = are_down;
     }
 
+    /// Answers calls for the replies of `thread_ts` as `answers` says from now on.
+    pub fn answer_thread(&self, thread_ts: Ts, answers: Answers) {
+        self.conversation().threads.insert(thread_ts, answers);
+    }
+
     /// Answers no more than `calls` calls for replies a minute.
     pub fn limit_replies(&self, calls: usize) {
         self.conversation().replies_limit = Some(calls);
@@ -392,6 +439,13 @@ impl FakeSlack {
 impl SlackApi for FakeSlack {
     fn call(&self, method: Method, params: Params) -> BoxFuture<'_, Result<Value, SlackError>> {
         Box::pin(async move {
+            let thread_ts = find_thread(method, &params);
+            let answers = self.conversation().answers(thread_ts);
+
+            if let Answers::Late(late) = answers {
+                tokio::time::sleep(late).await;
+            }
+
             loop {
                 let wait = self.conversation().wait_for_room(method);
 
@@ -402,9 +456,9 @@ impl SlackApi for FakeSlack {
                 tokio::time::sleep(wait).await;
             }
 
-            let is_retrying = method == Method::Replies && self.conversation().are_replies_down;
+            let answers = self.conversation().answers(thread_ts);
 
-            if is_retrying {
+            if answers == Answers::Down {
                 tokio::time::sleep(RETRYING_FOR).await;
             }
 

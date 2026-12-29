@@ -347,6 +347,17 @@ fn ring_wait(pacing: Pacing, tries: usize) -> Duration {
 }
 
 impl Ringing {
+    /// Notes that the last poll failed, just now. It says nothing of whether Slack trails its
+    /// doorbell, so the tries at what that rang start over.
+    fn note_failed_poll(&mut self) {
+        let ended = Instant::now();
+
+        self.started_at = Some(ended);
+        self.ended_at = Some(ended);
+        self.tries = 0;
+        self.trying_since = None;
+    }
+
     /// Acknowledges what it has given up on, with `state` saved.
     fn settle_given_up(&mut self, listener: &Listener, state: &SlackState) {
         if let Some(GivenUp { since, unchecked }) = self.given_up.take() {
@@ -387,10 +398,10 @@ impl Ringing {
 
     /// Waits until the doorbell of `watch` prompts a poll: once it has come up after the last
     /// poll began, since nothing rang for what came before; once something rung waits, but
-    /// for a check that's `under_way`, no sooner than [`ring_wait`] after the last poll; or,
+    /// for the threads `set_aside`, no sooner than [`ring_wait`] after the last poll; or,
     /// while it's down, once `interval`, the source's own pace, has one due. Without a
     /// doorbell, never.
-    async fn wait(&mut self, watch: &Watch, interval: Duration, under_way: &BTreeSet<Ts>) {
+    async fn wait(&mut self, watch: &Watch, interval: Duration, set_aside: &BTreeSet<Ts>) {
         match &watch.doorbell {
             None => std::future::pending::<()>().await,
             Some(listener) => loop {
@@ -412,7 +423,7 @@ impl Ringing {
 
                 let is_rung = is_up
                     && self.polled.as_ref().is_some_and(|state| {
-                        is_unanswered(listener, state, &BTreeMap::new(), under_way, None)
+                        is_unanswered(listener, state, &BTreeMap::new(), set_aside, None)
                     });
 
                 let earliest = ended + ring_wait(watch.pacing, self.tries);
@@ -802,18 +813,21 @@ impl SlackPoller {
             ..
         } = &*self.watch;
 
-        let is_waiting = !sinces.is_empty();
-        let may_start = !std::mem::take(&mut self.is_check_prompted);
-
         if pacing.once {
             threads::check_all(client, conversation, &sinces.into_iter().collect()).await
         } else {
+            let waiting = sinces
+                .iter()
+                .map(|(thread_ts, _since)| *thread_ts)
+                .collect();
+            let may_start = !self.is_check_prompted;
+
             if may_start && self.checks.start(client, conversation, sinces) && !is_delivering {
                 // Those that take longer go on beside the polls.
                 let _settled = tokio::time::timeout(checks::WAIT, self.checks.settle()).await;
             }
 
-            self.checks.take(is_waiting)
+            Ok(self.checks.take(conversation, &waiting))
         }
     }
 
@@ -1169,7 +1183,7 @@ impl SlackPoller {
     /// read, as far as it's to act on that.
     async fn wait_for_prompt(&mut self) {
         let watch = Arc::clone(&self.watch);
-        let under_way = self.checks.under_way();
+        let set_aside = self.checks.set_aside();
 
         let threads_changed = async {
             match watch.as_follower() {
@@ -1185,7 +1199,7 @@ impl SlackPoller {
         tokio::select! {
             biased;
 
-            () = self.ringing.wait(&watch, self.interval, &under_way) => {}
+            () = self.ringing.wait(&watch, self.interval, &set_aside) => {}
             () = self.checks.ended() => self.is_check_prompted = true,
             () = threads_changed => {}
         }
@@ -1206,12 +1220,10 @@ impl Poller for SlackPoller {
         self.unread_crowd.clear();
 
         let polled = self.poll_once(saved).await;
+        self.is_check_prompted = false;
 
         if polled.is_err() {
-            let ended = Instant::now();
-
-            self.ringing.started_at = Some(ended);
-            self.ringing.ended_at = Some(ended);
+            self.ringing.note_failed_poll();
         }
 
         let watch = Arc::clone(&self.watch);
@@ -1268,7 +1280,7 @@ impl Poller for SlackPoller {
             .ringing
             .polled
             .as_ref()
-            .is_some_and(|state| !state.unchecked.is_empty());
+            .is_some_and(|state| !state.unchecked.is_subset(self.checks.failed()));
 
         self.up_doorbell()
             .filter(|_listener| !is_waiting)
@@ -1365,7 +1377,7 @@ fn follow(
     thread_ts: Ts,
     state: SlackState,
 ) -> Started<SlackState> {
-    let (is_over, doorbell) = following.start(&top.conversation, thread_ts);
+    let (is_over, doorbell) = following.start(&top.conversation, thread_ts, state.after);
 
     let watch = Watch {
         client: Arc::clone(&top.client),
@@ -1409,6 +1421,7 @@ mod tests {
     use crate::slack::api::SlackApi;
     use crate::slack::follow::FollowThreads;
     use crate::slack::testing;
+    use crate::slack::testing::Answers;
     use crate::slack::testing::CONVERSATION;
     use crate::slack::testing::Call;
     use crate::slack::testing::FakeSlack;
@@ -2438,6 +2451,191 @@ mod tests {
         assert_eq!(pubsub.state().acked, [ack_id]);
     }
 
+    /// `count` old threads on `fake`, each with a reply after the one that the seeds returned
+    /// for them say has been read, and newer than any, two messages that fill a page of two,
+    /// the last of which is returned too.
+    fn leave_page(fake: &FakeSlack, count: u64) -> (Vec<(Ts, Ts)>, Ts) {
+        let first = |number: u64| testing::ago(9000 - number * 100);
+        let seeds: Vec<(Ts, Ts)> = (0..count)
+            .map(|number| (first(number), testing::ago(4000 - number * 100)))
+            .collect();
+
+        for (thread_ts, _read) in &seeds {
+            fake.post(*thread_ts, None, USER, "deploy?");
+        }
+
+        for (number, (thread_ts, read)) in (0..).zip(&seeds) {
+            fake.post(*read, Some(*thread_ts), USER, "on it");
+            fake.post(
+                testing::ago(2000 - number * 100),
+                Some(*thread_ts),
+                USER,
+                "done",
+            );
+        }
+
+        let newest = testing::ago(300);
+        fake.post(testing::ago(400), None, USER, "lunch?");
+        fake.post(newest, None, USER, "coffee?");
+
+        (seeds, newest)
+    }
+
+    /// The threads that `events` announce.
+    fn announced(events: &[SlackEvent]) -> Vec<Ts> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                SlackEvent::ThreadActive { thread_ts, .. } => Some(*thread_ts),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_checks_first_the_threads_it_has_failed_to_check_least() {
+        let (fake, client) = fake(2);
+        let (seeds, newest) = leave_page(&fake, 6);
+        let threads: Vec<Ts> = seeds.iter().map(|(thread_ts, _read)| *thread_ts).collect();
+        for thread_ts in &threads[..3] {
+            fake.answer_thread(*thread_ts, Answers::Down);
+        }
+        fake.take_replies_down(true);
+        let mut source = source(
+            watch(&client, None, discovering(&[], &seeds)),
+            Some(SlackState::after(newest)),
+        );
+        next_update(&mut source).await.unwrap();
+
+        // Every thread's check fails at least once, and then only the oldest three's do.
+        let mut found = BTreeSet::new();
+        let started = Instant::now();
+
+        while started.elapsed() < Duration::from_secs(600) && found.len() < 3 {
+            fake.take_replies_down(started.elapsed() < Duration::from_secs(120));
+
+            if let Ok(Step::Update(update)) = source.next().await {
+                source.saved();
+                found.extend(announced(&update.events));
+            }
+        }
+
+        assert_eq!(found, threads[3..].iter().copied().collect());
+        assert!(started.elapsed() < Duration::from_secs(240));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_leaves_a_thread_whose_check_is_refused_for_the_next_run() {
+        let (fake, client) = fake(2);
+        let (seeds, newest) = leave_page(&fake, 1);
+        let refused = seeds[0].0;
+        fake.answer_thread(refused, Answers::Refused);
+        let run = |state: SlackState, seeds: &[(Ts, Ts)]| {
+            source(watch(&client, None, discovering(&[], seeds)), Some(state))
+        };
+        let mut first = run(SlackState::after(newest), &seeds);
+        first.follow();
+        let start = next_update(&mut first).await.unwrap();
+
+        // The channel works, and nothing is left to wait for.
+        let up = first.next().await.unwrap();
+        let recorded = next_update(&mut first).await.unwrap();
+        let more = next_update(&mut first).await;
+        let calls = methods(&fake.take_calls());
+        fake.answer_thread(refused, Answers::Usual);
+        let mut second = run(recorded.state.clone(), &[]);
+        next_update(&mut second).await.unwrap();
+        let checked = next_update(&mut second).await.unwrap();
+
+        let checks = calls.iter().filter(|call| **call == Method::Replies);
+
+        assert_eq!(start.state.unchecked, BTreeSet::from([refused]));
+        assert_eq!(up, Step::Up);
+        assert_eq!(recorded.state.unchecked, BTreeSet::from([refused]));
+        assert_eq!(more, None);
+        assert_eq!(checks.count(), 1);
+        assert_eq!(announced(&checked.events), [refused]);
+        assert!(checked.state.unchecked.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_leaves_a_ring_for_a_thread_whose_check_is_refused_for_the_next_run() {
+        let (slack, client) = fake(2);
+        let (seeds, newest) = leave_page(&slack, 1);
+        let thread_ts = seeds[0].0;
+        slack.answer_thread(thread_ts, Answers::Refused);
+        let (pubsub, ring_source) = doorbell().await;
+        let listener = ring_source.listen(CONVERSATION, None, true);
+        ring_source.open().await;
+        let mut source = source(
+            Watch {
+                doorbell: Some(listener),
+                ..watch(&client, None, discovering(&[], &seeds))
+            },
+            Some(SlackState::after(newest)),
+        );
+        next_update(&mut source).await.unwrap();
+
+        pubsub.publish(
+            b"",
+            &[
+                ("botwatch", "1"),
+                ("type", "slack"),
+                ("conversation", CONVERSATION),
+                ("ts", &testing::ago(0).to_string()),
+                ("thread_ts", &thread_ts.to_string()),
+            ],
+        );
+        while next_update(&mut source).await.is_some() {}
+        let calls = methods(&slack.take_calls());
+
+        // Past its start, only the safety net polls.
+        let checks = calls.iter().filter(|call| **call == Method::Replies);
+        assert_eq!(checks.count(), 1);
+        assert!(calls.len() < 20, "{}", calls.len());
+        assert!(pubsub.state().acked.is_empty());
+    }
+
+    /// How many polls a top level makes in ten minutes of an outage of everything that begins
+    /// while it checks a thread, up to a thousand. It follows the threads it finds if
+    /// `is_following`, or else announces them.
+    async fn count_polls_in_an_outage(is_following: bool) -> usize {
+        let (fake, client) = fake(2);
+        let (seeds, newest) = leave_page(&fake, 1);
+        fake.take_replies_down(true);
+        let following = Arc::new(Following::new(&FollowThreads::default(), None));
+        let mut source = source(
+            Watch {
+                following: is_following.then_some(following),
+                ..watch(&client, None, discovering(&[], &seeds))
+            },
+            Some(SlackState::after(newest)),
+        );
+        next_update(&mut source).await.unwrap();
+        next_update(&mut source).await.unwrap();
+        fake.fail(usize::MAX);
+
+        let started = Instant::now();
+        let mut polls = 0;
+
+        while started.elapsed() < Duration::from_secs(600) && polls < 1000 {
+            source.next().await.unwrap();
+            polls += 1;
+        }
+
+        polls
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_keeps_its_pace_in_an_outage_that_begins_during_a_check() {
+        let discovering = count_polls_in_an_outage(false).await;
+        let following = count_polls_in_an_outage(true).await;
+
+        // It polls every 10 s, and once more as the check ends.
+        assert!((55..=62).contains(&discovering), "{discovering}");
+        assert!((55..=62).contains(&following), "{following}");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn next_follows_a_thread_dropped_at_the_limit_again_on_a_ring_for_a_reply() {
         let (slack, client) = fake(2);
@@ -2562,6 +2760,38 @@ mod tests {
         assert_eq!(testing::ids(&update.events), [posted.to_string()]);
         assert_eq!(started.elapsed(), rings::DEFAULT_SAFETY_NET * 3);
         assert_eq!(slack.take_calls().len(), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_keeps_its_pace_in_an_outage_that_begins_as_it_retries_a_ring() {
+        let (slack, client) = fake(200);
+        let (pubsub, ring_source) = doorbell().await;
+        let after = testing::ago(600);
+        slack.post(after, None, USER, "deploy?");
+        ring_source.open().await;
+        let mut source = rung_source(&client, &ring_source, Some(SlackState::after(after)));
+        next_update(&mut source).await.unwrap();
+        let _idle = tokio::time::timeout(Duration::from_secs(5), source.next()).await;
+
+        // The first poll it prompts doesn't show it, and then nothing can be read.
+        slack.take_calls();
+        ring(&pubsub, testing::ago(0));
+
+        while slack.take_calls().is_empty() {
+            let _polled = tokio::time::timeout(Duration::from_millis(100), source.next()).await;
+        }
+
+        slack.fail(usize::MAX);
+        let started = Instant::now();
+        let mut polls = 0;
+
+        while started.elapsed() < Duration::from_secs(600) && polls < 1000 {
+            source.next().await.unwrap();
+            polls += 1;
+        }
+
+        // It polls every 10 s, after one last retry.
+        assert!((55..=62).contains(&polls), "{polls}");
     }
 
     #[tokio::test(start_paused = true)]

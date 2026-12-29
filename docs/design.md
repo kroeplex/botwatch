@@ -1032,11 +1032,18 @@ and the handling of its rings in the poller.
 - **Checks** go on beside the polls (`slack/checks.rs`), three at a time, so that
   the top level's own messages never wait for them: many threads can wait for a
   check at once, and Slack allows an app about 50 `conversations.replies` calls a
-  minute. A poll starts them, the rung threads' first. If it found messages, they
+  minute. A poll starts them: first those of the threads that outages have failed
+  the fewest checks of in the run, so that a few that can't be read don't keep
+  the rest waiting, and among these, the rung threads'. If it found messages, they
   make no call until those are saved. If it found nothing, it waits up to 5s for
   those it started. One that ends later prompts a poll, which takes in what it
   showed and drops the thread from `unchecked`, so a run that ends early keeps
-  what it got done. In a peek, a poll makes every check itself.
+  what it got done. If that poll can't read the page, the next to do so takes it
+  in, at the source's pace. In a peek, a poll makes every check itself.
+- **A check that fails** other than by an outage leaves its thread in
+  `unchecked`, and its rings unacknowledged, for the next run, with a line on
+  stderr. It doesn't fail the source, since an error that's the whole
+  conversation's fails the next read of its page too.
 - **Off the page** means older than the oldest message of an incomplete page.
   Missing from the page isn't enough, since a new message and its first reply
   can ring before the message is readable. Without a doorbell, a thread off
@@ -1096,9 +1103,10 @@ the poller.
   also holds a `slack.threads_dropped` on the top level's key, one for the threads
   a poll drops together, since the caller may be waiting on one of them. It never
   wakes the caller, and it isn't activity. Stderr says it once a run. One not yet
-  read in the run isn't dropped, since its newest message isn't known, so a run
-  can be over the limit until it has read them all. The top level polls again a
-  second after some have been, so that a short run gets some of them dropped.
+  read in the run ranks by the position it's read from, and is dropped only once
+  it has been read, since a newer message could keep it. So a run can be over the
+  limit until it has read the quietest. The top level polls again a second after
+  some of those have been, so that a short run gets some of them dropped.
 - **What the limit doesn't cap.** A thread on the page costs calls too while its
   last reply is within `edit_window`, since the page doesn't show an edit to a
   reply. Dropping it would save them only until the next reply, which starts it
@@ -1213,8 +1221,9 @@ test vectors that botwatch's tests read too.
   Polls retry after 1s, 2s and 4s until `after` reaches every `ts` announced
   when they began and `reported` shows every edit rung by then, or the retries
   run out, when the last is applied in full and the miss logged, unless it
-  skips a ring heard since the first try. A ring that arrives during a poll,
-  and isn't reached by it, prompts a poll of its own.
+  skips a ring heard since the first try. A poll that fails is no such try, and
+  they start over, no sooner than `active_poll_interval` after it. A ring that
+  arrives during a poll, and isn't reached by it, prompts a poll of its own.
 - **Going down.** The doorbell goes down, and comes back, as the engine's
   feeds do: when it can't open its subscription within 10s, trying again
   meanwhile, or when pulls have failed for 30s in a row, reopening with a
@@ -2113,8 +2122,11 @@ between them, and some runs are killed: at a random moment, as a save is lost,
 or as one lands, before its records are written. In some cases the newest page
 holds the whole channel. In others it's tiny, so that threads scroll off it
 and pass the limit, with a doorbell and without one. In the rest, many threads
-leave it at once, while Slack limits how fast they can be read. Each case follows
-from its seed, so that a failure reproduces.
+leave it at once, while Slack limits how fast they can be read. Meanwhile Slack
+goes down for a while, or for replies alone, or refuses a thread's, or a thread is
+deleted, after which its replies needn't be emitted. No run may poll over and
+over without a pause. Each case follows from its seed, so that a failure
+reproduces.
 
 ### A channel's messages don't wait for its threads
 
@@ -2125,6 +2137,7 @@ runs are, as long as each lasts for a call or two, every reply comes in the end.
 
 Checked by the same file, with a hundred threads that leave the page at once, and
 with 150 that wait for a check while no run lasts longer than 40 seconds, at 50
-calls a minute. It also checks that an outage of the threads' calls alone is
-reported as any source's is, while the channel's messages come: once a run, and
-once as news.
+calls a minute. It also checks that the ten liveliest of a hundred followed
+threads stay followed, whichever Slack answers first, and that an outage of the
+threads' calls alone is reported as any source's is, while the channel's messages
+come: once a run, and once as news.

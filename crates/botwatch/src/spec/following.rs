@@ -4,15 +4,20 @@
 //! newest page. In others the page is tiny, so that threads scroll off it and more are
 //! followed than the limit allows, with a doorbell to ring for each reply, or without one, when
 //! only the replies in threads already followed are sure to be found. In the rest, many
-//! threads leave the page at once, and Slack limits how fast they can be read. It's all in
-//! virtual time, and each case follows from its seed, so that a failure reproduces.
+//! threads leave the page at once, and Slack limits how fast they can be read. Meanwhile Slack
+//! or a thread's replies go down for a while, or a thread is deleted, of which nothing is sure
+//! to be found any more. It's all in virtual time, and each case follows from its seed, so that
+//! a failure reproduces.
 //!
 //! Beside it, what no number of threads changes: how soon the channel's own messages are
-//! written, and that an outage of its threads is told once.
+//! written, that the liveliest threads stay followed, and that an outage of the threads is told
+//! once.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::future;
 use std::path::Path;
+use std::pin;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
@@ -21,6 +26,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::engine;
@@ -46,6 +52,7 @@ use crate::slack;
 use crate::slack::SlackType;
 use crate::slack::api::SlackApi;
 use crate::slack::testing;
+use crate::slack::testing::Answers;
 use crate::slack::testing::CONVERSATION;
 use crate::slack::testing::FakeSlack;
 use crate::slack::testing::USER;
@@ -61,6 +68,10 @@ const RUNS: usize = 40;
 
 /// The most runs made to catch up.
 const MAX_LAST_RUNS: usize = 60;
+
+/// How often a case may be woken at one moment, which is more than it ever needs, before it
+/// counts as working on and on without a pause.
+const MOST_WAKES: u32 = 100_000;
 
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -147,6 +158,22 @@ struct Posted {
     is_found: bool,
 }
 
+/// What goes wrong with the channel, for a while or for good.
+#[derive(Clone, Copy, Debug)]
+enum Trouble {
+    /// Slack is down.
+    Down { lasts: Duration },
+
+    /// Slack is down for replies alone.
+    RepliesDown { lasts: Duration },
+
+    /// Slack answers the calls for a thread's replies with an error.
+    Refused { thread_ts: Ts, lasts: Duration },
+
+    /// A thread is deleted.
+    Deleted { thread_ts: Ts },
+}
+
 /// The channel, and what was posted to it.
 struct Channel {
     view: View,
@@ -157,6 +184,9 @@ struct Channel {
     first: u64,
 
     posted: Mutex<Vec<Posted>>,
+
+    /// The threads that were deleted.
+    deleted: Mutex<BTreeSet<Ts>>,
 
     /// The state file, as last saved.
     state: Arc<Mutex<StateFile>>,
@@ -183,6 +213,7 @@ impl Channel {
             pubsub,
             first: seconds.expect("a ts starts with its seconds"),
             posted: Mutex::default(),
+            deleted: Mutex::default(),
             state,
         }
     }
@@ -196,17 +227,28 @@ impl Channel {
         self.posted.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn deleted(&self) -> MutexGuard<'_, BTreeSet<Ts>> {
+        self.deleted.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The threads there are, among the messages `posted`, oldest first.
+    fn threads(&self, posted: &[Posted]) -> Vec<Ts> {
+        let deleted = self.deleted();
+
+        posted
+            .iter()
+            .filter(|message| message.thread_ts.is_none())
+            .map(|message| message.ts)
+            .filter(|thread_ts| !deleted.contains(thread_ts))
+            .collect()
+    }
+
     /// Posts the next message, as `choice` says, and rings the doorbell for it: at the top
     /// level, or in one of the threads there.
     fn post(&self, choice: u64) {
         let mut posted = self.posted();
         let ts = self.ts(posted.len() + 1);
-
-        let threads: Vec<Ts> = posted
-            .iter()
-            .filter(|message| message.thread_ts.is_none())
-            .map(|message| message.ts)
-            .collect();
+        let threads = self.threads(&posted);
 
         // Half the replies go to one of the newest threads, which the page shows.
         let is_near = (choice / 4).is_multiple_of(2);
@@ -261,6 +303,53 @@ impl Channel {
         attributes.extend(texts.1.as_deref().map(|thread_ts| ("thread_ts", thread_ts)));
 
         self.pubsub.publish(b"", &attributes);
+    }
+
+    /// What goes wrong next, if anything can.
+    fn choose_trouble(&self, chance: &mut Chance) -> Option<Trouble> {
+        let threads = self.threads(&self.posted());
+        let place = usize::try_from(chance.next()).unwrap_or(0) % threads.len().max(1);
+        let lasts = chance.within(10 * MINUTE);
+
+        threads
+            .get(place)
+            .map(|&thread_ts| match chance.next() % 4 {
+                0 => Trouble::Down { lasts },
+                1 => Trouble::RepliesDown { lasts },
+                2 => Trouble::Refused { thread_ts, lasts },
+                _ => Trouble::Deleted { thread_ts },
+            })
+    }
+
+    /// Goes through `trouble`, until it's over.
+    async fn suffer(&self, trouble: Trouble) {
+        match trouble {
+            Trouble::Down { lasts } => {
+                self.slack.fail(usize::MAX);
+                tokio::time::sleep(lasts).await;
+                self.slack.fail(0);
+            }
+            Trouble::RepliesDown { lasts } => {
+                self.slack.take_replies_down(true);
+                tokio::time::sleep(lasts).await;
+                self.slack.take_replies_down(false);
+            }
+            Trouble::Refused { thread_ts, lasts } => {
+                self.slack.answer_thread(thread_ts, Answers::Refused);
+                tokio::time::sleep(lasts).await;
+                self.slack.answer_thread(thread_ts, Answers::Usual);
+            }
+            Trouble::Deleted { thread_ts } => {
+                self.slack.delete_thread(thread_ts);
+                self.deleted().insert(thread_ts);
+
+                for message in self.posted().iter_mut() {
+                    message.is_found = message.is_found
+                        && message.ts != thread_ts
+                        && message.thread_ts != Some(thread_ts);
+                }
+            }
+        }
     }
 
     /// The threads that `follow_threads.exclude` leaves alone.
@@ -434,6 +523,29 @@ fn choose_call(chance: &mut Chance) -> Call {
     }
 }
 
+/// What `case`, the case of `seed`, comes to, unless it's woken over and over without a moment
+/// passing, which would go on for good in virtual time, and fills the log in real time.
+async fn check_pauses<F: Future>(seed: u64, case: F) -> F::Output {
+    let mut case = pin::pin!(case);
+    let mut moment = Instant::now();
+    let mut wakes = 0;
+
+    future::poll_fn(|context| {
+        let now = Instant::now();
+
+        wakes = if now == moment { wakes + 1 } else { 0 };
+        moment = now;
+
+        assert!(
+            wakes < MOST_WAKES,
+            "seed {seed}: it works on and on without a pause"
+        );
+
+        case.as_mut().poll(context)
+    })
+    .await
+}
+
 /// Runs botwatch once on `channel`, as `call` says, with `settings`.
 async fn run_once(runner: &mut Runner, channel: &Channel, settings: &Settings, call: Call) -> Left {
     let slack: Arc<dyn SlackApi> = channel.slack.clone();
@@ -492,13 +604,21 @@ struct Seen {
     followed: usize,
     dropped: usize,
 
+    /// How often a thread's own source failed.
+    failed: usize,
+
     killed: usize,
 }
 
 impl Seen {
-    /// Notes what a run `left`.
-    fn note(&mut self, seed: u64, left: &Left) {
+    /// Notes what a run `left` that had sources for the threads in `configured`.
+    fn note(&mut self, seed: u64, left: &Left, configured: &BTreeSet<Ts>) {
         self.killed += usize::from(left.is_killed);
+
+        let may_fail: BTreeSet<String> = configured
+            .iter()
+            .map(|thread_ts| slack::key(CONVERSATION, Some(*thread_ts)))
+            .collect();
 
         for record in &left.records {
             let text = |field: &str| record.event[field].as_str().unwrap_or_default().to_owned();
@@ -522,6 +642,15 @@ impl Seen {
                     assert!(threads > 0 && !record.wake, "seed {seed}: {record:?}");
 
                     self.crowded_out += if is_new { threads } else { 0 };
+                }
+
+                // Only what the config names is ever told of, and one thread's error isn't the
+                // channel's.
+                Some(record::SOURCE_DOWN)
+                    if record.source == slack::key(CONVERSATION, None)
+                        || may_fail.contains(&record.source) => {}
+                Some(record::SOURCE_FAILED) if may_fail.contains(&record.source) => {
+                    self.failed += 1;
                 }
                 _ => panic!("seed {seed}: {record:?}"),
             }
@@ -595,6 +724,9 @@ async fn check_case(seed: u64) -> Seen {
     let channel = Arc::new(Channel::new(view, runner.share_state()));
     let mut seen = Seen::default();
 
+    // They go on from one run to the next.
+    let mut troubles = JoinSet::new();
+
     let mut settings = Settings {
         view,
         quiet_after: NONE_QUIET,
@@ -640,6 +772,19 @@ async fn check_case(seed: u64) -> Seen {
             });
         }
 
+        for _trouble in 0..chance.next() % 3 {
+            let after = chance.within(call.quiet_timeout);
+
+            if let Some(trouble) = channel.choose_trouble(&mut chance) {
+                let channel = Arc::clone(&channel);
+
+                troubles.spawn(async move {
+                    tokio::time::sleep(after).await;
+                    channel.suffer(trouble).await;
+                });
+            }
+        }
+
         let left = run_once(&mut runner, &channel, &settings, call).await;
 
         // What the run ended before is posted before the next.
@@ -650,7 +795,7 @@ async fn check_case(seed: u64) -> Seen {
         let left_alone = channel.left_alone();
 
         assert!(after.is_disjoint(&left_alone), "seed {seed}: {after:?}");
-        seen.note(seed, &left);
+        seen.note(seed, &left, &settings.configured);
         seen.followed += after.difference(&before).count();
         seen.dropped += before.difference(&after).count();
 
@@ -658,7 +803,13 @@ async fn check_case(seed: u64) -> Seen {
         tokio::time::sleep(chance.pick(&[Duration::ZERO, 2 * MINUTE])).await;
     }
 
+    // All is well again, and the caller takes the deleted threads out of the config.
+    while troubles.join_next().await.is_some() {}
+
     settings.quiet_after = NONE_QUIET;
+    settings
+        .configured
+        .retain(|thread_ts| !channel.deleted().contains(thread_ts));
 
     let last = Call {
         quiet_timeout: 20 * MINUTE,
@@ -672,7 +823,7 @@ async fn check_case(seed: u64) -> Seen {
     while !is_caught_up && runs < MAX_LAST_RUNS {
         let left = run_once(&mut runner, &channel, &settings, last).await;
 
-        seen.note(seed, &left);
+        seen.note(seed, &left, &settings.configured);
         is_caught_up = left.records.is_empty();
         runs += 1;
     }
@@ -692,14 +843,16 @@ async fn run_loses_and_repeats_nothing_in_the_threads_it_follows() {
     let mut followed = 0;
     let mut dropped = 0;
     let mut crowded_out = 0;
+    let mut failed = 0;
     let mut killed = 0;
 
     for seed in 0..CASES {
-        let seen = check_case(seed).await;
+        let seen = check_pauses(seed, check_case(seed)).await;
 
         followed += seen.followed;
         dropped += seen.dropped;
         crowded_out += seen.crowded_out;
+        failed += seen.failed;
         killed += seen.killed;
     }
 
@@ -707,6 +860,7 @@ async fn run_loses_and_repeats_nothing_in_the_threads_it_follows() {
     assert!(followed > 300, "{followed}");
     assert!(dropped > 300, "{dropped}");
     assert!(crowded_out > 100, "{crowded_out}");
+    assert!(failed > 30, "{failed}");
     assert!(killed > 300, "{killed}");
 }
 
@@ -902,6 +1056,50 @@ async fn run_writes_a_channels_messages_promptly_as_a_hundred_threads_leave_its_
 #[tokio::test(start_paused = true)]
 async fn run_writes_a_channels_messages_promptly_and_gets_through_its_checks_in_short_runs() {
     check_backlog(150, false, MINUTE * 2 / 3, 3 * MINUTE, 30 * MINUTE).await;
+}
+
+/// Runs botwatch for a while on `threads` followed threads that have left the channel's page,
+/// more than it may follow, the quieter answered the later, up to `latest`. Checks that the
+/// liveliest stay followed, however the answers come.
+async fn check_liveliest_stay(threads: usize, latest: Duration) {
+    let mut backlog = Backlog::new(threads, true);
+    let channel = &backlog.channel;
+
+    // The threads are numbered from the quietest on.
+    let liveliest: BTreeSet<Ts> = (1..=threads)
+        .rev()
+        .take(10)
+        .map(|number| channel.ts(number))
+        .collect();
+
+    for (number, before) in (1..=threads).rev().zip(0..) {
+        let late = latest * before / u32::try_from(threads).unwrap_or(1);
+
+        channel
+            .slack
+            .answer_thread(channel.ts(number), Answers::Late(late));
+    }
+
+    let call = Call {
+        quiet_timeout: 5 * MINUTE,
+        linger: 5 * MINUTE,
+        ..Call::default()
+    };
+
+    backlog
+        .run_until(call, 3 * MINUTE, |_runs, now| now > 10 * MINUTE)
+        .await;
+
+    assert_eq!(
+        find_followed(&backlog.runner.state(), &BTreeSet::new()),
+        liveliest
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_keeps_following_the_liveliest_threads_however_their_answers_come() {
+    check_liveliest_stay(12, Duration::from_millis(1500)).await;
+    check_liveliest_stay(100, Duration::from_secs(10)).await;
 }
 
 /// Runs botwatch while Slack's replies are down for an hour and the channel's page isn't, on a

@@ -3,6 +3,8 @@
 //! a history read page by page, a conversation it can't read, and Slack down, saying it's
 //! failing, or rate limiting.
 
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
 use botwatch_conformance::config;
@@ -1620,6 +1622,143 @@ fn slack_drops_a_deleted_thread_with_a_line_on_stderr_and_no_record() {
             "{}",
             finished.stderr
         );
+    });
+}
+
+/// Leaves the threads that [`FIRST`] and [`SECOND`] start off the channel's page, which shows
+/// [`THIRD`] alone, each waiting for a check with a reply since the one its record reaches.
+/// Returns those replies.
+fn leave_checks_waiting(harness: &Harness, fake: &Fake) -> [serde_json::Value; 2] {
+    let replies = [
+        reply("1785600180.000500", FIRST, "U0ADA", "On it."),
+        reply("1785600190.000600", SECOND, "U0ADA", "Reading."),
+    ];
+
+    fake.serve_where(
+        "/conversations.history",
+        &[("channel", CONVERSATION)],
+        Response::json(&page(&[message(THIRD, "U0GRACE", "Lunch?")], Some("older"))),
+    );
+
+    for (first, reply) in [FIRST, SECOND].into_iter().zip(&replies) {
+        serve_replies(
+            fake,
+            &message(first, "U0GRACE", "Can someone review #26?"),
+            std::slice::from_ref(reply),
+        );
+    }
+
+    harness.replace_state(&serde_json::json!({
+        "version": 1,
+        "sources": {
+            KEY: {
+                "type": "slack",
+                "after": THIRD,
+                "threads": {FIRST: FIRST, SECOND: SECOND},
+                "unchecked": [FIRST, SECOND],
+            },
+        },
+    }));
+
+    replies
+}
+
+/// Refuses every call for the replies in the thread that `thread_ts` starts with `error`.
+fn refuse_replies(fake: &Fake, thread_ts: &str, error: &str) {
+    fake.serve_where(
+        "/conversations.replies",
+        &[("channel", CONVERSATION), ("ts", thread_ts)],
+        Response::json(&serde_json::json!({"ok": false, "error": error})),
+    );
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_leaves_a_thread_whose_check_fails_for_the_next_run_with_a_line_on_stderr() {
+    Harness::test(|harness| {
+        let fake = serve_slack(harness);
+        let [reply, other] = leave_checks_waiting(harness, &fake);
+        refuse_replies(&fake, FIRST, "access_denied");
+        let mut source = top_level(CONVERSATION);
+        source["discover_threads"] = serde_json::json!(true);
+        harness.configure(&config::watching(&[source], config::ASLEEP));
+
+        let peeked = harness.run(&["peek", "--config", CONFIG, "--state", STATE]);
+        let finished = harness.watch(&[]);
+        let records = finished.records();
+        let unchecked = harness.state()["sources"][KEY]["unchecked"].clone();
+        serve_replies(
+            &fake,
+            &message(FIRST, "U0GRACE", "Can someone review #26?"),
+            std::slice::from_ref(&reply),
+        );
+        let acked = records[0].seq().to_string();
+        let next = harness.watch(&["--ack", &acked]).records();
+
+        let announced = |records: &[Record]| -> Vec<serde_json::Value> {
+            records
+                .iter()
+                .map(|record| record.event["latest_reply"].clone())
+                .collect()
+        };
+
+        peeked.assert_code(0);
+        finished.assert_code(0);
+        assert_eq!(announced(&peeked.records()), [other["ts"].clone()]);
+        assert_eq!(announced(&records), [other["ts"].clone()]);
+        assert_eq!(unchecked, serde_json::json!([FIRST]));
+        assert_eq!(
+            finished.stderr.matches("access_denied").count(),
+            1,
+            "{}",
+            finished.stderr
+        );
+        assert!(
+            finished.stderr.contains(&thread_key(FIRST)),
+            "{}",
+            finished.stderr
+        );
+        assert_eq!(announced(&next), [reply["ts"].clone()]);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_fails_once_it_can_no_longer_read_the_conversation_of_a_thread_it_checks() {
+    Harness::test(|harness| {
+        let fake = serve_slack(harness);
+        leave_checks_waiting(harness, &fake);
+        let shown = page(&[message(THIRD, "U0GRACE", "Lunch?")], Some("older"));
+        let refusal = serde_json::json!({"ok": false, "error": "not_in_channel"});
+        let was_shown = AtomicBool::new(false);
+
+        // The page can be read once.
+        fake.serve_where_with(
+            "/conversations.history",
+            &[("channel", CONVERSATION)],
+            move |_request| {
+                let answer = if was_shown.swap(true, Ordering::SeqCst) {
+                    &refusal
+                } else {
+                    &shown
+                };
+
+                std::future::ready(Response::json(answer))
+            },
+        );
+        for thread_ts in [FIRST, SECOND] {
+            refuse_replies(&fake, thread_ts, "not_in_channel");
+        }
+        let mut source = top_level(CONVERSATION);
+        source["discover_threads"] = serde_json::json!(true);
+
+        let records = report(harness, &[source], config::AWAKE);
+
+        assert_eq!(
+            record::kinds_and_sources(&records),
+            [("botwatch.source_failed", KEY)]
+        );
+        assert!(records[0].wake);
     });
 }
 

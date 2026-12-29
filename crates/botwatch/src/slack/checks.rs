@@ -42,13 +42,20 @@ pub struct Checks {
     /// What those that ended came to, until a poll takes it.
     results: BTreeMap<Ts, Result<Checked, SlackError>>,
 
-    /// Whether one has ended since a poll last began to look at them.
+    /// Whether one has ended that has prompted no poll yet, nor been taken by one.
     has_ended: bool,
 
     /// The threads being checked, until a poll takes what their checks came to.
     threads: BTreeSet<Ts>,
 
-    /// Whether, as of the last poll, any thread waited for a check.
+    /// How many of each thread's checks an outage has failed in this run, since the last that
+    /// showed it.
+    outages: BTreeMap<Ts, u32>,
+
+    /// The threads whose check failed otherwise, which are left for the next run.
+    failed: BTreeSet<Ts>,
+
+    /// Whether, as of the last poll, any thread waited for a check in this run.
     is_waiting: bool,
 
     /// Whether one has shown its thread in this run.
@@ -59,30 +66,41 @@ pub struct Checks {
 }
 
 impl Checks {
-    /// The threads being checked, with no result yet.
-    pub fn under_way(&self) -> BTreeSet<Ts> {
+    /// The threads whose rings another poll can't answer yet: those being checked, with no
+    /// result, and those left for the next run.
+    pub fn set_aside(&self) -> BTreeSet<Ts> {
         self.threads
             .iter()
             .filter(|thread_ts| !self.results.contains_key(thread_ts))
+            .chain(&self.failed)
             .copied()
             .collect()
     }
 
-    /// Starts checking the first threads of `sinces`, each from its position, that aren't
-    /// being checked already, as far as there's room. Returns whether it started any.
+    /// The threads whose check failed other than by an outage, which are left for the next
+    /// run.
+    pub fn failed(&self) -> &BTreeSet<Ts> {
+        &self.failed
+    }
+
+    /// Starts checking threads of `sinces`, each from its position, as far as there's room:
+    /// those that outages have failed the fewest checks of, in their order there. It passes
+    /// over those being checked, and those left for the next run. Returns whether it started
+    /// any.
     pub fn start(
         &mut self,
         client: &Arc<Client>,
         conversation: &str,
         sinces: impl IntoIterator<Item = (Ts, Ts)>,
     ) -> bool {
-        let room = AT_ONCE.saturating_sub(self.threads.len());
-
-        let starting: Vec<(Ts, Ts)> = sinces
+        let mut starting: Vec<(Ts, Ts)> = sinces
             .into_iter()
             .filter(|(thread_ts, _since)| !self.threads.contains(thread_ts))
-            .take(room)
+            .filter(|(thread_ts, _since)| !self.failed.contains(thread_ts))
             .collect();
+
+        starting.sort_by_key(|(thread_ts, _since)| self.outages.get(thread_ts).copied());
+        starting.truncate(AT_ONCE.saturating_sub(self.threads.len()));
 
         let is_starting = !starting.is_empty();
 
@@ -114,7 +132,8 @@ impl Checks {
     }
 
     /// Waits until a check ends that no poll has looked at, taking in those that end with it;
-    /// with none under way, never.
+    /// with none under way, never. Each prompts one poll, and what it came to waits for a poll
+    /// that gets as far as to take it.
     pub async fn ended(&mut self) {
         if !self.has_ended {
             match self.under_way.next().await {
@@ -126,40 +145,47 @@ impl Checks {
         while let Some(Some(ended)) = self.under_way.next().now_or_never() {
             self.note(ended);
         }
-    }
-
-    /// Takes what the checks that ended showed, for a poll that found `is_waiting`, whether
-    /// any thread waits for one. A thread whose check met an outage waits on. Any other error
-    /// fails the poll.
-    pub fn take(&mut self, is_waiting: bool) -> Result<BTreeMap<Ts, Checked>, SlackError> {
-        let results = std::mem::take(&mut self.results);
-        let mut shown = BTreeMap::new();
-        let mut outage = None;
 
         self.has_ended = false;
-        self.is_waiting = is_waiting;
+    }
+
+    /// Takes what the checks that ended showed, for a poll of `conversation` that found the
+    /// threads `waiting` for one. A thread whose check met an outage waits on. Any other
+    /// error leaves its thread for the next run, with a line in the log: one that's the whole
+    /// conversation's fails the next read of its page too.
+    pub fn take(&mut self, conversation: &str, waiting: &BTreeSet<Ts>) -> BTreeMap<Ts, Checked> {
+        let results = std::mem::take(&mut self.results);
+        let mut shown = BTreeMap::new();
+
+        self.has_ended = false;
+
+        if !results.is_empty() {
+            self.outage = None;
+        }
 
         for (thread_ts, result) in results {
             self.threads.remove(&thread_ts);
 
             match result {
                 Ok(checked) => {
+                    self.outages.remove(&thread_ts);
                     shown.insert(thread_ts, checked);
                 }
                 Err(error) if error.is_outage() => {
-                    outage = Some(Fault::new(source::chain(&error), error.reach()));
+                    *self.outages.entry(thread_ts).or_default() += 1;
+                    self.outage = Some(Fault::new(source::chain(&error), error.reach()));
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    threads::log_failed_check(conversation, thread_ts, &error);
+                    self.failed.insert(thread_ts);
+                }
             }
         }
 
         self.has_worked |= !shown.is_empty();
+        self.is_waiting = !waiting.is_subset(&self.failed);
 
-        if outage.is_some() || !shown.is_empty() {
-            self.outage = outage;
-        }
-
-        Ok(shown)
+        shown
     }
 
     /// Whether the threads that wait can be checked, as far as the checks so far say.

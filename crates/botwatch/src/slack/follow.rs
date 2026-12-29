@@ -110,8 +110,10 @@ impl FollowThreads {
 }
 
 /// How the source of one followed thread stands.
-#[derive(Default)]
 struct Standing {
+    /// The position it started from.
+    after: Ts,
+
     /// The newest message it has read, once it has read the thread in this run.
     newest: Option<Ts>,
 
@@ -125,13 +127,31 @@ struct Standing {
     is_over: CancellationToken,
 }
 
+impl Standing {
+    /// How the source of a thread stands that starts from `after`.
+    fn new(after: Ts) -> Self {
+        Self {
+            after,
+            newest: None,
+            outage: None,
+            has_failed: false,
+            is_over: CancellationToken::new(),
+        }
+    }
+
+    /// The newest message in its thread, as far as it's known.
+    fn latest(&self) -> Ts {
+        self.newest.unwrap_or(self.after)
+    }
+}
+
 /// The followed threads off the page that are too many.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Crowd {
     /// Those to drop, each with the newest message its source has read.
     pub read: Vec<(Ts, Ts)>,
 
-    /// If those aren't enough, those that have to be read first.
+    /// Those to read first, since what came in them meanwhile could keep them.
     pub unread: BTreeSet<Ts>,
 }
 
@@ -201,14 +221,15 @@ impl Following {
         self.exclude.iter().any(|rule| rule.matches(&fields))
     }
 
-    /// Starts following the thread `thread_ts` of `conversation`. Returns what says that it's
-    /// over, and its source's doorbell, if there's one.
+    /// Starts following the thread `thread_ts` of `conversation`, whose source starts from
+    /// `after`. Returns what says that it's over, and its source's doorbell, if there's one.
     pub fn start(
         &self,
         conversation: &str,
         thread_ts: Ts,
+        after: Ts,
     ) -> (CancellationToken, Option<Listener>) {
-        let standing = Standing::default();
+        let standing = Standing::new(after);
         let is_over = standing.is_over.clone();
 
         self.standings.send_modify(|standings| {
@@ -293,36 +314,38 @@ impl Following {
     }
 
     /// The threads that have to make room: as many as `is_off_page` holds for beyond the
-    /// limit, those quiet for longest. One not yet read in this run stays until it is, since
-    /// how long it's been quiet isn't known. One whose source has failed costs no calls, so
-    /// it takes no room.
+    /// limit, those quiet for longest. One not yet read in this run ranks by where its source
+    /// started, which its newest message is no older than, and stays until it's read. One
+    /// whose source has failed costs no calls, so it takes no room.
     pub fn find_crowd(&self, is_off_page: impl Fn(Ts) -> bool) -> Crowd {
         let standings = self.standings.borrow();
 
-        let off_page: Vec<(Ts, Option<Ts>)> = standings
+        let mut off_page: Vec<(Ts, &Standing)> = standings
             .iter()
             .filter(|(thread_ts, standing)| !standing.has_failed && is_off_page(**thread_ts))
-            .map(|(thread_ts, standing)| (*thread_ts, standing.newest))
+            .map(|(thread_ts, standing)| (*thread_ts, standing))
             .collect();
 
         let limit = usize::try_from(self.limit).unwrap_or(usize::MAX);
         let excess = off_page.len().saturating_sub(limit);
 
-        let mut read: Vec<(Ts, Ts)> = off_page
-            .iter()
-            .filter_map(|(thread_ts, newest)| Some((*thread_ts, (*newest)?)))
-            .collect();
+        off_page.sort_by_key(|(thread_ts, standing)| (standing.latest(), *thread_ts));
+        off_page.truncate(excess);
 
-        read.sort_by_key(|(thread_ts, newest)| (*newest, *thread_ts));
-        read.truncate(excess);
+        let (read, unread): (Vec<_>, Vec<_>) = off_page
+            .into_iter()
+            .partition(|(_thread_ts, standing)| standing.newest.is_some());
 
-        let unread = off_page
-            .iter()
-            .filter(|(_thread_ts, newest)| newest.is_none() && read.len() < excess)
-            .map(|(thread_ts, _newest)| *thread_ts)
-            .collect();
-
-        Crowd { read, unread }
+        Crowd {
+            read: read
+                .into_iter()
+                .map(|(thread_ts, standing)| (thread_ts, standing.latest()))
+                .collect(),
+            unread: unread
+                .into_iter()
+                .map(|(thread_ts, _standing)| thread_ts)
+                .collect(),
+        }
     }
 }
 
@@ -399,37 +422,50 @@ mod tests {
     }
 
     #[test]
-    fn find_crowd_takes_the_quietest_that_cost_calls_and_have_been_read() {
+    fn find_crowd_takes_the_quietest_that_cost_calls_once_they_have_been_read() {
         let following = Following::new(&settings(serde_json::json!({"limit": 1})), None);
-        let on_page = testing::ts("1785600000.000001");
-        let unread = testing::ts("1785600000.000002");
-        let failed = testing::ts("1785600000.000003");
-        let quiet = testing::ts("1785600000.000004");
-        let livelier = testing::ts("1785600000.000005");
-        for thread_ts in [on_page, unread, failed, quiet, livelier] {
-            following.start(CONVERSATION, thread_ts);
+        let thread = |number: u32| testing::ts(&format!("1785600000.{number:06}"));
+        let at = |minute: u32| testing::ts(&format!("{}.000000", 1_785_600_000 + minute * 60));
+        let [on_page, failed, liveliest, quiet, quietest] = [1, 2, 3, 4, 5].map(thread);
+
+        for (thread_ts, minute) in [
+            (on_page, 1),
+            (failed, 2),
+            (liveliest, 5),
+            (quiet, 4),
+            (quietest, 3),
+        ] {
+            following.start(CONVERSATION, thread_ts, at(minute));
         }
-        let newest = testing::ts("1785600100.000000");
-        following.read(on_page, on_page);
-        following.read(failed, failed);
+
+        following.read(failed, at(2));
         following.fail(failed);
-        following.read(quiet, newest);
-        following.read(livelier, testing::ts("1785600200.000000"));
+        following.read(quiet, at(4));
 
-        // Three take room.
-        let crowd = following.find_crowd(|thread_ts| thread_ts != on_page);
+        // Three take room, and what came in the quietest since is unknown until it's read.
+        let find = || following.find_crowd(|thread_ts| thread_ts != on_page);
+        let unread = find();
+        following.read(quietest, at(6));
+        let read = find();
         following.end(CONVERSATION, quiet);
-        following.end(CONVERSATION, livelier);
-        let within = following.find_crowd(|thread_ts| thread_ts != on_page);
-        following.start(CONVERSATION, quiet);
-        let not_read = following.find_crowd(|thread_ts| thread_ts != on_page);
+        following.end(CONVERSATION, liveliest);
+        let within = find();
 
-        assert_eq!(crowd.read[0], (quiet, newest));
-        assert_eq!(crowd.read.len(), 2);
-        assert!(crowd.unread.is_empty());
+        assert_eq!(
+            unread,
+            Crowd {
+                read: vec![(quiet, at(4))],
+                unread: BTreeSet::from([quietest]),
+            }
+        );
+        assert_eq!(
+            read,
+            Crowd {
+                read: vec![(quiet, at(4))],
+                unread: BTreeSet::from([liveliest]),
+            }
+        );
         assert_eq!(within, Crowd::default());
-        assert!(not_read.read.is_empty());
-        assert_eq!(not_read.unread, BTreeSet::from([unread, quiet]));
     }
 
     #[test]
@@ -440,8 +476,8 @@ mod tests {
             testing::ts("1785600000.000002"),
         );
         let fault = Fault::new("HTTP 503, after 5 retries".to_owned(), Reach::Unconnected);
-        following.start(CONVERSATION, down);
-        following.start(CONVERSATION, fine);
+        following.start(CONVERSATION, down, down);
+        following.start(CONVERSATION, fine, fine);
         following.read(fine, fine);
 
         following.note_outage(down, fault.clone());
