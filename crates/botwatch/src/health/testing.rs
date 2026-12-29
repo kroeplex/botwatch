@@ -1,6 +1,7 @@
 //! A caller that runs botwatch again and again over hours of virtual time, carrying the state
 //! file from run to run, and scripted sources that break and are mended for it to run on. A
-//! test that uses them runs with the clock paused, so nothing sleeps for real.
+//! test that uses them runs with the clock paused, so nothing sleeps for real, and starts no
+//! thread, so that it goes the same way each time, however busy the machine is.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -32,6 +33,7 @@ use crate::engine;
 use crate::engine::Clock;
 use crate::engine::Policy;
 use crate::engine::Run;
+use crate::engine::RunError;
 use crate::engine::Saver;
 use crate::network::Reach;
 use crate::record::Record;
@@ -213,14 +215,6 @@ impl Write for Output {
     }
 }
 
-/// Waits, for real, until nothing but the test holds `shared`: until the thread it was given
-/// to is done.
-fn wait_for_sole<T>(shared: &Arc<T>) {
-    while Arc::strong_count(shared) > 1 {
-        std::thread::sleep(Duration::from_micros(20));
-    }
-}
-
 /// When a run is killed, as by SIGKILL.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kill {
@@ -341,32 +335,40 @@ impl Runner {
     }
 
     /// What saves the state file, noting when each `seq` is issued, counting each save in
-    /// `saves` as it lands. A save past the first `kept` is lost, and never lands: it fails,
-    /// so that the run writes nothing it carried.
+    /// `saves` as it lands. The run hears of that on its next turn, at the same time. A save
+    /// past the first `kept` is lost, and never lands: it fails, so that the run writes
+    /// nothing it carried.
     fn saver(&self, saves: watch::Sender<usize>, kept: usize) -> Saver {
         let state = Arc::clone(&self.state);
         let issued = Arc::clone(&self.issued);
         let started = self.started;
 
         Box::new(move |saving| {
-            if *saves.borrow() >= kept {
-                return Err(StateError::Conflict {
-                    path: PathBuf::new(),
-                });
+            let is_lost = *saves.borrow() >= kept;
+
+            if !is_lost {
+                let first = lock(&state).next_seq;
+                let next = saving.next_seq.unwrap_or_default();
+
+                for seq in first.unwrap_or(next.saturating_sub(100))..next {
+                    lock(&issued).entry(seq).or_insert(started.elapsed());
+                }
+
+                *lock(&state) = saving;
+                saves.send_modify(|count| *count += 1);
             }
 
-            let first = lock(&state).next_seq;
-            let next = saving.next_seq.unwrap_or_default();
+            Box::pin(async move {
+                tokio::task::yield_now().await;
 
-            // Virtual time stands still while a save is on its way.
-            for seq in first.unwrap_or(next.saturating_sub(100))..next {
-                lock(&issued).entry(seq).or_insert(started.elapsed());
-            }
-
-            *lock(&state) = saving.clone();
-            saves.send_modify(|count| *count += 1);
-
-            Ok(())
+                if is_lost {
+                    Err(RunError::from(StateError::Conflict {
+                        path: PathBuf::new(),
+                    }))
+                } else {
+                    Ok(())
+                }
+            })
         })
     }
 
@@ -384,7 +386,6 @@ impl Runner {
     /// Makes the run `plan`, from `state`, as `call` says, and reads what it wrote.
     pub async fn run(&mut self, call: Call, plan: Run, state: StateFile) -> Left {
         let output = Output::default();
-        let alive = Arc::new(());
         let (saves, mut landed) = watch::channel(0);
         let begun = Instant::now();
 
@@ -393,24 +394,13 @@ impl Runner {
             _ => usize::MAX,
         };
 
-        let saver = call.has_state_file.then(|| {
-            let mut save = self.saver(saves, kept);
-            let alive = Arc::clone(&alive);
-
-            let saver: Saver = Box::new(move |state| {
-                let _alive = &alive;
-
-                save(state)
-            });
-
-            saver
-        });
+        let saver = call.has_state_file.then(|| self.saver(saves, kept));
 
         let running = engine::drive(
             plan,
             state,
             saver,
-            Writer::spawn(output.clone()),
+            Writer::inline(output.clone()),
             clock(self.started),
             CancellationToken::new(),
         );
@@ -448,10 +438,6 @@ impl Runner {
         };
 
         let lasted = begun.elapsed();
-
-        // A save in flight lands, and what was queued is written.
-        wait_for_sole(&alive);
-        wait_for_sole(&output.0);
 
         let text = String::from_utf8(lock(&output.0).clone()).expect("the output is UTF-8");
 

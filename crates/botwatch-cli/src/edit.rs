@@ -412,8 +412,11 @@ fn describe_settings(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
     }
 
     if !args.exclude.is_empty() {
-        let rules: Result<Vec<Value>, yaml::YamlError> =
-            args.exclude.iter().map(|rule| yaml::parse(rule)).collect();
+        let rules: Result<Vec<Value>, yaml::YamlError> = args
+            .exclude
+            .iter()
+            .map(|rule| yaml::parse_merged(rule))
+            .collect();
 
         settings.insert("exclude".to_owned(), Value::Array(rules?));
     }
@@ -856,6 +859,26 @@ mod tests {
                 "start_after": "1785600000.000300",
             }]})
         );
+    }
+
+    #[test]
+    fn add_refuses_a_rule_that_repeats_a_key_naming_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("watch.yaml");
+
+        let error = added(&args(
+            &config,
+            &[
+                "slack",
+                "C0123456789",
+                "--exclude",
+                "{username: ci-bot, unless: {text: failed}, unless: {text: deploy}}",
+            ],
+        ))
+        .unwrap_err();
+
+        assert!(format!("{error:#}").contains("unless"), "{error:#}");
+        assert!(!config.exists());
     }
 
     #[test]

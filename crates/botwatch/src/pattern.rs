@@ -7,8 +7,12 @@ use std::fmt;
 use regex::Regex;
 use regex_syntax::ast::ErrorKind;
 use regex_syntax::ast::parse::Parser;
+use serde::Deserialize;
+use serde::Deserializer;
 use serde::Serialize;
 use serde::Serializer;
+
+use crate::source;
 
 /// Text that isn't a regular expression a config can give.
 #[derive(Debug, thiserror::Error)]
@@ -104,6 +108,33 @@ impl Eq for Pattern {}
 impl Serialize for Pattern {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&self.text)
+    }
+}
+
+/// A regular expression that a config gives to search for anywhere in a text.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct Search(Pattern);
+
+impl Search {
+    /// The pattern as written.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// Whether it's found in `text`.
+    pub fn is_match(&self, text: &str) -> bool {
+        self.0.is_match(text)
+    }
+}
+
+impl<'de> Deserialize<'de> for Search {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+
+        Pattern::search(&text)
+            .map(Self)
+            .map_err(|error| serde::de::Error::custom(source::chain(&error)))
     }
 }
 

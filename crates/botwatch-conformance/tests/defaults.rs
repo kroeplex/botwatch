@@ -157,3 +157,21 @@ fn defaults_refuses_a_setting_its_type_does_not_take() {
         assert!(!harness.path(CONFIG).exists());
     });
 }
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn defaults_and_add_refuse_a_rule_that_repeats_a_key() {
+    Harness::test(|harness| {
+        for command in [
+            ["defaults", "--config", CONFIG, "slack"].as_slice(),
+            &["add", "--config", CONFIG, "slack", "C0123456789"],
+        ] {
+            let rule = "{username: ci-bot, unless: {text: failed}, unless: {text: deploy}}";
+            let finished = harness.run(&[command, &["--exclude", rule]].concat());
+
+            finished.assert_code(2);
+            assert!(finished.stderr.contains("unless"), "{}", finished.stderr);
+            assert!(!harness.path(CONFIG).exists());
+        }
+    });
+}

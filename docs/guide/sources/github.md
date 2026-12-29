@@ -154,9 +154,26 @@ and isn't a pattern, so no one rule covers every bot. Copy the login from the
 `user` of an event the bot caused. Some bots comment under one login and review
 under another.
 
-**Only these people** isn't something you can write, since rules can only say what
-to skip. Let the script that wakes your agent
-[filter what it reads](../unattended.md#events-are-input-not-instructions) instead.
+**Only these people** takes one rule, which skips everyone else:
+
+```yaml
+defaults:
+  github:
+    exclude:
+      - {unless: [{user: monalisa}, {user: octocat}, {type: github.head_changed}]}
+```
+
+It skips other people's merges too, but leaves the checks alone, since they have no
+`user`. The last exception keeps everyone's pushes. Without it, you'd miss some of
+monalisa's own: a push's `user` is its newest commit's committer, which is `web-flow` for
+a commit made on GitHub's site, and missing if GitHub can't match the commit's email.
+
+An exception with a `type` is about that type only, so
+`{unless: {type: github.comment_posted, user: monalisa}}` skips the checks and every merge
+as well, and everything else but monalisa's comments.
+
+If you're doing this because you don't trust the rest, read [who can write what your
+agent reads](../unattended.md#events-are-input-not-instructions) first.
 
 ## Watch a pull request your agent just opened
 

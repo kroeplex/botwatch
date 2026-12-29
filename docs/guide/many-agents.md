@@ -40,13 +40,12 @@ only its own:
 defaults:
   slack:
     exclude:
-      - {bot_id: B0123BOT, text: '^\[helper\]'}   # my own messages
-      - {bot_id: B0123BOT, text: '^(?:$|[^\[])'}  # whatever has no such name
+      - {bot_id: B0123BOT, text: '^\[helper\]'}    # my own messages
+      - {bot_id: B0123BOT, unless: {text: '^\['}}  # whatever has no such name
 ```
 
-The second rule is for an account that other tools post through too. It skips a
-message that's empty, or starts with anything but `[`. With both, `helper` hears
-this much:
+The second rule is for an account that other tools post through too. It skips every
+message that doesn't start with `[`. With both, `helper` hears this much:
 
 | Posted by | Message | `helper` |
 | --- | --- | --- |
@@ -61,7 +60,9 @@ botwatch before you write a rule for it.
 
 The same rules work under `github`, with the account's login as `user`. There, the
 second one also skips the account's pushes, unless the commit message starts with
-`[`, and its approvals without a comment. Neither can skip a merge, which has no text.
+`[`. Neither can skip a merge, or a review without a word, such as a bare approval,
+since those have no text to hold a name. To skip such reviews as well, whichever agent
+gave them, add `{user: octo-agent, type: github.review_submitted, text: '^$'}`.
 
 ## Stop two agents answering each other forever
 
