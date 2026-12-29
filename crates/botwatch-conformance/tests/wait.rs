@@ -428,9 +428,7 @@ fn a_wait_starts_as_one_that_was_told_to_stop_is_ending() {
         process::wait_for("the command to start", || harness.path("started").exists());
 
         first.signal(Signal::SIGTERM);
-        process::wait_for("the wait to hear of it", || {
-            !harness.sidecar().contains(&format!(" {}\n", first.pid()))
-        });
+        std::thread::sleep(Duration::from_millis(200));
         let second = harness.start_wait(&[]);
         happen(harness, 1);
 

@@ -353,8 +353,8 @@ Whether it wakes the caller depends on whether it's
 ### The lock
 
 A run with a state file holds an `flock` on a sidecar beside it,
-`<state>.lock`, for as long as it runs, so that only one run at a time reads
-and saves it, which a source whose reads can't be repeated needs
+`<state>.lock`, for as long as it runs, and a [wait](#the-wait) for all its
+rounds, so that only one run at a time reads and saves it, which a source whose reads can't be repeated needs
 ([RFC 0022](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0022.md)). The logic is `Lock::take`, in `state.rs`.
 - **Taken first,** before the state file is loaded, and released as the
   process ends. The descriptor isn't inherited, so a child process can't keep
@@ -365,9 +365,9 @@ and saves it, which a source whose reads can't be repeated needs
   sends that PID SIGTERM, and waits up to 10s for the lock, which covers a
   closing run's acknowledgements. It reads the sidecar again on each try, since
   a holder that has just taken the lock may not have written its own yet, and
-  signals a new PID it names when that holder is a [peek](#peek), which may
-  take the lock just as the old holder releases it. A newer run that takes the
-  lock meanwhile isn't signalled, so the newest run still wins. A run ended
+  signals a new PID it names when that holder is a [peek](#peek) or a wait,
+  which may take the lock just as the old holder releases it. A newer run that
+  takes the lock meanwhile isn't signalled, so the newest run still wins. A run ended
   this way exits 143, as on any SIGTERM, and doesn't save again; whatever it
   pulled from Pub/Sub and didn't acknowledge is delivered again. If the lock
   still isn't free, the new run exits 2.
@@ -376,8 +376,11 @@ and saves it, which a source whose reads can't be repeated needs
   again as it releases the lock, so a PID left there names a run that holds
   it. Until the run starts, SIGTERM ends it with 143 too. A
   [peek](#peek) holding the lock writes the same first line, so a newer run
-  signals it like any holder, and a second line, `peek`. Holders are read
-  from the first line only (`parse_holder`).
+  signals it like any holder, and a second line, `peek`. A wait writes `wait`
+  there, and then a line of JSON that names itself and its
+  [owner](#one-wait-at-a-time), each by its PID, start time and name. A
+  botwatch without `wait` reads only the first line, and whether the second is
+  `peek`, so it takes a wait for a run, and stops it as one.
 - **Never unlinked.** Removing a held lock's file would let a third run lock a
   fresh one.
 - **Every config.** The lock applies whatever the sources. A run without a
@@ -416,6 +419,9 @@ A config's `ack` chooses what acknowledges a run's output:
 Every run writes the whole buffer before anything new, so a caller that
 acknowledges the last `seq` it read acknowledges exactly what it read. A stale
 `SEQ` acknowledges less, never more.
+
+A wait also takes `--ack last`, which acknowledges [what the last wait printed
+to the same owner](#acknowledging-the-last-wait).
 
 **Replays wake once.** A replayed record has `replay: true`. Its `wake` is true
 until a run that replayed it has ended normally, which marks it `replayed` in
@@ -699,6 +705,120 @@ the one that a command prints, as the config's
 - **How it runs.** As a [command source's poll](#the-command-source) does
   (`run_command`), under the process supervisor.
 
+## The wait
+
+`botwatch wait --config CONFIG --state STATE [--ack SEQ|last] [--owner PID]
+[--replace]` runs botwatch again and again, in one process, until a run leaves
+its caller something to read. Each of those runs is a **round**: an ordinary
+[run](#the-run), through `engine::run_round`, with a registry, services and
+sources of its own, so that nothing of one, such as a token, reaches the next.
+The state file alone joins them, as it joins any two runs, so a wait adds
+nothing to delivery. The rounds are in `botwatch-cli`'s `wait.rs`, and what a
+round knows of its wait is the library's `Wait`. [0027](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0027.md)
+and [0032](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0032.md)
+have the reasoning.
+
+**What ends it** is the first round that prints a record with `wake` or
+`replay`: something new, or something the caller hasn't acknowledged. That's
+what a caller's own loop has to hand its agent. The rest is a source's failure
+that the caller knows of or that may pass, which is no reason to wake it, and
+a quiet report, which only comes along with a wake. A replay that no longer
+wakes ends the round, and so the wait, at the quiet timeout. So an agent
+whose turns fail is given what it missed once per quiet timeout, until it
+acknowledges it.
+
+**A failure that isn't news is printed once in a wait,** the first for each
+source and type, since every round would say it again. That goes for a
+`botwatch.doorbell_failed` too, which is never news. One with `wake` or
+`replay` is always printed.
+
+**A round can be cut short** (`Wait::cut`), which acts as its quiet timeout
+does: what it has taken in is saved and written, and the final save made. Once
+something has woken the caller, a cut does nothing, and the round ends after
+its linger. A wait looks out for three things every second, and cuts the round
+for the first two:
+
+- **The quiet timeout, by the wall clock.** The round's own timer stands still
+  while the machine sleeps, and the wall clock doesn't.
+- **A changed config.** The file is read and compared with what the round was
+  started from, so it doesn't matter how it was changed: replaced, written to or
+  linked elsewhere. A change that loads counts once two looks in a row have found the
+  same. A look can find a file half written that still loads, with sources
+  missing, and a round without them would drop their state, so that they'd
+  start again from now. One that doesn't load, or a missing file, is given 5s,
+  and then the wait exits 2.
+- **An owner that has ended.** The wait stops as on a signal.
+
+### One wait at a time
+
+A wait has an **owner** (`process.rs`): the agent's process, which the wait's
+exit is meant to wake. It decides what a wait does that finds another holding
+the [lock](#the-lock):
+
+- **The same owner:** it exits 3, and the other isn't disturbed. So an agent
+  that isn't sure whether it's waiting can start a wait and be told.
+- **Another owner, or none for either:** it takes over. So a session always gets its
+  events, whatever an earlier one has left running. It sends the holder SIGUSR1
+  rather than SIGTERM, and the holder exits 3, so that an agent behind it knows
+  not to start another. The holder has handled that signal since before it took
+  the lock.
+- **A run or a peek:** it sends SIGTERM, as a newer run does. A run that finds
+  a wait does the same, whoever the owner is, and the wait exits 143.
+
+A wait that's told to end clears its sidecar at once (`Lock::disown`), so that
+one started meanwhile waits for the lock, rather than leave it to a wait that's
+ending. The sidecar names the wait by its start time as well as its PID, so it's
+known even once a laptop's host name has changed with its network, and one that
+was killed isn't mistaken for a later process.
+
+**Finding the owner.** A wait's parent won't do, since a harness starts each
+command in a shell of its own. So it's the nearest ancestor that's neither a
+shell nor a program that only runs another and stays until that ends, such as
+`timeout`, `sudo` or `make`. `env`, `nohup` and `nice` leave no process behind
+to skip. `--owner` names it instead.
+
+If that ancestor is what runs people's shells and services, no agent was
+found, and the wait has no owner: a terminal, a multiplexer, `sshd`, `cron`,
+`launchd`, `systemd`, or what keeps a container up. The same goes for one that
+can't be read, and for a wait whose parent has already ended, which
+`launchd` or `systemd` has taken in. An agent that's PID 1 in a container is
+its owner like any other.
+
+The rule is made to err one way. Taking one agent for two costs a wake or a
+replay. Taking two for one could have `--ack last` drop an event that nobody
+read: a loop in a script, restarted by a service or run again in the same
+terminal, isn't the loop that was given it. That's why a terminal is never an
+owner, and why such a script has to name itself, with `--owner $$`. A helper
+that isn't a shell and is started for each wait, such as `npx`, looks like an
+agent, so there each wait has an owner of its own, and the agent's has to be
+named.
+
+A process is known by its PID and when it started. macOS says both through
+`sysctl`, which also answers for other users' processes, and from a sandbox,
+where `proc_pidinfo` doesn't. On Linux, they're in `/proc/PID/stat`, whose time
+counts from the boot, so the boot's ID goes with it. There, a script's name is
+its own, so its command line is read as well, which starts with its shell's. A zombie counts as
+gone.
+
+### Acknowledging the last wait
+
+A wait that ends with something to read, for a known owner, adds `waited` to
+the state file in its final save: the last `seq` it printed, and its owner.
+`--ack last` acknowledges up to that `seq` if the owner is the same process,
+and otherwise nothing, and says why on stderr.
+
+- **Printed means written.** The final save comes after the writer has
+  drained, so `waited` never names a record that isn't out. A wait that's
+  stopped, killed or taken over leaves it as it was.
+- **A session that's closed before it reads a wait's output** is followed by
+  another process, to which nothing is acknowledged, so it's given the events
+  again.
+- **It stays once it's acknowledged,** and plain runs carry it along, so
+  `last` can be given again after a wait that was stopped.
+- **A botwatch without `wait` refuses the field,** as it does any it doesn't
+  know, and exits 2, leaving the file as it is. The field is absent until a
+  wait writes it.
+
 ## Peek
 
 `botwatch peek --config CONFIG --state STATE [--idle D] [--timeout D]`
@@ -712,7 +832,7 @@ the caller's credentials, and its lock has to be the caller's.
 - **Who else is running.** It takes the state file's
   [lock](#the-lock) without waiting, through `Lock::take_for_peek`, which
   never signals the holder.
-  - A run holding it: the peek prints nothing and exits 3.
+  - A run or a wait holding it: the peek prints nothing and exits 3.
   - Another peek holding it, one whose sidecar's second line is `peek`: it
     exits 2.
   - An empty sidecar, as a holder that has just taken the lock leaves it, is
@@ -1811,13 +1931,15 @@ everything a run does, in `crates/botwatch/src/`:
 | `service.rs` | Services, the per-run resources sources share, such as the Pub/Sub engine: started before any source, after the services they need, and closed after every source |
 | `network.rs` | `Network`, how each source's last try got on, which says whether the machine looks offline, how long the run has been online, and when it's next to hear that a source works |
 | `engine.rs` | The engine, under a run's policy, and the plan of a run, its sources started with their services: the replay, the select, saving each update before writing it, through its ledger, one save at a time beside the select, the departure, for an event or a failure that's news, quiet reports and the final save |
+| `wait.rs` | `Wait`, what joins the rounds of a wait: whether one has left something to read, and which failures it has printed |
+| `process.rs` | `Process`, one on this machine, told from a later one with its PID, and which of a wait's ancestors is its owner |
 | `peek.rs` | The peek policy, its `PeekRecord`, and `botwatch.source_unchecked` |
 | `config.rs` | The config: its sources, the run's two clocks and `ack`, kept as written, so that a config a command edits is written back as it was |
 | `settings.rs` | What source configs share: local paths, the local types' defaults, and the checks serde can't express |
 | `yaml.rs` | YAML 1.2, as the config and the state file are read and written, through `serde_norway`, with a config's merge keys applied |
 | `duration.rs` | Durations as a config writes them |
 | `time.rs` | Times to the millisecond, written in RFC 3339 |
-| `state.rs`, `state/` | `StateFile`, with each source's activity and failures and the buffer, under its format's `version`, `StateStore`, which saves it once the file is unchanged since the run last read or wrote it, and its `Lock`, for a run and for a peek; and the migration from 0.x, with its YAML 1.1 reader (`migration.rs`) |
+| `state.rs`, `state/` | `StateFile`, with each source's activity and failures, the buffer and what the last wait printed, under its format's `version`, `StateStore`, which saves it once the file is unchanged since the run last read or wrote it, and its `Lock`, for a run, a wait and a peek; and the migration from 0.x, with its YAML 1.1 reader (`migration.rs`) |
 | `quiet.rs` | `Activity`, when a source was last active and reported, and the quiet report |
 | `health.rs` | `Health`, which decides whether a source's failure is news, and `Failure`, what the state file keeps of it |
 | `record.rs` | The output `Record`, and the events a run writes itself |
@@ -1851,6 +1973,7 @@ The binary, `botwatch-cli`, is the `botwatch` command, in
 | --- | --- |
 | `main.rs` | The command line, with `run` the default command, and the exit status |
 | `run.rs` | `botwatch run`, with the state file's lock and the signals that end a run |
+| `wait.rs` | `botwatch wait`: its rounds, and the config, owner and clock it watches meanwhile |
 | `peek.rs` | `botwatch peek` |
 | `edit.rs` | `botwatch add` and `botwatch remove` |
 | `defaults.rs` | `botwatch defaults` |
@@ -2024,3 +2147,22 @@ written, or just after. Then one source is broken for good, with the machine
 online or offline, until the caller hears of it, and then until it deals with
 it: it runs botwatch as the guide's scripts do, and up to five of its turns fail.
 Each case follows from its seed, so that a failure reproduces.
+
+### A wait prints what a caller's loop would
+
+Given the same activity, a wait prints what the same rounds would print as runs
+in a caller's loop, which goes on until a run has something for its agent, and
+acknowledges what the runs before it left that didn't. The one difference is
+that a wait leaves out each record that says again, without news, that a source
+is broken. That holds wherever either is killed, and wherever a round is cut
+short.
+
+And an agent that reads each wait's output before it starts the next with
+`--ack last` misses no event, though its session may end before it reads one, and
+another go on in its place.
+
+Checked by `crates/botwatch/src/spec/waits.rs`, in virtual time, on the sources
+of the spec above. Each case puts a wait and a loop through the same events,
+failures, cuts and kills, at random moments, and compares every record. An agent
+reads most waits' output, and its session ends before it has read the rest. Once
+everything is mended, it must have read every event.

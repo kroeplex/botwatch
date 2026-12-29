@@ -2,6 +2,8 @@
 
 ```console
 $ botwatch [run] --config CONFIG [--state STATE] [--ack SEQ]
+$ botwatch wait --config CONFIG --state STATE [--ack SEQ|last] \
+    [--owner PID] [--replace]
 $ botwatch peek --config CONFIG --state STATE \
     [--idle DURATION] [--timeout DURATION]
 $ botwatch add --config CONFIG TYPE TARGET [OPTION]... [-- COMMAND [ARG]...]
@@ -13,6 +15,7 @@ $ botwatch show --config CONFIG [--state STATE] [--json]
 | Command | What it does |
 | --- | --- |
 | [`run`](#run) | Waits for events and prints them. The default, so `botwatch --config CONFIG` runs. |
+| [`wait`](#wait) | Runs again and again, until there's something to read. |
 | [`peek`](#peek) | Prints what a run would report, without consuming it. |
 | [`add`](#add) | Watches a source, or changes the settings of one. |
 | [`defaults`](#defaults) | Changes the settings that every source of a type falls back on. |
@@ -24,14 +27,15 @@ one command.
 
 ## Exit statuses
 
-For every command but `peek`, which has [its own](#peek-exit-statuses):
+For every command but [`wait`](#wait-exit-statuses) and [`peek`](#peek-exit-statuses),
+which have their own:
 
 | Status | Meaning |
 | --- | --- |
 | 0 | It worked. For `run`, that includes a run in which nothing happened. |
 | 2 | An error, with the reason on stderr: a bad command line, config or state file, a missing token, a file that can't be written, or stdout closed by its reader. For `run`, also a [state file](#files) that something else changed or holds locked. |
 | 130 | `run` was stopped by SIGINT. |
-| 143 | `run` was stopped by SIGTERM, such as by a newer run on the same state file. |
+| 143 | `run` was stopped by SIGTERM, such as by a newer run or wait on the same state file. |
 
 Any other status means that botwatch crashed. It never leaves a file half
 written.
@@ -66,12 +70,94 @@ With [`ack: exit`](config.md#top-level), you don't need it.
 **With `--state`, a killed run loses nothing.** Each event is saved before it's
 printed, and the next run prints it again.
 
-**One run per state file.** Starting a run on a state file that another run is
-using stops the older one, which exits 143 without a message. If it hasn't stopped
-after 10 seconds, the new run exits 2.
+**One run per state file.** Starting a run on a state file that another run or a
+[wait](#wait) is using stops the older one, which exits 143 without a message. If it
+hasn't stopped after 10 seconds, the new run exits 2.
 
 **If stdout is closed,** the run exits 2 and acknowledges nothing. A reader that's
 only slow doesn't hold up the watching.
+
+## wait
+
+```console
+$ botwatch wait --config CONFIG --state STATE [--ack SEQ|last] \
+    [--owner PID] [--replace]
+```
+
+Runs botwatch again and again, as [`run`](#run) does, until there's something for you to
+read. Then it exits, having written what those runs would have. An agent can start it,
+sleep until it exits, and never be woken for a quiet run.
+
+| Option | Meaning |
+| --- | --- |
+| `--config CONFIG` | The [config](config.md): what to watch. Required. |
+| `--state STATE` | The [state file](#files). Required. |
+| `--ack SEQ` | Acknowledges every record up to and including this `seq`, as for a run. |
+| `--ack last` | Acknowledges everything that the [same owner's](#the-owner) last wait wrote. |
+| `--owner PID` | Says [whom the wait is for](#the-owner), if botwatch can't tell. |
+| `--replace` | Takes over from another wait even if it has the same owner. |
+
+**What ends it.** The first run that writes a record with `wake` or `replay` set. That's
+[news](events.md#what-wakes-the-agent), or something you haven't acknowledged. A replay
+that no longer wakes you ends the wait only after the
+[`quiet_timeout`](config.md#top-level). Nothing else does, so a wait can last for weeks.
+
+**A source that stays broken is mentioned once.** When it's no news that a source is
+broken, each run would say so again. A wait writes the first such record for each source
+and type, and leaves out the rest.
+
+**`quiet_timeout`** is how often a wait starts another run. That's when it tries failed
+sources again, and [gets each token afresh](config.md#tokens). It goes by the clock, so
+a computer that slept past it starts another run within a second or two of waking.
+
+**A change to the config takes effect at once.** The wait looks at the file every second.
+Once a change has settled, it ends the run and starts the next with the new config, unless
+the run has events, which it finishes first. If the file is missing, or isn't a config that
+a run would accept, for 5 seconds, the wait exits 2.
+
+### The owner
+
+The owner is the agent's process, which the wait's exit is meant to wake. botwatch finds
+it by going up from its own parent, past shells, and past programs that only run another,
+such as `env`, `make`, `sudo` or `timeout`. The first process that's neither is the owner,
+such as `claude`, or your own program.
+
+If that's something that runs people's shells or services, such as a terminal, `tmux`,
+`sshd`, `cron`, `launchd` or `systemd`, no agent was found, and the wait has no owner.
+`BOTWATCH_LOG=info` has a wait say whom it's for.
+
+The owner decides three things:
+
+| | The same owner | Another, or none |
+| --- | --- | --- |
+| **Another wait has the state file** | The new one exits 3, and the other goes on | The new one takes over, and the other exits 3 |
+| **`--ack last`** | Acknowledges what the last wait wrote | Acknowledges nothing, and says so on stderr |
+| **The owner ends** | The wait ends too, and exits 2 | |
+
+**Give `--owner`** where that finds the wrong process, or none:
+
+- In a script that loops around `botwatch wait`, give `--owner $$`, the script itself.
+- In a program of your own that can be started by a service, give its process ID.
+- If each wait is started by a helper that isn't a shell, such as `npx` or a Python
+  script, give the agent's. In a command that the agent's own shell runs, `--owner $PPID`
+  is whatever started that shell.
+
+A wait that runs in a container or a sandbox can't see an agent outside it, and has no
+owner. Acknowledge with a `seq` there. A process ID can be used again, so botwatch also
+keeps when the process started.
+
+### Wait exit statuses
+
+| Status | Meaning |
+| --- | --- |
+| 0 | There's something to read. |
+| 2 | An error, with the reason on stderr, as for a run. Or the wait's [owner](#the-owner) has ended. |
+| 3 | Another wait has this state file: one with the same owner already did, or a newer one took over. |
+| 130 | It was stopped by SIGINT. |
+| 143 | It was stopped by SIGTERM, such as by a [run](#run) on the same state file. |
+
+Only 0 means that `--ack last` can acknowledge what it wrote. A wait that was stopped may
+have written something already, and the next one writes it again.
 
 ## peek
 
@@ -112,13 +198,13 @@ as [`botwatch.source_failed`](events.md#botwatchsource_failed),
 | 0 | Something would wake the agent. |
 | 1 | It looked at every source, and nothing would. |
 | 2 | An error, or another peek is using the state file. |
-| 3 | The agent is busy: a run is using the state file, saved it within `--idle`, or started during the peek. |
+| 3 | The agent is busy: a run or a wait is using the state file, saved it within `--idle`, or started during the peek. |
 | 4 | It found nothing, but couldn't look at every source. |
 | 130 | It was stopped by SIGINT. SIGTERM gives 3, as it's how a run ends a peek. |
 
 ### What a peek touches
 
-- **The agent's runs.** A peek never disturbs a run. A run that starts during a
+- **The agent's runs.** A peek never disturbs a run or a wait. One that starts during a
   peek ends it at once.
 - **The state file.** Never saved, so every source stays where it was.
 - **Pub/Sub.** Messages it pulls are handed back for the next run. Those that a
@@ -144,7 +230,8 @@ $ botwatch add --config CONFIG TYPE TARGET [OPTION]... [-- COMMAND [ARG]...]
 
 Adds a source to the config, creating the file if needed, and prints `added`,
 `updated` or `unchanged`, and the source's [key](config.md#top-level). The next
-run starts watching it. A run already under way doesn't.
+run starts watching it, and so does a [wait](#wait) that's under way. A run that's under
+way doesn't.
 
 If the source is already there, the options you give replace those settings, and
 the rest stay as they are. A list, such as `--exclude`, is replaced whole. To
@@ -424,12 +511,12 @@ Each source has:
 | File | What it is |
 | --- | --- |
 | `CONFIG` | [What to watch](config.md). Only `add`, `defaults` and `remove` write it. |
-| `STATE` | Where each source got to, which are broken, and the events not yet acknowledged, in YAML. Only a run writes it. |
+| `STATE` | Where each source got to, which are broken, the events not yet acknowledged, and what the last wait wrote for whom, in YAML. Only a run or a wait writes it. |
 | `STATE.lock` | Marks the state file as in use, and by which process. Leave it there: it's meant to stay when nothing is running, and it's empty then. |
 | `STATE.0x` | A copy of a state file from botwatch 0.x, kept when a 1.0 run converts it. |
 
-- **Give each agent its own state file.** Two runs can't share one.
-- **Don't edit it.** A run that finds its state file changed exits 2.
+- **Give each agent its own state file.** Two runs can't share one, nor can two waits.
+- **Don't edit it.** A run that finds its state file changed exits 2, and so does a wait.
 - **It holds message text,** for the events you haven't acknowledged, so keep it
   as private as what you watch.
 - **If you delete or empty it,** what your agent hadn't acknowledged is gone, and every source
@@ -449,7 +536,7 @@ Edits to the config are safe to make at the same time: `add`, `defaults` and
 | `GITHUB_TOKEN` | The token that [`github`](config.md#github) sources read with. Required if there are any, unless [a command](config.md#tokens) prints it. |
 | `BOTWATCH_LOG` | How much to log on stderr: `error`, `warn` (the default), `info`, `debug` or `trace`. |
 
-`run` and `peek` need the tokens, and an empty one counts as unset. The other
+`run`, `wait` and `peek` need the tokens, and an empty one counts as unset. The other
 commands don't. If the config names a command for a token, the variable is ignored.
 
 A stream's command also gets `BOTWATCH_CURSOR`, and `BOTWATCH_ONCE` in a peek. See
@@ -491,7 +578,7 @@ These point botwatch at stand-ins for the APIs it calls, for testing.
 | `BOTWATCH_STORAGE_API_URL` | `https://storage.googleapis.com/storage/v1/`, for `gcp_iam` sources on buckets |
 | `BOTWATCH_RETRY_BACKOFF` | `1s`, the wait before the first retry of a Slack, GitHub or Google Cloud IAM call when the API is failing. Each later wait doubles, and the call gives up after the fifth retry. |
 
-A URL can end with a slash or not. `run` and `peek` read these, and an empty one
+A URL can end with a slash or not. `run`, `wait` and `peek` read these, and an empty one
 counts as unset.
 
 **Stand-in Google credentials.** Point `GOOGLE_APPLICATION_CREDENTIALS` at a

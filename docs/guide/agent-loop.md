@@ -11,44 +11,50 @@ ways to set that up:
 
 ![A loop. botwatch only reads the things you watch, and keeps its place in a state file. When something happens, it prints events and exits, which wakes your agent. The agent answers with its own tools, then runs botwatch again with \--ack.](../images/loop.svg)
 
-1. **Run.** Start `botwatch`. It blocks until something happens.
+1. **Wait.** Start `botwatch wait`. It blocks until something happens, however long that
+   takes.
 2. **Read.** It prints what happened as [JSON lines](../events.md) and exits.
    The exit is what wakes the agent.
 3. **Act.** The agent answers with tools of its own: a Slack tool, `gh`, a
    commit. botwatch only listens, and never posts anything.
-4. **Acknowledge, by running again.** `--ack` with the last line's `seq` says
-   "I've got everything up to here". Whatever you don't acknowledge is
-   [printed again](delivery.md). A Claude Code session does this before step 3, so
-   that it can hear you while it works.
+4. **Acknowledge, by waiting again.** `--ack last` says "I've got everything you last
+   printed". Whatever you don't acknowledge is [printed again](delivery.md). A Claude Code
+   session does this before step 3, so that it can hear you while it works.
 
 If you haven't seen botwatch wait yet, [Your first wait](first-wait.md) takes ten
 minutes.
 
-## Write the wait
+## Set it up
 
-The first two ways share a script that does the waiting. It needs
-[`jq`](https://jqlang.org).
+All three ways start like this.
 
 **1. Get and save the tokens.** [Slack](sources/slack.md#get-a-token) and
-[GitHub](sources/github.md#get-a-token) each need one. Keep them in a file that only
-you can read, outside the agent's directory:
+[GitHub](sources/github.md#get-a-token) each need one. Keep Slack's outside the agent's
+directory, where only you can read it:
 
 ```bash
 mkdir -p -m 700 ~/.config/my-agent
-cat > ~/.config/my-agent/tokens <<'EOF'
-export SLACK_TOKEN=xoxb-…
-export GITHUB_TOKEN=…
+echo 'xoxb-…' > ~/.config/my-agent/slack-token
+```
+
+**2. Tell botwatch how to get them.** In the agent's directory, start `watch.yaml` with [a
+command that prints each token](install.md#tokens). For GitHub, that can be `gh`:
+
+```bash
+cat > watch.yaml <<EOF
+tokens:
+  slack: [cat, $HOME/.config/my-agent/slack-token]
+  github: [gh, auth, token]
 EOF
 ```
 
-Only the script loads them, so they never get into the agent's environment or its
-conversation.
+This way, no token is ever in the agent's environment or its conversation. And if one
+expires, botwatch runs the command again.
 
-**2. Say what to watch.** In the agent's directory, add a Slack thread, a pull request, or
+**3. Say what to watch:** a Slack thread, a pull request, or
 [the output of any command](sources/command.md):
 
 ```console
-$ echo 'quiet_timeout: 2h' > watch.yaml
 $ botwatch add --config watch.yaml slack C0123456789 --thread 1785600000.000200
 added slack:C0123456789/1785600000.000200
 $ botwatch add --config watch.yaml github octo-org/octo-repo#26
@@ -74,48 +80,10 @@ If it writes from accounts of its own, on [Slack](sources/slack.md#dont-wake-you
 or [GitHub](sources/github.md#hear-only-from-other-people), exclude those instead, and
 it needs no mark.
 
-**3. Save this as `wait.sh`,** and run `chmod +x wait.sh`:
-
-```bash
-#!/usr/bin/env bash
-# Usage: ./wait.sh SEQ
-# Waits for something new, and prints it.
-# SEQ is the seq of the last line dealt with, or 0.
-cd "$(dirname "$0")" || exit
-filter='.'  # which events the agent gets to see
-
-# Keeps back a broken source that the agent has dealt with, or that may recover.
-news='select(.wake or .replay or (.event.type |
-  IN("botwatch.source_failed", "botwatch.source_down") | not))'
-
-ack=${1:-0}
-events=
-while [ -z "$events" ]; do
-  all=$(. ~/.config/my-agent/tokens
-    botwatch --config watch.yaml --state state.yaml --ack "$ack") || exit
-  events=$(jq -c "$news | $filter" <<<"$all") || exit
-  ack=$(jq -s 'last.seq // 0' <<<"$all")
-done
-printf '%s\n' "$events"
-```
-
-- **A quiet night costs nothing.** If a run ends with no news, another starts, and the
-  agent sleeps on. So one *wait* can be many runs of botwatch.
-- **`filter`** can keep things from the agent that [no rule in the config
-  can](fewer-wakes.md#filter-what-rules-cant), such as checks that passed.
-- **A source that breaks** [wakes the agent too](runs.md#when-a-source-breaks). Until
-  it's fixed, every run reports it again. The script keeps that to itself once the agent
-  has acknowledged it.
-- **Set `quiet_timeout` to less than an hour** if your GitHub token lasts only that
-  long, since a run keeps a token from its environment. Or [have botwatch fetch a new
-  one](install.md#tokens) when it expires.
-
-**4. Check it.** Have botwatch look once at every source, in parentheses so that the
-tokens don't stay in your shell:
+**4. Check it.** Have botwatch look once at every source:
 
 ```console
-$ (. ~/.config/my-agent/tokens
-    botwatch peek --config watch.yaml --state state.yaml)
+$ botwatch peek --config watch.yaml --state state.yaml
 $ echo $?
 1
 ```
@@ -126,6 +94,31 @@ reason. At 0, it found an event first and stopped there, so the rest is unchecke
 
 Do check. Otherwise a wrong token may be the first thing that wakes your agent.
 
+## The command that waits
+
+```console
+$ botwatch wait --config watch.yaml --state state.yaml --ack last
+```
+
+This one command does all the waiting:
+
+- **A quiet night costs nothing.** It goes on until there's something to read, and the
+  agent sleeps on.
+- **It's safe to start twice.** If the agent is waiting already, the second one exits at
+  once with status 3, and the first goes on.
+- **It notices a changed config.** When the agent adds a thread or a pull request, a wait
+  that's already running starts watching it.
+- **It tells the agent once.** A source that breaks [wakes the agent
+  too](runs.md#when-a-source-breaks). Once the agent has acknowledged that, the wait goes
+  on until there's other news.
+- **It ends with its agent.** If the session is closed or crashes, nothing is left
+  waiting for nobody.
+
+It's for the first process above it that isn't a shell: your agent, in most setups. Put
+`BOTWATCH_LOG=info` in front to see which it found. The
+[reference](../cli.md#the-owner) says where that goes wrong, and how `--owner` puts it
+right.
+
 ## Claude Code
 
 Claude Code can run a command [in the
@@ -133,8 +126,8 @@ background](https://code.claude.com/docs/en/interactive-mode#background-bash-com
 The session sits idle meanwhile, and Claude gets a turn when the command exits.
 
 **1. Give it a way to answer.** For GitHub, that's `gh`. For Slack, save the tutorial's
-[`say.sh`](tutorial.md#4-let-it-answer) next to [`wait.sh`](#write-the-wait), in your
-project's directory. It replies in one channel, as your Slack app, which needs the
+[`say.sh`](tutorial.md#4-let-it-answer) next to `watch.yaml`, in your project's
+directory. It replies in one channel, as your Slack app, which needs the
 `chat:write` [scope](sources/slack.md#get-a-token) for that. If Claude has a Slack
 connector already, skip it, and name the connector below instead.
 
@@ -154,9 +147,9 @@ subagent.
 **Start a wait** with the Bash tool, in the background, as a command on its
 own:
 
-    ./wait.sh SEQ
+    botwatch wait --config watch.yaml --state state.yaml --ack last
 
-SEQ is the `seq` of the last JSON line you've read, or 0 if you don't know it.
+That also tells botwatch that you've read everything the last wait printed.
 Don't poll the command: you're woken when it exits. With nothing else to do, end
 your turn.
 
@@ -171,18 +164,16 @@ work.
   and its `error`. When I say it's fixed, stop the wait and run the command
   below, which prints each source that still fails. Then start a new wait.
 
-      (. ~/.config/my-agent/tokens; botwatch peek --config watch.yaml --state state.yaml)
+      botwatch peek --config watch.yaml --state state.yaml
 
 - `botwatch.source_down`: that source couldn't be read for half an hour or more,
   and botwatch keeps trying. Tell me which one, and its `error`.
 - Exit status 2: the config or the state file is wrong, or a token is missing.
   Tell me what the error says. Don't run it again unchanged.
-- Exit status 143: a newer wait took over, or something stopped this one. If
-  you didn't start a newer one, look in `state.yaml.lock`. If it's empty,
-  nothing is waiting, so start one. If it names a process, another session is
-  waiting: tell me.
-- Any other ending: start the next wait with the same SEQ, and tell me if it
-  happens again.
+- Exit status 3: another wait is running, so don't start one. If it isn't yours,
+  another session has taken over: tell me.
+- Any other status: something stopped it. If that wasn't you, tell me, and don't
+  start another until I say so.
 
 **When you write on Slack or GitHub,** start every message, comment and review
 with `[agent]`, or it wakes you. Reply on Slack with `./say.sh THREAD_TS`, which
@@ -190,8 +181,8 @@ takes the text on stdin. After re-running a failed check, wait for it in the
 background, with `gh pr checks --watch`: botwatch doesn't report a second
 failure.
 
-**To change what you watch,** use these. Never edit `watch.yaml`. If a wait is
-running, start a new one, which replaces it.
+**To change what you watch,** use these. Never edit `watch.yaml`. A wait that's
+already running picks up the change by itself.
 
     botwatch add --config watch.yaml slack CHANNEL --thread THREAD_TS --start-after TS
     botwatch add --config watch.yaml github URL --start-after TIME
@@ -222,13 +213,14 @@ reading the tokens. In `.claude/settings.local.json`:
 {
   "permissions": {
     "allow": [
-      "Bash(./wait.sh *)",
+      "Bash(botwatch wait --config watch.yaml --state state.yaml --ack last)",
+      "Bash(botwatch peek --config watch.yaml --state state.yaml)",
       "Bash(./say.sh *)",
       "Bash(botwatch add --config watch.yaml slack *)",
       "Bash(botwatch add --config watch.yaml github https://github.com/octo-org/*)",
       "Bash(botwatch remove --config watch.yaml *)"
     ],
-    "deny": ["Read(~/.config/my-agent/**)"]
+    "deny": ["Read(~/.config/my-agent/**)", "Bash(gh auth token*)"]
   }
 }
 ```
@@ -242,7 +234,7 @@ Do the same for the rest of what Claude answers with, such as `Bash(git push)` a
 **4. Keep all this out of the repository,** since it's yours and not your team's:
 
 ```bash
-printf '%s\n' watch.yaml 'state.yaml*' wait.sh say.sh \
+printf '%s\n' watch.yaml 'state.yaml*' say.sh \
     CLAUDE.local.md .claude/settings.local.json >> "$(git rev-parse --git-path info/exclude)"
 ```
 
@@ -252,15 +244,16 @@ other people's messages, read [Running unattended, safely](unattended.md).
 **Why wait before acting?** An agent that waits only when it's idle can't hear
 "never mind" until it has finished. Acknowledging early is safe here, because the
 events are already in the conversation, which Claude Code saves. For an event it
-can't afford to drop, have it keep the old SEQ until the work is done. That costs an
-extra wake, and another at each `quiet_timeout` until then.
+can't afford to drop, have it leave out `--ack last` until the work is done. That costs
+an extra wake, and another at each `quiet_timeout` until then.
 
 A few things about Claude Code to know:
 
 - **Closing the session stops the wait**, and [resuming the session doesn't bring
   it back](https://code.claude.com/docs/en/sessions#what-a-resumed-session-restores).
-  Ask Claude to start waiting again. The new run picks up what happened in
-  between.
+  Ask Claude to start waiting again. The new wait picks up what happened in between. If
+  the last one had printed something that Claude hadn't acknowledged, it prints that
+  again, in case the session was closed before Claude could read it.
 - **`claude -p` and cloud sessions [limit background
   commands](https://code.claude.com/docs/en/tools-reference#time-limit-for-background-commands)**,
   to 10 and 30 minutes by default. Around `claude -p`, put the loop outside, as
@@ -271,8 +264,8 @@ A few things about Claude Code to know:
 
 ## A shell script around any agent
 
-Here, the agent doesn't have to exist between events. Next to
-[`wait.sh`](#write-the-wait), save this as `loop.sh`, and make it executable too:
+Here, the agent doesn't have to exist between events. Next to `watch.yaml`, save this as
+`loop.sh`, and run `chmod +x loop.sh`:
 
 ```bash
 #!/usr/bin/env bash
@@ -288,10 +281,12 @@ wake_agent() {
 
 ack=0
 while true; do
-  events=$(./wait.sh "$ack") || exit
+  events=$(botwatch wait --config watch.yaml --state state.yaml \
+    --ack "$ack" --owner $$) || exit
   if wake_agent <<<"$events"; then
-    ack=$(jq -s last.seq <<<"$events")
+    ack=last
   else
+    ack=0  # acknowledge nothing, so that they come back
     sleep 300
   fi
 done
@@ -301,31 +296,32 @@ Put any agent in `wake_agent`. This one is Claude Code, which starts afresh at e
 wake. [The tutorial](tutorial.md) builds a whole agent on this loop: its instructions,
 the scripts it answers with, what it's allowed to do, and one conversation that lasts.
 
+- **`--owner $$`** says that the wait is this script's. botwatch looks past shells, so
+  it can't tell by itself.
 - **If the agent fails,** its events aren't acknowledged, so it gets them again five
   minutes later, marked as replays, with anything newer. If it fails once more, they come
-  back with the next news, or when a run ends, which can take the whole `quiet_timeout`:
-  two hours, as set above. News of a source that's still broken comes back the same way.
-  All this goes for a loop that you stop and start again, too.
+  back with the next news, or after the [`quiet_timeout`](../config.md#top-level), which
+  is 20 minutes unless you change it. News of a source that's still broken comes back the
+  same way. All this goes for a loop that you stop and start again, too.
 - **If botwatch fails, the loop stops** with the same [exit
-  status](runs.md#how-a-run-can-end): 2 for something to fix, or 143 when a newer run
-  has taken over.
+  status](runs.md#how-a-run-can-end): 2 for something to fix, or 3 when a newer loop has
+  taken over.
 
 ## Your own harness
 
-The wait and the loop in Python, for an agent that lives in your program:
+The same loop in Python, for an agent that lives in your program:
 
 ```python
 import asyncio
 import json
+import os
 
 
-BROKEN = {"botwatch.source_failed", "botwatch.source_down"}
-
-
-async def wait_for_events(ack: int) -> list[dict]:
-    """Runs botwatch once, and returns the records it printed."""
+async def wait_for_events(ack: str) -> list[dict]:
+    """Waits until there's something to read, and returns the records."""
     process = await asyncio.create_subprocess_exec(
-        "botwatch", "--config", "watch.yaml", "--state", "state.yaml", "--ack", str(ack),
+        "botwatch", "wait", "--config", "watch.yaml", "--state", "state.yaml",
+        "--ack", ack, "--owner", str(os.getpid()),
         stdout=asyncio.subprocess.PIPE,
     )
     try:
@@ -339,26 +335,22 @@ async def wait_for_events(ack: int) -> list[dict]:
 
 
 async def main() -> None:
-    ack = 0
+    ack = "0"
     while True:
         records = await wait_for_events(ack)
-        # Keeps back a broken source that the agent has dealt with, or that may recover.
-        news = [
-            record
-            for record in records
-            if record["wake"] or record["replay"] or record["event"]["type"] not in BROKEN
-        ]
-        if news and not await handle(news):  # your agent: whether it dealt with them
+        if await handle(records):  # your agent: whether it dealt with them
+            ack = "last"
+        else:
+            ack = "0"  # acknowledge nothing, so that they come back
             await asyncio.sleep(300)
-        elif records:
-            ack = records[-1]["seq"]
 
 
 asyncio.run(main())
 ```
 
 `wait_for_events` is an ordinary coroutine, so a chat agent can await it beside
-its user's next message. Cancelling it stops the run and loses nothing.
+its user's next message. Cancelling it stops the wait and loses nothing: call it again
+with the same `ack`.
 
 ## What to do with each record
 
@@ -366,18 +358,17 @@ its user's next message. Cancelling it stops the run and loses nothing.
 | --- | --- | --- |
 | `"replay": false` | Something new | Act on it |
 | `"replay": true` | It was printed before, and never acknowledged. Or a source is still broken, and that wasn't | Check whether it was handled. Act, or let it go |
-| `botwatch.source_failed`, with `"wake": true` | That source broke, and the rest of this run goes on without it. The next run tries again | Tell a person, with its `error`. After a fix, [check it with `peek`](runs.md#check-a-fix-with-peek) |
+| `botwatch.source_failed`, with `"wake": true` | That source broke. botwatch tries it again when the next wait starts, and at each [`quiet_timeout`](../config.md#top-level) | Tell a person, with its `error`. After a fix, [check it with `peek`](runs.md#check-a-fix-with-peek) |
 | `botwatch.source_failed`, with both `false` | It's still broken, or it broke again too soon to be news | Nothing: the agent knows, or a later run will say |
 | `botwatch.source_down`, with both `false` | A service such as Slack isn't answering, or a command keeps failing. botwatch keeps trying | Nothing: it usually passes, or the agent knows |
 | `botwatch.source_down`, with `"wake": true` | It has lasted half an hour | Tell a person, with its `error` |
 | `botwatch.source_quiet` | Nothing there for as long as [you asked](../config.md#quiet_after) | Remove the source, or keep it |
-| No output | Nothing happened before the [quiet timeout](runs.md#the-quiet-timeout-is-a-heartbeat) | Run again |
 
 `"wake": false` marks a line that didn't end the wait: a quiet report, a failure
 that's too short or that the agent knows of, or a replay it has already been woken
-for. It's there to be read with the rest, but for the failures that aren't replays, which
-the scripts above keep back.
+for. It's there to be read with the rest.
 
-**Keep to one wait per directory.** [The newest run wins](delivery.md#one-run-at-a-time),
-so two agents, or two sessions in one project, would keep ending each other's. Give each
-[a directory of its own](many-agents.md), with its own `wait.sh`, config and state file.
+**Keep to one agent per directory.** Two that share a state file, such as two sessions in
+one project, [take over from each other](delivery.md#one-run-at-a-time), and only the
+last to start hears anything. Give each [a directory of its own](many-agents.md), with its
+own config and state file.
