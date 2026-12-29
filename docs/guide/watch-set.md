@@ -160,7 +160,6 @@ sources:
       - top_level: true
       - text: '^\[op k4m2p\]'
     follow_threads:
-      quiet_after: 2d
       exclude:
         - unless: {text: '^\[op k4m2p\]'}
 ```
@@ -170,8 +169,15 @@ replies from waking it. If it has a Slack account of its own, use `user: U0123BO
 places instead. There's nothing to add after a post, and nothing to remove once its thread
 is done.
 
-To hear posts that mention the agent too, make the first rule
-`{top_level: true, unless: {text: '<@U0123BOT>'}}`.
+**A late answer can be missed.** Without a [doorbell](sources/slack.md#the-doorbell), once a
+post has left the channel's newest 200 messages, the agent doesn't hear the first reply to
+it, nor one after its thread has been quiet for a week. In a busy channel, that can be
+within a day or two. So give a post its own source if its answer may come late, or make
+[`quiet_after`](../config.md#follow_threads) longer if threads there pause for long.
+
+To hear posts that mention the agent too, and the replies to them, make an exception for them
+in both places. The first rule becomes `{top_level: true, unless: {text: '<@U0123BOT>'}}`, and
+the last `{unless: [{text: '^\[op k4m2p\]'}, {text: '<@U0123BOT>'}]}`.
 
 Posts that are skipped still make the channel active, so it's polled every 10 seconds while
 others talk. If many agents share a token, set `active_window: 0s`, or [add a

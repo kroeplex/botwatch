@@ -25,7 +25,12 @@ your own posts](docs/guide/watch-set.md#hear-replies-to-your-own-posts) shows ho
 This is optional. If your agent adds a thread source after each of its posts, set up the source
 above, then take those threads out with `botwatch remove`, and the step out of the agent's
 instructions. The threads carry on from where they were, apart from any that have been quiet
-for longer than its `quiet_after`.
+for longer than its `quiet_after`, a week by default.
+
+Of the threads whose first message has left the channel's newest 200, it follows only ten at
+once. If you have more of those, raise [`limit`](docs/config.md#follow_threads) first. And without a
+doorbell, keep the source of a post that has no answer yet, if one may still come late: the
+first reply to a post that old isn't heard.
 
 Earlier versions refuse a config with `top_level`, so take it out before going back.
 
