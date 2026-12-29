@@ -18,12 +18,6 @@ agent that posts updates in a shared channel can hear the answers to them withou
 channel's other traffic. One source does it, in place of one for each post. [Hear replies to
 your own posts](docs/guide/watch-set.md#hear-replies-to-your-own-posts) shows how.
 
-#### No reply missed as a source first starts
-
-A Slack source that reports replies in threads could miss one that was posted in the moment
-between its start and its first poll. That moment was short: mostly the second or two that a
-[doorbell](docs/guide/sources/slack.md#the-doorbell) takes to connect.
-
 ### Deployment notes
 
 #### Replacing a source for each post

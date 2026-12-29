@@ -1991,23 +1991,35 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn next_announces_a_reply_posted_between_the_start_and_the_first_poll() {
-        let (fake, client) = fake(200);
-        let thread_ts = testing::ago(3600);
-        fake.post(thread_ts, None, USER, "deploy?");
-        fake.post(testing::ago(3500), Some(thread_ts), USER, "which one?");
-        let mut source = source(watch(&client, None, discovering(&[], &[])), None);
-        next_update(&mut source).await.unwrap();
+        for is_same_run in [true, false] {
+            let (fake, client) = fake(200);
+            let thread_ts = testing::ago(3600);
+            fake.post(thread_ts, None, USER, "deploy?");
+            fake.post(testing::ago(3500), Some(thread_ts), USER, "which one?");
+            let watching = || watch(&client, None, discovering(&[], &[]));
+            let mut first = source(watching(), None);
+            let start = next_update(&mut first).await.unwrap().state;
 
-        // Long enough for the poll to read a page of its own.
-        tokio::time::advance(Duration::from_secs(60)).await;
-        let reply = testing::ago(10);
-        fake.post(reply, Some(thread_ts), USER, "on it");
-        let update = next_update(&mut source).await.unwrap();
+            let mut polling = if is_same_run {
+                first
+            } else {
+                let mut later = source(watching(), Some(start));
+                next_update(&mut later).await.unwrap();
 
-        assert_eq!(
-            testing::ids(&update.events),
-            [format!("{thread_ts}/{reply}")]
-        );
+                later
+            };
+
+            // Long enough for the poll to read a page of its own.
+            tokio::time::advance(Duration::from_secs(60)).await;
+            let reply = testing::ago(10);
+            fake.post(reply, Some(thread_ts), USER, "on it");
+            let update = next_update(&mut polling).await.unwrap();
+
+            assert_eq!(
+                testing::ids(&update.events),
+                [format!("{thread_ts}/{reply}")]
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]
