@@ -97,9 +97,9 @@ peek`](many-agents.md#is-that-agent-stuck) tells an agent that's waiting from on
 that has stopped with events unread.
 
 If the agent itself dies, its [wait ends too](../cli.md#the-owner), and `peek` then says
-that nobody's waiting. That takes a wait that knows whose it is. One that you started from
-a service without `--owner`, or that can't see the agent, as from inside a container, goes
-on alone. Then have the same check make sure that the agent is running.
+that nobody's waiting. That takes a wait that knows whose it is. One that a shell script
+started without `--owner`, or that can't see the agent, as from inside a container, goes on
+alone. Then have the same check make sure that the agent is running.
 
 **`peek` doesn't notice a token that stops working** during a wait. That [wakes
 the agent](runs.md#when-a-source-breaks), but if it would tell you with that same token,
