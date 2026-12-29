@@ -324,6 +324,10 @@ pub struct Driver<P: Poller> {
     /// How long after the last poll ended the next starts, by the poller's activity then.
     interval: Duration,
 
+    /// Whether the last poll was to report what it holds as it fell due. If that failed, the
+    /// next waits its interval.
+    has_tried_due: bool,
+
     /// Whether its start was itself a poll, as a found baseline is, so that the next waits
     /// its interval, and a one-pass source makes no other.
     is_start_polled: bool,
@@ -345,6 +349,7 @@ impl<P: Poller> Driver<P> {
             checkpointed_at: Instant::now(),
             polled_at: Instant::now(),
             interval: pacing.poll_interval,
+            has_tried_due: false,
             is_start_polled: false,
         }
     }
@@ -402,8 +407,9 @@ impl<P: Poller> Driver<P> {
     /// passing during the poll can't report one that didn't list.
     async fn poll_once(&mut self) -> Result<Option<DriverUpdate<P>>, PollError> {
         let now = Time::now();
+        self.has_tried_due = self.is_reporting(now);
 
-        let update = if self.is_reporting(now) {
+        let update = if self.has_tried_due {
             let polled = self.poller.poll(&self.saved).await?;
             self.interval = self.pacing.interval(polled.active_at, Time::now());
             self.changes = self.poller.changes();
@@ -484,10 +490,8 @@ impl<P: Poller> Driver<P> {
     async fn wait_for_poll(&mut self) {
         let interval = self.poller.pace(self.interval);
         let paced = (self.polled_at + interval).saturating_duration_since(Instant::now());
-        let wait = self
-            .pacing
-            .delay
-            .wait(self.saved.held_since(), paced, Time::now());
+        let held_since = self.saved.held_since().filter(|_since| !self.has_tried_due);
+        let wait = self.pacing.delay.wait(held_since, paced, Time::now());
 
         // A prompt due with the pace wins, as a doorbell's ring does over its safety net.
         tokio::select! {
@@ -1027,6 +1031,32 @@ mod tests {
                 held_since: None
             }
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn next_keeps_its_pace_while_polls_fail_once_what_it_holds_is_due() {
+        let pacing = Pacing {
+            poll_interval: Duration::from_secs(30),
+            ..pacing(Duration::from_secs(60), false)
+        };
+        let failing = (0..1000).map(|_poll| Err(Failure::Transient)).collect();
+        let held = Count {
+            seen: 0,
+            held_since: Some(Time::parse("2026-08-01T16:00:00Z").unwrap()),
+        };
+        let mut driver = Driver::new(Script::new(failing), pacing, held);
+        next_update(&mut driver).await;
+
+        let started = Instant::now();
+        let mut polls = 0;
+
+        while started.elapsed() < Duration::from_secs(600) && polls < 1000 {
+            driver.next().await.unwrap();
+            polls += 1;
+        }
+
+        // One as it starts, and one every 30 s.
+        assert_eq!(polls, 21);
     }
 
     #[tokio::test]
