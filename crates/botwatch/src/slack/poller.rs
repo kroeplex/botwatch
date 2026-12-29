@@ -2000,6 +2000,65 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn next_delivers_a_channels_messages_before_it_checks_a_thread() {
+        let (fake, client) = fake(2);
+        let (thread_ts, seeded) = (testing::ago(3600), testing::ago(3500));
+        let read = testing::ago(3300);
+        fake.post(thread_ts, None, USER, "deploy?");
+        fake.post(seeded, Some(thread_ts), USER, "on it");
+        fake.post(testing::ago(3400), None, USER, "lunch?");
+        fake.post(read, None, USER, "coffee?");
+        let mut source = source(
+            watch(&client, None, discovering(&[], &[(thread_ts, seeded)])),
+            Some(SlackState::after(read)),
+        );
+        next_update(&mut source).await.unwrap();
+        let posted = testing::ago(5);
+        fake.post(posted, None, USER, "tea?");
+        fake.take_replies_down(true);
+        fake.take_calls();
+
+        let started = Instant::now();
+        let update = next_update(&mut source).await.unwrap();
+
+        assert_eq!(testing::ids(&update.events), [posted.to_string()]);
+        assert_eq!(update.state.after, posted);
+        assert_eq!(update.state.unchecked, BTreeSet::from([thread_ts]));
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert_eq!(methods(&fake.take_calls()), [Method::History]);
+    }
+
+    /// A check that Slack keeps waiting: its retries go on for half a minute.
+    #[tokio::test(start_paused = true)]
+    async fn next_delivers_a_channels_messages_while_a_check_of_a_thread_goes_on() {
+        let (fake, client) = fake(2);
+        let (thread_ts, seeded) = (testing::ago(3600), testing::ago(3500));
+        let read = testing::ago(300);
+        fake.post(thread_ts, None, USER, "deploy?");
+        fake.post(seeded, Some(thread_ts), USER, "on it");
+        fake.post(testing::ago(400), None, USER, "lunch?");
+        fake.post(read, None, USER, "coffee?");
+        fake.take_replies_down(true);
+        let mut source = source(
+            watch(&client, None, discovering(&[], &[(thread_ts, seeded)])),
+            Some(SlackState::after(read)),
+        );
+        next_update(&mut source).await.unwrap();
+
+        // The first poll records the page's threads, and leaves the check it started going on.
+        let started = Instant::now();
+        let recorded = next_update(&mut source).await.unwrap();
+        let posted = testing::ago(5);
+        fake.post(posted, None, USER, "tea?");
+        let update = next_update(&mut source).await.unwrap();
+
+        assert!(recorded.events.is_empty());
+        assert_eq!(recorded.state.unchecked, BTreeSet::from([thread_ts]));
+        assert_eq!(testing::ids(&update.events), [posted.to_string()]);
+        assert!(started.elapsed() < Duration::from_secs(20));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn next_drops_the_records_of_a_source_that_doesnt_discover() {
         let (_fake, client) = fake(200);
         let thread_ts = testing::ts("1785600000.000100");
@@ -2289,10 +2348,11 @@ mod tests {
             .unwrap();
         fake.fail(1);
 
-        let (read, down) = tokio::join!(next_ids(&mut thread), top.next());
+        let reporting = tokio::time::timeout(NOTHING_FOR, top.next());
+        let (read, down) = tokio::join!(next_ids(&mut thread), reporting);
 
         assert_eq!(
-            down.unwrap(),
+            down.unwrap().unwrap(),
             Step::Down(Fault::new(
                 "calling conversations.replies: HTTP 503, after 5 retries".to_owned(),
                 Reach::Reached,

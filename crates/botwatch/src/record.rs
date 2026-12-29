@@ -164,15 +164,18 @@ mod tests {
     }
 
     #[test]
-    fn wakes_skips_failures_and_quiet_reports() {
+    fn wakes_skips_failures_and_reports_of_quiet_and_of_threads_dropped() {
         let appended = serde_json::json!({"type": "file.record_appended"});
         let down = serde_json::json!({"type": "botwatch.source_down"});
         let quiet = serde_json::json!({"type": "botwatch.source_quiet"});
+        let dropped = serde_json::json!({"type": "slack.threads_dropped"});
 
         assert!(wakes(&appended));
         assert!(!wakes(&down));
         assert!(!wakes(&quiet));
+        assert!(!wakes(&dropped));
         assert!(is_failure(&down));
         assert!(!is_failure(&quiet));
+        assert!(!is_failure(&dropped));
     }
 }
