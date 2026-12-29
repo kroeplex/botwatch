@@ -19,7 +19,8 @@ script around botwatch for that. It also:
 
 - **leaves a wait alone if the agent already has one.** A second one exits at once with
   status 3. If another session starts one, that takes over.
-- **notices a changed config,** so a thread that the agent adds is watched within seconds.
+- **notices a changed config,** so a thread that the agent adds is watched within seconds. A
+  source that you remove is let go of after half a minute.
 - **remembers what it printed.** With `--ack last`, the agent acknowledges that without
   keeping track of a number. A new session is shown again what the old one may not have read.
 - **ends with its agent,** so a crashed session leaves nothing waiting.
@@ -52,9 +53,14 @@ This is optional: a loop around `botwatch` goes on working. To move, first have 
   `botwatch wait`](docs/guide/fewer-wakes.md#filter-what-rules-cant).
 
 An agent moves over with its next wait. That stops a `wait.sh` that's still running, which
-exits 143, so tell the agent beforehand. The new status 3 means that another wait is running
-and none should be started. Unlike `wait.sh`, a wait doesn't wake the agent for a
-`botwatch.doorbell_failed`: Slack is polled meanwhile, and stderr has the reason.
+exits 143, so tell the agent beforehand. There are two new statuses. With 3, another wait is
+running and none should be started. With 4, the process that the wait was for has ended, and
+an agent that's still there should wait again. Unlike `wait.sh`, a wait doesn't wake the agent
+for a `botwatch.doorbell_failed`: Slack is polled meanwhile, and stderr has the reason.
+
+If a script generates your config, have it write another file and [rename
+it](docs/guide/watch-set.md#when-a-change-takes-effect). A config that stays half written for
+5 seconds can end a wait with status 2.
 
 #### Moving from `discover_threads` to `follow_threads`
 

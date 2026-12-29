@@ -8,11 +8,11 @@ since that tells you which of the rest you need.
 
 Keep a copy of what each wait prints. Save this as `wait.sh`, make it executable, and have
 your agent or your loop run it in place of `botwatch wait`, with the same `--ack` and
-`--owner`. In Claude Code, allow `Bash(./wait.sh --ack last)` as well.
+`--owner`. In Claude Code, allow `Bash(./wait.sh)` and `Bash(./wait.sh --ack last)` as well.
 
 ```bash
 #!/usr/bin/env bash
-# Usage: ./wait.sh --ack SEQ|last [--owner PID]
+# Usage: ./wait.sh [--ack SEQ|last [--owner PID]]
 # Waits, and keeps a copy of what it prints.
 set -o pipefail
 cd "$(dirname "$0")" || exit
@@ -184,7 +184,7 @@ fail, but not when they pass:
 
 ```bash
 #!/usr/bin/env bash
-# Usage: ./wait.sh --ack SEQ|last [--owner PID]
+# Usage: ./wait.sh [--ack SEQ|last [--owner PID]]
 # Waits for something that passes the filter, and prints it.
 cd "$(dirname "$0")" || exit
 filter='select(
@@ -196,15 +196,21 @@ news='any(.wake or .replay or (.event.type | test("^botwatch.*_(failed|down)$") 
 
 options=("$@")
 while true; do
-  all=$(botwatch wait --config watch.yaml --state state.yaml "${options[@]}") || exit
-  events=$(jq -c "$filter" <<<"$all") || exit
-  if jq -se "$news" <<<"$events" >/dev/null; then break; fi
+  all=$(botwatch wait --config watch.yaml --state state.yaml "${options[@]}")
+  status=$?
+  events=$(jq -c "$filter" <<<"$all") || events=$all  # better too much than nothing
+  if ((status)); then break; fi
+  jq -se "$news" <<<"$events" >/dev/null
+  if (($? != 1)); then break; fi  # 1 is a plain no, and anything else an error
   options=(--ack last "${@:3}")
 done
-printf '%s\n' "$events"
+if [[ -n $events ]]; then printf '%s\n' "$events"; fi
+exit "$status"
 ```
 
-To use two filters, join them with `|`.
+To use two filters, join them with `|`. If you change the script, keep it from hiding
+output: the agent's next `--ack last` clears whatever botwatch printed, whether or not your
+script passed it on.
 
 ## Read less per wake
 
@@ -291,8 +297,9 @@ To have one, put a limit on the wait:
 $ timeout 55m botwatch wait --config watch.yaml --state state.yaml --ack last
 ```
 
-It then exits 124 if nothing has happened after 55 minutes, and nothing is lost. Tell the
-agent that 124 means "start the next wait, and end your turn", and allow this command too.
+After 55 minutes, it exits 124, usually without a word. But an event can arrive in the last
+moment. So tell the agent that 124 means "read what it printed, if anything, start the next
+wait, and then act on what you read, or end your turn", and allow this command too.
 On a Mac, `timeout` comes with `brew install coreutils`.
 
 ## Stop watching what's gone quiet

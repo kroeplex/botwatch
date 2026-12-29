@@ -59,8 +59,12 @@ starts again whenever you log in. `KeepAlive` restarts the loop when it stops, a
 most once a minute, so a mistake in the config costs a log line a minute until
 you fix it. A service doesn't see your shell's variables, which is one more reason to
 have the config [say how to get the tokens](install.md#tokens). Stop the service before
-you run the loop by hand, or the two will keep [taking over from each
-other](delivery.md#one-run-at-a-time).
+you run the loop by hand, or it [takes over from yours](delivery.md#one-run-at-a-time) within
+a minute.
+
+**Give each service a directory of its own.** Two that share one take over from each other
+once a minute, for as long as they run. No event is lost, but each goes to whichever is
+waiting just then. If `loop.log` keeps saying `another wait has taken over`, that's why.
 
 On Linux, a systemd service says the same with `WorkingDirectory=`,
 `Environment=`, `ExecStart=`, `Restart=always` and `RestartSec=60`. A user's
@@ -91,8 +95,10 @@ start the loop as `caffeinate -is ./loop.sh`.
 A healthy wait and a dead one both look like silence. Waits do die: Claude Code,
 for one, [stops background
 commands](https://code.claude.com/docs/en/interactive-mode#how-backgrounding-works)
-in an idle session when the machine is critically short of memory. So have
-something other than the agent check on it every few minutes. [`botwatch
+in an idle session when the machine is critically short of memory. The
+[instructions](agent-loop.md#claude-code) have Claude start another, but not a third if that
+one is stopped at once, too. So have something other than the agent check on it every few
+minutes. [`botwatch
 peek`](many-agents.md#is-that-agent-stuck) tells an agent that's waiting from one
 that has stopped with events unread.
 

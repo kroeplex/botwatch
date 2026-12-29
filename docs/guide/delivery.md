@@ -48,7 +48,9 @@ came from.
 remember the number.** It passes `--ack last`, for everything that its last wait printed.
 botwatch keeps that in the state file, along with whose wait it was. So if a session is
 closed before it has read the output, and you start another, its `--ack last` clears
-nothing, and it's shown the events again.
+nothing, and it's shown the events again. Within one session, the agent has to have read
+that output, whatever the wait's exit status. If it can't be sure, it leaves `--ack last` out,
+and sees the events again.
 
 - **Acknowledge an event once it's safe without botwatch**, which won't show it
   again. For an agent that starts afresh at every wake, that's when the work is

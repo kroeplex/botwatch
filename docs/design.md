@@ -777,14 +777,32 @@ for the first two:
 - **A changed config.** The file is read and compared with what the round was
   started from, so it doesn't matter how it was changed: replaced, written to or
   linked elsewhere. A change that loads counts once two looks in a row have found the
-  same. A look can find a file half written that still loads, with sources
-  missing, and a round without them would drop their state, so that they'd
-  start again from now. One that doesn't load, or a missing file, is given 5s,
-  and then the wait exits 2. After a change has cut a round, the next may
-  only 25s later (`CUTS_APART`). A round polls every source as it starts, so
-  this keeps a config that changes all the time from calling Slack more than
-  twice as often as one long run does.
-- **An owner that has ended.** The wait stops as on a signal.
+  same. One that doesn't load, or a missing file, is given 5s (`BROKEN_FOR`),
+  and then the wait exits 2.
+- **An owner that has ended.** The wait stops as on a signal, and exits 4.
+
+**A change that takes a place away counts only after 30s** (`GONE_FOR`), for which
+the file has to stay as it is. The next round drops the state of every source that
+isn't in its config, and it's gone for good. But a file that's being written can
+load with sources missing, for as long as whatever writes it pauses, and one that
+`remove` has written may be about to get the source back from `add`. So the places
+are compared: the sources' keys, and whether each Slack source finds threads,
+since the threads that it follows or has told of are dropped along with that
+setting. A round goes on with the old config meanwhile, and misses nothing.
+
+**Changes cut rounds 30s apart** (`CUTS_APART`), and one may come early. A round
+polls every source as it starts, so this keeps a config that changes all the time
+from calling Slack more than twice as often as one long run does. The early one
+is for a file that was read half written, and is complete a moment later.
+
+**A disk that hangs holds nothing up.** The config is read off the event loop, one
+read at a time, and a read that takes longer than `BROKEN_FOR` counts as one that
+failed. The state file is often on the same disk, and a round can't end before its
+last save. So once a round has to end, for a signal, its owner or a config that
+can't be read, it's given 9s on top of its linger (`ENDS_WITHIN`), and then the
+wait exits without it. That's as safe as a kill. It's longer than the round's
+commands and Pub/Sub take to close, and shorter than the 10s that the next wait
+waits for the lock.
 
 ### One wait at a time
 

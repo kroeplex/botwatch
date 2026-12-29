@@ -230,14 +230,25 @@ When it changes, the wait goes on with the new one, without waking the agent. If
 just seen an event, it finishes with that first, and the agent's next wait has the change.
 So the agent can change what it watches at any time.
 
-- **The first change counts within seconds, and the next up to 25 seconds later,** together
-  with any others by then. Each time, the wait looks at every source afresh, and Slack allows
-  only so many calls. To miss nothing meanwhile, [say where a new source
+- **What you add counts within seconds.** If you keep making changes, they're taken
+  together every 30 seconds. Each time, the wait looks at every source afresh, and Slack
+  allows only so many calls. To miss nothing meanwhile, [say where a new source
   starts](#tell-a-new-source-where-to-start).
+- **What you take out goes on for 30 seconds.** Letting go of a source means forgetting how
+  far it got. So a source that's back by then, such as one you remove and add again to
+  change it, goes on as if nothing had happened.
 - **It doesn't matter who makes the change:** `botwatch add`, an editor, or a script of
-  yours.
+  yours. But a script that generates the config should write another file and rename it, as
+  `botwatch add` does:
+
+  ```bash
+  ./make-config.sh > watch.yaml.new && mv watch.yaml.new watch.yaml
+  ```
+
+  Written straight into `watch.yaml`, a config can be read half finished.
 - **If the config is broken or gone,** and stays so for 5 seconds, the wait exits 2 and
-  says why. It would be watching something else than you think.
+  says why. It would be watching something else than you think. The same goes if the disk
+  it's on stops answering.
 - **While the agent is awake,** this order wastes nothing: read the output, change the
   watch set, start the next wait, and then act.
 

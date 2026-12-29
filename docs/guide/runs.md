@@ -46,12 +46,17 @@ a wake at once: something it has been given before and hasn't acknowledged, or [
 had to make room](watch-set.md#let-threads-come-and-go). The default, 20 minutes, suits most.
 A few hours is fine, but don't set days.
 
+**Don't set seconds for a wait, either.** Each run reads every source afresh, so a short
+timeout costs far more API calls, and Slack and GitHub allow only so many. And a run that
+ends before a slow command has answered never hears from it, nor does the next. Set
+minutes, and longer than your slowest source takes to answer.
+
 Some agents are better off waking now and then all the same, to keep a prompt cache warm
 or to check on something that botwatch can't see. That's a
 [heartbeat](fewer-wakes.md#keep-the-prompt-cache-warm).
 
-**To look once and carry on,** set `quiet_timeout: 10s`. The run prints everything
-that's new and exits. [`botwatch peek`](../cli.md#peek) is quicker, but stops at the
+**To look once and carry on,** set `quiet_timeout: 10s` and do a plain run. It prints
+everything that's new and exits. [`botwatch peek`](../cli.md#peek) is quicker, but stops at the
 first thing it finds.
 
 ## How soon you hear about something
@@ -155,9 +160,13 @@ and stopped there, so it may not have got to the source you fixed.
 | Exit status | What happened | What to do |
 | --- | --- | --- |
 | 0 | There's something to read. Or, if you started a plain run, its `quiet_timeout` may have passed with nothing | Read the output, and wait again |
-| 2 | A bad config, a missing token, or a state file it can't use. Or the agent that a wait was for has ended. The reason is on stderr | Fix it. Running it again unchanged fails the same way |
+| 2 | A bad config, a missing token, or a state file it can't use. The reason is on stderr | Fix it. Running it again unchanged fails the same way |
 | 3 | Only from a wait: your agent has one running already, or another agent has taken over the state file | Leave the other one waiting |
-| 130, 143 | Something stopped it: Ctrl-C, a `kill`, or a newer run on the same state file | Nothing is lost. If a newer run took over, leave that one waiting |
+| 4 | Only from a wait: the process that it was for has ended | If your agent hasn't, wait again. If [it keeps happening](troubleshooting.md#exit-status-4-from-a-wait), botwatch took another process for your agent |
+| 130, 143 | Something stopped it: Ctrl-C, a `kill`, or a newer run on the same state file | If a newer run took over, leave that one waiting. Otherwise, wait again, unless you stopped it yourself |
+
+Whatever the status, read what it printed before you acknowledge it. Nothing that you
+haven't acknowledged is lost.
 
 The `linger` doesn't count the time that [the computer is
 asleep](unattended.md#laptops-that-sleep), and nor does a plain run's `quiet_timeout`. A

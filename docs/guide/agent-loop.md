@@ -151,14 +151,15 @@ own:
 
     botwatch wait --config watch.yaml --state state.yaml --ack last
 
-That also tells botwatch that you've read everything the last wait printed.
-Don't poll the command: you're woken when it exits. With nothing else to do, end
-your turn.
+`--ack last` tells botwatch that you've read everything the last wait printed.
+Whenever I ask you to start waiting, leave it out of the first command: the last
+wait may have printed something that isn't in this conversation. Don't poll the
+command: you're woken when it exits. With nothing else to do, end your turn.
 
-**When it exits,** read its output. If it changes what you should watch, such as
-a thread that you'll answer in, change that first. Then start the next wait, and
-only then act on the rest, so that a follow-up or a "stop" reaches you while you
-work.
+**When it exits, or you've stopped it,** first read all that it printed, whatever
+its exit status. If that changes what you should watch, such as a thread that
+you'll answer in, change that next. Then start the next wait, and only then act
+on the rest, so that a follow-up or a "stop" reaches you while you work.
 
 - `"replay": true`: this was printed before, or it's a source that you've been
   told is broken. Check whether you already acted on it, and don't act twice.
@@ -174,8 +175,12 @@ work.
   Tell me what the error says. Don't run it again unchanged.
 - Exit status 3: another wait is running, so don't start one. If it isn't yours,
   another session has taken over: tell me.
-- Any other status: something stopped it. If that wasn't you, tell me, and don't
-  start another until I say so.
+- Exit status 4: the process that it was waiting for has ended, and you're still
+  here. Start the next wait.
+- Any other status but 0: something stopped it. If that wasn't you, tell me, and
+  start the next wait.
+- If that next wait ends with 4 or is stopped as well, within a minute, tell me,
+  and don't start another.
 
 **When you write on Slack or GitHub,** start every message, comment and review
 with `[agent]`, or it wakes you. Reply on Slack with `./say.sh THREAD_TS`, which
@@ -216,6 +221,7 @@ reading the tokens. In `.claude/settings.local.json`:
 {
   "permissions": {
     "allow": [
+      "Bash(botwatch wait --config watch.yaml --state state.yaml)",
       "Bash(botwatch wait --config watch.yaml --state state.yaml --ack last)",
       "Bash(botwatch peek --config watch.yaml --state state.yaml)",
       "Bash(./say.sh *)",
@@ -257,6 +263,10 @@ A few things about Claude Code to know:
   Ask Claude to start waiting again. The new wait picks up what happened in between. If
   the last one had printed something that Claude hadn't acknowledged, it prints that
   again, in case the session was closed before Claude could read it.
+- **After `/clear`, `/resume` or `/branch`,** ask Claude to start waiting again, too. It's
+  still the same process, so `--ack last` would clear what the last wait printed, even if
+  this conversation has never seen it. That's why the instructions leave it out at first. If
+  the earlier conversation's wait is still running, the new one exits 3 and leaves it alone.
 - **`claude -p` and cloud sessions [limit background
   commands](https://code.claude.com/docs/en/tools-reference#time-limit-for-background-commands)**,
   to 10 and 30 minutes by default. Around `claude -p`, put the loop outside, as
@@ -285,7 +295,8 @@ wake_agent() {
 ack=0
 while true; do
   events=$(botwatch wait --config watch.yaml --state state.yaml \
-    --ack "$ack" --owner $$) || exit
+    --ack "$ack" --owner $$) ||
+    { echo "loop.sh: the wait ended with status $?" >&2; exit 1; }
   if wake_agent <<<"$events"; then
     ack=last
   else
@@ -306,9 +317,11 @@ the scripts it answers with, what it's allowed to do, and one conversation that 
   back with the next news, or after the [`quiet_timeout`](../config.md#top-level), which
   is 20 minutes unless you change it. News of a source that's still broken comes back the
   same way. All this goes for a loop that you stop and start again, too.
-- **If botwatch fails, the loop stops** with the same [exit
-  status](runs.md#how-a-run-can-end): 2 for something to fix, or 3 when a newer loop has
-  taken over.
+- **If a wait ends without events, the loop stops,** and says with which [exit
+  status](runs.md#how-a-run-can-end): 2 for something to fix, 3 when a newer loop has
+  taken over, or 143 when something stopped the wait. Nothing is lost, but nobody's
+  listening until you start it again. A [service](unattended.md#where-to-run-it) does that
+  by itself.
 
 ## Your own harness
 
@@ -333,7 +346,7 @@ async def wait_for_events(ack: str) -> list[dict]:
         if process.returncode is None:  # cancelled, so don't leave it waiting
             process.terminate()
     if process.returncode:
-        raise SystemExit(process.returncode)
+        raise SystemExit(f"the wait ended with status {process.returncode}")
     return [json.loads(line) for line in output.splitlines()]
 
 
@@ -342,7 +355,7 @@ async def main() -> None:
     while True:
         records = await wait_for_events(ack)
         if await handle(records):  # your agent: whether it dealt with them
-            ack = "last"
+            ack = str(records[-1]["seq"])  # everything up to the last of them
         else:
             ack = "0"  # acknowledge nothing, so that they come back
             await asyncio.sleep(300)
@@ -353,7 +366,9 @@ asyncio.run(main())
 
 `wait_for_events` is an ordinary coroutine, so a chat agent can await it beside
 its user's next message. Cancelling it stops the wait and loses nothing: call it again
-with the same `ack`.
+with the same `ack`. That's why this loop keeps the `seq` of the last record it dealt with,
+where the others say `last`. A wait that's cancelled just as it ends has printed something
+that your program never saw, and `last` would clear that.
 
 ## What to do with each record
 

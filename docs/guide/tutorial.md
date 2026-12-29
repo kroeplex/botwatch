@@ -293,7 +293,8 @@ wake_agent() {
 ack=0
 while true; do
   events=$(botwatch wait --config watch.yaml --state state.yaml \
-    --ack "$ack" --owner $$) || exit
+    --ack "$ack" --owner $$) ||
+    { echo "loop.sh: the wait ended with status $?" >&2; exit 1; }
   if wake_agent <<<"$events"; then
     ack=last
   else
@@ -365,8 +366,9 @@ of whatever you missed.
 
 ## If it doesn't answer
 
-- **`loop.sh` stopped.** botwatch printed the reason above the prompt, such as a
-  missing token.
+- **`loop.sh` stopped.** The reason is above the prompt, such as a missing token. With
+  only a status, something [stopped the wait](runs.md#how-a-run-can-end): start `loop.sh`
+  again.
 - **There's an `ERROR source` line.** It says what botwatch can't read, and why:
   `invalid_auth` is a wrong token, and `not_in_channel` means that the bot needs an
   invitation.

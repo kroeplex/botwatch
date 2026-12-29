@@ -110,13 +110,24 @@ and type, and leaves out the rest.
 
 **`quiet_timeout`** is how often a wait starts another run. That's when it tries failed
 sources again, and [gets each token afresh](config.md#tokens). It goes by the clock, so
-a computer that slept past it starts another run within a second or two of waking.
+a computer that slept past it starts another run within a second or two of waking. Set
+minutes, and longer than your slowest source takes to answer. Each run reads every source
+afresh, which costs API calls, and one that ends before a source has answered never hears
+from it.
 
 **A change to the config takes effect within seconds.** The wait looks at the file every
-second. Once a change has settled, it ends the run and starts the next with the new config,
-unless the run has events, which it finishes first. Any further changes take effect together,
-25 seconds after the last that did. If the file is missing, or isn't a config that
-a run would accept, for 5 seconds, the wait exits 2.
+second. Once two looks in a row have found the same change, it ends the run and starts the
+next with the new config, unless the run has events, which it finishes first. If changes keep
+coming, two count at once, and then one every 30 seconds.
+
+**A change that takes a source away** counts only once the file has stayed as it is for 30
+seconds, since the next run forgets where that source had got to. So a source that's removed
+and soon added again keeps its place, and so does one that's missing while the file is being
+written. The same goes for a Slack source that no longer has `follow_threads` or
+`discover_threads`, and the threads it found.
+
+**If the config can't be read** for 5 seconds, or isn't one that a run would accept, the wait
+exits 2.
 
 ### The owner
 
@@ -135,7 +146,7 @@ The owner decides three things:
 | --- | --- | --- |
 | **Another wait has the state file** | The new one exits 3, and the other goes on | The new one takes over, and the other exits 3 |
 | **`--ack last`** | Acknowledges what the last wait wrote | Acknowledges nothing, and says so on stderr |
-| **The owner ends** | The wait ends too, and exits 2 | |
+| **The owner ends** | The wait ends too, and exits 4 | |
 
 **Give `--owner`** where that finds the wrong process, or none:
 
@@ -156,13 +167,16 @@ keeps when the process started.
 | Status | Meaning |
 | --- | --- |
 | 0 | There's something to read. |
-| 2 | An error, with the reason on stderr, as for a run. Or the wait's [owner](#the-owner) has ended. |
+| 2 | An error, with the reason on stderr, as for a run. |
 | 3 | Another wait has this state file: one with the same owner already did, or a newer one took over. |
+| 4 | The wait's [owner](#the-owner) has ended. If that wasn't your agent, give `--owner`. An `--owner` that isn't there to begin with is an error, 2. |
 | 130 | It was stopped by SIGINT. |
 | 143 | It was stopped by SIGTERM, such as by a [run](#run) on the same state file. |
 
-Only 0 means that `--ack last` can acknowledge what it wrote. A wait that was stopped may
-have written something already, and the next one writes it again.
+**Read what a wait wrote, whatever its exit status,** before you give `--ack last` again. One
+that didn't exit 0 may have written something too. As a rule, `last` doesn't acknowledge that,
+and the next wait writes it again. But a wait that's killed just as it ends can have got far
+enough for `last` to go by it.
 
 ## peek
 
@@ -241,7 +255,9 @@ way doesn't.
 If the source is already there, the options you give replace those settings, and
 the rest stay as they are. A list, such as `--exclude`, is replaced whole. To
 clear a setting, [remove](#remove) the source and add it again. Neither moves the
-source's place in the state file, as long as no run starts between the two.
+source's place in the state file, as long as no run starts between the two. A
+[wait](#wait) that's under way starts one 30 seconds after the first, so do both in one go,
+as `botwatch remove … && botwatch add …`.
 
 Commands that change the config don't keep its comments. See
 [When a command rewrites the file](config.md#when-a-command-rewrites-the-file).
@@ -441,7 +457,8 @@ removed slack:C0123456789/1785600000.000200
 Removes the sources with these [keys](config.md#top-level) from the config. A key
 that isn't there is noted on stderr, and the command still exits 0.
 
-The next run forgets where the source had got to. Events it has already reported
+The next run forgets where the source had got to. A [wait](#wait) that's under way goes on
+watching it for 30 seconds, and then starts that run. Events it has already reported
 are still written until you acknowledge them.
 
 After you remove a thread, a source on the same conversation with

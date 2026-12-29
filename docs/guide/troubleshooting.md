@@ -13,6 +13,7 @@ finds most problems in a minute or two.
   [a busy channel wakes it too often](fewer-wakes.md#keep-the-exceptions)
 - **It stopped, or exits immediately:** [exit status 2](#exit-status-2),
   [exit status 3](#exit-status-3-from-a-wait),
+  [exit status 4](#exit-status-4-from-a-wait),
   [exit status 143](#exit-status-143-and-no-message)
 - **It printed an error:** [`botwatch.source_failed`](#botwatchsource_failed),
   [`botwatch.source_down`](#botwatchsource_down),
@@ -256,9 +257,9 @@ Each message starts with `botwatch:`, and those about the config with
 - `another run still holds state.yaml.lock after 10s`\
   [Two loops](#exit-status-143-and-no-message) are fighting over it, or a run
   is stuck.
-- `stopped waiting, as claude (process 4242), which this wait was for, has ended; …`\
-  Nothing is wrong if you stopped that agent. If it's not your agent but a helper that
-  starts each command, name the agent with [`--owner`](../cli.md#the-owner).
+- `bad config watch.yaml: no answer from its disk after 5s`\
+  Reading the config hangs, as on a network drive that has gone away. Wait again once it's
+  back.
 - `--owner 4242: no such process`\
   Give the process ID of an agent that's running.
 - `cannot write the output: Broken pipe`\
@@ -291,11 +292,23 @@ Another wait has the state file. Nothing is lost, and stderr says which of the t
 If your agent can't have started two, botwatch may have [taken two agents for
 one](../cli.md#the-owner). Tell them apart with `--owner`.
 
+## Exit status 4, from a wait
+
+`stopped waiting, as claude (process 4242), which this wait was for, has ended; …`
+
+A wait ends with [the process it's for](../cli.md#the-owner), so that none is left behind
+for nobody. If you stopped that agent, nothing is wrong. If your agent is still there, have
+it wait again: it may go on in a new process, as after an update.
+
+If each wait ends that way, the message names something else than your agent, such as a
+helper that starts each command and then exits. Name the agent with
+[`--owner`](../cli.md#the-owner).
+
 ## Exit status 143, and no message
 
 A plain run took over the state file, or something else ended this one with
 `kill`. Nothing is lost. If you started another run, that's how it should be:
-leave the newer one waiting.
+leave the newer one waiting. If not, wait again.
 
 If it happens again and again, two loops share one state file. One gets 143, and
 the other may get `another run still holds state.yaml.lock after 10s`.
