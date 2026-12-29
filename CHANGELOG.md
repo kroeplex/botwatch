@@ -21,8 +21,9 @@ your own posts](docs/guide/watch-set.md#hear-replies-to-your-own-posts) shows ho
 #### Hear when a re-run fails again
 
 If you re-run a GitHub Actions job and it fails or is cancelled again, `github.checks_concluded`
-now says so. Before, only a different result was reported, so an agent could wait for good.
-Checks from other apps are still reported only when the result changes.
+now says so. It also says so if everything it had reported now passes, but something else has
+failed. Before, only a different result was reported, so an agent could wait for good. If a
+check from another app fails again, that still isn't reported.
 
 #### No false success while a job is re-run
 
@@ -46,9 +47,13 @@ first reply to a post that old isn't heard.
 
 #### Agents that wait for a re-run themselves
 
-The guide used to have agents wait for a re-run with `gh pr checks --watch`. If your agent's
-instructions say so, you can take that out, unless your checks come from an app other than
-GitHub Actions.
+The guide used to have agents wait for every re-run with `gh pr checks --watch`. Now an agent
+needs that only if another check is still failing, or if the check it re-runs isn't a GitHub
+Actions job. If your agent's instructions have it, you can replace it with the
+[new wording](docs/guide/agent-loop.md#claude-code).
+
+Let any re-run that's under way finish first. If it fails again, this version can't tell that
+from the failure before the upgrade, and doesn't report it.
 
 #### Going back to an earlier version
 

@@ -186,6 +186,10 @@ on the rest, so that a follow-up or a "stop" reaches you while you work.
 with `[agent]`, or it wakes you. Reply on Slack with `./say.sh THREAD_TS`, which
 takes the text on stdin.
 
+**When you re-run a failed check,** also wait for it in the background, with
+`gh pr checks --watch`, if another check is still failing, or if it isn't a
+GitHub Actions job. botwatch may print nothing when it finishes.
+
 **To change what you watch,** use these. Never edit `watch.yaml`. A wait that's
 already running picks up the change by itself.
 

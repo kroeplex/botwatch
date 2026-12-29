@@ -91,15 +91,20 @@ pub struct CheckResult {
     /// `None` while the checks have no conclusion yet. 0.x needs it written even then.
     pub conclusion: Option<Conclusion>,
 
-    /// What has failed or been cancelled since this conclusion was last reported.
+    /// What failed or was cancelled as of the last report, and the jobs from the reports of the
+    /// same conclusion before it. A failure that no report has named isn't here.
     #[serde(default, skip_serializing_if = "Failures::is_empty")]
     pub failed: Failures,
 }
 
 impl CheckResult {
-    /// Whether something has failed anew since `last`, an equal conclusion: a job of its
-    /// failures ran again and failed again, or none of them is left. One more failure beside
-    /// those isn't news. Nor is any, if an earlier version saved `last` without them.
+    fn is_like(&self, last: &Self) -> bool {
+        last.head == self.head && last.conclusion == self.conclusion
+    }
+
+    /// Whether something has failed anew since `last`, a result like this one: a job it has
+    /// ran again and failed again, or nothing it has is left. One more failure beside those
+    /// isn't news. Nor is any, if an earlier version saved `last`, without its failures.
     fn has_failed_anew(&self, last: &Self) -> bool {
         let mut shared = self
             .failed
@@ -114,21 +119,36 @@ impl CheckResult {
 
     /// Whether to report this result, with `last` the last one recorded.
     fn is_news(&self, last: Option<&Self>) -> bool {
-        last.is_none_or(|last| {
-            last.head != self.head
-                || last.conclusion != self.conclusion
-                || self.has_failed_anew(last)
-        })
+        last.is_none_or(|last| !self.is_like(last) || self.has_failed_anew(last))
     }
 
-    /// This result, which isn't news, with the failures of `last`, the last one recorded.
-    fn joined(self, last: Option<&Self>) -> Self {
-        let before = last.map(|last| last.failed.clone()).unwrap_or_default();
+    /// What to record for this result, with `last` the last one recorded.
+    fn recorded(self, last: Option<&Self>) -> Self {
+        let is_news = self.is_news(last);
 
-        Self {
-            failed: before.into_iter().chain(self.failed).collect(),
-            ..self
-        }
+        let before = last
+            .filter(|last| self.is_like(last))
+            .map(|last| last.failed.clone())
+            .unwrap_or_default();
+
+        let failed = if is_news || before.is_empty() {
+            let mut failed = self.failed;
+
+            for (name, finished_at) in before {
+                if finished_at.is_some() {
+                    // The job may be listed with an earlier run's time, or not at all, while
+                    // it's run again.
+                    let latest = failed.entry(name).or_default();
+                    *latest = finished_at.max(*latest);
+                }
+            }
+
+            failed
+        } else {
+            before
+        };
+
+        Self { failed, ..self }
     }
 }
 
@@ -586,8 +606,6 @@ impl PullRequest {
             .filter(|_verdict| is_news)
             .map(|verdict| self.checks_event(current, &head, verdict, started_at));
 
-        let checks = if is_news { checks } else { checks.joined(last) };
-
         self.client.settle().await;
 
         // Without a verdict, the last result stays: a workflow re-running on a head whose
@@ -597,7 +615,7 @@ impl PullRequest {
             found: head_changed.into_iter().chain(checks_concluded).collect(),
             settled_before: earlier(started_at, SETTLE_TIME),
             head,
-            checks: is_concluded.then_some(checks),
+            checks: is_concluded.then(|| checks.recorded(last)),
         };
 
         Ok(apply_poll(current, findings))
@@ -1656,9 +1674,34 @@ mod tests {
     fn is_news_leaves_a_failure_an_earlier_version_recorded() {
         let before = result(Conclusion::Failure, &[]);
         let same = result(Conclusion::Failure, &[("test", Some(2))]);
+        let again = result(Conclusion::Failure, &[("test", Some(9))]);
 
         assert!(!same.is_news(Some(&before)));
+        assert!(again.is_news(Some(&same.recorded(Some(&before)))));
         assert!(result(Conclusion::Success, &[]).is_news(Some(&before)));
+    }
+
+    #[test]
+    fn is_news_goes_by_what_the_last_report_of_another_apps_check_named() {
+        let failure = |failed: &[(&str, Option<u64>)]| result(Conclusion::Failure, failed);
+        let coverage = failure(&[("coverage", None)]);
+
+        let test = failure(&[("test", Some(2))]).recorded(Some(&coverage));
+
+        assert!(coverage.is_news(Some(&test)));
+    }
+
+    #[test]
+    fn is_news_leaves_a_job_listed_with_an_earlier_time_for_a_while() {
+        let failure = |failed: &[(&str, Option<u64>)]| result(Conclusion::Failure, failed);
+        let before = failure(&[("lint", Some(1)), ("test", Some(5))]);
+
+        // Something else is reported while an older run of the job stands in for the newer.
+        let meanwhile = failure(&[("lint", Some(9)), ("test", Some(2))]);
+        assert!(meanwhile.is_news(Some(&before)));
+        let recorded = meanwhile.recorded(Some(&before));
+
+        assert!(!failure(&[("lint", Some(9)), ("test", Some(5))]).is_news(Some(&recorded)));
     }
 
     #[tokio::test]

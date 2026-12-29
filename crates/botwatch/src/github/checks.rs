@@ -28,10 +28,10 @@ const EMPTY_SUITE_GRACE: Duration = Duration::from_secs(60);
 /// The `slug` of the app whose checks are GitHub Actions jobs.
 const ACTIONS: &str = "github-actions";
 
-/// Checks that failed or were cancelled, by name. A GitHub Actions job comes with when it
-/// finished, which is later only if it has run again: a job copied into another attempt keeps
-/// its time, but not its ID. Another app's check or a status comes with `None`, as some apps
-/// report the same failure over and over.
+/// Checks that failed or were cancelled, by name. A GitHub Actions job comes with when it last
+/// did, which is later only if it has run again: a job copied into another attempt keeps its
+/// time, but not its ID. Another app's check or a status comes with `None`, as some apps report
+/// the same failure over and over.
 pub type Failures = BTreeMap<String, Option<Time>>;
 
 /// The checks' conclusion, and what it's made of.
@@ -68,6 +68,25 @@ fn is_running(suite: &CheckSuite, now: Time) -> bool {
     }
 }
 
+/// Whether `run` is a GitHub Actions job.
+fn is_job(run: &CheckRun) -> bool {
+    run.app
+        .as_ref()
+        .is_some_and(|app| app.slug.as_deref() == Some(ACTIONS))
+}
+
+fn is_failed(run: &CheckRun) -> bool {
+    run.status == "completed"
+        && run
+            .conclusion
+            .as_deref()
+            .is_some_and(|conclusion| FAILED_CONCLUSIONS.contains(&conclusion))
+}
+
+fn is_cancelled(run: &CheckRun) -> bool {
+    run.conclusion.as_deref() == Some("cancelled")
+}
+
 /// Each failure, by name, and when it finished: a failed check's run, a failed status, and
 /// an empty suite that failed to start. A later kind replaces an earlier of the same name.
 fn failures(
@@ -79,13 +98,7 @@ fn failures(
     let mut failures = BTreeMap::new();
 
     for run in latest.values() {
-        let is_failed = run.status == "completed"
-            && run
-                .conclusion
-                .as_deref()
-                .is_some_and(|conclusion| FAILED_CONCLUSIONS.contains(&conclusion));
-
-        if is_failed {
+        if is_failed(run) {
             failures.insert(run.name.clone(), run.completed_at.unwrap_or(now));
         }
     }
@@ -170,19 +183,18 @@ pub fn conclude(
 
     let cancellations: BTreeSet<String> = latest
         .values()
-        .filter(|run| run.conclusion.as_deref() == Some("cancelled"))
+        .filter(|run| is_cancelled(run))
         .map(|run| run.name.clone())
         .collect();
 
-    let job_finished_at = |name: &str| {
-        latest
-            .get(name)
-            .filter(|run| {
-                run.app
-                    .as_ref()
-                    .is_some_and(|app| app.slug.as_deref() == Some(ACTIONS))
-            })
-            .and_then(|run| run.completed_at)
+    // Of all the runs, since two workflow runs can have a job of the same name, and GitHub
+    // lists only one of them while the other is run again.
+    let last_failed_at = |name: &str| {
+        runs.iter()
+            .filter(|run| run.name == name && is_job(run))
+            .filter(|run| is_failed(run) || is_cancelled(run))
+            .filter_map(|run| run.completed_at)
+            .max()
     };
 
     let pending: BTreeSet<String> = latest
@@ -204,7 +216,7 @@ pub fn conclude(
     let failed: Failures = failures
         .keys()
         .chain(&cancellations)
-        .map(|name| (name.clone(), job_finished_at(name)))
+        .map(|name| (name.clone(), last_failed_at(name)))
         .collect();
 
     let first_failure = failures.values().min().copied();
@@ -416,10 +428,11 @@ mod tests {
         };
         assert_eq!(concluded(&[passed("docs")], &[during], &[]), None);
         assert_eq!(concluded(&[passed("docs")], &[emptied(10)], &[]), None);
-        assert_eq!(
-            concluded(&[passed("docs")], &[emptied(60)], &[]),
-            verdict(Conclusion::Success, &[], &[])
-        );
+
+        // Once the wait is over, that's when the checks finished.
+        let success = conclude(&[passed("docs")], &[emptied(60)], &[], at(NOW)).unwrap();
+        assert_eq!(success.conclusion, Conclusion::Success);
+        assert_eq!(success.reached_at, at(NOW));
     }
 
     #[test]
@@ -450,6 +463,23 @@ mod tests {
 
         assert_eq!(failure.reached_at, at(91));
         assert_eq!(success.reached_at, at(95));
+    }
+
+    #[test]
+    fn conclude_times_a_job_by_the_last_of_its_runs_to_fail() {
+        let older = job("test", Some("failure"), 9);
+        let newer = CheckRun {
+            id: 10,
+            ..job("test", Some("failure"), 1)
+        };
+        let passed = CheckRun {
+            id: 8,
+            ..job("test", Some("success"), 11)
+        };
+
+        let verdict = conclude(&[older, newer, passed], &[], &[], at(NOW)).unwrap();
+
+        assert_eq!(verdict.failed, [("test".to_owned(), Some(at(99)))].into());
     }
 
     #[test]
