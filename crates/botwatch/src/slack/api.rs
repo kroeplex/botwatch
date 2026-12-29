@@ -174,7 +174,7 @@ pub struct Message {
     #[serde(default)]
     pub edited: Option<Edited>,
 
-    /// The types of its layout blocks.
+    /// The types of its layout blocks, but for blank rich text.
     #[serde(default, deserialize_with = "block_types")]
     pub blocks: BTreeSet<String>,
 
@@ -193,9 +193,16 @@ fn block_types<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeSet<St
     let blocks = Value::deserialize(deserializer)?;
 
     Ok(items(&blocks)
+        .filter(|block| !is_blank(block))
         .filter_map(|block| block["type"].as_str())
         .map(str::to_owned)
         .collect())
+}
+
+/// Whether a block is rich text without any content, as a file posted without a comment has.
+fn is_blank(block: &Value) -> bool {
+    block["type"] == "rich_text"
+        && items(&block["elements"]).all(|part| items(&part["elements"]).next().is_none())
 }
 
 /// Whether a message's `attachments` have an app's card, or a message that someone shared. The
@@ -1163,12 +1170,23 @@ mod tests {
             ["file", "table"],
         );
 
+        let written = serde_json::json!({"type": "rich_text", "elements": [
+            {"type": "rich_text_section", "elements": [{"type": "text", "text": "look"}]},
+        ]});
+        let blank = serde_json::json!({"type": "rich_text", "elements": [
+            {"type": "rich_text_section", "elements": []},
+        ]});
+
         assert_eq!(
             also_has(serde_json::json!({
                 "text": "",
-                "blocks": [{"type": "rich_text"}, {"type": "context"}, {"type": "divider"}],
+                "blocks": [written, {"type": "context"}, {"type": "divider"}],
             })),
             ["context", "rich_text"],
+        );
+        assert_eq!(
+            also_has(serde_json::json!({"text": "", "blocks": [blank], "files": [{"id": "F1"}]})),
+            ["file"],
         );
         assert_eq!(
             also_has(serde_json::json!({"files": [{"id": "F1", "mode": "tombstone"}]})),

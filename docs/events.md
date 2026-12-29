@@ -177,8 +177,8 @@ Someone posted a message, or a reply in a thread that's watched or
 - **Links' previews, dividers and deleted files.**
 - **`context` blocks,** which hold small print, such as the name of the app that sent the
   message. They're named if `text` is empty.
-- **`rich_text` blocks,** which are what people type, so `text` says the same. They're named if
-  `text` is empty. An app writes its `text` itself, and can make it shorter than its
+- **`rich_text` blocks,** which are what people type, so `text` says the same. One is named if
+  `text` is empty and it isn't. An app writes its `text` itself, and can make it shorter than its
   `rich_text`. Nothing tells you so.
 
 ### slack.message_edited
