@@ -434,7 +434,8 @@ fn a_wait_starts_as_one_that_was_told_to_stop_is_ending() {
 
         // It has a command to close, so that it takes a moment to end.
         let log = harness.path("log.jsonl");
-        let slow = "trap 'sleep 1; exit 0' TERM; echo > started; while :; do sleep 0.05; done";
+        let slow = "trap 'sleep 1; echo > ended; exit 0' TERM; echo > started; \
+                    while :; do sleep 0.05; done";
         harness.configure(&config::watching(
             &[
                 config::file_from_start(&log),
@@ -450,8 +451,12 @@ fn a_wait_starts_as_one_that_was_told_to_stop_is_ending() {
         let second = harness.start_wait(&[]);
         happen(harness, 1);
 
-        assert_read(&second.wait(), &[1]);
         first.wait().assert_code(143);
+        assert!(
+            harness.path("ended").exists(),
+            "its command got the time to end"
+        );
+        assert_read(&second.wait(), &[1]);
     });
 }
 
