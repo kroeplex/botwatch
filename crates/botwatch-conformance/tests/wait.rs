@@ -19,6 +19,14 @@ use nix::sys::signal::Signal;
 /// How long a config must be broken for before that ends a wait, at least.
 const BROKEN_FOR: Duration = Duration::from_secs(4);
 
+/// How long a wait may take to end, once it's told to, whatever hangs: less than another waits
+/// for the state file.
+const ENDS_WITHIN: Duration = Duration::from_secs(10);
+
+/// How long it takes for a change to the config to count, if it only adds something, with some
+/// to spare.
+const SETTLED_FOR: Duration = Duration::from_secs(4);
+
 /// A stand-in for an agent, of which a test needs only that it's a process: one that sleeps,
 /// until the test ends.
 struct Agent(Child);
@@ -64,6 +72,16 @@ fn configure(harness: &Harness, quiet_timeout: &str) {
 /// Something happens at `log.jsonl`: its `number`th record.
 fn happen(harness: &Harness, number: u64) {
     harness.append("log.jsonl", &format!("{{\"n\": {number}}}\n"));
+}
+
+/// Has any read of the file `name` hang from now on, as one on a network disk that has gone
+/// away does: a pipe that nothing writes to takes its place.
+fn hang(harness: &Harness, name: &str) {
+    let pipe = harness.path("pipe");
+    let made = Command::new("mkfifo").arg(&pipe).status();
+
+    assert!(made.expect("running mkfifo").success());
+    std::fs::rename(&pipe, harness.path(name)).expect("putting the pipe in place");
 }
 
 /// Waits until `waiting` holds the lock and has started its sources.
@@ -397,7 +415,7 @@ fn a_wait_ends_with_its_agent() {
         agent.end();
         let finished = waiting.wait();
 
-        finished.assert_code(2);
+        finished.assert_code(4);
         assert_eq!(finished.stdout, "");
         assert!(
             finished.stderr.contains("--owner"),
@@ -477,7 +495,10 @@ fn a_changed_config_waits_for_a_round_with_events() {
         waiting.next_record();
 
         let alerts = harness.write("alerts.jsonl", "{\"n\": 3}\n");
-        edited["sources"] = serde_json::json!([config::file_from_start(&alerts)]);
+        edited["sources"] = serde_json::json!([
+            config::file_from_start(&harness.path("log.jsonl")),
+            config::file_from_start(&alerts),
+        ]);
         harness.configure(&edited);
         std::thread::sleep(Duration::from_millis(2500));
         happen(harness, 2);
@@ -486,6 +507,177 @@ fn a_changed_config_waits_for_a_round_with_events() {
 
         assert_read(&first, &[1, 2]);
         assert_read(&second, &[3]);
+    });
+}
+
+/// Configures a file source on each of `log.jsonl` and `alerts.jsonl`, from now, and returns the
+/// config's text up to the second.
+fn configure_two(harness: &Harness) -> String {
+    let sources = ["log.jsonl", "alerts.jsonl"].map(|name| config::file(&harness.write(name, "")));
+
+    let lines: Vec<String> = sources
+        .iter()
+        .map(|source| format!("- {source}\n"))
+        .collect();
+
+    let half = format!(
+        "quiet_timeout: {}\nlinger: {}\nsources:\n{}",
+        config::AWAKE,
+        config::LINGER,
+        lines[0]
+    );
+
+    harness.write(CONFIG, &format!("{half}{}", lines[1]));
+
+    half
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn a_config_written_in_two_goes_loses_no_event() {
+    Harness::test(|harness| {
+        let half = configure_two(harness);
+        let whole = std::fs::read_to_string(harness.path(CONFIG)).expect("reading the config");
+        let waiting = start_wait(harness, &[]);
+
+        harness.write(CONFIG, &half);
+        std::thread::sleep(SETTLED_FOR);
+        harness.append("alerts.jsonl", "{\"n\": 1}\n");
+        harness.write(CONFIG, &whole);
+
+        // Without the first, this ends the wait.
+        std::thread::sleep(SETTLED_FOR);
+        happen(harness, 2);
+
+        assert_eq!(numbers(&waiting.wait().records())[0], Some(1));
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn a_source_removed_and_soon_added_again_loses_no_event() {
+    Harness::test(|harness| {
+        configure_two(harness);
+        let key = harness.file_key("alerts.jsonl");
+        let alerts = harness.path("alerts.jsonl").display().to_string();
+        let waiting = start_wait(harness, &[]);
+
+        let removed = harness.run(&["remove", "--config", CONFIG, &key]);
+        std::thread::sleep(SETTLED_FOR);
+        harness.append("alerts.jsonl", "{\"n\": 1}\n");
+        let added = harness.run(&["add", "--config", CONFIG, "file", &alerts]);
+
+        // Without the first, this ends the wait.
+        std::thread::sleep(SETTLED_FOR);
+        happen(harness, 2);
+
+        removed.assert_code(0);
+        added.assert_code(0);
+        assert_eq!(numbers(&waiting.wait().records())[0], Some(1));
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn a_config_that_hangs_ends_a_wait_and_holds_nothing_up_until_then() {
+    Harness::test(|harness| {
+        configure(harness, config::ASLEEP);
+        let good = harness.yaml(CONFIG);
+        let mut agent = Agent::start();
+        let owner = agent.pid();
+
+        // Starts a wait and has its config hang.
+        let start = || {
+            harness.configure(&good);
+            let waiting = start_wait(harness, &["--owner", &owner, "--ack", "last"]);
+            hang(harness, CONFIG);
+            std::thread::sleep(Duration::from_millis(1500));
+
+            waiting
+        };
+
+        let waiting = start();
+        happen(harness, 1);
+        assert_read(&waiting.wait(), &[1]);
+
+        let waiting = start();
+        waiting.signal(Signal::SIGTERM);
+        waiting.wait().assert_code(143);
+
+        let waiting = start();
+        let hanging = std::time::Instant::now();
+        let finished = waiting.wait();
+        finished.assert_code(2);
+        assert!(hanging.elapsed() < 2 * BROKEN_FOR);
+        assert!(
+            finished.stderr.contains("bad config watch.yaml"),
+            "{}",
+            finished.stderr
+        );
+
+        let waiting = start();
+        agent.end();
+        waiting.wait().assert_code(4);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn a_wait_can_be_stopped_as_it_starts_on_a_config_that_hangs() {
+    Harness::test(|harness| {
+        configure(harness, config::AWAKE);
+        hang(harness, CONFIG);
+
+        for (signal, status) in [(Signal::SIGTERM, 143), (Signal::SIGINT, 130)] {
+            let waiting = harness.start_wait(&[]);
+            std::thread::sleep(Duration::from_secs(1));
+            waiting.signal(signal);
+            let finished = waiting.wait();
+
+            finished.assert_code(status);
+            assert!(finished.elapsed < BROKEN_FOR);
+        }
+
+        let finished = harness.wait(&[]);
+
+        finished.assert_code(2);
+        assert!(finished.elapsed >= BROKEN_FOR);
+        assert!(finished.elapsed < 2 * BROKEN_FOR);
+        assert!(
+            finished.stderr.contains("bad config watch.yaml"),
+            "{}",
+            finished.stderr
+        );
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn a_state_file_that_hangs_holds_no_wait_up_for_long() {
+    Harness::test(|harness| {
+        configure(harness, config::AWAKE);
+        hang(harness, STATE);
+
+        let start = || {
+            let waiting = harness.start_wait(&[]);
+            let pid = format!(" {}\n", waiting.pid());
+            process::wait_for("the wait to take the lock", || {
+                harness.sidecar().contains(&pid)
+            });
+
+            (waiting, std::time::Instant::now())
+        };
+
+        let (waiting, told) = start();
+        waiting.signal(Signal::SIGTERM);
+        waiting.wait().assert_code(143);
+        assert!(told.elapsed() < ENDS_WITHIN);
+
+        // The config is on the same disk.
+        let (waiting, told) = start();
+        hang(harness, CONFIG);
+        waiting.wait().assert_code(2);
+        assert!(told.elapsed() < 2 * BROKEN_FOR + ENDS_WITHIN);
     });
 }
 

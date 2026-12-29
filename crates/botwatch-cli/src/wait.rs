@@ -2,15 +2,17 @@
 //! caller something to read, holding the state file's lock throughout. As a round goes on, it
 //! looks out for a changed config, for its owner's end, and for a signal.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 use std::time::SystemTime;
 
 use anyhow::Context;
-use anyhow::bail;
+use anyhow::anyhow;
 use botwatch::config;
 use botwatch::config::Config;
 use botwatch::engine;
@@ -28,6 +30,7 @@ use botwatch::wait::Wait;
 use botwatch::writer::Writer;
 use tokio::signal::unix::Signal;
 use tokio::signal::unix::SignalKind;
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio::time::Interval;
 use tokio::time::MissedTickBehavior;
@@ -35,15 +38,30 @@ use tokio_util::sync::CancellationToken;
 
 use crate::run;
 use crate::types;
+use crate::types::Typed;
 
 /// The exit status for another wait having the watch set, before this one or since.
 const BUSY: i32 = 3;
+
+/// The exit status for the end of the process that the wait was for. It has one of its own,
+/// since the agent may have been given another process, which is then to wait again.
+const ORPHANED: i32 = 4;
 
 /// How often a wait looks at its config, its owner and the clock.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 /// How long the config may be unreadable before that ends the wait.
 const BROKEN_FOR: Duration = Duration::from_secs(5);
+
+/// How long the config must have stood as it is before it counts, if it takes away something
+/// that the round watches. The next round drops its place there, so that it's lost if the file
+/// was only half written, or if the source is about to be added again.
+const GONE_FOR: Duration = Duration::from_secs(30);
+
+/// How long a round may take to end, once it has to, before the wait ends without it, since the
+/// disk that its state file is on can hang. That's more than it takes to stop its commands and
+/// hand back its messages, and less than the next wait waits for the lock.
+const ENDS_WITHIN: Duration = Duration::from_secs(9);
 
 /// Up to where a wait acknowledges.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -70,8 +88,9 @@ impl FromStr for Ack {
 }
 
 /// Wait until there is something to read, however long that takes, write it to stdout as JSON
-/// lines, and exit. A change to the config takes effect at once. If the same agent is waiting
-/// already, exit with status 3.
+/// lines, and exit. A change to the config takes effect within seconds. Exit with status 3 if
+/// the same agent is waiting already, or another has taken over, and with 4 once the agent has
+/// ended.
 #[derive(clap::Args, Debug)]
 pub struct WaitArgs {
     /// A YAML (or JSON) file naming the sources to watch.
@@ -140,18 +159,22 @@ impl Signals {
 impl End {
     /// The exit status of the wait at `state` that ended so, having said why, unless that's
     /// a signal.
-    fn conclude(self, state: &Path) -> anyhow::Result<i32> {
+    fn conclude(self, state: &Path) -> i32 {
         match self {
-            Self::Signal(status) => Ok(status),
+            Self::Signal(status) => status,
             Self::TakenOver => {
                 eprintln!("botwatch: another wait has taken over {}", state.display());
 
-                Ok(BUSY)
+                BUSY
             }
-            Self::Orphaned(owner) => bail!(
-                "stopped waiting, as {owner}, which this wait was for, has ended; if that \
-                 wasn't the agent, name it with --owner"
-            ),
+            Self::Orphaned(owner) => {
+                eprintln!(
+                    "botwatch: stopped waiting, as {owner}, which this wait was for, has ended; \
+                     if that wasn't the agent, name it with --owner"
+                );
+
+                ORPHANED
+            }
         }
     }
 }
@@ -226,106 +249,241 @@ fn load(path: &Path, text: &str) -> anyhow::Result<(Registry, Config)> {
     Ok((registry, config))
 }
 
-/// The config file, and what has become of it since the round began.
+/// Reads the config file off the event loop, one read at a time, since its disk can hang.
+struct Reader {
+    path: PathBuf,
+
+    /// The read under way, if one is, and since when.
+    reading: Option<(Instant, JoinHandle<anyhow::Result<String>>)>,
+}
+
+impl Reader {
+    fn new(path: &Path) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            reading: None,
+        }
+    }
+
+    /// Starts a read, `now`, unless one is under way.
+    fn start(&mut self, now: Instant) {
+        let path = &self.path;
+
+        self.reading.get_or_insert_with(|| {
+            let path = path.clone();
+
+            (now, tokio::task::spawn_blocking(move || read(&path)))
+        });
+    }
+
+    /// Since when a read has been under way, if one is.
+    fn since(&self) -> Option<Instant> {
+        self.reading.as_ref().map(|(since, _reading)| *since)
+    }
+
+    /// What the read under way finds once it's done. Without one, this waits forever.
+    async fn finish(&mut self) -> anyhow::Result<String> {
+        match &mut self.reading {
+            Some((_since, reading)) => {
+                let text = reading.await;
+                self.reading = None;
+
+                text?
+            }
+            None => std::future::pending().await,
+        }
+    }
+}
+
+/// Why the config at `path` counts as one that can't be read, while a read of it hangs.
+fn hangs(path: &Path) -> anyhow::Error {
+    let error = anyhow!("no answer from its disk after {}s", BROKEN_FOR.as_secs());
+
+    error.context(format!("bad config {}", path.display()))
+}
+
+/// What a config that loads holds.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Contents {
+    text: String,
+
+    /// Where it has a run keep its place: in each source, by its key, and with `true`, in the
+    /// threads that the source finds too.
+    places: BTreeSet<(String, bool)>,
+}
+
+impl Contents {
+    /// What `text` holds, which is the config at `path`, unless it doesn't load.
+    fn of(path: &Path, text: String) -> anyhow::Result<Self> {
+        let (_registry, config) = load(path, &text)?;
+        let mut places = BTreeSet::new();
+
+        for source in config.sources() {
+            let source = Typed::running(source, &config)?;
+
+            places.insert((source.key(), false));
+            places.extend(source.finds_threads().then(|| (source.key(), true)));
+        }
+
+        Ok(Self { text, places })
+    }
+}
+
+/// What the config file has become since the round began.
+#[derive(Clone, Debug)]
+struct Change {
+    contents: Contents,
+
+    /// When a look first found that.
+    since: Instant,
+}
+
+/// The config file, as the looks at it have found it.
 struct ConfigFile {
     path: PathBuf,
 
-    /// What it held when the round began.
-    text: String,
+    /// What the round goes by.
+    contents: Contents,
 
-    /// What it held at the last look, if that's something else, and loads.
-    changed: Option<String>,
+    /// What the last look found, if that's something else, and loads.
+    changed: Option<Change>,
 
     /// Since when it hasn't been a config that loads.
     broken_since: Option<Instant>,
 
-    /// When a round last ended for a change to it.
-    turned_at: Option<Instant>,
+    /// When a change may count again without coming early, once one has.
+    due_at: Option<Instant>,
 
     /// What the next round is to go by, or why there can't be one, once it's certain that the
     /// file has changed.
-    next: Option<anyhow::Result<String>>,
+    next: Option<anyhow::Result<Contents>>,
 }
 
 impl ConfigFile {
-    /// The file at `path`, which must load.
-    fn open(path: &Path) -> anyhow::Result<Self> {
-        let text = read(path)?;
-        load(path, &text)?;
-
+    /// The file at `path`, which holds `text`, and must load.
+    fn new(path: &Path, text: String) -> anyhow::Result<Self> {
         Ok(Self {
             path: path.to_path_buf(),
-            text,
+            contents: Contents::of(path, text)?,
             changed: None,
             broken_since: None,
-            turned_at: None,
+            due_at: None,
             next: None,
         })
     }
 
     fn load(&self) -> anyhow::Result<(Registry, Config)> {
-        load(&self.path, &self.text)
+        load(&self.path, &self.contents.text)
     }
 
-    /// What it holds now, if that's changed, once it loads.
-    fn read_change(&self) -> anyhow::Result<Option<String>> {
-        let text = read(&self.path)?;
-        let is_changed = text != self.text;
+    /// What has become of it, if a look finds `text`, `now`: nothing, if that's what the round
+    /// goes by. It fails if that doesn't load.
+    fn find_change(&self, text: String, now: Instant) -> anyhow::Result<Option<Change>> {
+        let known = self
+            .changed
+            .as_ref()
+            .filter(|change| change.contents.text == text);
 
-        if is_changed {
-            load(&self.path, &text)?;
-        }
+        let change = match known {
+            Some(change) => Some(change.clone()),
+            None if text == self.contents.text => None,
+            None => Some(Change {
+                contents: Contents::of(&self.path, text)?,
+                since: now,
+            }),
+        };
 
-        Ok(is_changed.then_some(text))
+        Ok(change)
     }
 
-    /// Looks at it, `now`, and returns whether the round is to end for what it has become. A
-    /// change counts once two looks have found the same, since one could find a file half
-    /// written that loads all the same, with sources missing, which would then lose their
-    /// place. And it counts only once [`CUTS_APART`] has passed since the last that did. A file
-    /// that doesn't load counts once it hasn't for [`BROKEN_FOR`].
-    fn look(&mut self, now: Instant) -> bool {
-        match self.read_change() {
-            Ok(changed) => {
-                let is_time = self
-                    .turned_at
-                    .is_none_or(|turned_at| now - turned_at >= CUTS_APART);
+    /// Whether `change`, found `now`, is to end the round. It counts once two looks have found
+    /// it, since one could find a file half written that loads all the same. If it takes a
+    /// place away, it has to have stood for [`GONE_FOR`]. And changes count [`CUTS_APART`], but
+    /// for one that may come early.
+    fn has_settled(&self, change: &Change, now: Instant) -> bool {
+        let is_found_again = self
+            .changed
+            .as_ref()
+            .is_some_and(|last| last.contents == change.contents);
 
-                self.next = changed
-                    .clone()
-                    .filter(|_text| changed == self.changed && is_time)
-                    .map(Ok);
-                self.changed = changed;
+        let is_complete = self.contents.places.is_subset(&change.contents.places)
+            || now - change.since >= GONE_FOR;
+
+        let is_time = self.due_at.is_none_or(|due| due - now <= CUTS_APART);
+
+        is_found_again && is_complete && is_time
+    }
+
+    /// Notes that it can't be read or doesn't load, `now`, because of `error`, and hasn't since
+    /// `since`, or since before that. That ends the round after [`BROKEN_FOR`].
+    fn fail(&mut self, error: anyhow::Error, since: Instant, now: Instant) {
+        let since = *self.broken_since.get_or_insert(since);
+
+        self.next = (now - since >= BROKEN_FOR).then_some(Err(error));
+    }
+
+    /// Takes in what a look has found, `now`.
+    fn take(&mut self, text: anyhow::Result<String>, now: Instant) {
+        match text.and_then(|text| self.find_change(text, now)) {
+            Ok(change) => {
+                self.next = change
+                    .as_ref()
+                    .filter(|change| self.has_settled(change, now))
+                    .map(|change| Ok(change.contents.clone()));
+
+                self.changed = change;
                 self.broken_since = None;
             }
             Err(error) => {
-                let since = *self.broken_since.get_or_insert(now);
-
-                self.next = (now - since >= BROKEN_FOR).then_some(Err(error));
                 self.changed = None;
+                self.fail(error, now, now);
             }
         }
+    }
 
+    /// Whether the round is to end for what it has become.
+    fn has_next(&self) -> bool {
         self.next.is_some()
+    }
+
+    /// Whether the round is to end since it can't be read or doesn't load.
+    fn has_failed(&self) -> bool {
+        matches!(self.next, Some(Err(_)))
     }
 
     /// Goes on, `now`, to what the next round is to go by, unless there can't be one.
     fn turn(&mut self, now: Instant) -> anyhow::Result<()> {
         if let Some(next) = self.next.take() {
-            self.text = next?;
+            self.contents = next?;
             self.changed = None;
-            self.turned_at = Some(now);
+            self.due_at = Some(self.due_at.map_or(now, |due| due.max(now)) + CUTS_APART);
         }
 
         Ok(())
     }
 }
 
+/// Clears the sidecar of `lock`, off the event loop, as its wait is told to end.
+fn disown(lock: &Arc<Lock>) {
+    let lock = Arc::clone(lock);
+
+    tokio::task::spawn_blocking(move || lock.disown());
+}
+
+/// Waits until `due`, or with none, forever.
+async fn sleep_until(due: Option<Instant>) {
+    match due {
+        Some(due) => tokio::time::sleep_until(due).await,
+        None => std::future::pending().await,
+    }
+}
+
 /// A wait that holds its state file's lock.
 struct Waiting {
     state: PathBuf,
-    lock: Lock,
+    lock: Arc<Lock>,
     signals: Signals,
+    reader: Reader,
     config_file: ConfigFile,
     ticker: Interval,
 
@@ -341,17 +499,7 @@ impl Waiting {
     /// if that kept the round from ending normally with something to read.
     async fn run_round(&mut self, ack: Option<Ack>) -> anyhow::Result<Option<End>> {
         let (registry, config) = self.config_file.load()?;
-
-        let (store, state) = StateStore::open(&self.state)
-            .with_context(|| format!("bad state file {}", self.state.display()))?;
-
         let owner = self.wait.owner.clone();
-
-        let state = match ack {
-            None => state,
-            Some(Ack::Seq(seq)) => run::acknowledge(state, seq),
-            Some(Ack::Last) => acknowledge_last(state, owner.as_ref()),
-        };
 
         let stop = CancellationToken::new();
         let cut = CancellationToken::new();
@@ -361,9 +509,22 @@ impl Waiting {
         let due = (self.clock)().checked_add(config.quiet_timeout());
 
         let config_path = self.config_file.path.clone();
+        let state_path = self.state.clone();
         let wait = &mut self.wait;
 
         let round = async {
+            let path = state_path.clone();
+
+            let (store, state) = tokio::task::spawn_blocking(move || StateStore::open(&path))
+                .await?
+                .with_context(|| format!("bad state file {}", state_path.display()))?;
+
+            let state = match ack {
+                None => state,
+                Some(Ack::Seq(seq)) => run::acknowledge(state, seq),
+                Some(Ack::Last) => acknowledge_last(state, owner.as_ref()),
+            };
+
             let run = run::plan(&registry, &config, &config_path, &state, true, &stop).await?;
             let writer = Writer::spawn(run::open_output()?);
             let outcome = engine::run_round(run, state, store, writer, stop.clone(), wait).await;
@@ -375,6 +536,7 @@ impl Waiting {
         tokio::pin!(round);
 
         let mut end = None;
+        let mut leave_at: Option<Instant> = None;
 
         let is_over = loop {
             tokio::select! {
@@ -382,26 +544,62 @@ impl Waiting {
 
                 ended = self.signals.next(), if end.is_none() => {
                     end = Some(ended);
-                    self.lock.disown();
+                    disown(&self.lock);
                     stop.cancel();
                 }
                 is_over = &mut round => break is_over?,
+                () = sleep_until(leave_at) => {
+                    // Its disk may hang for this too, and the lock is let go of all the same.
+                    std::mem::forget(Arc::clone(&self.lock));
+
+                    if end.is_none() {
+                        self.config_file.turn(Instant::now())?;
+                    }
+
+                    break false;
+                }
+                text = self.reader.finish() => {
+                    self.config_file.take(text, Instant::now());
+                }
                 _ = self.ticker.tick() => {
+                    let now = Instant::now();
                     let gone = owner.as_ref().filter(|owner| end.is_none() && owner.is_gone());
 
                     if let Some(gone) = gone {
                         end = Some(End::Orphaned(gone.clone()));
-                        self.lock.disown();
+                        disown(&self.lock);
                         stop.cancel();
                     }
 
-                    let is_due = due.is_some_and(|due| (self.clock)() >= due);
+                    if let Some(since) = self.reader.since() {
+                        self.config_file.fail(hangs(&config_path), since, now);
+                    }
 
-                    if self.config_file.look(Instant::now()) || is_due {
+                    self.reader.start(now);
+
+                    if due.is_some_and(|due| (self.clock)() >= due) {
                         cut.cancel();
                     }
                 }
             }
+
+            if self.config_file.has_next() {
+                cut.cancel();
+            }
+
+            // A round that has events lingers before it ends for its config, but not for a
+            // signal.
+            let ends_within = match (&end, self.config_file.has_failed()) {
+                (Some(_end), _) => Some(ENDS_WITHIN),
+                (None, true) => Some(config.linger() + ENDS_WITHIN),
+                (None, false) => None,
+            };
+
+            leave_at = ends_within.map(|within| {
+                let latest = Instant::now() + within;
+
+                leave_at.map_or(latest, |earlier| earlier.min(latest))
+            });
         };
 
         Ok(end.filter(|_end| !is_over))
@@ -416,7 +614,7 @@ impl Waiting {
             let end = self.run_round(ack.take()).await?;
 
             match end {
-                Some(end) => break end.conclude(&self.state),
+                Some(end) => break Ok(end.conclude(&self.state)),
                 None if self.wait.is_over() => break Ok(0),
                 None => self.config_file.turn(Instant::now())?,
             }
@@ -424,68 +622,84 @@ impl Waiting {
     }
 }
 
-/// Takes the lock on the state file at `path`, off the event loop, for a wait for `owner`,
-/// unless a signal ends this one first. Returns the lock, or the exit status to end with.
-async fn take_lock(
-    path: &Path,
-    owner: Option<&Process>,
-    replaces: bool,
-    signals: &mut Signals,
-) -> anyhow::Result<Result<Lock, i32>> {
-    let owned = path.to_path_buf();
-    let owner = owner.cloned();
+/// What a wait has once it's ready for its first round.
+struct Prepared {
+    reader: Reader,
+    config_file: ConfigFile,
+    owner: Option<Process>,
+    lock: Lock,
+}
 
-    let taking =
-        tokio::task::spawn_blocking(move || Lock::take_for_wait(&owned, owner.as_ref(), replaces));
+/// Reads the config and takes the lock on the state file, each off the event loop, for a wait
+/// with `args`. Returns the exit status to end with instead, if another wait has the lock.
+async fn prepare(args: &WaitArgs) -> anyhow::Result<Result<Prepared, i32>> {
+    let mut reader = Reader::new(&args.config);
+    reader.start(Instant::now());
 
-    let taken = tokio::select! {
-        end = signals.next() => Err(end),
-        taken = taking => Ok(taken?),
-    };
+    let text = tokio::time::timeout(BROKEN_FOR, reader.finish())
+        .await
+        .unwrap_or_else(|_elapsed| Err(hangs(&args.config)))?;
 
-    let lock = match taken {
-        Err(end) => Err(end.conclude(path)?),
-        Ok(Ok(lock)) => Ok(lock),
-        Ok(Err(waiting @ LockError::Waiting { .. })) => {
-            eprintln!("botwatch: {}: {waiting}", path.display());
+    let config_file = ConfigFile::new(&args.config, text)?;
+    let state = args.state.clone();
+    let pid = args.owner;
+    let replaces = args.replace;
 
-            Err(BUSY)
+    let taking = tokio::task::spawn_blocking(move || {
+        run::check_writable(&state)?;
+
+        let owner = find_owner(pid)?;
+        let taken = Lock::take_for_wait(&state, owner.as_ref(), replaces);
+
+        anyhow::Ok((owner, taken))
+    });
+
+    let (owner, taken) = taking.await??;
+
+    match taken {
+        Ok(lock) => Ok(Ok(Prepared {
+            reader,
+            config_file,
+            owner,
+            lock,
+        })),
+        Err(waiting @ LockError::Waiting { .. }) => {
+            eprintln!("botwatch: {}: {waiting}", args.state.display());
+
+            Ok(Err(BUSY))
         }
-        Ok(Err(error)) => {
-            return Err(error)
-                .with_context(|| format!("cannot lock the state file {}", path.display()));
-        }
-    };
-
-    Ok(lock)
+        Err(error) => Err(error)
+            .with_context(|| format!("cannot lock the state file {}", args.state.display())),
+    }
 }
 
 /// Runs `botwatch wait`, returning its exit status: 0 with something to read, 3 if another
-/// wait has the watch set, or the status of the signal that ended it.
+/// wait has the watch set, 4 if its owner has ended, or the status of the signal that ended it.
 pub async fn wait(args: WaitArgs) -> anyhow::Result<i32> {
-    let config_file = ConfigFile::open(&args.config)?;
-    run::check_writable(&args.state)?;
-
-    let owner = find_owner(args.owner)?;
-
     // The lock says that it's a wait's, so it's asked to hand over from then on.
     let mut signals = Signals::handle()?;
 
-    let lock = take_lock(&args.state, owner.as_ref(), args.replace, &mut signals).await?;
+    let prepared = tokio::select! {
+        biased;
+
+        end = signals.next() => Err(end.conclude(&args.state)),
+        prepared = prepare(&args) => prepared?,
+    };
 
     let mut ticker = tokio::time::interval(LOOK_EVERY);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
-    match lock {
+    match prepared {
         Err(status) => Ok(status),
-        Ok(lock) => {
+        Ok(prepared) => {
             let waiting = Waiting {
                 state: args.state,
-                lock,
+                lock: Arc::new(prepared.lock),
                 signals,
-                config_file,
+                reader: prepared.reader,
+                config_file: prepared.config_file,
                 ticker,
-                wait: Wait::new(owner),
+                wait: Wait::new(prepared.owner),
                 clock: Box::new(SystemTime::now),
             };
 
@@ -506,101 +720,137 @@ mod tests {
     const LONGER: &str = "sources:\n- type: file\n  path: /home/me/inbox.jsonl\n\
                           - type: file\n  path: /home/me/alerts.jsonl\n";
 
-    /// A config file in a directory of its own, open, and when it was.
-    fn open_config() -> (tempfile::TempDir, ConfigFile, Instant) {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("watch.yaml");
-        std::fs::write(&path, CONFIG).unwrap();
+    /// A config that holds `text`, as a wait goes by it, and when it began to.
+    fn open_config(text: &str) -> (ConfigFile, Instant) {
+        let file = ConfigFile::new(Path::new("watch.yaml"), text.to_owned()).unwrap();
 
-        let file = ConfigFile::open(&path).unwrap();
-
-        (directory, file, Instant::now())
+        (file, Instant::now())
     }
 
-    #[tokio::test]
-    async fn look_takes_a_change_once_two_looks_find_the_same() {
-        let (_directory, mut file, now) = open_config();
+    /// Has `file` hold each text by the second given with it, after `now`, and returns the
+    /// second at which a look each second first finds that the round is to end, if one does
+    /// within two minutes.
+    fn find_turn(file: &mut ConfigFile, now: Instant, texts: &[(u64, &str)]) -> Option<u64> {
+        (0..120).find(|second| {
+            let written = texts.iter().rev().find(|(since, _text)| since <= second);
 
-        let unchanged = file.look(now);
-        std::fs::write(&file.path, CONFIG.replace("inbox", "half")).unwrap();
-        let half = file.look(now);
-        std::fs::write(&file.path, LONGER).unwrap();
-        let first = file.look(now);
-        let second = file.look(now);
+            if let Some((_since, text)) = written {
+                file.take(Ok((*text).to_owned()), now + Duration::from_secs(*second));
+            }
+
+            file.has_next()
+        })
+    }
+
+    #[test]
+    fn take_goes_by_a_change_once_two_looks_find_the_same() {
+        let (mut file, now) = open_config(CONFIG);
+        let half = &LONGER[..LONGER.len() - 10];
+
+        let turned = find_turn(&mut file, now, &[(0, CONFIG), (3, half), (4, LONGER)]);
         file.turn(now).unwrap();
-        let after = file.look(now);
+        let after = find_turn(&mut file, now, &[(0, LONGER)]);
 
-        assert_eq!(
-            [unchanged, half, first, second, after],
-            [false, false, false, true, false]
-        );
-        assert_eq!(file.text, LONGER);
+        assert_eq!(turned, Some(5));
+        assert_eq!(file.contents.text, LONGER);
+        assert_eq!(after, None);
     }
 
-    #[tokio::test]
-    async fn look_holds_a_change_back_until_a_while_after_the_last() {
-        let (_directory, mut file, now) = open_config();
-        let soon = now + CUTS_APART / 2;
+    /// How many seconds after it's found each change to a config of a channel counts.
+    #[test]
+    fn take_goes_by_a_change_that_takes_something_away_only_after_half_a_minute() {
+        let channel = "tokens:\n  slack: [print-token]\n\
+                       sources:\n- type: slack\n  conversation: C0123456789\n";
+        let following = format!("{channel}  follow_threads: {{}}\n");
+        let discovering = format!("{channel}  discover_threads: true\n");
+        let by_default = format!("defaults:\n  slack:\n    discover_threads: true\n{channel}");
+        let slower = format!("{channel}  poll_interval: 1m\n");
+        let other = channel.replace("C0123456789", "C0246813579");
+        let both = format!("{channel}- type: slack\n  conversation: C0246813579\n");
 
-        std::fs::write(&file.path, LONGER).unwrap();
-        file.look(now);
-        file.look(now);
+        let changes = [
+            (channel, both.as_str(), 1),
+            (channel, &slower, 1),
+            (channel, &following, 1),
+            (&following, &discovering, 1),
+            (&following, &by_default, 1),
+            (channel, &other, 30),
+            (&both, channel, 30),
+            (&following, channel, 30),
+            (&by_default, channel, 30),
+        ];
+
+        for (old, new, expected) in changes {
+            let (mut file, now) = open_config(old);
+
+            let turned = find_turn(&mut file, now, &[(0, new)]);
+
+            assert_eq!(turned, Some(expected), "from {old} to {new}");
+        }
+    }
+
+    #[test]
+    fn take_leaves_a_source_alone_that_is_back_within_half_a_minute() {
+        let (mut file, now) = open_config(LONGER);
+        let back = format!("{LONGER}  poll_interval: 1m\n");
+
+        let undone = find_turn(&mut file, now, &[(0, CONFIG), (29, LONGER)]);
+        let changed = find_turn(&mut file, now, &[(0, CONFIG), (29, &back)]);
         file.turn(now).unwrap();
-        std::fs::write(&file.path, CONFIG).unwrap();
-        let too_soon = [soon, soon, soon].map(|at| file.look(at));
-        let in_time = file.look(now + CUTS_APART);
-        file.turn(now + CUTS_APART).unwrap();
 
-        assert_eq!(too_soon, [false; 3]);
-        assert!(in_time);
-        assert_eq!(file.text, CONFIG);
+        // Each further change is a new one, with half a minute of its own.
+        let kept = format!("{CONFIG}  poll_interval: 1m\n");
+        let gone = find_turn(&mut file, now, &[(0, CONFIG), (20, &kept)]);
+
+        assert_eq!(undone, None);
+        assert_eq!(changed, Some(30));
+        assert_eq!(gone, Some(50));
     }
 
-    #[tokio::test]
-    async fn look_forgets_a_change_that_is_undone() {
-        let (_directory, mut file, now) = open_config();
+    #[test]
+    fn take_goes_by_two_changes_at_once_and_then_by_one_each_half_minute() {
+        let (mut file, now) = open_config(CONFIG);
+        let mut at = now;
 
-        std::fs::write(&file.path, LONGER).unwrap();
-        file.look(now);
-        std::fs::write(&file.path, CONFIG).unwrap();
-        let undone = file.look(now);
-        file.turn(now).unwrap();
+        let turned: Vec<u64> = (1..=5)
+            .map(|minutes| {
+                // It's left alone for a while before the last.
+                at += Duration::from_secs(if minutes == 5 { 200 } else { 0 });
 
-        assert!(!undone);
-        assert_eq!(file.text, CONFIG);
+                let changed = format!("{CONFIG}  poll_interval: {minutes}m\n");
+                let seconds = find_turn(&mut file, at, &[(0, &changed)]).unwrap();
+
+                at += Duration::from_secs(seconds);
+                file.turn(at).unwrap();
+
+                (at - now).as_secs()
+            })
+            .collect();
+
+        assert_eq!(turned, [1, 2, 31, 61, 262]);
     }
 
-    #[tokio::test]
-    async fn look_gives_a_broken_config_a_few_seconds() {
-        let (_directory, mut file, now) = open_config();
-        let broken = ["sources: [", "sources:\n- type: fil\n"];
+    #[test]
+    fn take_gives_a_broken_config_a_few_seconds() {
+        for broken in ["sources: [", "sources:\n- type: fil\n"] {
+            let (mut file, now) = open_config(CONFIG);
 
-        for text in broken {
-            std::fs::write(&file.path, text).unwrap();
-            let first = file.look(now);
-            let in_time = file.look(now + BROKEN_FOR / 2);
-            std::fs::write(&file.path, CONFIG).unwrap();
-            let mended = file.look(now + BROKEN_FOR);
-            std::fs::remove_file(&file.path).unwrap();
-            let missing = file.look(now + BROKEN_FOR);
-            let at_last = file.look(now + 2 * BROKEN_FOR);
+            let mended = find_turn(&mut file, now, &[(0, broken), (4, CONFIG)]);
+            let failed = find_turn(&mut file, now, &[(0, broken)]);
             let turned = file.turn(now);
 
-            assert_eq!(
-                [first, in_time, mended, missing, at_last],
-                [false, false, false, false, true],
-                "{text}"
-            );
-            assert!(turned.is_err(), "{text}");
-
-            std::fs::write(&file.path, CONFIG).unwrap();
-            file.look(now);
+            assert_eq!(mended, None, "{broken}");
+            assert_eq!(failed, Some(BROKEN_FOR.as_secs()), "{broken}");
+            assert!(turned.is_err(), "{broken}");
         }
     }
 
     #[tokio::test]
     async fn run_round_ends_once_the_machine_has_slept_through_its_quiet_timeout() {
-        let (directory, config_file, _now) = open_config();
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("watch.yaml");
+        std::fs::write(&config, CONFIG).unwrap();
+
         let state = directory.path().join("state.yaml");
         let began = std::time::Instant::now();
 
@@ -616,10 +866,11 @@ mod tests {
         };
 
         let mut waiting = Waiting {
-            lock: Lock::take_for_wait(&state, None, false).unwrap(),
+            lock: Arc::new(Lock::take_for_wait(&state, None, false).unwrap()),
             state,
             signals: Signals::handle().unwrap(),
-            config_file,
+            reader: Reader::new(&config),
+            config_file: ConfigFile::new(&config, CONFIG.to_owned()).unwrap(),
             ticker: tokio::time::interval(Duration::from_millis(50)),
             wait: Wait::new(None),
             clock: Box::new(clock),

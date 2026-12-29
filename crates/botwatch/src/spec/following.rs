@@ -1328,19 +1328,20 @@ async fn run_repeats_an_outage_of_a_channels_threads_that_was_never_acknowledged
 /// How botwatch runs again and again.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Rounds {
-    /// As plain runs, in a caller's loop.
-    Plain,
+    /// As plain runs, in a caller's loop, each of which lasts so long.
+    Plain(Duration),
 
-    /// As rounds of a wait.
-    Whole,
+    /// As rounds of a wait, each of which lasts so long.
+    Whole(Duration),
 
-    /// As rounds of a wait, each cut short.
-    Cut,
+    /// As rounds of a wait, cut short as often as a changed config may cut them, every other
+    /// one after so long.
+    Cut(Duration),
 }
 
 /// How many calls Slack gets in an hour from a caller that follows ten quiet threads, which
-/// have left the channel's page, with nothing to read. Each run, or round, lasts for `each`.
-async fn count_calls(rounds: Rounds, each: Duration) -> usize {
+/// have left the channel's page, with nothing to read.
+async fn count_calls(rounds: Rounds) -> usize {
     let mut backlog = Backlog::new(10, true);
     let mut wait = Wait::new(None);
 
@@ -1364,16 +1365,24 @@ async fn count_calls(rounds: Rounds, each: Duration) -> usize {
     backlog.channel.slack.take_calls();
     let begun = Instant::now();
 
-    while begun.elapsed() < 60 * MINUTE {
-        let is_cut = rounds == Rounds::Cut;
+    for number in 1.. {
+        if begun.elapsed() >= 60 * MINUTE {
+            break;
+        }
+
+        let (quiet_timeout, cut_after) = match rounds {
+            Rounds::Plain(each) | Rounds::Whole(each) => (each, None),
+            Rounds::Cut(after) if number % 2 == 1 => (60 * MINUTE, Some(after)),
+            Rounds::Cut(after) => (60 * MINUTE, Some(2 * CUTS_APART - after)),
+        };
 
         let call = Call {
-            quiet_timeout: if is_cut { 60 * MINUTE } else { each },
+            quiet_timeout,
             ..Call::default()
         };
 
-        let round = (rounds != Rounds::Plain).then_some(&mut wait);
-        let left = run_cut(&mut backlog, call, round, is_cut.then_some(each)).await;
+        let round = (!matches!(rounds, Rounds::Plain(_))).then_some(&mut wait);
+        let left = run_cut(&mut backlog, call, round, cut_after).await;
 
         assert_eq!(left.records.len(), 0);
     }
@@ -1414,23 +1423,22 @@ async fn run_cut(
 
 #[tokio::test(start_paused = true)]
 async fn run_round_calls_slack_as_often_as_a_run_does_and_at_most_twice_if_cut_again_and_again() {
-    let one_run = count_calls(Rounds::Plain, 60 * MINUTE).await;
+    let one_run = count_calls(Rounds::Plain(60 * MINUTE)).await;
 
     for each in [MINUTE / 2, 5 * MINUTE, 20 * MINUTE] {
-        let plain = count_calls(Rounds::Plain, each).await;
-        let whole = count_calls(Rounds::Whole, each).await;
+        let plain = count_calls(Rounds::Plain(each)).await;
+        let whole = count_calls(Rounds::Whole(each)).await;
 
         assert_eq!(whole, plain, "each lasts {each:?}");
     }
 
-    // As often as a changed config may cut one, and less often, past a second and third poll.
-    for later in [0, 1, 6, 15, 36] {
-        let each = CUTS_APART + Duration::from_secs(later);
-        let cut = count_calls(Rounds::Cut, each).await;
+    // From one right after the other to evenly apart, and past a second poll.
+    for seconds in [1, 10, 20, 30, 31, 45] {
+        let cut = count_calls(Rounds::Cut(Duration::from_secs(seconds))).await;
 
         assert!(
             cut <= one_run * 2,
-            "{cut} calls if cut after {each:?}, and {one_run} by one run"
+            "{cut} calls if cut after {seconds}s, and {one_run} by one run"
         );
     }
 }

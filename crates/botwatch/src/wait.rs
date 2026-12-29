@@ -12,11 +12,12 @@ use crate::record;
 use crate::record::Record;
 use crate::state::Waited;
 
-/// How long after a changed config has cut a round short the next may, at the soonest. Each
-/// round reads every source as it starts, so a config that keeps changing would otherwise have
-/// Slack called far more often than one run calls it. This is nearly the 30s between a run's
-/// polls of a quiet conversation, so that at the very worst, it's called twice as often.
-pub const CUTS_APART: Duration = Duration::from_secs(25);
+/// How far apart, on average, a changed config may cut rounds short. One may come early, so that
+/// a file that was read half written is soon read whole. Each round reads every source as it
+/// starts, so a config that keeps changing would otherwise have Slack called far more often
+/// than one run calls it. A run polls a quiet conversation this often, so that way, it's called
+/// no more than twice as often.
+pub const CUTS_APART: Duration = Duration::from_secs(30);
 
 /// A wait, as its rounds see it.
 #[derive(Clone, Debug, Default)]
