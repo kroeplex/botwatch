@@ -1,5 +1,5 @@
-//! The IAM policy client, on the shared HTTP client: transient failures are retried without
-//! limit, and an authentication failure, a 401, missing credentials or a rejected refresh,
+//! The IAM policy client, on the shared HTTP client: transient failures are retried within a
+//! budget, and an authentication failure, a 401, missing credentials or a rejected refresh,
 //! is tried again, refreshing after a 401, until the third in a row.
 
 use std::sync::Arc;
@@ -21,9 +21,11 @@ use crate::gcp_iam::api::IamError;
 use crate::gcp_iam::api::Policy;
 use crate::gcp_iam::api::PolicyRequest;
 use crate::http;
+use crate::http::Budget;
 use crate::http::HttpError;
 use crate::http::Response;
 use crate::http::Retry;
+use crate::network::Reach;
 use crate::source;
 
 /// How long a call may take to connect, and to answer.
@@ -47,21 +49,64 @@ impl Retry for IamRetry {
 /// couldn't be authorized.
 type Authorized = Result<Response, CredentialsError>;
 
-/// An authentication failure, if `authorized` is one: why, the status if the API answered,
-/// and whether it counts towards the third in a row, as all but an unreachable refresh do.
-fn auth_failure(authorized: &Authorized) -> Option<(String, Option<u16>, bool)> {
+/// Why a call wasn't authorized.
+enum AuthFailure {
+    /// The API rejected the credentials, with a 401.
+    Rejected,
+
+    /// There were none, or their refresh was rejected.
+    Missing,
+
+    /// They couldn't be refreshed, having got as far as this on the network.
+    Unreachable(Reach),
+}
+
+/// An authentication failure, if `authorized` is one, and what it says.
+fn auth_failure(authorized: &Authorized) -> Option<(AuthFailure, String)> {
     match authorized {
-        Ok(response) if response.status == StatusCode::UNAUTHORIZED => Some((
-            gcp::describe(response),
-            Some(response.status.as_u16()),
-            true,
-        )),
+        Ok(response) if response.status == StatusCode::UNAUTHORIZED => {
+            Some((AuthFailure::Rejected, gcp::describe(response)))
+        }
         Ok(_response) => None,
-        Err(error) => Some((
-            error.to_string(),
-            None,
-            !matches!(error, CredentialsError::Unreachable(_)),
-        )),
+        Err(error @ CredentialsError::Unreachable { reach, .. }) => {
+            Some((AuthFailure::Unreachable(*reach), error.to_string()))
+        }
+        Err(error) => Some((AuthFailure::Missing, error.to_string())),
+    }
+}
+
+/// How often a call has failed to be authorized: in a row, and for a refresh that couldn't be
+/// reached, in all, which the call's budget limits.
+#[derive(Default)]
+struct AuthFailures {
+    count: u32,
+    unreachable: u32,
+}
+
+impl AuthFailures {
+    /// Counts `failure`, which `message` describes, failing once there have been too many.
+    fn count(&mut self, failure: &AuthFailure, message: &str) -> Result<(), IamError> {
+        match failure {
+            AuthFailure::Unreachable(_) => self.unreachable += 1,
+            AuthFailure::Rejected | AuthFailure::Missing => self.count += 1,
+        }
+
+        match failure {
+            AuthFailure::Unreachable(reach) if self.unreachable > http::MAX_RETRIES => {
+                Err(IamError::Unavailable {
+                    message: format!("{message}, after {} retries", http::MAX_RETRIES),
+                    reach: *reach,
+                })
+            }
+            AuthFailure::Rejected if self.count == MAX_AUTH_FAILURES => Err(IamError::Status {
+                status: StatusCode::UNAUTHORIZED.as_u16(),
+                message: message.to_owned(),
+            }),
+            AuthFailure::Missing if self.count == MAX_AUTH_FAILURES => {
+                Err(IamError::Credentials(message.to_owned()))
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -72,29 +117,32 @@ pub struct IamClient {
     storage_url: String,
     authorizer: Arc<dyn Authorizer>,
 
-    /// The wait before trying an authentication failure again, doubling each time.
-    first_backoff: Duration,
+    /// What a call may spend on retrying the API failing. An authentication failure is tried
+    /// again after the same waits.
+    budget: Budget,
 }
 
 impl IamClient {
     /// A client authorized by `authorizer`, reading projects through Resource Manager at
-    /// `resource_manager_url` and buckets through Cloud Storage at `storage_url`.
+    /// `resource_manager_url` and buckets through Cloud Storage at `storage_url`, each call
+    /// retrying the API failing within `budget`.
     pub fn new(
         authorizer: Arc<dyn Authorizer>,
         resource_manager_url: &str,
         storage_url: &str,
+        budget: Budget,
     ) -> Result<Self, HttpError> {
         Ok(Self {
             http: http::client(TIMEOUT, TIMEOUT)?,
             resource_manager_url: resource_manager_url.to_owned(),
             storage_url: storage_url.to_owned(),
             authorizer,
-            first_backoff: http::INITIAL_BACKOFF,
+            budget,
         })
     }
 
     /// The call for `resource`'s policy, authorized by `authorization`, retried until it
-    /// doesn't fail transiently.
+    /// doesn't fail transiently, or has through the budget.
     async fn send(
         &self,
         resource: &str,
@@ -116,9 +164,18 @@ impl IamClient {
 
         let request = gcp::authorized(request, authorization);
 
-        http::send(request, &IamRetry)
+        http::send_within(request, &IamRetry, self.budget)
             .await
-            .map_err(|error| IamError::Unsendable(format!("{resource}: {}", source::chain(&error))))
+            .map_err(|error| {
+                let message = format!("{resource}: {}", source::chain(&error));
+
+                match error {
+                    HttpError::OutOfRetries { reach, .. } => {
+                        IamError::Unavailable { message, reach }
+                    }
+                    _ => IamError::Unsendable(message),
+                }
+            })
     }
 
     /// One authorized call for `resource`'s policy, or why it couldn't be authorized.
@@ -134,31 +191,23 @@ impl IamClient {
     /// The policy of `resource`, trying an authentication failure again until the third in a
     /// row.
     async fn fetch_now(&self, resource: String) -> Result<Policy, IamError> {
-        let mut failures = 0;
-        let mut backoff = self.first_backoff;
+        let mut failures = AuthFailures::default();
+        let mut backoff = self.budget.backoff;
         let mut authorized = self.try_authorized(&resource, false).await?;
 
-        while let Some((reason, status, is_counted)) = auth_failure(&authorized) {
-            failures += u32::from(is_counted);
+        while let Some((failure, reason)) = auth_failure(&authorized) {
+            let message = format!("{resource}: {reason}");
 
-            if failures == MAX_AUTH_FAILURES {
-                let message = format!("{resource}: {reason}");
+            failures.count(&failure, &message)?;
 
-                return Err(match status {
-                    Some(status) => IamError::Status { status, message },
-                    None => IamError::Credentials(message),
-                });
-            }
-
-            tracing::warn!(
-                "{resource}: {reason}; retrying in {:.1}s",
-                backoff.as_secs_f64()
-            );
+            tracing::warn!("{message}; retrying in {:.1}s", backoff.as_secs_f64());
 
             tokio::time::sleep(backoff).await;
             backoff = (backoff * 2).min(http::MAX_BACKOFF);
 
-            authorized = self.try_authorized(&resource, status.is_some()).await?;
+            let refresh = matches!(failure, AuthFailure::Rejected);
+
+            authorized = self.try_authorized(&resource, refresh).await?;
         }
 
         let response = authorized.map_err(|error| IamError::Credentials(error.to_string()))?;
@@ -228,14 +277,22 @@ mod tests {
     fn client(server: &MockServer, credentials: Arc<Credentials>) -> IamClient {
         let base_url = format!("{}/v3/", server.uri());
 
-        IamClient {
-            first_backoff: Duration::from_millis(1),
-            ..IamClient::new(
-                credentials,
-                &base_url,
-                &format!("{}/storage/v1", server.uri()),
-            )
-            .unwrap()
+        IamClient::new(
+            credentials,
+            &base_url,
+            &format!("{}/storage/v1", server.uri()),
+            Budget {
+                backoff: Duration::from_millis(1),
+            },
+        )
+        .unwrap()
+    }
+
+    /// A refresh that couldn't connect.
+    fn unreachable() -> CredentialsError {
+        CredentialsError::Unreachable {
+            reason: "connection refused".to_owned(),
+            reach: Reach::Unconnected,
         }
     }
 
@@ -344,7 +401,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_string(POLICY))
             .mount(&server)
             .await;
-        let unreachable = CredentialsError::Unreachable("connection refused".to_owned());
+        let unreachable = unreachable();
         let missing = CredentialsError::Missing("none found".to_owned());
         let retried = Arc::new(Credentials {
             failures: Mutex::new(vec![
@@ -369,6 +426,42 @@ mod tests {
 
         assert!(recovered.is_ok());
         assert!(matches!(failed, Err(IamError::Credentials(_))));
+    }
+
+    #[tokio::test]
+    async fn fetch_policy_fails_as_unavailable_once_its_retries_run_out() {
+        let server = MockServer::start().await;
+        Mock::given(matchers::method("POST"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        let unrefreshed = Arc::new(Credentials {
+            failures: Mutex::new(vec![unreachable(); 6]),
+            ..Credentials::default()
+        });
+
+        let answered = client(&server, Arc::default())
+            .fetch_policy("projects/my-project".to_owned())
+            .await;
+        let unanswered = client(&server, unrefreshed)
+            .fetch_policy("projects/my-project".to_owned())
+            .await;
+
+        assert_eq!(
+            answered,
+            Err(IamError::Unavailable {
+                message: "projects/my-project: HTTP 503, after 5 retries".to_owned(),
+                reach: Reach::Reached,
+            })
+        );
+        assert_eq!(
+            unanswered,
+            Err(IamError::Unavailable {
+                message: "projects/my-project: credentials: connection refused, after 5 retries"
+                    .to_owned(),
+                reach: Reach::Unconnected,
+            })
+        );
     }
 
     #[tokio::test]

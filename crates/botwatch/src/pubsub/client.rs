@@ -21,6 +21,7 @@ use crate::gcp::CredentialsError;
 use crate::http;
 use crate::http::HttpError;
 use crate::http::Response;
+use crate::network::Reach;
 use crate::pubsub::api;
 use crate::pubsub::api::NewSubscription;
 use crate::pubsub::api::PubSubApi;
@@ -42,7 +43,11 @@ pub const READ_TIMEOUT: Duration = Duration::from_secs(120);
 fn credentials_error(error: CredentialsError) -> PubSubError {
     match error {
         CredentialsError::Missing(_) => PubSubError::MissingCredentials(error.to_string()),
-        CredentialsError::Unreachable(_) | CredentialsError::Rejected(_) => {
+        CredentialsError::Unreachable {
+            reach: Reach::Unconnected,
+            ..
+        } => PubSubError::Unconnected(error.to_string()),
+        CredentialsError::Unreachable { .. } | CredentialsError::Rejected(_) => {
             PubSubError::Failed(error.to_string())
         }
     }
@@ -58,13 +63,16 @@ fn is_os_failure(error: &(dyn Error + 'static)) -> bool {
     })
 }
 
-/// The network failing on `call`: the client's own timeout, such as a pull that hung, or else
-/// a failure that may pass. reqwest counts the OS timing a connection out as a timeout too,
-/// but that says nothing of how long the call had been failing, so it's one that may pass.
+/// The network failing on `call`: no connection made, the client's own timeout, such as a pull
+/// that hung, or else a failure that may pass. reqwest counts the OS timing a connection out
+/// as a timeout too, but that says nothing of how long the call had been failing, so it's one
+/// that may pass.
 fn network_error(call: &str, error: &reqwest::Error) -> PubSubError {
     let message = format!("{call}: {}", source::chain(error));
 
-    if error.is_timeout() && !is_os_failure(error) {
+    if http::reach_of(error) == Reach::Unconnected {
+        PubSubError::Unconnected(message)
+    } else if error.is_timeout() && !is_os_failure(error) {
         PubSubError::Timeout(message)
     } else {
         PubSubError::Failed(message)
@@ -444,9 +452,10 @@ mod tests {
             ..Credentials::default()
         });
         let unreachable = Arc::new(Credentials {
-            failure: Some(CredentialsError::Unreachable(
-                "connection refused".to_owned(),
-            )),
+            failure: Some(CredentialsError::Unreachable {
+                reason: "connection refused".to_owned(),
+                reach: Reach::Unconnected,
+            }),
             ..Credentials::default()
         });
 
@@ -458,18 +467,18 @@ mod tests {
             .await;
 
         assert!(matches!(looked, Err(PubSubError::MissingCredentials(_))));
-        assert!(matches!(refreshed, Err(PubSubError::Failed(_))));
+        assert!(matches!(refreshed, Err(PubSubError::Unconnected(_))));
     }
 
     #[tokio::test]
-    async fn send_reports_the_network_failing() {
+    async fn send_tells_a_service_it_never_reached() {
         let credentials: Arc<Credentials> = Arc::default();
         let client = PubSubClient::new(credentials, "http://127.0.0.1:9/v1/").unwrap();
 
         let pulled = client.pull(SUBSCRIPTION.to_owned(), 1, false).await;
 
         assert!(
-            matches!(pulled, Err(PubSubError::Failed(message)) if message.starts_with("POST "))
+            matches!(pulled, Err(PubSubError::Unconnected(message)) if message.starts_with("POST "))
         );
     }
 
@@ -514,7 +523,7 @@ mod tests {
         ));
         assert!(matches!(
             network_error(&call, &refused),
-            PubSubError::Failed(_)
+            PubSubError::Unconnected(_)
         ));
         assert!(!is_os_failure(&hung));
         assert!(is_os_failure(&refused));

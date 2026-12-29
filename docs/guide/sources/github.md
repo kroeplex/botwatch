@@ -20,12 +20,24 @@ $ export GITHUB_TOKEN=$(gh auth token)
 
 For an agent, [keep it in a file instead](../agent-loop.md#write-the-wait).
 
+Or let botwatch run that command itself, by naming it in `watch.yaml`. Then the token
+never has to be in your environment:
+
+```yaml
+tokens:
+  github: [gh, auth, token]
+```
+
+Unset `GITHUB_TOKEN` and `GH_TOKEN` if you do. While one of them is set, `gh` prints that
+instead of the token you signed in with.
+
 That token can do most of what you can. For an agent you leave running, make it
 one of its own:
 
 - **A GitHub App's installation token** can be read-only. Give the app read access
-  to Contents, Pull requests, Checks and Commit statuses. The token lasts an hour,
-  so get a fresh one for each run, and keep `quiet_timeout` well under an hour.
+  to Contents, Pull requests, Checks and Commit statuses. The token lasts an hour, so
+  name [the command that gets you one](../install.md#tokens) in the config, and botwatch
+  runs it again when the token expires.
 - **A classic personal access token** is simpler. It needs no scope for a public
   repository, and `repo` for a private one, which can write too. GitHub has no
   read-only version of that.

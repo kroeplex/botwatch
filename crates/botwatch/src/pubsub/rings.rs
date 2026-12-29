@@ -34,6 +34,7 @@ use crate::pubsub::engine::Acknowledger;
 use crate::pubsub::engine::Engine;
 use crate::pubsub::engine::Feed;
 use crate::pubsub::engine::FeedSpec;
+use crate::pubsub::engine::Hooks;
 use crate::pubsub::engine::Mode;
 use crate::pubsub::engine::Outage;
 use crate::registry::Registry;
@@ -563,19 +564,21 @@ impl RingSource {
             may_create: true,
         };
 
-        let feed = engine.feed_with(
-            spec,
-            Box::new(move |error| {
+        let hooks = Hooks {
+            on_failing: Box::new(|_fault| {}),
+            on_down: Box::new(move |fault| {
                 if let Some(shared) = on_down.upgrade() {
-                    shared.go_down(error);
+                    shared.go_down(fault.error);
                 }
             }),
-            Box::new(move || {
+            on_up: Box::new(move || {
                 if let Some(shared) = on_up.upgrade() {
                     shared.set_up(true);
                 }
             }),
-        );
+        };
+
+        let feed = engine.feed_with(spec, hooks);
 
         *lock(&shared.acknowledger) = Some(feed.acknowledger());
 

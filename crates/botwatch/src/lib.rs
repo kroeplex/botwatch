@@ -5,6 +5,7 @@
 
 pub mod time;
 pub mod duration;
+pub mod network;
 pub mod source;
 pub mod filter;
 pub mod pattern;
@@ -23,6 +24,7 @@ pub mod registry;
 pub mod file;
 pub mod git;
 pub mod command;
+pub mod token;
 pub mod pubsub;
 pub mod gcp_iam;
 pub mod github;

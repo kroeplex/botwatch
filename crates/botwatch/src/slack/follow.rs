@@ -14,6 +14,7 @@ use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
 use crate::duration::Span;
+use crate::network::Reach;
 use crate::pubsub::rings::Listener;
 use crate::pubsub::rings::RingSource;
 use crate::settings;
@@ -83,14 +84,21 @@ impl FollowThreads {
     }
 }
 
+/// Slack down for a call: why, and how far the call got on the network.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Outage {
+    pub reason: String,
+    pub reach: Reach,
+}
+
 /// How the source of one followed thread stands.
 #[derive(Default)]
 struct Standing {
     /// The newest message it has read, once it has read the thread in this run.
     newest: Option<Ts>,
 
-    /// Why its last call failed, if Slack was down for it.
-    outage: Option<String>,
+    /// The outage its last call met, if Slack was down for it.
+    outage: Option<Outage>,
 
     /// Whether it has failed, and so reads nothing more in this run.
     has_failed: bool,
@@ -184,11 +192,10 @@ impl Following {
         }
     }
 
-    /// Notes that Slack was down as the source of `thread_ts` tried to read it, as `reason`
-    /// says.
-    pub fn note_outage(&self, thread_ts: Ts, reason: String) {
+    /// Notes `outage`, which the source of `thread_ts` met as it tried to read it.
+    pub fn note_outage(&self, thread_ts: Ts, outage: Outage) {
         if let Some(standing) = self.lock().get_mut(&thread_ts) {
-            standing.outage = Some(reason);
+            standing.outage = Some(outage);
         }
     }
 
@@ -200,8 +207,9 @@ impl Following {
         }
     }
 
-    /// Why a followed thread can't be read, if Slack was down for the last try at one.
-    pub fn outage(&self) -> Option<String> {
+    /// The outage that keeps a followed thread from being read, if Slack was down for the last
+    /// try at one.
+    pub fn outage(&self) -> Option<Outage> {
         self.lock()
             .values()
             .find_map(|standing| standing.outage.clone())

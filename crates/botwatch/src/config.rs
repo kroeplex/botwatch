@@ -21,6 +21,8 @@ use crate::settings;
 use crate::settings::InvalidSetting;
 use crate::source::BoxError;
 use crate::source::SourceError;
+use crate::token;
+use crate::token::TokenCommands;
 use crate::yaml;
 use crate::yaml::YamlError;
 
@@ -117,9 +119,11 @@ impl SourceConfig {
         &self.settings
     }
 
-    /// Its `start_after`, as written, if it has one.
+    /// Its `start_after`, as written, if it has one: null leaves it out.
     pub fn start_after(&self) -> Option<&Value> {
-        self.settings.get("start_after")
+        self.settings
+            .get("start_after")
+            .filter(|start_after| !start_after.is_null())
     }
 
     /// Its settings read as `T`, as its type reads them.
@@ -172,6 +176,10 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ack: Option<Ack>,
 
+    /// The commands that print the types' tokens, by `type`, as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<Value>,
+
     /// Settings for every source of a type, by `type`, each as written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defaults: Option<Map<String, Value>>,
@@ -219,6 +227,13 @@ impl Config {
             sources: Some(sources),
             ..self.clone()
         }
+    }
+
+    /// The commands that print the types' tokens, by `type`, for the types that have one.
+    pub fn token_commands(&self) -> Result<TokenCommands, InvalidSetting> {
+        self.tokens
+            .as_ref()
+            .map_or_else(|| Ok(TokenCommands::new()), token::read_commands)
     }
 
     /// The defaults the config gives every source of the type `kind`, as written, if any.
@@ -298,6 +313,33 @@ sources:
         assert_eq!(
             config.defaults_of("file"),
             Some(&serde_json::json!({"delay": "30s"}))
+        );
+    }
+
+    #[test]
+    fn start_after_takes_null_as_left_out() {
+        let config = Config::parse(
+            "sources: [{start_after: null}, {start_after: ''}, {start_after: a}, {}]"
+                .replace('{', "{type: file, path: /var/log/app.jsonl, ")
+                .as_str(),
+            false,
+        )
+        .unwrap();
+
+        let starts: Vec<Option<&Value>> = config
+            .sources()
+            .iter()
+            .map(SourceConfig::start_after)
+            .collect();
+
+        assert_eq!(
+            starts,
+            [
+                None,
+                Some(&serde_json::json!("")),
+                Some(&serde_json::json!("a")),
+                None
+            ]
         );
     }
 

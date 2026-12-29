@@ -53,6 +53,10 @@ guide: [`docs/maintaining.md`](docs/maintaining.md) says which page owns what.
 - **A *source* is one thing being watched**: a Slack conversation's top level,
   one Slack thread, or one GitHub pull request. botwatch only reads from it.
   Don't use "channel" for a source; say "Slack channel" when you mean one.
+- **Release notes:** in `CHANGELOG.md`, under `## [Unreleased]`, a PR adds
+  `### What's new` for a feature worth using, linking to the guide, and
+  `### Deployment notes` for what an existing setup must change or will do
+  differently. [How](docs/maintaining.md#release-notes).
 - **Issue tracker:** [`docs/issues/`](docs/issues/); regenerate its index with
   `scripts/render_issues`.
 

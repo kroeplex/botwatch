@@ -16,7 +16,8 @@
 When something botwatch watches stops working, such as a Slack channel the bot was
 removed from, your agent is now woken to hear of it. Before, that could take hours, and
 until then it looked like a quiet day. An outage wakes the agent only once it has lasted
-half an hour, and a source that stays broken doesn't end one run after another.
+half an hour, not counting the time your computer was asleep or offline, and a source that
+stays broken doesn't end one run after another.
 [When a source breaks](docs/guide/runs.md#when-a-source-breaks) has the details, and says
 how to check a fix.
 
@@ -27,6 +28,23 @@ without adding each one. botwatch starts watching a thread when someone replies 
 stops when it's gone quiet. Use it wherever your agent added every thread it was told of.
 [Let threads come and go](docs/guide/watch-set.md#let-threads-come-and-go) shows how to set
 it up, and when to have the agent choose its threads instead.
+#### A user guide
+
+The docs now have a [guide](docs/README.md): a [tutorial](docs/guide/tutorial.md), a page
+for each kind of source, and advice on [keeping wakes few](docs/guide/fewer-wakes.md),
+[running unattended](docs/guide/unattended.md) and
+[running many agents](docs/guide/many-agents.md). If you wrote your own loop around
+botwatch, compare it with [the
+guide's](docs/guide/agent-loop.md#a-shell-script-around-any-agent): when the agent fails,
+it gets the same events again.
+
+#### Tokens from a command
+
+The config's new `tokens` setting names a command that prints your Slack or GitHub token,
+such as `gh auth token`. Use it if a token expires while botwatch is waiting, as a GitHub
+App's does after an hour: botwatch runs the command again and carries on. It also keeps the
+token out of the environment of whatever starts botwatch. [The
+guide](docs/guide/install.md#tokens) shows how.
 
 ### Deployment notes
 
@@ -54,14 +72,21 @@ adding the thread, botwatch can now do that:
 3. Threads already in the config stay there, with their own settings. To have botwatch look
    after those too, remove them with `botwatch remove`. The next run follows them from where
    they were, apart from any that have been quiet for a week.
+#### More outages are reported
+
+- A `gcp_iam` source now prints `botwatch.source_down` when Google's API keeps failing.
+  Before, it only logged that. Like any outage, it wakes the agent after half an hour.
+- A command in `stream` mode has to stay up for 5 minutes, rather than one, for a later
+  exit not to count as a failure. If yours fails within a few minutes each time, and
+  prints nothing meanwhile, you now hear of it.
 
 #### Going back to an earlier 1.0 beta
 
-While a source is broken, and for up to an hour after it last woke the agent, the state
-file has a `failures` field, which earlier versions refuse with exit status 2. To go
-back, fix or remove the broken sources first, and do a run once the hour is over. Or stop
-the runs, and delete `failures` and everything under it from the state file. That loses
-no events.
+From a source's first failed read until it works again, and for up to an hour after it
+last woke the agent, the state file has a `failures` field, which earlier versions refuse
+with exit status 2. To go back, fix or remove the broken sources first, and do a run once
+the hour is over. Or stop the runs, and delete `failures` and everything under it from the
+state file. That loses no events.
 
 Earlier versions also refuse a config with `follow_threads`. Take it out before you go back.
 The followed threads are then no longer watched, but events you haven't acknowledged are

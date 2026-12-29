@@ -12,6 +12,7 @@ use botwatch::gcp::Authorizer;
 use botwatch::gcp_iam;
 use botwatch::gcp_iam::api::IamApi;
 use botwatch::gcp_iam::client::IamClient;
+use botwatch::http::Budget;
 use botwatch::pubsub;
 use botwatch::pubsub::api::PubSubApi;
 use botwatch::pubsub::client::PubSubClient;
@@ -51,8 +52,9 @@ pub struct Apis {
 }
 
 impl Apis {
-    /// The APIs, at their own base URLs, unless the test settings name others.
-    pub fn new() -> anyhow::Result<Self> {
+    /// The APIs, at their own base URLs, unless the test settings name others, an IAM call
+    /// retrying the API failing within `budget`.
+    pub fn new(budget: Budget) -> anyhow::Result<Self> {
         let transport: Arc<dyn TokenTransport> = Arc::new(HttpTransport::new()?);
 
         let pubsub = PubSubClient::new(
@@ -67,6 +69,7 @@ impl Apis {
                 gcp_iam::api::DEFAULT_RESOURCE_MANAGER_URL,
             ),
             &api_url(STORAGE_API_URL, gcp_iam::api::DEFAULT_STORAGE_URL),
+            budget,
         )?;
 
         Ok(Self {

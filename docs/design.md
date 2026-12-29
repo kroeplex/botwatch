@@ -39,8 +39,8 @@ sources beside it; `saved`, which tells it the run has saved that update; and
 // A sketch of source.rs.
 pub enum Step<S, E> {
     Update(Update<S, E>), // the events and the state after them
-    Down(String),         // gone down, and still trying
-    Failing(String),      // followed, and a read failed
+    Down(Fault),          // gone down, and still trying
+    Failing(Fault),       // a read failed, and it's still trying
     Up,                   // followed, and a read succeeded
     Done,                 // a one-pass source has made its look
 }
@@ -88,10 +88,13 @@ pub trait Source: Send {
   that's over ends itself, with `Done`, and its buffered events stay buffered.
   Only a Slack top level that [follows threads](#following-threads) does any of
   this.
+- **Failing.** The source says each read that fails: `Failing`, unless that's
+  `Down` or fails the source. A `Fault` holds the error, how far the read got
+  on the network, and whether it's an outage that another source reports.
 - **Followed.** The run calls `follow` on a source that's broken, as far as it
-  knows, since a read that succeeds and finds nothing is otherwise silent.
-  The source then says `Failing` for each read that fails, unless that's
-  `Down` or fails the source, until the first that succeeds, `Up`
+  knows, or that uses the network and hasn't reached its service yet, since a
+  read that succeeds and finds nothing is otherwise silent. The source then
+  says `Up` for the first that succeeds
   ([when a failure is news](#when-a-failure-is-news)).
 - **One pass.** Built for a [peek](#peek), a source makes its opening poll
   from its state, delivers an update if the poll found anything, and is then
@@ -109,13 +112,15 @@ save with it, and when the source was last active. The **driver** (`Driver`)
 turns a poller into a source, and owns what every polling source shares:
 pacing, by activity for a Slack source, prompts to poll at once, such as a
 doorbell's ring, the [capped delay](#the-capped-delay), one-pass mode,
-counting failed polls into `botwatch.source_down`, and saying how the polls
-of a source the run follows go.
+counting failed polls into `botwatch.source_down`, and saying which polls
+fail, and that one succeeded, if the run follows the source.
 - **A failed poll** returns a `PollError` that says what it means:
   `Transient`, counted, and reported down at the third in a row
-  (`DOWN_AFTER`); `Down`, an API's outage, reported at once
+  (`DOWN_AFTER`); `Down`, an outage of an API, or of the
+  [command that prints its token](#tokens-from-a-command), reported at once
   ([outages](#slack-and-github-outages)); `SharedDown`, an outage another
-  source reports; or `Fatal`, which fails the source.
+  source reports; or `Refused` or `Fatal`, which fail the source, `Refused`
+  when its service was reached and answered with an error.
 - **Progress** a poll makes without events, such as past records no rule
   matches, is saved as a checkpoint at once, or for a file, at most once a
   minute (`checkpoint_interval`). A poll that changes nothing delivers
@@ -153,6 +158,8 @@ since Slack's thread discovery spans a conversation's sources, so each type:
 - reads its sources' settings and its defaults, as a `SourceSettings`, which
   gives each source's key and `quiet_after`, checks what serde can't, and
   [resolves](#editing-the-watch-set) the type's defaults;
+- says whether its sources read a token, which a config can name [a
+  command](#tokens-from-a-command) for;
 - declares the services its sources need, such as the Pub/Sub engine;
 - builds all of its sources at once, for a run or a peek (`Policy`), from
   their settings as they run, every stored state of the type, configured or
@@ -177,14 +184,15 @@ use the `regex` crate's syntax, and one with a lookaround or a backreference
 fails the config, saying so (`pattern.rs`). The config keeps each source's
 settings as written, tagged with its `type`, and each type's defaults as
 written, which only their type reads. The registry checks a config through
-the types: a source of a type not registered, or watched twice, fails it, and
-a type checks what it reads beyond its sources, as the Pub/Sub type checks
-that no source is on the doorbell's subscription.
+the types: a source of a type not registered, or watched twice, fails it, as
+does a token command for a type that reads no token, and a type checks what
+it reads beyond its sources, as the Pub/Sub type checks that no source is on
+the doorbell's subscription.
 
 **Services** are the per-run resources that sources share (`service.rs`):
 the Pub/Sub engine, `pubsub`; the doorbell, `doorbell`, which runs on it;
 and the [process supervisor](#stopping-commands), `supervisor`, which
-command sources need.
+command sources need, and any type whose token a command prints.
 - **Starting.** Each `ServiceType` is registered by name, and declares the
   services it needs. A run starts those the types need, and those the config
   sets, whether or not a type needs them, as a doorbell is, each once and
@@ -210,14 +218,16 @@ command sources need.
    [migrated](#migrating-from-0x) a file 0.x wrote. Any of these failing
    exits 2 before anything starts. So does a state file in a
    directory botwatch can't write to, `--ack` without `--state`, a token a
-   source reads that isn't set, a stored state its source's type can't read,
-   and a Pub/Sub source without `--state`, since it consumes what it reports
-   and needs a durable record of it. It applies `--ack`, dropping the
-   buffered events up to its `seq` ([acknowledgement](#acknowledgement)).
+   source reads that's not set and that no command prints, a stored state
+   its source's type can't read, and a Pub/Sub source without `--state`,
+   since it consumes what it reports and needs a durable record of it. It
+   applies `--ack`, dropping the buffered events up to its `seq`
+   ([acknowledgement](#acknowledgement)).
 2. **Start.** It starts the services the config needs: the
    [Pub/Sub engine](#the-pubsub-engine), if the config has a Pub/Sub source
    or a doorbell, and then the [doorbell](#the-doorbell), if it has one, and
-   the [process supervisor](#stopping-commands), if it has a command source.
+   the [process supervisor](#stopping-commands), if it has a command source,
+   or one whose token a command prints.
    Then each source type builds its sources from their stored states. A Slack
    top level that discovers threads is also told which of its conversation's
    threads have sources of their own, and given the positions of those just
@@ -347,8 +357,8 @@ panic fails only its source. The source keeps the state from its last update
 before the failure. Errors that are only transient
 never get this far: a Pub/Sub source's engine reports a subscription that's
 down as `botwatch.source_down` and recovers within the run, a command source
-counts failed runs and reports the third in a row likewise, and a Slack or
-GitHub source reports its API down once a call's retries run out
+counts failed runs and reports the third in a row likewise, and a Slack,
+GitHub or `gcp_iam` source reports its API down once a call's retries run out
 ([outages](#slack-and-github-outages)). A failure, like a `botwatch.doorbell_failed` or
 a `botwatch.source_down`, carries a `seq`, saved before it's written, but is
 never buffered or replayed: it describes the run it happened in, and the next
@@ -503,55 +513,88 @@ one, nothing says what was broken before, so no failure wakes the caller, and
 nor does one in a peek, whose exit status covers it.
 
 - **What's kept.** The state file's `failures` holds, for each source that's
-  broken, a `Failure`: `told`, whether the caller has been told;
-  `unacknowledged`, the `seq` of the record that told it; `down_for`, how long
-  an outage has lasted; `woke_at`, when the source last woke the caller for
+  broken, a `Failure`: `told`, what the caller has been told, `down` or
+  `failed`; `unacknowledged`, the `seq` of the record that told it; `owed`,
+  whether it's to be told again; `down_for`, how long an outage has lasted
+  that it hasn't been told of; `unconnected`, whether the source failed to
+  connect at its last try; `woke_at`, when the source last woke the caller for
   being broken; and the `start_after` its config had. A source that works has
   no entry, but for its `woke_at` until that's an hour old. `failures` is left
   out while it's empty, so a 1.0 from before it still reads the state file
   then. The format's `version` is the same, since a file without `failures`
   reads the same in both.
-- **A failure is news** if the source worked before: if the caller hasn't been
-  `told` that it's broken. A new source counts as working. The record has
+- **A failure is news** if the source worked before, or if the caller has only
+  been `told` that it's down, since a source that has failed isn't tried again
+  until the next run. A new source counts as working. The record has
   `wake: true`, and the save it waits for marks the source `told`. From then
-  on, until the source works, its failures have `wake: false`, whatever their
-  errors say.
-- **An outage is news** once the source has been down for 30 minutes
-  (`OUTAGE`). The run then writes `botwatch.source_down` again, with
-  `wake: true` and the error of the last read that failed. The time counts
-  from the first `botwatch.source_down`, and in each later run from the run's
-  start, on top of `down_for`. It's timed on the runtime's monotonic clock, so
-  it leaves out what the machine spent asleep, and the time between runs. A
-  run saves it with everything else, and at least once a minute
-  (`CHECK_EVERY`), so a killed run loses no more than that. A run says that a
-  source is still down only once it has seen a read of it fail. A source that
-  fails for good during an outage is news at once.
+  on, until the source works, its failures and outages have `wake: false`,
+  whatever their errors say.
+- **An outage is news** once it has lasted 30 minutes (`OUTAGE`). The run then
+  writes `botwatch.source_down` again, with `wake: true` and the error of the
+  read that has just failed.
+  - **It starts with the first read that fails,** before the source counts as
+    down, and goes on until one succeeds. So a command that each run gets to
+    try only once still adds up. A source that hears of a
+    [shared page's outage](#slack-and-github-outages) from another starts none.
+  - **The time** goes by the runtime's monotonic clock. It leaves out what the
+    machine spent asleep, the time between runs and the time offline. A later
+    run counts from its start, on top of `down_for`. It's saved with everything
+    else, and at least once a minute (`CHECK_EVERY`), so a killed run loses no
+    more than that.
+  - **It's told only as a read fails,** so a run never says that a source is
+    down on the word of an earlier one. A source says each read that fails,
+    `Failing` or `Down`, and a Pub/Sub engine each call.
+- **Offline.** While the machine looks offline (`network.rs`), no outage's time
+  runs, a command's included, since it may need the network too. Nor is the
+  caller told of an outage, or told again.
+  - **It looks offline** while a source that uses the network failed to connect
+    at its last try, and none reached its service at its own. Slack, GitHub,
+    Pub/Sub and `gcp_iam` sources use it. A failure to look up a name or to
+    connect counts (`Reach::Unconnected`). A 5xx, a timeout once connected or
+    an error answer shows that the machine is online (`Reach::Reached`). A
+    [token command](#tokens-from-a-command) that fails shows neither.
+  - **With only commands, files and git,** nothing shows it, so the time counts.
+  - **The cost** is that a service that's the only one a run watches, and that
+    can't be connected to, never wakes the caller. Each run still reports it,
+    with `wake: false`.
+  - A run hears of reads that succeed by
+    [following](#sources-updates-and-events) each source that uses the network
+    until it has reached its service.
+- **Outages told together.** When an outage wakes the caller, the run also
+  tells it of each other source that has failed a read in this run and been
+  down for 25 minutes (`JOINS_AFTER`). One cause can so take several sources
+  down a few minutes apart, and wake the caller once.
 - **Working again** clears the entry, but for `woke_at`. The run hears of it by
-  [following](#sources-updates-and-events) the source, and saves it at once,
-  the only save that a read with nothing new costs. If that save is lost, the
-  next run still has the source as broken, and follows it again. A source
-  works:
-  - for a poller, when a poll succeeds;
+  following the source, and saves it at once, the only save that a read with
+  nothing new costs. If that save is lost, the next run still has the source
+  as broken, and follows it again. A source works:
+  - for a poller, when a poll succeeds, or the look that finds its start, if
+    that's its first poll;
   - for a Pub/Sub source, when a pull does, even an empty one. A subscription
     that opens may still refuse to be pulled from;
-  - for a stream, when it prints a record, exits 0, or stays up for 1m.
+  - for a stream, when it prints a record, exits 0, or stays up for 5m.
 - **Told again, once.** If a run finds a source broken that an earlier run
   told the caller of, and the caller hasn't acknowledged it, the run tells it
-  once more, with `wake: true`, and drops `unacknowledged`. For a source that
-  was down, one failed read shows that it still is. For one that had failed,
-  it has to fail or go down again. An `--ack` of that `seq` or a later one
-  acknowledges it, and so does the normal end of the run that told the caller,
-  under `ack: exit`.
+  once more, with `wake: true`. For a source that was down, one failed read
+  shows that it still is. For one that had failed, it has to fail or go down
+  again. An `--ack` of that `seq` or a later one acknowledges it, and so does
+  the normal end of the run that told the caller, under `ack: exit`. That
+  `--ack` is the one the next run starts with: a run that starts with the
+  failure still unacknowledged marks it `owed`, and saves that before it writes
+  anything. So acknowledging an event from a later run doesn't stand for a
+  failure that nobody saw.
 - **At most once an hour** (`WAKE_EVERY`). A source that works and then breaks
-  again wakes the caller no sooner than an hour after `woke_at`. A sooner
-  failure is held, and written as soon as the hour is up, although the run has
-  dropped its source by then. The hour goes by the local clock, unlike an
+  again, or whose outage turns into a failure, wakes the caller no sooner than
+  an hour after `woke_at`. A sooner failure is held, and written as soon as the
+  hour is up. The run has dropped its source by then, so it's told even if the
+  source has been fixed. The hour goes by the local clock, unlike an
   outage's 30 minutes, so that it takes in the time between runs and the time
   the machine is asleep. That clock can jump, so a run that holds a failure
   reads it at least once a minute, and a `woke_at` ahead of it counts as now. A
   run that departs first writes what it holds with `wake: false`, so every run
-  says what's broken, and the next run takes the failure for news again.
-  Telling the caller again doesn't wait for the hour.
+  says what's broken, and the next run takes the failure for news again. An
+  outage that's news within the hour waits for the first read that fails after
+  it. Telling the caller again doesn't wait for the hour.
 - **A new start.** A source whose config gives a `start_after` other than its
   entry's is a new source, so its next failure is news. It keeps `woke_at`, so
   a caller that adds it anew before each run isn't woken each time.
@@ -564,8 +607,9 @@ without a doorbell.
 ### Slack and GitHub outages
 
 A Slack or GitHub source reports `botwatch.source_down` when its API fails,
-rather than retrying in silence. The calls' budget is in `http.rs`, and the
-reporting in the driver (`driver.rs`), as for a command poll.
+rather than retrying in silence, and so does a
+[`gcp_iam` source](#the-gcp_iam-source). The calls' budget is in `http.rs`,
+and the reporting in the driver (`driver.rs`), as for a command poll.
 - **A failed poll** is one with a call whose retries run out. A call retries
   server errors, network errors and timeouts after 1s, 2s, 4s, 8s and 16s,
   its `Budget`, and then fails with `HttpError::OutOfRetries`, which the
@@ -598,11 +642,56 @@ reporting in the driver (`driver.rs`), as for a command poll.
   own, except that a [followed thread](#following-threads) leaves reporting to
   its top level.
 - **Errors that aren't transient**, such as any other Slack error response or
-  a GitHub 401 that outlasts its three retries, still fail the source.
+  a GitHub 401 that outlasts its three retries, still fail the source, unless
+  a command prints [another token](#tokens-from-a-command).
 - **With a doorbell up**, a failed poll paces the next from its end, as one
   that succeeds does, and counts as beginning then too, so the doorbell's
   coming up during it prompts no poll straight after it.
 - **In a peek**, a failed poll isn't a finished look ([peek](#peek)).
+
+### Tokens from a command
+
+A Slack or GitHub client calls with a fixed token, the environment's, or with
+the one that a command prints, as the config's
+[`tokens`](config.md#tokens) names it. The type's client holds either as
+`Tokens` (`token.rs`), which sends each call.
+- **One token for a type.** The command first runs at the first call that
+  needs the token. A lock is held while it runs, so calls that need a token
+  meanwhile wait, and share what it prints.
+- **A refused token** is one that GitHub answers with a 401, or that Slack
+  answers with `invalid_auth`, `not_authed`, `token_expired`, `token_revoked`
+  or `account_inactive`. The call asks for another at once. If the command
+  has printed one since the refused token, the call takes that. Otherwise the
+  command runs again. So when it has a new one, the sources share that run,
+  and each makes one refused call at most. That matters to GitHub, which
+  turns away valid calls too after several with a bad token.
+- **Giving up.** A call stops asking once the command prints the same token
+  again, or the service also refuses one printed since the call's first
+  refusal. Such a token is as new as the command has. The same token printed
+  before that refusal, for another call, doesn't count, since the command may
+  have a new one by now.
+- **A brief refusal.** GitHub now and then refuses a valid token for a moment.
+  So once a call has stopped asking, it's made again, with the three retries
+  that a 401 gets. A refusal that lasts fails the source, as Slack's does
+  without them.
+- **A command that fails**, exiting non-zero, printing no usable token, or
+  still running after 30s, is an outage, `PollError::Down`, since it often
+  needs the network too: a laptop that wakes before its Wi-Fi does shouldn't
+  lose its sources. Each source reports it, as each reports its API down.
+  Calls share the failure until the shortest interval that any of the type's
+  sources polls at has passed since, and the next one after that runs the
+  command again. A command that can't be started fails the source, as a
+  command source's does, since that takes an edit to put right.
+- **What it prints** is sent to the service and goes nowhere else. An error
+  names the config's key, the program, what went wrong and the last line of
+  stderr. It calls a program that's the whole command "the command", since a
+  list of one item may be a token, pasted where its command belongs. A config
+  whose command isn't a list of strings is refused without quoting it, for
+  the same reason. Only one line of printable ASCII without spaces is taken
+  as a token, so a message that a program prints to stdout by mistake isn't
+  sent to the service either.
+- **How it runs.** As a [command source's poll](#the-command-source) does
+  (`run_command`), under the process supervisor.
 
 ## Peek
 
@@ -685,11 +774,12 @@ the caller's credentials, and its lock has to be the caller's.
     still in flight as it's dropped is abandoned, which the engine notes for
     the peek (`Engine::is_cut_off`), and its messages come back only after
     the subscription's own deadline.
-- **A one-pass Slack or GitHub source** whose poll fails as its API is down
-  hasn't finished its look. It's printed `botwatch.source_down`, as a run
-  prints it, and tries again at its pace until the peek's `--timeout`, when
-  it's reported `botwatch.source_unchecked` (`timeout`), so exit 1 still means
-  every source looked and found nothing.
+- **A one-pass Slack, GitHub or `gcp_iam` source** whose poll fails as its API
+  is down, or as the command that prints its token fails, hasn't finished its
+  look. It's printed `botwatch.source_down`, as a run prints it, and tries
+  again at its pace until the peek's `--timeout`, when it's reported
+  `botwatch.source_unchecked` (`timeout`), so exit 1 still means every source
+  looked and found nothing.
 - **A one-pass command source** runs a poll's command once, within the
   peek's `--timeout`, which cuts a longer `timeout` short. A stream's command
   is started with `BOTWATCH_ONCE=1`; one that honours it prints what's
@@ -864,8 +954,9 @@ is listening.
   out rate limiting, honouring `Retry-After`, and retries server errors,
   Slack's own codes for failing, network errors and timeouts within its
   budget ([outages](#slack-and-github-outages)), through `http.rs`, logging
-  each retry to stderr. Any other Slack error response is a `SlackError` that
-  fails the source.
+  each retry to stderr. It calls again when it can get [another
+  token](#tokens-from-a-command) for one that Slack refuses. Any other Slack
+  error response is a `SlackError` that fails the source.
 - **Events** are botwatch's own (`slack/events.rs`).
   `slack.message_posted` carries `conversation`, `ts`, `thread_ts`, `user`,
   `bot_id`, `username`, `subtype` and `text`. `slack.message_edited` carries
@@ -1178,9 +1269,10 @@ GitHub source in a run on one client.
   errors, network errors and timeouts within its budget
   ([outages](#slack-and-github-outages)). It retries a 401, since GitHub now and then
   briefly rejects a valid token, but only three times, so a bad or revoked
-  token still fails. It follows redirects. Any other error is a `GitHubError`
-  that fails the source, with one exception. GitHub answers 422 for a pull
-  request's head ref until it has created the ref, a few seconds after the
+  token still fails. A command that prints the token is asked for [another
+  one](#tokens-from-a-command) first. It follows redirects. Any other error is
+  a `GitHubError` that fails the source, with one exception. GitHub answers
+  422 for a pull request's head ref until it has created the ref, a few seconds after the
   pull request opens, and also when no pull request has that number. So on a
   422 the client reads the pull request itself, which fails with a 404 for a
   missing one and gives a new one's head. A source added as its pull request
@@ -1558,14 +1650,15 @@ the driver runs. [0024](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issu
   escaped, so a binding removed and granted again gets a new id, and a replay
   keeps its own. The `time` is when the poll was answered, by the response's
   `Date` header, or by the local clock without one.
-- **Errors.** HTTP 408, 429 and 5xx, and transport errors, a refresh's
-  included, are retried without limit, with a backoff that doubles from 1s
-  up to a minute, each retry logged. After a 401 the credentials are
-  refreshed before the next try; a 401, missing credentials and a rejected
-  refresh each count towards three in a row within a poll, the third of
-  which fails the source. Any other error status fails it, 403 and 404
-  included, as does an answer it can't read; Resource Manager answers 403 for
-  a project that doesn't exist.
+- **Errors.** HTTP 408 and 5xx, and transport errors, a refresh's included,
+  are retried five times, as [Slack's and GitHub's
+  are](#slack-and-github-outages), each retry logged. Then the source reports
+  its outage, and polls again at its pace. A 429 is waited out. After a 401
+  the credentials are refreshed before the next try; a 401, missing
+  credentials and a rejected refresh each count towards three in a row within
+  a poll, the third of which fails the source. Any other error status fails
+  it, 403 and 404 included, as does an answer it can't read; Resource Manager
+  answers 403 for a project that doesn't exist.
 
 ## The command source
 
@@ -1636,17 +1729,19 @@ command exits. Lines read together go out in one update.
   it was read.
 - **Restarts.** A command that exits is started again, from the cursor, after
   1s, doubling with each start up to 1m, and back to 1s once a start has
-  stayed up for 1m.
+  stayed up for 5m (`STAYED_UP`).
 
 **Failures.** A failed run is a poll that exits non-zero, outlasts `timeout`
 or prints more than `max_output`, or a stream start that exits non-zero
-before staying up for 1m. Exiting 0 isn't one, and neither is a command
+before staying up for 5m. Exiting 0 isn't one, and neither is a command
 the supervisor stops once its source is dropped. Each is logged, and tried
 again at the next poll or start; the third in a row is reported as
 `botwatch.source_down` under the source's key: for a poll, by the driver,
 with the status and stderr's last line, and for a stream, by the source, with
-the status. It's reported once per run of failures, which a success ends. A
-command that can't be started, such as a missing `argv[0]`, fails the source.
+the status. It's reported once per run of failures, which a success ends: for
+a poll, one that prints its output and exits 0, and for a stream, a record,
+an exit with 0 or 5m up. A command that can't be started, such as a missing
+`argv[0]`, fails the source.
 
 ### Stopping commands
 
@@ -1662,12 +1757,12 @@ it started too.
   block on a full pipe.
 - **Past its limits.** A poll past its `timeout`, or printing more than
   `max_output`, is stopped.
-- **Dropped.** A command source dropped while its command runs, as the run
-  drops every source as it departs or stops, or as one fails, hands the
-  command to the process supervisor (`Supervisor`, `command/supervisor.rs`),
-  which sends its group SIGTERM at once. The command's stdout and the
-  forwarding of its stderr stay open, so a command that writes as it stops
-  isn't ended by a closed pipe.
+- **Dropped.** A source dropped while its command runs, or the command that
+  prints its token, as the run drops every source as it departs or stops, or
+  as one fails, hands the command to the process supervisor (`Supervisor`,
+  `command/supervisor.rs`), which sends its group SIGTERM at once. The
+  command's stdout and the forwarding of its stderr stay open, so a command
+  that writes as it stops isn't ended by a closed pipe.
 - **Closing.** As the run closes its services, the supervisor stops every
   command it holds, waiting out their graces together, and waits for their
   stderr only until each one's grace is up. It closes first, so a closing
@@ -1731,9 +1826,11 @@ everything a run does, in `crates/botwatch/src/`:
 | Module | What it holds |
 | --- | --- |
 | `source.rs` | The source contract, `Source`, with `next`, `changes`, `saved` and `follow`, its `Update`, and the type-erased form the engine selects over |
-| `driver.rs` | The source driver, which turns a `Poller` into a source: pacing, prompts to poll at once, the capped delay, one-pass mode, `botwatch.source_down` after `DOWN_AFTER` failed polls in a row or at an API's outage, whether a source the run follows works, and where a fresh source starts, tried again through an outage |
+| `token.rs` | The token that the Slack or GitHub client calls with, fixed or printed by a command, and the config's `tokens` |
+| `driver.rs` | The source driver, which turns a `Poller` into a source: pacing, prompts to poll at once, the capped delay, one-pass mode, `botwatch.source_down` after `DOWN_AFTER` failed polls in a row or at an outage, whether a source the run follows works, and where a fresh source starts, tried again through an outage |
 | `registry.rs` | Source types, registered by their config's `type`: each reads its sources' settings and defaults, declares the services they need, and builds them |
 | `service.rs` | Services, the per-run resources sources share, such as the Pub/Sub engine: started before any source, after the services they need, and closed after every source |
+| `network.rs` | `Network`, how each source's last try got on, which says whether the machine looks offline, and how long the run has been online |
 | `engine.rs` | The engine, under a run's policy, and the plan of a run, its sources started with their services: the replay, the select, saving each update before writing it, through its ledger, one save at a time beside the select, the departure, for an event or a failure that's news, quiet reports and the final save |
 | `peek.rs` | The peek policy, its `PeekRecord`, and `botwatch.source_unchecked` |
 | `config.rs` | The config: its sources, the run's two clocks and `ack`, kept as written, so that a config a command edits is written back as it was |
@@ -1750,7 +1847,7 @@ everything a run does, in `crates/botwatch/src/`:
 | `filter.rs` | Include rules and fields, for the file, Pub/Sub and command sources |
 | `pattern.rs` | A config's regular expressions, in the `regex` crate's syntax, refusing a lookaround or a backreference by name |
 | `files.rs` | The atomic file write, the lock on a config's directory, and random names |
-| `http.rs` | HTTP calls for the API clients, retried by each service's rules: rate limiting waited out, and the API failing retried without limit or within a `Budget` |
+| `http.rs` | HTTP calls for the API clients, retried by each service's rules: rate limiting waited out, and the API failing retried within a `Budget` |
 | `gcp.rs` | What the Google Cloud clients share: their authorization, its errors, `MAX_AUTH_FAILURES`, and reading Google's responses and the `Date` header |
 | `adc.rs` | Tokens from Application Default Credentials |
 | `slack.rs`, `slack/` | The Slack source type; its client (`api.rs`, over `web.rs`), timestamps (`ts.rs`), events, the pure step that folds a poll into the state (`state.rs`), the poller, its pacing, thread discovery (`threads.rs`), following threads (`follow.rs`) and exclude rules |
@@ -1759,7 +1856,7 @@ everything a run does, in `crates/botwatch/src/`:
 | `git.rs` | Running git, and the git source |
 | `pubsub.rs`, `pubsub/` | The Pub/Sub source; the REST API and its client, the engine, and the doorbell's service and ring source, `RingSource`, with each Slack source's `Listener` (`rings.rs`) |
 | `gcp_iam.rs`, `gcp_iam/` | The `gcp_iam` source, and the IAM policy API and its client |
-| `command.rs`, `command/` | The command source, in poll and stream mode, each command run in a process group of its own, and the process supervisor, which stops the commands its sources leave running |
+| `command.rs`, `command/` | The command source, in poll and stream mode, each command run in a process group of its own, and the process supervisor, which stops the commands that sources leave running |
 
 `github/fake.rs`, `pubsub/testing.rs` and `slack/testing.rs` are in-memory
 fakes of those APIs, for the library's tests. `health/testing.rs` runs the
@@ -1791,7 +1888,8 @@ Adding a source type means adding:
   `Defaults`, and its state and events, serialized as the state file and the
   output write them;
 - its type, a `TypedSourceType` that builds its sources, and declares any
-  service they need, such as the Pub/Sub engine;
+  service they need, such as the Pub/Sub engine; if they read a token, it
+  says so (`reads_token`), and its client calls through `Tokens`;
 - its registration in `botwatch-cli`'s `types.rs`, with the token it reads,
   if any, and its client, if it needs one, with the base URL its API's
   `BOTWATCH_*_API_URL` variable gives, a [test setting](cli.md#test-settings)
@@ -1907,28 +2005,38 @@ kill can undo: a top-level post that scrolls a message out of the shared page
 waits until the message is read at its last edit, and the push waits until the
 pull request's head is saved.
 
-### A broken source wakes the caller at most twice each time it breaks
+### A broken source is told, and at most twice as an outage and twice as a failure
 
 Over any sequence of runs with a state file, however each run ends and
-whatever the caller acknowledges, the records of one source's failures that
-have `wake: true` number at most two for each time the source goes from
-working to broken: one that tells the caller, and one more if the caller
-hadn't acknowledged it. A record that tells the caller comes an hour or more
-after the source's last one with `wake: true`. A run that writes nothing with
-`wake: true` lasts its quiet timeout. So a source that stays broken, or keeps
-breaking, can't spin a loop around botwatch.
+whatever the caller acknowledges, a source that goes from working to broken
+wakes the caller at most twice with `botwatch.source_down` and twice with
+`botwatch.source_failed`: once to tell it so, and once more if a run finds that
+the caller hasn't acknowledged that. Each comes an hour or more after the
+source's last record with `wake: true`, unless the caller hadn't acknowledged
+that one. A run that writes nothing with `wake: true` lasts its quiet timeout.
+So a source that stays broken, or keeps breaking, can't spin a loop around
+botwatch.
 
-The other way round, a source that a run has seen work, and that then breaks,
-wakes the caller while a run waits: within an hour, or for an outage, once it
-has lasted 30 minutes, if that's later.
+The other way round, a source that breaks and stays broken wakes the caller
+while runs wait. One that a run has seen work, and that then fails, does so
+within an hour. One that's down does so at the first read to fail once the
+outage has lasted 30 minutes, or an hour after the source last woke the
+caller, if that's later. That holds whatever the runs' lengths, even if each
+reads the source once, and if some are killed, each losing up to a minute of
+the outage's time. It leaves out the time the machine looks offline, and two
+runs in a row that are each killed after saving that they tell the caller, and
+before it reads that.
 
 Checked by `crates/botwatch/src/spec/failures.rs`, which runs the engine
-in-process in virtual time. Its two sources break in either way, change how
-they're broken and are mended, at random moments between and during runs. Each
-run has a quiet timeout, linger and `ack` of its own, acknowledges what was
-read or doesn't, and may be killed: at a random moment, as a save lands,
-before its records are written, or just after. Each case follows from its
-seed, so that a failure reproduces.
+in-process in virtual time. Its sources, two services and a command, are each
+read at a pace of their own, from once a minute to once a run, and each read
+takes time. They go down, can't be reached or fail, change how they're broken
+and are mended, at random moments between and during runs. Each run has a quiet
+timeout, linger and `ack` of its own, acknowledges what was read or doesn't,
+and may be killed: at a random moment, as a save lands, before its records are
+written, or just after. Then one source at a time is broken for good, until
+the caller hears of it. Each case follows from its seed, so that a failure
+reproduces.
 
 ### Following threads loses and repeats nothing
 

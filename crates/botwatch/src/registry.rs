@@ -30,6 +30,8 @@ use crate::service::Services;
 use crate::settings::InvalidSetting;
 use crate::source::BoxSource;
 use crate::source::SourceError;
+use crate::token;
+use crate::token::TokenCommand;
 
 /// A configured source, as the run tracks it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -43,6 +45,10 @@ pub struct Watched {
     /// Where the config has it start, its `start_after` as written, if it does. Another one
     /// makes it a new source to a run deciding whether its failure is news.
     pub start_after: Option<Value>,
+
+    /// Whether it uses the network, so that how its reads go says whether the machine is
+    /// online.
+    pub uses_network: bool,
 }
 
 /// What sources are built for.
@@ -82,6 +88,9 @@ pub struct Configs<S = SourceConfig> {
 
     /// The type's defaults, as written, if the config gives any.
     pub defaults: Option<Value>,
+
+    /// The command that prints the type's token, if the config gives one.
+    pub token_command: Option<TokenCommand>,
 
     /// The config file's directory, where a command runs unless it sets its own.
     pub directory: PathBuf,
@@ -210,6 +219,12 @@ pub trait SourceType: Send + Sync {
         Ok(())
     }
 
+    /// Whether this type's sources read a token, which a config's `tokens` can name a
+    /// command for: no, unless it says.
+    fn reads_token(&self) -> bool {
+        false
+    }
+
     /// The services this type's sources need, such as the Pub/Sub engine.
     fn needs(&self, configs: &Configs) -> Needs;
 
@@ -234,10 +249,20 @@ pub trait TypedSourceType: Send + Sync {
     /// The config's `type` it reads.
     const KIND: &'static str;
 
+    /// Whether its sources use the network, as [`Watched::uses_network`] has it: not, unless
+    /// it says. A command's own use of it doesn't count, since there's no telling.
+    const USES_NETWORK: bool = false;
+
     /// Checks what it reads from `config` beyond its sources and defaults, such as the
     /// Pub/Sub type's doorbell: nothing, unless it says.
     fn check_config(&self, _config: &Config) -> Result<(), ConfigError> {
         Ok(())
+    }
+
+    /// Whether its sources read a token, which a config's `tokens` can name a command
+    /// for: no, unless it says.
+    fn reads_token(&self) -> bool {
+        false
     }
 
     /// The services its sources need, such as the Pub/Sub engine: none, unless it says.
@@ -269,6 +294,7 @@ fn running<S: SourceSettings>(configs: &Configs) -> Result<Configs<S>, ConfigErr
     Ok(Configs {
         sources: sources?,
         defaults: configs.defaults.clone(),
+        token_command: configs.token_command.clone(),
         directory: configs.directory.clone(),
     })
 }
@@ -295,11 +321,16 @@ impl<T: TypedSourceType> SourceType for T {
             key: running.key(),
             quiet_after: running.quiet_after(),
             start_after: source.start_after().cloned(),
+            uses_network: T::USES_NETWORK,
         })
     }
 
     fn check_config(&self, config: &Config) -> Result<(), ConfigError> {
         TypedSourceType::check_config(self, config)
+    }
+
+    fn reads_token(&self) -> bool {
+        TypedSourceType::reads_token(self)
     }
 
     // A config the registry starts is checked first, so its sources read; one that doesn't
@@ -436,10 +467,21 @@ impl Registry {
             .collect()
     }
 
-    /// Checks `config` against the registered types: each type's defaults, each source's
-    /// settings, what each type reads from the config beyond them, such as the doorbell,
-    /// and no source watched twice.
+    /// The types whose sources read a token, in the order of their names.
+    fn token_types(&self) -> Vec<&'static str> {
+        self.types
+            .values()
+            .filter(|source_type| source_type.reads_token())
+            .map(|source_type| source_type.kind())
+            .collect()
+    }
+
+    /// Checks `config` against the registered types: each type's token command and
+    /// defaults, each source's settings, what each type reads from the config beyond
+    /// them, such as the doorbell, and no source watched twice.
     pub fn check(&self, config: &Config) -> Result<(), ConfigError> {
+        token::check_kinds(&config.token_commands()?, &self.token_types())?;
+
         for (kind, defaults) in config.defaults.iter().flatten() {
             self.source_type(kind)?.check_defaults(defaults)?;
         }
@@ -551,14 +593,15 @@ impl Registry {
         Ok(config.with_sources(kept))
     }
 
-    /// `config`'s sources by type, each with its type, its defaults and `directory`, in the
-    /// order of the types' names.
+    /// `config`'s sources by type, each with its type, its defaults, its token command and
+    /// `directory`, in the order of the types' names.
     fn by_type(
         &self,
         config: &Config,
         directory: &Path,
     ) -> Result<Vec<(&dyn SourceType, Configs)>, ConfigError> {
         let mut by_type: BTreeMap<&str, Vec<SourceConfig>> = BTreeMap::new();
+        let token_commands = config.token_commands()?;
 
         for source in config.sources() {
             by_type
@@ -573,6 +616,7 @@ impl Registry {
                 let configs = Configs {
                     sources,
                     defaults: config.defaults_of(kind).cloned(),
+                    token_command: token_commands.get(kind).cloned(),
                     directory: directory.to_path_buf(),
                 };
 
@@ -793,6 +837,7 @@ mod tests {
                 key: format!("{}:{}", self.kind, config.name),
                 quiet_after: quiet_after.map(|Span(duration)| duration),
                 start_after: None,
+                uses_network: false,
             })
         }
 

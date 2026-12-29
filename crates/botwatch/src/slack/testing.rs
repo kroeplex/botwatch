@@ -10,6 +10,7 @@ use futures::future::BoxFuture;
 use serde_json::Value;
 
 use crate::http::HttpError;
+use crate::network::Reach;
 use crate::slack::api::Method;
 use crate::slack::api::Params;
 use crate::slack::api::SlackApi;
@@ -241,7 +242,10 @@ impl Conversation {
 
             Err(SlackError::Http {
                 method: method.as_str(),
-                error: HttpError::OutOfRetries("HTTP 503".to_owned()),
+                error: HttpError::OutOfRetries {
+                    reason: "HTTP 503".to_owned(),
+                    reach: Reach::Reached,
+                },
             })
         } else if params.get("channel").map(String::as_str) != Some(CONVERSATION) {
             Ok(serde_json::json!({"ok": false, "error": "channel_not_found"}))
