@@ -1258,7 +1258,8 @@ meanwhile. [RFC 0021](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues
   at `held_since + delay`, so what was appended since its last poll is
   included. Then it reports, clearing `held_since` in the same update. If
   what it held is gone by then, such as after a truncation or a reset, it
-  clears `held_since` with a checkpoint.
+  clears `held_since` with a checkpoint. If that poll fails, the source tries
+  again at its pace.
 - **Resuming.** A source that starts with `held_since` set reads again from
   its reported position, and reports at `held_since + delay`, or at its
   first poll if that has passed. It reads again, rather than trusting a run
