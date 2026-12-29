@@ -32,8 +32,10 @@ pub mod github;
 pub mod slack;
 pub mod quiet;
 pub mod health;
+pub mod process;
 pub mod state;
 pub mod writer;
+pub mod wait;
 pub mod engine;
 pub mod peek;
 

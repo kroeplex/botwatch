@@ -193,7 +193,7 @@ pub struct Config {
 }
 
 /// Whether `path` names a JSON config rather than a YAML one.
-pub(crate) fn is_json(path: &Path) -> bool {
+pub fn is_json(path: &Path) -> bool {
     path.extension()
         .is_some_and(|extension| extension == "json")
 }

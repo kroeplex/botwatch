@@ -1,7 +1,8 @@
 //! The state file: how far each source has got, when each was last active, which are broken,
 //! and the events written but not yet acknowledged, kept between runs, under the `version` of
 //! its format; the store that saves it once the file is unchanged since the run last read or
-//! wrote it, and migrates a file 0.x wrote; and the lock on it that one run holds.
+//! wrote it, and migrates a file 0.x wrote; and the lock on it that one run, or one wait for
+//! all its rounds, holds.
 
 pub mod migration;
 
@@ -23,6 +24,7 @@ use serde_json::Value;
 
 use crate::files;
 use crate::health::Failure;
+use crate::process::Process;
 use crate::quiet::Activity;
 use crate::yaml;
 use crate::yaml::YamlError;
@@ -35,7 +37,7 @@ pub const LOCK_WAIT: Duration = Duration::from_secs(10);
 const LOCK_POLL: Duration = Duration::from_millis(20);
 
 /// How much of the sidecar a run reads for its holder.
-const SIDECAR_READ: usize = 512;
+const SIDECAR_READ: usize = 2048;
 
 /// How many random bytes a generation has.
 const GENERATION_BYTES: usize = 8;
@@ -44,8 +46,14 @@ const GENERATION_BYTES: usize = 8;
 /// holder may not have written it yet.
 pub const HOLDER_WAIT: Duration = Duration::from_secs(1);
 
+/// What a wait sends another to take over from it, which then says so by its exit status.
+pub const TAKE_OVER: libc::c_int = libc::SIGUSR1;
+
 /// The sidecar's second line while a peek holds the lock.
 const PEEK_MARK: &str = "peek";
+
+/// The sidecar's second line while a wait holds the lock. Its third is a [`WaitMark`].
+const WAIT_MARK: &str = "wait";
 
 /// What the lock sidecar's name is: the state file's, then this.
 const LOCK_SUFFIX: &str = ".lock";
@@ -75,6 +83,17 @@ pub struct Buffered {
     pub event: Value,
 }
 
+/// What a wait that ended with something to read printed, for the owner's next to acknowledge.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Waited {
+    /// The last `seq` it printed.
+    pub seq: u64,
+
+    /// Whom it was for.
+    pub owner: Process,
+}
+
 /// What a run hands the next: each configured source's latest state, when each was last
 /// active, which are broken, and every event written and not yet acknowledged.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -99,6 +118,12 @@ pub struct StateFile {
     /// The `seq` the next event written takes; `None` until a run saves the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_seq: Option<u64>,
+
+    /// What the last wait printed that had something to read and a known owner, acknowledged
+    /// or not. Absent until there's one, so that a botwatch from before it still reads the
+    /// file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited: Option<Waited>,
 
     /// Random, and fresh with each save, so that a run can tell whether another has saved the
     /// file since it last read or wrote it.
@@ -236,6 +261,14 @@ impl StateFile {
     /// Whether `seq` has been given to an event written from this file.
     pub fn is_issued(&self, seq: u64) -> bool {
         self.next_seq.is_some_and(|next_seq| seq < next_seq)
+    }
+
+    /// The last `seq` that the last wait with something to read printed, if it was for `owner`.
+    pub fn last_for(&self, owner: &Process) -> Option<u64> {
+        self.waited
+            .as_ref()
+            .filter(|waited| waited.owner.is(owner))
+            .map(|waited| waited.seq)
     }
 
     /// This state without the buffered events up to and including `seq`, and with every
@@ -380,6 +413,10 @@ pub enum LockError {
     /// Another run still held it after [`LOCK_WAIT`].
     #[error("another run still holds {} after {}s", path.display(), LOCK_WAIT.as_secs())]
     Held { path: PathBuf },
+
+    /// A wait with the same owner holds it, and is to keep it.
+    #[error("process {} is already waiting, for {owner}", holder.pid)]
+    Waiting { holder: Process, owner: Process },
 }
 
 /// The lock sidecar beside the state file at `path`.
@@ -412,6 +449,39 @@ fn holder_line() -> String {
     format!("{} {}\n", hostname(), std::process::id())
 }
 
+/// What a wait writes on the sidecar's third line, as JSON.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+struct WaitMark {
+    /// The wait itself, told apart by when it started, so that it's known for what it is
+    /// wherever a laptop takes its host name from.
+    holder: Process,
+
+    /// Whom it's for, if that's known.
+    owner: Option<Process>,
+}
+
+/// Who holds the lock, as its sidecar says.
+#[derive(Clone, Debug, PartialEq)]
+enum Holder {
+    Run(i32),
+    Peek(i32),
+    Wait(WaitMark),
+}
+
+/// Who a run or a wait that finds the lock held is, which decides what becomes of its holder.
+#[derive(Clone, Copy, Debug)]
+enum Taker<'process> {
+    /// A run, which ends any holder.
+    Run,
+
+    /// A wait, for `owner` if that's known, which leaves another that's for the same one
+    /// alone, unless `replaces`, and has any other hand over.
+    Wait {
+        owner: Option<&'process Process>,
+        replaces: bool,
+    },
+}
+
 /// The PID on the sidecar's first line, unless it's empty, unparsable, from another host, or
 /// this process's own.
 fn parse_holder(sidecar: &str) -> Option<i32> {
@@ -429,6 +499,15 @@ fn is_peek(sidecar: &str) -> bool {
     sidecar.lines().nth(1) == Some(PEEK_MARK)
 }
 
+/// What a wait wrote in the sidecar, if one did.
+fn parse_wait(sidecar: &str) -> Option<WaitMark> {
+    let mut lines = sidecar.lines().skip(1);
+    let mark = lines.next().filter(|line| *line == WAIT_MARK);
+
+    mark.and(lines.next())
+        .and_then(|line| serde_json::from_str(line).ok())
+}
+
 fn read_sidecar(file: &File) -> String {
     let mut buffer = [0u8; SIDECAR_READ];
     let read = file.read_at(&mut buffer, 0).unwrap_or(0);
@@ -436,24 +515,84 @@ fn read_sidecar(file: &File) -> String {
     String::from_utf8_lossy(&buffer[..read]).into_owned()
 }
 
-/// Asks the lock's holder, by the PID it wrote, to end: the first one the sidecar names, and
-/// after that only a new one that's a peek, so a newer run that took the lock keeps it.
-/// Returns the PID last asked, starting from `signalled`.
-fn stop_holder(file: &File, signalled: Option<i32>) -> Option<i32> {
-    let sidecar = read_sidecar(file);
-    let pid = parse_holder(&sidecar);
-
-    let asked = match signalled {
-        None => pid,
-        Some(previous) => pid.filter(|pid| *pid != previous && is_peek(&sidecar)),
-    };
-
-    if let Some(asked) = asked {
-        // SAFETY: `kill` takes any PID and signal number; a PID that has gone fails harmlessly.
-        unsafe { libc::kill(asked, libc::SIGTERM) };
+impl Holder {
+    fn pid(&self) -> i32 {
+        match self {
+            Self::Run(pid) | Self::Peek(pid) => *pid,
+            Self::Wait(mark) => mark.holder.pid,
+        }
     }
 
-    asked.or(signalled)
+    /// The process that `sidecar` says holds the lock, if it names one. What a killed holder
+    /// left there may name one that's gone, whose PID another process may have by now, which
+    /// a wait's tells.
+    fn parse(sidecar: &str) -> Option<Self> {
+        match parse_wait(sidecar) {
+            Some(mark) => Some(mark)
+                .filter(|mark| !mark.holder.is_gone())
+                .map(Self::Wait),
+            None if is_peek(sidecar) => parse_holder(sidecar).map(Self::Peek),
+            None => parse_holder(sidecar).map(Self::Run),
+        }
+    }
+}
+
+impl Taker<'_> {
+    /// The signal that has `holder` end: for a wait taking over from another, one that says
+    /// so.
+    fn signal(self, holder: &Holder) -> libc::c_int {
+        match (self, holder) {
+            (Self::Wait { .. }, Holder::Wait(_)) => TAKE_OVER,
+            _ => libc::SIGTERM,
+        }
+    }
+
+    /// Fails if it's to leave `holder` alone.
+    fn check(self, holder: &Holder) -> Result<(), LockError> {
+        match (self, holder) {
+            (
+                Self::Wait {
+                    owner: Some(owner),
+                    replaces: false,
+                },
+                Holder::Wait(mark),
+            ) if mark.owner.as_ref().is_some_and(|other| other.is(owner)) => {
+                Err(LockError::Waiting {
+                    holder: mark.holder.clone(),
+                    owner: owner.clone(),
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Asks the lock's holder, by the PID it wrote, to end, unless `taker` is to leave it alone:
+/// the first one the sidecar names, and after that only a new one that's a peek or a wait, so
+/// a newer run that took the lock keeps it. Returns the PID last asked, starting from
+/// `signalled`.
+fn stop_holder(
+    file: &File,
+    signalled: Option<i32>,
+    taker: Taker<'_>,
+) -> Result<Option<i32>, LockError> {
+    let holder = Holder::parse(&read_sidecar(file));
+
+    if let Some(holder) = &holder {
+        taker.check(holder)?;
+    }
+
+    let asked = holder.filter(|holder| match signalled {
+        None => true,
+        Some(previous) => holder.pid() != previous && !matches!(holder, Holder::Run(_)),
+    });
+
+    if let Some(asked) = &asked {
+        // SAFETY: `kill` takes any PID and signal number; a PID that has gone fails harmlessly.
+        unsafe { libc::kill(asked.pid(), taker.signal(asked)) };
+    }
+
+    Ok(asked.map(|asked| asked.pid()).or(signalled))
 }
 
 /// Whether it took the lock without waiting.
@@ -465,19 +604,36 @@ fn try_lock(file: &File) -> Result<bool, io::Error> {
     }
 }
 
-/// Whether it took the lock within `wait`, having asked its holder to end.
-fn wait_for_lock(file: &File, wait: Duration) -> Result<bool, io::Error> {
+/// Takes the lock at `sidecar` for `taker`, having asked its holder to end, unless it's still
+/// held after `wait`.
+fn wait_for_lock(
+    file: &File,
+    sidecar: &Path,
+    wait: Duration,
+    taker: Taker<'_>,
+) -> Result<(), LockError> {
+    let io_error = |source| LockError::Io {
+        path: sidecar.to_path_buf(),
+        source,
+    };
+
     let deadline = Instant::now() + wait;
-    let mut signalled = stop_holder(file, None);
-    let mut is_locked = try_lock(file)?;
+    let mut signalled = None;
+    let mut is_locked = try_lock(file).map_err(io_error)?;
 
     while !is_locked && Instant::now() < deadline {
+        signalled = stop_holder(file, signalled, taker)?;
         std::thread::sleep(LOCK_POLL);
-        signalled = stop_holder(file, signalled);
-        is_locked = try_lock(file)?;
+        is_locked = try_lock(file).map_err(io_error)?;
     }
 
-    Ok(is_locked)
+    if is_locked {
+        Ok(())
+    } else {
+        Err(LockError::Held {
+            path: sidecar.to_path_buf(),
+        })
+    }
 }
 
 /// The lock on a state file, an `flock` on its sidecar, which is never removed, held until
@@ -488,10 +644,9 @@ pub struct Lock {
 }
 
 impl Lock {
-    /// Takes the lock on the state file at `path`. The newest run wins: if another holds it,
-    /// this one sends the PID that run wrote in the sidecar SIGTERM, and waits up to
-    /// [`LOCK_WAIT`] for it. Once it holds the lock, it writes its host and PID there.
-    pub fn take(path: &Path) -> Result<Self, LockError> {
+    /// Takes the lock on the state file at `path` for `taker`, and once it has it, writes its
+    /// host and PID in the sidecar, and then `mark`.
+    fn take_as(path: &Path, taker: Taker<'_>, mark: &str) -> Result<Self, LockError> {
         let sidecar = lock_path(path);
         let io_error = |source| LockError::Io {
             path: sidecar.clone(),
@@ -506,25 +661,63 @@ impl Lock {
             .open(&sidecar)
             .map_err(io_error)?;
 
-        let is_locked = try_lock(&file).map_err(io_error)?
-            || wait_for_lock(&file, LOCK_WAIT).map_err(io_error)?;
+        wait_for_lock(&file, &sidecar, LOCK_WAIT, taker)?;
 
-        if !is_locked {
-            return Err(LockError::Held { path: sidecar });
-        }
-
+        let text = format!("{}{mark}", holder_line());
         file.set_len(0).map_err(io_error)?;
-        file.write_at(holder_line().as_bytes(), 0)
-            .map_err(io_error)?;
+        file.write_at(text.as_bytes(), 0).map_err(io_error)?;
 
         Ok(Self { file })
+    }
+
+    /// Takes the lock on the state file at `path`. The newest run wins: if another holds it,
+    /// or a wait, this one sends the PID that wrote the sidecar SIGTERM, and waits up to
+    /// [`LOCK_WAIT`] for it. Once it holds the lock, it writes its host and PID there.
+    pub fn take(path: &Path) -> Result<Self, LockError> {
+        Self::take_as(path, Taker::Run, "")
+    }
+
+    /// Takes the lock on the state file at `path` for a wait, which is for `owner`, if that's
+    /// known, and says so in the sidecar, after the host and PID that a run writes. If another
+    /// wait for the same owner holds it, this fails with [`LockError::Waiting`], unless it
+    /// `replaces` that one. Any other is sent [`TAKE_OVER`], which this process must already be
+    /// handling itself, and a run SIGTERM, as a newer run would send it.
+    pub fn take_for_wait(
+        path: &Path,
+        owner: Option<&Process>,
+        replaces: bool,
+    ) -> Result<Self, LockError> {
+        let holder = Process::current().map_err(|source| LockError::Io {
+            path: lock_path(path),
+            source,
+        })?;
+
+        let mark = WaitMark {
+            holder,
+            owner: owner.cloned(),
+        };
+
+        // Two processes, each of numbers and strings, always serialize.
+        let mark = serde_json::to_string(&mark).unwrap_or_default();
+
+        Self::take_as(
+            path,
+            Taker::Wait { owner, replaces },
+            &format!("{WAIT_MARK}\n{mark}\n"),
+        )
+    }
+
+    /// Clears the sidecar, before a holder that was asked to end has released the lock, so that
+    /// whoever comes next waits for it, rather than leaving it to a wait that's ending.
+    pub fn disown(&self) {
+        let _ = self.file.set_len(0);
     }
 }
 
 impl Drop for Lock {
     fn drop(&mut self) {
         // Cleared as it's released, so a PID left there names a run that holds it.
-        let _ = self.file.set_len(0);
+        self.disown();
     }
 }
 
@@ -828,6 +1021,123 @@ generation: 1234567812345e67
         assert_eq!(marked, format!("{}peek\n", holder_line()));
         assert!(matches!(second, Err(PeekLockError::Peek { .. })));
         assert!(matches!(during_run, Err(PeekLockError::Run { .. })));
+    }
+
+    /// A process that has gone, or that another may have the PID of.
+    fn gone() -> Process {
+        Process {
+            pid: i32::try_from(std::process::id()).unwrap(),
+            started: "1785600000.000200".to_owned(),
+            name: "claude".to_owned(),
+        }
+    }
+
+    #[test]
+    fn take_for_wait_names_itself_and_its_owner_after_what_a_run_writes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.yaml");
+
+        let lock = Lock::take_for_wait(&path, Some(&gone()), false).unwrap();
+        let held = std::fs::read_to_string(lock_path(&path)).unwrap();
+        lock.disown();
+        let disowned = std::fs::read_to_string(lock_path(&path)).unwrap();
+
+        let mark = WaitMark {
+            holder: Process::current().unwrap(),
+            owner: Some(gone()),
+        };
+
+        assert!(
+            held.starts_with(&format!("{}wait\n", holder_line())),
+            "{held}"
+        );
+        assert_eq!(Holder::parse(&held), Some(Holder::Wait(mark)));
+        assert_eq!(disowned, "");
+    }
+
+    #[test]
+    fn take_for_wait_leaves_a_wait_for_the_same_owner_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.yaml");
+        let agent = Process::current().unwrap();
+
+        let first = Lock::take_for_wait(&path, Some(&agent), false).unwrap();
+        let before = std::fs::read_to_string(lock_path(&path)).unwrap();
+        let second = Lock::take_for_wait(&path, Some(&agent), false);
+        let after = std::fs::read_to_string(lock_path(&path)).unwrap();
+        drop(first);
+
+        assert!(
+            matches!(second, Err(LockError::Waiting { owner, .. }) if owner == agent),
+            "{after}"
+        );
+        assert_eq!(after, before);
+    }
+
+    #[test]
+    fn check_leaves_only_a_wait_for_the_same_owner_alone() {
+        let agent = Process::current().unwrap();
+        let other = gone();
+        let held_for = |owner: Option<Process>| {
+            Holder::Wait(WaitMark {
+                holder: agent.clone(),
+                owner,
+            })
+        };
+        let wait = |owner, replaces| Taker::Wait { owner, replaces };
+
+        let is_left = |taker: Taker<'_>, holder: &Holder| taker.check(holder).is_err();
+        let its_own = held_for(Some(agent.clone()));
+
+        assert!(is_left(wait(Some(&agent), false), &its_own));
+        assert!(!is_left(wait(Some(&agent), true), &its_own));
+        assert!(!is_left(wait(Some(&other), false), &its_own));
+        assert!(!is_left(wait(None, false), &its_own));
+        assert!(!is_left(wait(None, false), &held_for(None)));
+        assert!(!is_left(wait(Some(&agent), false), &held_for(None)));
+        assert!(!is_left(wait(Some(&agent), false), &Holder::Run(4242)));
+        assert!(!is_left(Taker::Run, &its_own));
+    }
+
+    #[test]
+    fn parse_finds_a_wait_wherever_it_says_it_runs_unless_its_gone() {
+        let write = |holder: &Process| {
+            let mark = WaitMark {
+                holder: holder.clone(),
+                owner: None,
+            };
+            let mark = serde_json::to_string(&mark).unwrap();
+
+            format!("elsewhere.example.com {}\nwait\n{mark}\n", holder.pid)
+        };
+        let running = Process::current().unwrap();
+
+        let moved = Holder::parse(&write(&running));
+        let stale = Holder::parse(&write(&gone()).replace("elsewhere.example.com", &hostname()));
+
+        assert!(
+            matches!(moved, Some(Holder::Wait(mark)) if mark.holder == running),
+            "a laptop's host name changes with its network"
+        );
+        assert_eq!(stale, None);
+    }
+
+    #[test]
+    fn state_files_without_a_wait_say_nothing_of_one() {
+        let state = StateFile::parse(STATE).unwrap();
+
+        let waited = StateFile {
+            waited: Some(Waited {
+                seq: 1_785_600_200_041,
+                owner: gone(),
+            }),
+            ..state.clone()
+        };
+        let reread = StateFile::parse(&waited.to_yaml().unwrap()).unwrap();
+
+        assert!(!state.to_yaml().unwrap().contains("waited"));
+        assert_eq!(reread, waited);
+        assert_eq!(waited.acknowledge(1_785_600_200_041).waited, waited.waited);
     }
 
     #[test]

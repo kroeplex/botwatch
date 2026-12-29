@@ -32,7 +32,7 @@ const MAX_WAKES: usize = 4;
 const RUNS: usize = 60;
 
 /// The sources: two services on the network, and a command.
-const KEYS: [&str; 3] = ["test:alerts", "test:releases", "test:deploys"];
+pub const KEYS: [&str; 3] = ["test:alerts", "test:releases", "test:deploys"];
 
 const COMMAND: &str = KEYS[2];
 
@@ -46,10 +46,10 @@ const HOUR: Duration = Duration::from_secs(3600);
 const MAX_READ_TIME: Duration = Duration::from_secs(5);
 
 /// Choices that follow from a seed, by SplitMix64.
-struct Chance(u64);
+pub struct Chance(pub u64);
 
 impl Chance {
-    fn next(&mut self) -> u64 {
+    pub fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
 
         let mixed = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -59,12 +59,12 @@ impl Chance {
     }
 
     /// One of `choices`.
-    fn pick<T: Copy>(&mut self, choices: &[T]) -> T {
+    pub fn pick<T: Copy>(&mut self, choices: &[T]) -> T {
         choices[usize::try_from(self.next() % choices.len() as u64).expect("a small index")]
     }
 
     /// Up to `limit`, to the second.
-    fn within(&mut self, limit: Duration) -> Duration {
+    pub fn within(&mut self, limit: Duration) -> Duration {
         Duration::from_secs(self.next() % limit.as_secs().max(1))
     }
 }
@@ -75,7 +75,7 @@ type Breaks = BTreeMap<&'static str, u64>;
 
 /// What the source `key` comes to next: working, or broken in some way, for the `number`th
 /// time. It breaks anew only from working.
-fn choose_condition(chance: &mut Chance, number: &mut u64, is_working: &mut bool) -> Condition {
+pub fn choose_condition(chance: &mut Chance, number: &mut u64, is_working: &mut bool) -> Condition {
     let is_mended = chance.pick(&[true, false]);
 
     if !is_mended && *is_working {
@@ -102,7 +102,7 @@ fn choose_condition(chance: &mut Chance, number: &mut u64, is_working: &mut bool
 }
 
 /// How the source `key` is read: at any pace, down to once a run.
-fn choose_reading(chance: &mut Chance, key: &str) -> Reading {
+pub fn choose_reading(chance: &mut Chance, key: &str) -> Reading {
     Reading {
         uses_network: key != COMMAND,
         poll_interval: chance.pick(&[MINUTE, 5 * MINUTE, 31 * MINUTE, 24 * HOUR]),

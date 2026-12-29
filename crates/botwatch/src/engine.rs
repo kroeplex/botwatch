@@ -59,7 +59,9 @@ use crate::state::Buffered;
 use crate::state::StateError;
 use crate::state::StateFile;
 use crate::state::StateStore;
+use crate::state::Waited;
 use crate::time::Time;
+use crate::wait::Wait;
 use crate::writer::OutputError;
 use crate::writer::Writer;
 
@@ -194,7 +196,10 @@ struct Entry {
 /// writing them, so whatever has been written is in the saved buffer until acknowledged.
 /// What it takes in while a save is in flight rides the next, which saves the state as it
 /// then stands.
-struct Ledger {
+struct Ledger<'wait> {
+    /// The wait that the run is a round of, if it is.
+    wait: Option<&'wait mut Wait>,
+
     watched: Vec<Watched>,
     keep: Keep,
     ack: Ack,
@@ -305,13 +310,14 @@ fn load_health(watched: &[Watched], loaded: &StateFile, now: Now) -> BTreeMap<St
         .collect()
 }
 
-impl Ledger {
+impl<'wait> Ledger<'wait> {
     fn new(
         run: &Run,
         loaded: StateFile,
         saver: Option<Saver>,
         writer: Writer,
         clock: Clock,
+        wait: Option<&'wait mut Wait>,
     ) -> Self {
         let now = Time::now();
 
@@ -350,6 +356,7 @@ impl Ledger {
             .any(|failure| failure.unacknowledged.is_some());
 
         let mut ledger = Self {
+            wait,
             watched: run.watched.clone(),
             keep: run.keep.clone(),
             ack: run.policy.ack,
@@ -379,8 +386,16 @@ impl Ledger {
         ledger
     }
 
-    fn write(&self, record: &Record) {
-        self.writer.write(record.to_line());
+    /// Writes `record`, unless the run is a round of a wait that has said as much already.
+    fn write(&mut self, record: &Record) {
+        let is_printed = match &mut self.wait {
+            Some(wait) => wait.admit(record),
+            None => true,
+        };
+
+        if is_printed {
+            self.writer.write(record.to_line());
+        }
     }
 
     /// Writes the buffer, in order, noting what it replayed.
@@ -470,6 +485,7 @@ impl Ledger {
             failures: self.kept_failures(),
             buffer: self.buffer.clone(),
             next_seq: Some(self.next_seq()),
+            waited: self.loaded.waited.clone(),
             generation: None,
         }
     }
@@ -901,11 +917,19 @@ impl Ledger {
             .collect()
     }
 
+    /// What a wait has printed, as the final save keeps it: what this one has, if it's over.
+    fn final_waited(&self) -> Option<Waited> {
+        let printed = self.wait.as_ref().and_then(|wait| wait.waited());
+
+        printed.or_else(|| self.loaded.waited.clone())
+    }
+
     /// Ends the run normally, once every record is written, with its final save.
     async fn finish(&mut self) -> Result<StateFile, RunError> {
         let state = StateFile {
             buffer: self.final_buffer(),
             failures: self.final_failures(),
+            waited: self.final_waited(),
             ..self.snapshot()
         };
 
@@ -986,15 +1010,17 @@ async fn wait_until(due: Option<Instant>) {
 /// Selects over `sources` until the run departs: up to the quiet timeout for something that
 /// wakes the caller, an update with events or a failure that's news, then exactly the linger
 /// more, counted from that, or from the start if the caller is woken already. If every source
-/// ends first, with nothing that wakes the caller, it still lasts the quiet timeout.
+/// ends first, with nothing that wakes the caller, it still lasts the quiet timeout. `cut`
+/// brings that timeout forward.
 /// Beside them, it takes in each of `reports` as it comes, and lands the ledger's saves,
 /// handing out what each saved. It departs once everything taken in is saved and written,
 /// and stops once the save in flight has landed.
 async fn select(
-    ledger: &mut Ledger,
+    ledger: &mut Ledger<'_>,
     sources: Vec<(String, BoxSource)>,
     mut reports: SelectAll<Reports>,
     policy: Policy,
+    cut: &CancellationToken,
     stop: &CancellationToken,
 ) -> Result<Departure, RunError> {
     let mut pending: FuturesUnordered<Pending> = sources
@@ -1037,6 +1063,11 @@ async fn select(
                 break Ok(Departure::Stopped);
             }
             () = tokio::time::sleep_until(deadline) => {
+                ledger.depart().await?;
+
+                break Ok(Departure::Departed);
+            }
+            () = cut.cancelled(), if !is_open => {
                 ledger.depart().await?;
 
                 break Ok(Departure::Departed);
@@ -1106,7 +1137,8 @@ pub async fn plan(
     })
 }
 
-/// Runs `run` from `state`, as [`run`] does, saving with `saver`, if given, by `clock`.
+/// Runs `run` from `state`, as [`run`] does, or as [`run_round`] does, if it's a round of
+/// `wait`, saving with `saver`, if given, by `clock`.
 pub(crate) async fn drive(
     run: Run,
     state: StateFile,
@@ -1114,8 +1146,14 @@ pub(crate) async fn drive(
     writer: Writer,
     clock: Clock,
     stop: CancellationToken,
+    wait: Option<&mut Wait>,
 ) -> Result<Outcome, RunError> {
-    let mut ledger = Ledger::new(&run, state, saver, writer, clock);
+    let cut = wait
+        .as_ref()
+        .map(|wait| wait.cut.clone())
+        .unwrap_or_default();
+
+    let mut ledger = Ledger::new(&run, state, saver, writer, clock, wait);
     let Run {
         policy,
         sources,
@@ -1129,7 +1167,7 @@ pub(crate) async fn drive(
     services.open(&stop).await;
 
     let reports = services.reports();
-    let departure = select(&mut ledger, sources, reports, policy, &stop).await;
+    let departure = select(&mut ledger, sources, reports, policy, &cut, &stop).await;
 
     // Every source goes before the services close, including one whose update is unsaved.
     ledger.discard();
@@ -1172,8 +1210,26 @@ pub async fn run(
     stop: CancellationToken,
 ) -> Result<Outcome, RunError> {
     let saver = store.map(|mut store| save_on_thread(move |state| store.save(state)));
+    let clock = Box::new(Time::now);
 
-    drive(run, state, saver, writer, Box::new(Time::now), stop).await
+    drive(run, state, saver, writer, clock, stop, None).await
+}
+
+/// Runs `run` as [`run`] does, as a round of `wait`: without what `wait` has printed already
+/// that isn't worth saying again, ending once `wait` cuts it, and noting in `wait` whether it
+/// left the caller something to read, and in the final save, if it did, for whom.
+pub async fn run_round(
+    run: Run,
+    state: StateFile,
+    mut store: StateStore,
+    writer: Writer,
+    stop: CancellationToken,
+    wait: &mut Wait,
+) -> Result<Outcome, RunError> {
+    let saver = save_on_thread(move |state| store.save(state));
+    let clock = Box::new(Time::now);
+
+    drive(run, state, Some(saver), writer, clock, stop, Some(wait)).await
 }
 
 #[cfg(test)]
@@ -1807,6 +1863,7 @@ mod tests {
             Writer::spawn(Heard(sender)),
             Box::new(Time::now),
             CancellationToken::new(),
+            None,
         )
         .await;
 
@@ -2057,6 +2114,7 @@ mod tests {
             Writer::spawn(out.clone()),
             Box::new(Time::now),
             stop,
+            None,
         )
         .await
         .unwrap();
