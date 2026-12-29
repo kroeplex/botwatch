@@ -42,6 +42,7 @@ use crate::github::api::Review;
 use crate::github::cache::Cache;
 use crate::github::cache::CacheFile;
 use crate::github::checks::Failures;
+use crate::github::checks::JobTimes;
 use crate::github::checks::Verdict;
 use crate::github::events::Conclusion;
 use crate::github::events::Detail;
@@ -91,8 +92,8 @@ pub struct CheckResult {
     /// `None` while the checks have no conclusion yet. 0.x needs it written even then.
     pub conclusion: Option<Conclusion>,
 
-    /// What failed or was cancelled as of the last report, and the jobs from the reports of the
-    /// same conclusion before it. A failure that no report has named isn't here.
+    /// The failures and cancellations that this conclusion's reports have named. One that no
+    /// report has named isn't here.
     #[serde(default, skip_serializing_if = "Failures::is_empty")]
     pub failed: Failures,
 }
@@ -109,12 +110,16 @@ impl CheckResult {
         let mut shared = self
             .failed
             .iter()
-            .filter_map(|(name, now)| Some((*last.failed.get(name)?, *now)))
+            .filter_map(|(name, now)| Some((*now, *last.failed.get(name)?)))
             .peekable();
 
         let is_other = !last.failed.is_empty() && shared.peek().is_none();
 
-        is_other || shared.any(|(before, now)| before.is_some() && now > before)
+        is_other
+            || shared.any(|(now, before)| {
+                now.zip(before)
+                    .is_some_and(|(now, before)| now.is_rerun_of(before))
+            })
     }
 
     /// Whether to report this result, with `last` the last one recorded.
@@ -134,13 +139,9 @@ impl CheckResult {
         let failed = if is_news || before.is_empty() {
             let mut failed = self.failed;
 
-            for (name, finished_at) in before {
-                if finished_at.is_some() {
-                    // The job may be listed with an earlier run's time, or not at all, while
-                    // it's run again.
-                    let latest = failed.entry(name).or_default();
-                    *latest = finished_at.max(*latest);
-                }
+            for (name, times) in before {
+                let latest = failed.entry(name).or_default();
+                *latest = (*latest).into_iter().chain(times).reduce(JobTimes::latest);
             }
 
             failed
@@ -1638,70 +1639,89 @@ mod tests {
         assert_eq!(checkpoint.state.checks, Some(expected));
     }
 
-    /// The result `conclusion` for the head, with `failed`: the finish time of each, in seconds,
-    /// or `None` for what isn't a GitHub Actions job.
-    fn result(conclusion: Conclusion, failed: &[(&str, Option<u64>)]) -> CheckResult {
+    /// When a failed run of a job started and finished, in seconds.
+    type Ran = Option<(u64, u64)>;
+
+    /// A failure for the head, made of `failed`, with `None` for what isn't a GitHub Actions
+    /// job.
+    fn failure(failed: &[(&str, Ran)]) -> CheckResult {
+        let times = |(started_at, finished_at)| JobTimes {
+            started_at: at(started_at),
+            finished_at: at(finished_at),
+        };
+
         CheckResult {
             head: HEAD.to_owned(),
-            conclusion: Some(conclusion),
+            conclusion: Some(Conclusion::Failure),
             failed: failed
                 .iter()
-                .map(|(name, second)| ((*name).to_owned(), second.map(at)))
+                .map(|(name, ran)| ((*name).to_owned(), ran.map(times)))
                 .collect(),
         }
     }
 
+    /// Which of `results`, each found by a poll after the one before, are reported.
+    fn reported(results: &[CheckResult]) -> Vec<bool> {
+        let mut last: Option<CheckResult> = None;
+
+        results
+            .iter()
+            .map(|result| {
+                let is_news = result.is_news(last.as_ref());
+                last = Some(result.clone().recorded(last.as_ref()));
+
+                is_news
+            })
+            .collect()
+    }
+
     #[test]
     fn is_news_tells_a_new_failure_from_one_still_standing() {
-        let failure = |failed: &[(&str, Option<u64>)]| result(Conclusion::Failure, failed);
-        let before = failure(&[("lint", Some(1)), ("test", Some(2)), ("coverage", None)]);
+        let (lint, test) = (Some((0, 10)), Some((0, 20)));
+        let before = failure(&[("lint", lint), ("test", test), ("coverage", None)]);
 
-        let is_news = |failed| failure(failed).is_news(Some(&before));
+        let is_news = |failed: &[(&str, Ran)]| failure(failed).is_news(Some(&before));
 
         // The same, some of it gone, one more, or one that can't be told from before.
-        assert!(!is_news(&[("lint", Some(1)), ("test", Some(2))]));
-        assert!(!is_news(&[("test", Some(2))]));
-        assert!(!is_news(&[("test", Some(2)), ("docs", Some(3))]));
+        assert!(!is_news(&[("lint", lint), ("test", test)]));
+        assert!(!is_news(&[("test", test)]));
+        assert!(!is_news(&[("test", test), ("docs", Some((0, 30)))]));
         assert!(!is_news(&[("coverage", None)]));
 
         // One that ran again, alone or beside one that didn't, and one instead of them all.
-        assert!(is_news(&[("test", Some(9))]));
-        assert!(is_news(&[("lint", Some(1)), ("test", Some(9))]));
-        assert!(is_news(&[("docs", Some(3))]));
+        assert!(is_news(&[("test", Some((25, 40)))]));
+        assert!(is_news(&[("lint", lint), ("test", Some((25, 40)))]));
+        assert!(is_news(&[("docs", Some((0, 30)))]));
     }
 
     #[test]
     fn is_news_leaves_a_failure_an_earlier_version_recorded() {
-        let before = result(Conclusion::Failure, &[]);
-        let same = result(Conclusion::Failure, &[("test", Some(2))]);
-        let again = result(Conclusion::Failure, &[("test", Some(9))]);
+        let before = failure(&[]);
+        let same = failure(&[("test", Some((0, 10)))]);
+        let again = failure(&[("test", Some((15, 25)))]);
 
-        assert!(!same.is_news(Some(&before)));
-        assert!(again.is_news(Some(&same.recorded(Some(&before)))));
-        assert!(result(Conclusion::Success, &[]).is_news(Some(&before)));
+        assert_eq!(reported(&[before, same, again]), [true, false, true]);
     }
 
     #[test]
-    fn is_news_goes_by_what_the_last_report_of_another_apps_check_named() {
-        let failure = |failed: &[(&str, Option<u64>)]| result(Conclusion::Failure, failed);
-        let coverage = failure(&[("coverage", None)]);
+    fn is_news_leaves_the_same_job_failing_in_another_workflow() {
+        let first = failure(&[("test", Some((5, 10)))]);
+        let second = failure(&[("test", Some((5, 20)))]);
 
-        let test = failure(&[("test", Some(2))]).recorded(Some(&coverage));
+        // While the workflow whose job finished last is run again, only the other is listed.
+        let again = failure(&[("test", Some((35, 45)))]);
+        let both = [first.clone(), second, first, again.clone(), again];
 
-        assert!(coverage.is_news(Some(&test)));
+        assert_eq!(reported(&both), [true, false, false, true, false]);
     }
 
     #[test]
-    fn is_news_leaves_a_job_listed_with_an_earlier_time_for_a_while() {
-        let failure = |failed: &[(&str, Option<u64>)]| result(Conclusion::Failure, failed);
-        let before = failure(&[("lint", Some(1)), ("test", Some(5))]);
+    fn is_news_leaves_checks_of_other_apps_that_fail_in_turn() {
+        let style = failure(&[("style", None)]);
+        let docs = failure(&[("docs", None)]);
+        let turns = [style.clone(), docs.clone(), style, docs];
 
-        // Something else is reported while an older run of the job stands in for the newer.
-        let meanwhile = failure(&[("lint", Some(9)), ("test", Some(2))]);
-        assert!(meanwhile.is_news(Some(&before)));
-        let recorded = meanwhile.recorded(Some(&before));
-
-        assert!(!failure(&[("lint", Some(9)), ("test", Some(5))]).is_news(Some(&recorded)));
+        assert_eq!(reported(&turns), [true, true, false, false]);
     }
 
     #[tokio::test]

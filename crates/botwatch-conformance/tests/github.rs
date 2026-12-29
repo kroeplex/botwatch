@@ -149,13 +149,14 @@ fn issue_event(id: u64, seconds: u32, event: &str, login: &str) -> serde_json::V
     })
 }
 
-/// A check on the head commit, running until it's given a conclusion.
+/// A check on the head commit, running until it's given a conclusion. It takes ten seconds.
 fn check_run(id: u64, name: &str) -> serde_json::Value {
     serde_json::json!({
         "id": id,
         "name": name,
         "status": "in_progress",
         "conclusion": null,
+        "started_at": null,
         "completed_at": null,
         "app": {"name": "GitHub Actions", "slug": "github-actions"},
     })
@@ -174,6 +175,7 @@ fn completed(run: &serde_json::Value, seconds: u32, conclusion: &str) -> serde_j
     let mut run = run.clone();
     run["status"] = serde_json::json!("completed");
     run["conclusion"] = serde_json::json!(conclusion);
+    run["started_at"] = serde_json::json!(at(seconds - 10));
     run["completed_at"] = serde_json::json!(at(seconds));
 
     run
@@ -846,6 +848,30 @@ fn github_reports_what_is_left_of_several_failures_and_each_that_fails_again() {
         assert_eq!(lint, [format!("checks-3-{HEAD}-failure")]);
         assert_eq!(test, [format!("checks-4-{HEAD}-failure")]);
         assert_eq!(settled, [""; 0]);
+    });
+}
+
+/// As with a workflow that runs both on a push and for its pull request.
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn github_reports_a_job_that_fails_in_two_workflows_once() {
+    Harness::test(|harness| {
+        let mut pull = Pull::opened();
+        let fake = serve_github(harness, &pull);
+        start(harness, &source());
+
+        let failed = |id, seconds| completed(&check_run(id, "test"), seconds, "failure");
+        let mut ids = |runs: [serde_json::Value; 2], seconds| {
+            conclude(harness, &fake, &mut pull, (&runs, "failure", seconds))
+        };
+
+        let first = ids([check_run(5001, "test"), failed(5002, 100)], 120);
+        let second = ids([failed(5001, 105), failed(5002, 100)], 180);
+        let again = ids([failed(5001, 105), failed(5003, 290)], 300);
+
+        assert_eq!(first, [format!("checks-1-{HEAD}-failure")]);
+        assert_eq!(second, [""; 0]);
+        assert_eq!(again, [format!("checks-2-{HEAD}-failure")]);
     });
 }
 

@@ -215,6 +215,9 @@ pub struct CheckRun {
     pub conclusion: Option<String>,
 
     #[serde(default)]
+    pub started_at: Option<Time>,
+
+    #[serde(default)]
     pub completed_at: Option<Time>,
 
     #[serde(default)]

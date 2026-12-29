@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use serde::Deserialize;
+use serde::Serialize;
+
 use crate::github::api::CheckRun;
 use crate::github::api::CheckSuite;
 use crate::github::api::Status;
@@ -28,11 +31,44 @@ const EMPTY_SUITE_GRACE: Duration = Duration::from_secs(60);
 /// The `slug` of the app whose checks are GitHub Actions jobs.
 const ACTIONS: &str = "github-actions";
 
-/// Checks that failed or were cancelled, by name. A GitHub Actions job comes with when it last
-/// did, which is later only if it has run again: a job copied into another attempt keeps its
-/// time, but not its ID. Another app's check or a status comes with `None`, as some apps report
-/// the same failure over and over.
-pub type Failures = BTreeMap<String, Option<Time>>;
+/// The latest start and the latest finish among the failed runs of a GitHub Actions job. A run
+/// that's copied into another attempt of its workflow keeps both, but not its ID.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobTimes {
+    pub started_at: Time,
+    pub finished_at: Time,
+}
+
+impl JobTimes {
+    fn of(run: &CheckRun) -> Option<Self> {
+        let finished_at = run.completed_at?;
+
+        Some(Self {
+            started_at: run.started_at.unwrap_or(finished_at),
+            finished_at,
+        })
+    }
+
+    pub fn latest(self, other: Self) -> Self {
+        Self {
+            started_at: self.started_at.max(other.started_at),
+            finished_at: self.finished_at.max(other.finished_at),
+        }
+    }
+
+    /// Whether the job has been run again since `before`, which takes a finished workflow.
+    /// Two workflows can have a job of the same name for the same commit, and the second one
+    /// to fail wasn't run again: it started before the first one finished.
+    pub fn is_rerun_of(self, before: Self) -> bool {
+        self.started_at > before.finished_at
+    }
+}
+
+/// Checks that failed or were cancelled, by name. Another app's check or a status comes with
+/// `None`: whether it ran again doesn't matter, as some apps report the same failure over and
+/// over.
+pub type Failures = BTreeMap<String, Option<JobTimes>>;
 
 /// The checks' conclusion, and what it's made of.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -189,12 +225,12 @@ pub fn conclude(
 
     // Of all the runs, since two workflow runs can have a job of the same name, and GitHub
     // lists only one of them while the other is run again.
-    let last_failed_at = |name: &str| {
+    let times = |name: &str| {
         runs.iter()
             .filter(|run| run.name == name && is_job(run))
             .filter(|run| is_failed(run) || is_cancelled(run))
-            .filter_map(|run| run.completed_at)
-            .max()
+            .filter_map(JobTimes::of)
+            .reduce(JobTimes::latest)
     };
 
     let pending: BTreeSet<String> = latest
@@ -216,7 +252,7 @@ pub fn conclude(
     let failed: Failures = failures
         .keys()
         .chain(&cancellations)
-        .map(|name| (name.clone(), last_failed_at(name)))
+        .map(|name| (name.clone(), times(name)))
         .collect();
 
     let first_failure = failures.values().min().copied();
@@ -270,6 +306,7 @@ mod tests {
             }
             .to_owned(),
             conclusion: conclusion.map(str::to_owned),
+            started_at: Some(at(80 + id)),
             completed_at: conclusion.map(|_| at(90 + id)),
             app: None,
         }
@@ -479,7 +516,11 @@ mod tests {
 
         let verdict = conclude(&[older, newer, passed], &[], &[], at(NOW)).unwrap();
 
-        assert_eq!(verdict.failed, [("test".to_owned(), Some(at(99)))].into());
+        let times = JobTimes {
+            started_at: at(89),
+            finished_at: at(99),
+        };
+        assert_eq!(verdict.failed, [("test".to_owned(), Some(times))].into());
     }
 
     #[test]
@@ -493,17 +534,21 @@ mod tests {
 
         let verdict = conclude(&runs, &[], &[status("ci/legacy", "error")], at(NOW)).unwrap();
 
+        let times = |id: u64| JobTimes {
+            started_at: at(80 + id),
+            finished_at: at(90 + id),
+        };
         let expected = [
             ("ci/legacy", None),
             ("coverage", None),
-            ("macos", Some(at(93))),
-            ("test", Some(at(92))),
+            ("macos", Some(times(3))),
+            ("test", Some(times(2))),
         ];
         assert_eq!(
             verdict.failed,
             expected
                 .into_iter()
-                .map(|(name, finished_at)| (name.to_owned(), finished_at))
+                .map(|(name, times)| (name.to_owned(), times))
                 .collect()
         );
     }

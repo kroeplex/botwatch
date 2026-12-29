@@ -1454,16 +1454,17 @@ file with the others'.
     conclusion again, if a GitHub Actions job already reported has failed or
     been cancelled again, or if none of the failures already reported is left:
     something else failed. One more failure beside those isn't reported. A job
-    has run again if it finished later: a new attempt gives even the jobs it
-    copies new IDs, but they keep their times. Other apps' checks and statuses
-    don't count as run again, since some report the same failure over and over,
-    such as at each comment.
+    has run again if it started after the reported one finished. Its ID can't
+    tell, as a new attempt gives even the jobs it copies new ones. Nor can a
+    later finish: two workflows can have a job of the same name. Other apps'
+    checks and statuses don't count as run again, since some report the same
+    failure over and over, such as at each comment.
 - **State.** The state is a time, `after`, by GitHub's clock, plus `seen`, the
   IDs of the events from then on already reported, each with its time, and
   `head`, the head commit when last polled, with `head_changes`, a count that
   numbers each head change so no ID repeats, and `checks`, the last checks
-  conclusion and its head, with what the reports of it said has `failed` or been
-  cancelled, and when each job last did, and its own count, `checks_reports`. A
+  conclusion and its head, with what the reports of it named as `failed` or
+  cancelled, and when each job ran, and its own count, `checks_reports`. A
   review is placed by when it was submitted rather than by its ID, which it takes
   while still pending. A push has no time of its own to
   place it by, so it's found by comparing the head with `head`, which a source
