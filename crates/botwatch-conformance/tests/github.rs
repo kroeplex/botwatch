@@ -149,15 +149,25 @@ fn issue_event(id: u64, seconds: u32, event: &str, login: &str) -> serde_json::V
     })
 }
 
-/// A check on the head commit, running until it's given a conclusion.
+/// A check on the head commit, running until it's given a conclusion. It takes ten seconds.
 fn check_run(id: u64, name: &str) -> serde_json::Value {
     serde_json::json!({
         "id": id,
         "name": name,
         "status": "in_progress",
         "conclusion": null,
+        "started_at": null,
         "completed_at": null,
+        "app": {"name": "GitHub Actions", "slug": "github-actions"},
     })
+}
+
+/// `run`, by an app that isn't GitHub Actions.
+fn by_another_app(run: &serde_json::Value) -> serde_json::Value {
+    let mut run = run.clone();
+    run["app"] = serde_json::json!({"name": "Codecov", "slug": "codecov"});
+
+    run
 }
 
 /// `run`, completed `seconds` in with `conclusion`.
@@ -165,6 +175,7 @@ fn completed(run: &serde_json::Value, seconds: u32, conclusion: &str) -> serde_j
     let mut run = run.clone();
     run["status"] = serde_json::json!("completed");
     run["conclusion"] = serde_json::json!(conclusion);
+    run["started_at"] = serde_json::json!(at(seconds - 10));
     run["completed_at"] = serde_json::json!(at(seconds));
 
     run
@@ -739,6 +750,196 @@ fn github_reports_a_failing_check_before_the_others_finish() {
         assert_eq!(
             records[0].event["pending"],
             serde_json::json!(["deploy/preview", "test"])
+        );
+    });
+}
+
+/// Serves `runs`, as they are `seconds` in, with `conclusion` overall, as the checks on
+/// `pull`'s head, and returns the ids of what a run reports.
+fn conclude(
+    harness: &Harness,
+    fake: &Fake,
+    pull: &mut Pull,
+    (runs, conclusion, seconds): (&[serde_json::Value], &str, u32),
+) -> Vec<String> {
+    pull.now = seconds;
+    pull.check_runs = runs.to_vec();
+    pull.check_suites = vec![check_suite(
+        "completed",
+        Some(conclusion),
+        runs.len() as u64,
+        seconds,
+    )];
+    serve(fake, pull);
+
+    let records = report(harness, &source(), config::ASLEEP);
+
+    if let Some(newest) = records.last() {
+        let acked = newest.seq().to_string();
+        harness.watch(&["--ack", &acked]).assert_code(0);
+    }
+
+    records
+        .iter()
+        .map(|record| record.id().to_owned())
+        .collect()
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn github_reports_a_job_each_time_it_fails_when_run_again() {
+    Harness::test(|harness| {
+        let mut pull = Pull::opened();
+        let fake = serve_github(harness, &pull);
+        start(harness, &source());
+
+        // A new attempt gives each job a new id, but one that didn't run keeps its time.
+        let lint = |id| completed(&check_run(id, "lint"), 100, "failure");
+        let test = |id, seconds| completed(&check_run(id, "test"), seconds, "failure");
+        let mut ids = |runs: &[serde_json::Value], seconds| {
+            conclude(harness, &fake, &mut pull, (runs, "failure", seconds))
+        };
+
+        let first = ids(&[lint(5001), test(5002, 110)], 120);
+        let unchanged = ids(&[lint(5001), test(5002, 110)], 180);
+        let copied = ids(&[lint(5003), test(5004, 110)], 240);
+        let running = ids(&[lint(5005), check_run(5006, "test")], 270);
+        let again = ids(&[lint(5005), test(5006, 290)], 300);
+        let settled = ids(&[lint(5005), test(5006, 290)], 360);
+
+        assert_eq!(first, [format!("checks-1-{HEAD}-failure")]);
+        assert_eq!(unchanged, [""; 0]);
+        assert_eq!(copied, [""; 0]);
+        assert_eq!(running, [""; 0]);
+        assert_eq!(again, [format!("checks-2-{HEAD}-failure")]);
+        assert_eq!(settled, [""; 0]);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn github_reports_what_is_left_of_several_failures_and_each_that_fails_again() {
+    Harness::test(|harness| {
+        let mut pull = Pull::opened();
+        let fake = serve_github(harness, &pull);
+        start(harness, &source());
+
+        let running = |id, name| check_run(id, name);
+        let failed = |id, name, seconds| completed(&check_run(id, name), seconds, "failure");
+        let mut ids = |runs: [serde_json::Value; 2], seconds| {
+            conclude(harness, &fake, &mut pull, (&runs, "failure", seconds))
+        };
+
+        // `test` fails beside `lint`, which goes unreported until `lint` is run again.
+        let first = ids([failed(5001, "lint", 100), running(5002, "test")], 120);
+        let beside = ids([failed(5001, "lint", 100), failed(5002, "test", 170)], 180);
+        let left = ids([running(5003, "lint"), failed(5002, "test", 170)], 240);
+
+        // Both are run again, and each fails again.
+        let both = ids([running(5003, "lint"), running(5004, "test")], 300);
+        let lint = ids([failed(5003, "lint", 350), running(5004, "test")], 360);
+        let test = ids([failed(5003, "lint", 350), failed(5004, "test", 410)], 420);
+        let settled = ids([failed(5003, "lint", 350), failed(5004, "test", 410)], 480);
+
+        assert_eq!(first, [format!("checks-1-{HEAD}-failure")]);
+        assert_eq!(beside, [""; 0]);
+        assert_eq!(left, [format!("checks-2-{HEAD}-failure")]);
+        assert_eq!(both, [""; 0]);
+        assert_eq!(lint, [format!("checks-3-{HEAD}-failure")]);
+        assert_eq!(test, [format!("checks-4-{HEAD}-failure")]);
+        assert_eq!(settled, [""; 0]);
+    });
+}
+
+/// As with a workflow that runs both on a push and for its pull request.
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn github_reports_a_job_that_fails_in_two_workflows_once() {
+    Harness::test(|harness| {
+        let mut pull = Pull::opened();
+        let fake = serve_github(harness, &pull);
+        start(harness, &source());
+
+        let failed = |id, seconds| completed(&check_run(id, "test"), seconds, "failure");
+        let mut ids = |runs: [serde_json::Value; 2], seconds| {
+            conclude(harness, &fake, &mut pull, (&runs, "failure", seconds))
+        };
+
+        let first = ids([check_run(5001, "test"), failed(5002, 100)], 120);
+        let second = ids([failed(5001, 105), failed(5002, 100)], 180);
+        let again = ids([failed(5001, 105), failed(5003, 290)], 300);
+
+        assert_eq!(first, [format!("checks-1-{HEAD}-failure")]);
+        assert_eq!(second, [""; 0]);
+        assert_eq!(again, [format!("checks-2-{HEAD}-failure")]);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn github_reports_a_failure_once_that_another_app_repeats() {
+    Harness::test(|harness| {
+        let mut pull = Pull::opened();
+        let fake = serve_github(harness, &pull);
+        start(harness, &source());
+
+        let coverage = |id, seconds| {
+            completed(
+                &by_another_app(&check_run(id, "coverage")),
+                seconds,
+                "failure",
+            )
+        };
+        let mut ids = |run: serde_json::Value, seconds| {
+            conclude(harness, &fake, &mut pull, (&[run], "failure", seconds))
+        };
+
+        let first = ids(coverage(5001, 110), 120);
+        let repeated = ids(coverage(5002, 170), 180);
+
+        assert_eq!(first, [format!("checks-1-{HEAD}-failure")]);
+        assert_eq!(repeated, [""; 0]);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn github_reports_no_success_while_the_job_that_failed_is_run_again() {
+    Harness::test(|harness| {
+        let docs = completed(&check_run(5001, "docs"), 100, "success");
+        let failed = completed(&check_run(5002, "test"), 110, "failure");
+        let mut pull = Pull::opened();
+        let fake = serve_github(harness, &pull);
+        start(harness, &source());
+        let runs = [docs.clone(), failed];
+        let first = conclude(harness, &fake, &mut pull, (&runs, "failure", 120));
+
+        // At first, GitHub lists none of the jobs of the workflow that's run again.
+        let documented = check_suite("completed", Some("success"), 1, 100);
+        pull.now = 300;
+        pull.check_runs = vec![docs.clone()];
+        pull.check_suites = vec![documented.clone(), check_suite("queued", None, 0, 295)];
+        serve(&fake, &pull);
+        let emptied = report(harness, &source(), config::ASLEEP);
+
+        let rerun = completed(&check_run(5003, "test"), 390, "success");
+        pull.now = 400;
+        pull.check_runs = vec![docs, rerun];
+        pull.check_suites = vec![
+            documented,
+            check_suite("completed", Some("success"), 1, 390),
+        ];
+        serve(&fake, &pull);
+        let passed = report(harness, &source(), config::AWAKE);
+
+        assert_eq!(first, [format!("checks-1-{HEAD}-failure")]);
+        assert_eq!(emptied, []);
+        assert_eq!(
+            record::kinds_and_ids(&passed),
+            [(
+                "github.checks_concluded",
+                format!("checks-2-{HEAD}-success").as_str()
+            )]
         );
     });
 }

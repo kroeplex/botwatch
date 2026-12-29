@@ -18,6 +18,19 @@ agent that posts updates in a shared channel can hear the answers to them withou
 channel's other traffic. One source does it, in place of one for each post. [Hear replies to
 your own posts](docs/guide/watch-set.md#hear-replies-to-your-own-posts) shows how.
 
+#### Hear when a re-run fails again
+
+If you re-run a GitHub Actions job and it fails or is cancelled again, `github.checks_concluded`
+now says so. It also says so if everything it had reported now passes, but something else has
+failed. Before, only a different result was reported, so an agent could wait for good. If a
+check from another app fails again, that still isn't reported.
+
+#### No false success while a job is re-run
+
+For about ten seconds after you re-run a failed job, GitHub lists none of its workflow's jobs.
+If the pull request had other checks and they had passed, a poll at that moment reported
+`success`, though the job had yet to run. Now it's reported once the job has passed.
+
 ### Deployment notes
 
 #### Replacing a source for each post
@@ -32,7 +45,23 @@ once. If you have more of those, raise [`limit`](docs/config.md#follow_threads) 
 doorbell, keep the source of a post that has no answer yet, if one may still come late: the
 first reply to a post that old isn't heard.
 
-Earlier versions refuse a config with `top_level`, so take it out before going back.
+#### Agents that wait for a re-run themselves
+
+The guide used to have agents wait for every re-run with `gh pr checks --watch`. Now an agent
+needs that only if another check is still failing, or if the check it re-runs isn't a GitHub
+Actions job. If your agent's instructions have it, you can replace it with the
+[new wording](docs/guide/agent-loop.md#claude-code).
+
+Let any re-run that's under way finish first. If it fails again, this version can't tell that
+from the failure before the upgrade, and doesn't report it.
+
+#### Going back to an earlier version
+
+Stop the wait first, then undo what earlier versions refuse, with exit status 2:
+
+- **`top_level` in the config.** Take it out.
+- **`failed` in the state file.** It's under the `checks` of a pull request whose checks have
+  failed. Delete it and everything under it. That loses no events.
 
 ## <span id="1-0-0-beta-7" /> [1.0.0-beta.7](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.6...1.0.0-beta.7) - 2026-12-29
 

@@ -1445,16 +1445,27 @@ file with the others'.
     workflow can run again for the same commit. A check suite not yet
     completed holds back a success, since jobs that wait on others, or a
     workflow waiting on its concurrency group, have no check run yet; a queued
-    suite with no runs counts only for its first minute, as some apps create
-    suites that never run. A completed suite with no runs counts as failed if
-    it failed to start, and as running while it awaits approval. A re-run that
-    turns a failure into a success is reported too.
+    suite with no runs counts only for a minute after its last update, as some
+    apps create suites that never run. The update matters for a re-run, which
+    empties the workflow's old suite and lists no jobs for some ten seconds. A
+    completed suite with no runs counts as failed if it failed to start, and as
+    running while it awaits approval.
+  - A re-run that turns a failure into a success is reported too. So is the same
+    conclusion again, if a GitHub Actions job already reported has failed or
+    been cancelled again, or if none of the failures already reported is left:
+    something else failed. One more failure beside those isn't reported. A job
+    has run again if it started after the reported one finished. Its ID can't
+    tell, as a new attempt gives even the jobs it copies new ones. Nor can a
+    later finish: two workflows can have a job of the same name. Other apps'
+    checks and statuses don't count as run again, since some report the same
+    failure over and over, such as at each comment.
 - **State.** The state is a time, `after`, by GitHub's clock, plus `seen`, the
   IDs of the events from then on already reported, each with its time, and
   `head`, the head commit when last polled, with `head_changes`, a count that
   numbers each head change so no ID repeats, and `checks`, the last checks
-  conclusion and its head, with its own count, `checks_reports`. A review is
-  placed by when it was submitted rather than by its ID, which it takes
+  conclusion and its head, with what the reports of it named as `failed` or
+  cancelled, and when each job ran, and its own count, `checks_reports`. A
+  review is placed by when it was submitted rather than by its ID, which it takes
   while still pending. A push has no time of its own to
   place it by, so it's found by comparing the head with `head`, which a source
   without one records as it starts, and timed by the poll that found it. A

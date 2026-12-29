@@ -96,12 +96,18 @@ $ botwatch --config watch.yaml --state state.yaml \
 ```
 
 You hear again when the result for that commit **changes**, such as when a re-run
-turns it green. Two things follow, and both catch agents out:
+turns it green, when a GitHub Actions job is re-run and **fails again**, and when all that
+was reported passes but **something else has failed**. Three things catch agents out:
 
 - If `deploy-preview` fails as well, that's still `failure`, so nothing is printed.
   When `pending` isn't empty, look at the rest before pushing a fix.
-- If a re-run fails again, nothing is printed either. An agent that re-runs a flaky
-  job should wait for it with `gh pr checks 26 --watch`, not with botwatch.
+- If a re-run passes while another check that was reported is still failing, the result is
+  still `failure`, so nothing is printed.
+- If a check from an app other than GitHub Actions is re-run and fails again, nothing is
+  printed, since some apps report the same failure over and over.
+
+An agent that re-runs a check in either of the last two cases should wait for it with
+`gh pr checks 26 --watch`, not with botwatch.
 
 No rule can skip the passes. To hear only of failures, [filter with
 `jq`](../fewer-wakes.md#filter-what-rules-cant), on `.event.conclusion != "success"`.

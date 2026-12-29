@@ -41,6 +41,8 @@ use crate::github::api::IssueEvent;
 use crate::github::api::Review;
 use crate::github::cache::Cache;
 use crate::github::cache::CacheFile;
+use crate::github::checks::Failures;
+use crate::github::checks::JobTimes;
 use crate::github::checks::Verdict;
 use crate::github::events::Conclusion;
 use crate::github::events::Detail;
@@ -89,6 +91,66 @@ pub struct CheckResult {
 
     /// `None` while the checks have no conclusion yet. 0.x needs it written even then.
     pub conclusion: Option<Conclusion>,
+
+    /// The failures and cancellations that this conclusion's reports have named. One that no
+    /// report has named isn't here.
+    #[serde(default, skip_serializing_if = "Failures::is_empty")]
+    pub failed: Failures,
+}
+
+impl CheckResult {
+    fn is_like(&self, last: &Self) -> bool {
+        last.head == self.head && last.conclusion == self.conclusion
+    }
+
+    /// Whether something has failed anew since `last`, a result like this one: a job it has
+    /// ran again and failed again, or nothing it has is left. One more failure beside those
+    /// isn't news. Nor is any, if an earlier version saved `last`, without its failures.
+    fn has_failed_anew(&self, last: &Self) -> bool {
+        let mut shared = self
+            .failed
+            .iter()
+            .filter_map(|(name, now)| Some((*now, *last.failed.get(name)?)))
+            .peekable();
+
+        let is_other = !last.failed.is_empty() && shared.peek().is_none();
+
+        is_other
+            || shared.any(|(now, before)| {
+                now.zip(before)
+                    .is_some_and(|(now, before)| now.is_rerun_of(before))
+            })
+    }
+
+    /// Whether to report this result, with `last` the last one recorded.
+    fn is_news(&self, last: Option<&Self>) -> bool {
+        last.is_none_or(|last| !self.is_like(last) || self.has_failed_anew(last))
+    }
+
+    /// What to record for this result, with `last` the last one recorded.
+    fn recorded(self, last: Option<&Self>) -> Self {
+        let is_news = self.is_news(last);
+
+        let before = last
+            .filter(|last| self.is_like(last))
+            .map(|last| last.failed.clone())
+            .unwrap_or_default();
+
+        let failed = if is_news || before.is_empty() {
+            let mut failed = self.failed;
+
+            for (name, times) in before {
+                let latest = failed.entry(name).or_default();
+                *latest = (*latest).into_iter().chain(times).reduce(JobTimes::latest);
+            }
+
+            failed
+        } else {
+            before
+        };
+
+        Self { failed, ..self }
+    }
 }
 
 /// How far a GitHub source has got: a time, trailing the newest event reported by up to ten
@@ -430,6 +492,7 @@ impl PullRequest {
         head: &str,
         now: Time,
     ) -> Result<(Option<Verdict>, CheckResult), GitHubError> {
+        // The runs go first: if a re-run has taken some away, the suites then show it.
         let runs = self.client.fetch_check_runs(&self.repo, head).await?;
         let suites = self.client.fetch_check_suites(&self.repo, head).await?;
         let statuses = self.client.fetch_statuses(&self.repo, head).await?;
@@ -439,6 +502,10 @@ impl PullRequest {
         let result = CheckResult {
             head: head.to_owned(),
             conclusion: verdict.as_ref().map(|verdict| verdict.conclusion),
+            failed: verdict
+                .as_ref()
+                .map(|verdict| verdict.failed.clone())
+                .unwrap_or_default(),
         };
 
         Ok((verdict, result))
@@ -468,6 +535,7 @@ impl PullRequest {
                     CheckResult {
                         head: head.clone(),
                         conclusion: None,
+                        failed: Failures::new(),
                     }
                 } else {
                     checks
@@ -482,18 +550,15 @@ impl PullRequest {
         })
     }
 
-    /// The checks conclusion a poll at `time` reports for `head`, if its `verdict` differs
-    /// from what `current` last recorded as `checks`.
+    /// The report of `verdict`, the checks conclusion that a poll at `time` from `current`
+    /// found for `head`.
     fn checks_event(
         &self,
         current: &GitHubState,
         head: &str,
-        verdict: Option<Verdict>,
-        checks: &CheckResult,
+        verdict: Verdict,
         time: Time,
-    ) -> Option<GitHubEvent> {
-        let verdict = verdict.filter(|_| current.checks.as_ref() != Some(checks))?;
-
+    ) -> GitHubEvent {
         let id = format!(
             "checks-{}-{head}-{}",
             current.checks_reports + 1,
@@ -503,12 +568,12 @@ impl PullRequest {
         let detail = Detail::ChecksConcluded {
             head: head.to_owned(),
             conclusion: verdict.conclusion,
-            failed: verdict.failed,
+            failed: verdict.failed.into_keys().collect(),
             pending: verdict.pending,
             url: format!("{}/checks", self.url()),
         };
 
-        Some(self.event(id, time, detail))
+        self.event(id, time, detail)
     }
 
     /// One poll from `current`: the events it finds, if any, and the state after them. What it
@@ -533,9 +598,14 @@ impl PullRequest {
             _ => None,
         };
 
+        let last = current.checks.as_ref();
         let (verdict, checks) = self.fetch_checks(&head, started_at).await?;
         let is_concluded = verdict.is_some();
-        let checks_concluded = self.checks_event(current, &head, verdict, &checks, started_at);
+        let is_news = checks.is_news(last);
+
+        let checks_concluded = verdict
+            .filter(|_verdict| is_news)
+            .map(|verdict| self.checks_event(current, &head, verdict, started_at));
 
         self.client.settle().await;
 
@@ -546,7 +616,7 @@ impl PullRequest {
             found: head_changed.into_iter().chain(checks_concluded).collect(),
             settled_before: earlier(started_at, SETTLE_TIME),
             head,
-            checks: is_concluded.then_some(checks),
+            checks: is_concluded.then(|| checks.recorded(last)),
         };
 
         Ok(apply_poll(current, findings))
@@ -1089,6 +1159,7 @@ mod tests {
             checks: Some(CheckResult {
                 head: HEAD.to_owned(),
                 conclusion: None,
+                failed: Failures::new(),
             }),
             ..with_head(state(at(1), &[]))
         };
@@ -1110,6 +1181,7 @@ mod tests {
         let checks = CheckResult {
             head: HEAD.to_owned(),
             conclusion: Some(Conclusion::Success),
+            failed: Failures::new(),
         };
 
         let findings = Findings {
@@ -1153,6 +1225,7 @@ mod tests {
             checks: Some(CheckResult {
                 head: HEAD.to_owned(),
                 conclusion: None,
+                failed: Failures::new(),
             }),
             ..GitHubState::new(at(5))
         };
@@ -1561,8 +1634,94 @@ mod tests {
         let expected = CheckResult {
             head: HEAD.to_owned(),
             conclusion: Some(Conclusion::Success),
+            failed: Failures::new(),
         };
         assert_eq!(checkpoint.state.checks, Some(expected));
+    }
+
+    /// When a failed run of a job started and finished, in seconds.
+    type Ran = Option<(u64, u64)>;
+
+    /// A failure for the head, made of `failed`, with `None` for what isn't a GitHub Actions
+    /// job.
+    fn failure(failed: &[(&str, Ran)]) -> CheckResult {
+        let times = |(started_at, finished_at)| JobTimes {
+            started_at: at(started_at),
+            finished_at: at(finished_at),
+        };
+
+        CheckResult {
+            head: HEAD.to_owned(),
+            conclusion: Some(Conclusion::Failure),
+            failed: failed
+                .iter()
+                .map(|(name, ran)| ((*name).to_owned(), ran.map(times)))
+                .collect(),
+        }
+    }
+
+    /// Which of `results`, each found by a poll after the one before, are reported.
+    fn reported(results: &[CheckResult]) -> Vec<bool> {
+        let mut last: Option<CheckResult> = None;
+
+        results
+            .iter()
+            .map(|result| {
+                let is_news = result.is_news(last.as_ref());
+                last = Some(result.clone().recorded(last.as_ref()));
+
+                is_news
+            })
+            .collect()
+    }
+
+    #[test]
+    fn is_news_tells_a_new_failure_from_one_still_standing() {
+        let (lint, test) = (Some((0, 10)), Some((0, 20)));
+        let before = failure(&[("lint", lint), ("test", test), ("coverage", None)]);
+
+        let is_news = |failed: &[(&str, Ran)]| failure(failed).is_news(Some(&before));
+
+        // The same, some of it gone, one more, or one that can't be told from before.
+        assert!(!is_news(&[("lint", lint), ("test", test)]));
+        assert!(!is_news(&[("test", test)]));
+        assert!(!is_news(&[("test", test), ("docs", Some((0, 30)))]));
+        assert!(!is_news(&[("coverage", None)]));
+
+        // One that ran again, alone or beside one that didn't, and one instead of them all.
+        assert!(is_news(&[("test", Some((25, 40)))]));
+        assert!(is_news(&[("lint", lint), ("test", Some((25, 40)))]));
+        assert!(is_news(&[("docs", Some((0, 30)))]));
+    }
+
+    #[test]
+    fn is_news_leaves_a_failure_an_earlier_version_recorded() {
+        let before = failure(&[]);
+        let same = failure(&[("test", Some((0, 10)))]);
+        let again = failure(&[("test", Some((15, 25)))]);
+
+        assert_eq!(reported(&[before, same, again]), [true, false, true]);
+    }
+
+    #[test]
+    fn is_news_leaves_the_same_job_failing_in_another_workflow() {
+        let first = failure(&[("test", Some((5, 10)))]);
+        let second = failure(&[("test", Some((5, 20)))]);
+
+        // While the workflow whose job finished last is run again, only the other is listed.
+        let again = failure(&[("test", Some((35, 45)))]);
+        let both = [first.clone(), second, first, again.clone(), again];
+
+        assert_eq!(reported(&both), [true, false, false, true, false]);
+    }
+
+    #[test]
+    fn is_news_leaves_checks_of_other_apps_that_fail_in_turn() {
+        let style = failure(&[("style", None)]);
+        let docs = failure(&[("docs", None)]);
+        let turns = [style.clone(), docs.clone(), style, docs];
+
+        assert_eq!(reported(&turns), [true, true, false, false]);
     }
 
     #[tokio::test]
@@ -1665,6 +1824,7 @@ mod tests {
         let unconcluded = CheckResult {
             head: HEAD.to_owned(),
             conclusion: None,
+            failed: Failures::new(),
         };
         let reported: Vec<Conclusion> = conclusions(&update.events)
             .into_iter()
@@ -1805,6 +1965,7 @@ mod tests {
             checks: Some(CheckResult {
                 head: HEAD.to_owned(),
                 conclusion: None,
+                failed: Failures::new(),
             }),
             ..GitHubState::new(at(0))
         };
