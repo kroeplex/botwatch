@@ -789,8 +789,10 @@ its owner like any other.
 The rule is made to err one way. Taking one agent for two costs a wake or a
 replay. Taking two for one could have `--ack last` drop an event that nobody
 read: a loop in a script, restarted by a service or run again in the same
-terminal, isn't the loop that was given it. That's why a terminal is never an
-owner, and why such a script has to name itself, with `--owner $$`. A helper
+terminal, isn't the loop that was given it. That's why a terminal is no
+owner, and why such a script has to name itself, with `--owner $$`. The terminals
+and service managers are a list of names (`HOSTS`), so one that's missing from it,
+such as a terminal built into an editor, is taken for an agent. A helper
 that isn't a shell and is started for each wait, such as `npx`, looks like an
 agent, so there each wait has an owner of its own, and the agent's has to be
 named.

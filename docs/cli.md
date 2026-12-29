@@ -141,6 +141,8 @@ The owner decides three things:
 - If each wait is started by a helper that isn't a shell, such as `npx` or a Python
   script, give the agent's. In a command that the agent's own shell runs, `--owner $PPID`
   is whatever started that shell.
+- In a terminal that botwatch doesn't know, such as one built into an editor. It's taken for
+  an agent, so everything you start there has the same owner.
 
 A wait that runs in a container or a sandbox can't see an agent outside it, and has no
 owner. Acknowledge with a `seq` there. A process ID can be used again, so botwatch also
