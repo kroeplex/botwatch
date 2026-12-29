@@ -1,15 +1,12 @@
-//! A thin client for the parts of the GitHub REST API that a GitHub source reads. It
-//! keeps each page's `ETag` and asks for it again conditionally, so a poll that finds
-//! nothing changed is answered with 304s, which GitHub doesn't count against its rate
-//! limit. It waits out rate limiting, retries GitHub failing within a budget, and calls
-//! with another token once GitHub refuses one that a command printed.
+//! A thin client for the parts of the GitHub REST API that a GitHub source reads. It keeps
+//! each page's `ETag`, in its source's cache, and asks for it again conditionally, so a
+//! poll that finds nothing changed is answered with 304s, which GitHub doesn't count
+//! against its rate limit. It waits out rate limiting, retries GitHub failing within a
+//! budget, and calls with another token once GitHub refuses one that a command printed.
 
-use std::collections::BTreeMap;
-use std::sync::Mutex;
-use std::sync::PoisonError;
+use std::sync::Arc;
 use std::time::Duration;
 
-use bytes::Bytes;
 use chrono::DateTime;
 use chrono::Utc;
 use reqwest::StatusCode;
@@ -20,8 +17,11 @@ use reqwest::header::ETAG;
 use reqwest::header::IF_NONE_MATCH;
 use reqwest::header::RETRY_AFTER;
 use serde::Deserialize;
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::github::cache::Cache;
+use crate::github::cache::Page;
 use crate::http;
 use crate::http::Budget;
 use crate::http::HttpError;
@@ -117,13 +117,13 @@ impl GitHubError {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct User {
     pub login: String,
 }
 
 /// A comment on a pull request's conversation.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct IssueComment {
     pub id: u64,
     pub user: Option<User>,
@@ -135,7 +135,7 @@ pub struct IssueComment {
     pub html_url: String,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Review {
     pub id: u64,
     pub user: Option<User>,
@@ -155,7 +155,7 @@ pub struct Review {
 
 /// A comment on a pull request's diff. Each belongs to a review, even a lone reply in a
 /// thread.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct ReviewComment {
     pub id: u64,
     pub pull_request_review_id: u64,
@@ -173,7 +173,7 @@ pub struct ReviewComment {
 }
 
 /// Something done to a pull request, such as closing it, as its issue events list it.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct IssueEvent {
     pub id: u64,
 
@@ -199,7 +199,7 @@ pub struct Commit {
 }
 
 /// One check on a commit, such as a CI job.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct CheckRun {
     /// Newer runs have higher IDs.
     pub id: u64,
@@ -218,14 +218,14 @@ pub struct CheckRun {
     pub completed_at: Option<Time>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct App {
     pub name: String,
 }
 
 /// One app's checks on a commit, such as a GitHub Actions workflow run. It stays incomplete
 /// until every one of its checks has run, including those not created yet.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct CheckSuite {
     /// `queued`, `pending`, `in_progress` or `completed`, among others.
     pub status: String,
@@ -244,7 +244,7 @@ pub struct CheckSuite {
 }
 
 /// A commit status, as older CI integrations report results.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Status {
     pub context: String,
 
@@ -347,19 +347,6 @@ fn is_refused(response: &Response) -> bool {
     response.status == StatusCode::UNAUTHORIZED
 }
 
-/// A list page's response, as last read.
-#[derive(Clone, Debug)]
-struct Cached {
-    url: String,
-    etag: String,
-    content: Bytes,
-}
-
-/// What the client has cached: the latest response to each object, and each list's pages,
-/// by path and page number. A page asked for with other parameters, such as a later `since`,
-/// replaces its entry.
-type Cache = BTreeMap<(String, Option<usize>), Cached>;
-
 /// `content` read as JSON of type `T`, for the call to `url`.
 fn parse<T: DeserializeOwned>(url: &Url, content: &[u8]) -> Result<T, GitHubError> {
     serde_json::from_slice(content).map_err(|error| GitHubError::Malformed {
@@ -373,24 +360,26 @@ fn read_list<T: DeserializeOwned>(content: &[u8]) -> Result<Vec<T>, serde_json::
     serde_json::from_slice(content)
 }
 
-/// A client for the GitHub REST API, which every GitHub source of a run shares. Rate
-/// limiting is waited out, server errors, network errors and timeouts are retried within
-/// a budget, and then are a [`GitHubError::Unavailable`]. A call answered with a 401 is
-/// made again with another token, if a command prints one, and is otherwise retried a few
-/// times. Each retry is logged as a warning. Any other error response is a
+/// A source's client for the GitHub REST API, which shares its connections and its token
+/// with those of the run's other GitHub sources, and asks again conditionally for what its
+/// cache holds. Rate limiting is waited out, server errors, network errors and timeouts are
+/// retried within a budget, and then are a [`GitHubError::Unavailable`]. A call answered
+/// with a 401 is made again with another token, if a command prints one, and is otherwise
+/// retried a few times. Each retry is logged as a warning. Any other error response is a
 /// [`GitHubError::Status`], except a 422 for a pull request's head (see
 /// [`Client::fetch_head`]).
 pub struct Client {
     http: reqwest::Client,
     base_url: String,
-    tokens: Tokens,
+    tokens: Arc<Tokens>,
     budget: Budget,
-    cache: Mutex<Cache>,
+    cache: Cache,
 }
 
 impl Client {
     /// A client calling the API at `base_url`, or else GitHub's, with a token of
-    /// `tokens`, each call retrying GitHub failing within `budget`.
+    /// `tokens`, each call retrying GitHub failing within `budget`. Its cache is empty, and
+    /// lasts as long as it does.
     pub fn new(
         tokens: Tokens,
         base_url: Option<&str>,
@@ -403,10 +392,27 @@ impl Client {
         Ok(Self {
             http: http::client(READ_TIMEOUT)?,
             base_url: base_url.to_owned(),
-            tokens,
+            tokens: Arc::new(tokens),
             budget,
-            cache: Mutex::new(BTreeMap::new()),
+            cache: Cache::default(),
         })
+    }
+
+    /// This client for the source that `cache` belongs to.
+    pub fn with_cache(&self, cache: Cache) -> Self {
+        Self {
+            http: self.http.clone(),
+            base_url: self.base_url.clone(),
+            tokens: Arc::clone(&self.tokens),
+            budget: self.budget,
+            cache,
+        }
+    }
+
+    /// Ends a poll that succeeded, whose responses alone are kept to ask again with, by the
+    /// next run too.
+    pub async fn settle(&self) {
+        self.cache.settle().await;
     }
 
     /// The URL of `path` under the base URL, with `query`.
@@ -468,79 +474,61 @@ impl Client {
         Ok(response)
     }
 
-    /// The cached response to `url`, kept as `key`, if it's the latest for that key.
-    fn cached(&self, key: &(String, Option<usize>), url: &Url) -> Option<Cached> {
-        let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-
-        cache
-            .get(key)
-            .filter(|cached| cached.url == url.as_str())
-            .cloned()
-    }
-
-    /// Keeps `response` to `url` as `key`'s, if it has an `ETag` to ask again with.
-    fn cache(&self, key: (String, Option<usize>), url: &Url, response: &Response) {
-        if let Some(etag) = response.header(ETAG.as_str()) {
-            let cached = Cached {
-                url: url.as_str().to_owned(),
-                etag: etag.to_owned(),
-                content: response.body.clone(),
-            };
-
-            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-
-            cache.insert(key, cached);
-        }
-    }
-
     /// An object, or one page of a list, asked for conditionally on its cached `ETag`, in
-    /// the media type `accept`.
-    async fn get_conditionally(
+    /// the media type `accept`, and read by `read`.
+    async fn get_conditionally<T: DeserializeOwned + Serialize>(
         &self,
         path: &str,
         query: &[(&str, String)],
-        page: Option<usize>,
         accept: &str,
-    ) -> Result<Bytes, GitHubError> {
-        let mut query = query.to_vec();
+        read: impl Fn(&[u8]) -> Result<T, serde_json::Error>,
+    ) -> Result<T, GitHubError> {
+        let url = self.url(path, query)?;
 
-        if let Some(page) = page {
-            query.push(("per_page", PAGE_SIZE.to_string()));
-            query.push(("page", page.to_string()));
-        }
-
-        let url = self.url(path, &query)?;
-        let key = (path.to_owned(), page);
-        let cached = self.cached(&key, &url);
-
-        let response = self
-            .get(
-                &url,
-                accept,
-                cached.as_ref().map(|cached| cached.etag.as_str()),
-            )
-            .await?;
-
-        let content = if response.status == StatusCode::NOT_MODIFIED {
-            cached
-                .map(|cached| cached.content)
-                .ok_or_else(|| GitHubError::Malformed {
-                    path: url.path().to_owned(),
-                    reason: "a 304 to a request that named no ETag".to_owned(),
-                })?
-        } else {
-            self.cache(key, &url, &response);
-
-            response.body
+        let malformed = |reason: String| GitHubError::Malformed {
+            path: url.path().to_owned(),
+            reason,
         };
 
-        Ok(content)
+        // One whose content doesn't read isn't asked for conditionally, as a 304 would leave
+        // nothing to go by.
+        let cached = self.cache.find(url.as_str()).and_then(|page| {
+            let content: T = serde_json::from_value(page.content.clone()).ok()?;
+
+            Some((page, content))
+        });
+
+        let etag = cached.as_ref().map(|(page, _content)| page.etag.as_str());
+        let response = self.get(&url, accept, etag).await?;
+
+        if response.status == StatusCode::NOT_MODIFIED {
+            let (page, content) = cached
+                .ok_or_else(|| malformed("a 304 to a request that named no ETag".to_owned()))?;
+
+            self.cache.keep(url.as_str(), page);
+
+            Ok(content)
+        } else {
+            let content = read(&response.body).map_err(|error| malformed(error.to_string()))?;
+
+            if let Some(etag) = response.header(ETAG.as_str()) {
+                let page = Page {
+                    etag: etag.to_owned(),
+                    content: serde_json::to_value(&content)
+                        .map_err(|error| malformed(error.to_string()))?,
+                };
+
+                self.cache.keep(url.as_str(), page);
+            }
+
+            Ok(content)
+        }
     }
 
     /// A paged list, read page by page up to its first short page, each page's items read by
     /// `read`. Pages are counted rather than followed by their `Link` headers, which GitHub
     /// leaves out of a 304.
-    async fn fetch_pages<T>(
+    async fn fetch_pages<T: DeserializeOwned + Serialize>(
         &self,
         path: &str,
         query: &[(&str, String)],
@@ -550,15 +538,11 @@ impl Client {
         let mut page = 1;
 
         loop {
-            let content = self
-                .get_conditionally(path, query, Some(page), JSON)
-                .await?;
+            let mut query = query.to_vec();
+            query.push(("per_page", PAGE_SIZE.to_string()));
+            query.push(("page", page.to_string()));
 
-            let batch = read(&content).map_err(|error| GitHubError::Malformed {
-                path: path.to_owned(),
-                reason: error.to_string(),
-            })?;
-
+            let batch = self.get_conditionally(path, &query, JSON, read).await?;
             let is_last = batch.len() < PAGE_SIZE;
 
             items.extend(batch);
@@ -617,8 +601,10 @@ impl Client {
     pub async fn fetch_head(&self, repo: &str, number: u64) -> Result<String, GitHubError> {
         let path = format!("repos/{repo}/commits/refs/pull/{number}/head");
 
-        let sha = match self.get_conditionally(&path, &[], None, SHA).await {
-            Ok(content) => String::from_utf8_lossy(&content).trim().to_owned(),
+        let read = |content: &[u8]| Ok(String::from_utf8_lossy(content).trim().to_owned());
+
+        let sha = match self.get_conditionally(&path, &[], SHA, read).await {
+            Ok(sha) => sha,
 
             // GitHub answers 422 both for a number that names no pull request and, for a few
             // seconds after a pull request opens, until it has created the head ref. The pull
@@ -728,6 +714,7 @@ impl Client {
 mod tests {
     use super::*;
 
+    use bytes::Bytes;
     use reqwest::header::HeaderMap;
     use wiremock::Mock;
     use wiremock::MockServer;

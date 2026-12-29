@@ -1190,6 +1190,98 @@ fn github_calls_the_api_with_its_token_and_asks_again_conditionally() {
     });
 }
 
+/// The lists and objects that `exchanges` were answered in full, apart from GitHub's clock,
+/// which a call that isn't counted gives.
+fn read_in_full(exchanges: &[Exchange]) -> BTreeSet<String> {
+    exchanges
+        .iter()
+        .filter(|exchange| exchange.status == 200 && exchange.request.path != "/rate_limit")
+        .map(|exchange| exchange.request.path.clone())
+        .collect()
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn github_asks_a_new_peek_or_run_only_for_what_changed() {
+    Harness::test(|harness| {
+        let comments = repo_path(&format!("issues/{PULL}/comments"));
+        let cache = format!("{STATE}.github.json");
+        let mut pull = Pull::opened();
+        let fake = serve_github(harness, &pull);
+
+        harness.configure(&config::watching(&[source()], config::AWAKE));
+        let running = harness.start_watch(&[]);
+        process::wait_for("the first poll to be saved", || {
+            harness.path(&cache).exists()
+        });
+        running.signal(Signal::SIGTERM);
+        running.wait().assert_code(143);
+
+        let before = fake.exchanges().len();
+        let peek = harness.run(&["peek", "--config", CONFIG, "--state", STATE]);
+        let peeked = &fake.exchanges()[before..];
+
+        assert_eq!(peek.stderr, "");
+        assert_eq!(peeked.len(), 8);
+        assert_eq!(read_in_full(peeked), BTreeSet::new());
+
+        pull.now = 180;
+        pull.comments
+            .push(comment(1002, 120, "octocat", "Ready for review."));
+        serve(&fake, &pull);
+        let before = fake.exchanges().len();
+        let records = report(harness, &source(), config::AWAKE);
+
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0].id(), "comment-1002");
+        assert_eq!(
+            read_in_full(&fake.exchanges()[before..]),
+            BTreeSet::from([comments.clone()])
+        );
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn a_run_without_a_pull_request_deletes_what_an_earlier_one_read() {
+    Harness::test(|harness| {
+        let cache = harness.write(&format!("{STATE}.github.json"), "{}");
+        let log = harness.write("log.jsonl", "");
+
+        harness.watch_alone(&config::file(&log), config::ASLEEP);
+
+        assert!(!cache.exists());
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn github_reads_in_full_after_a_cache_it_cannot_read() {
+    Harness::test(|harness| {
+        let mut pull = Pull::opened();
+        let fake = serve_github(harness, &pull);
+        start(harness, &source());
+
+        pull.comments
+            .push(comment(1002, 120, "octocat", "Ready for review."));
+        serve(&fake, &pull);
+        harness.write(&format!("{STATE}.github.json"), "{\"version\": \"1.0");
+        let finished = harness.watch_alone(&source(), config::AWAKE);
+
+        finished.assert_code(0);
+        let records = finished.records();
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0].id(), "comment-1002");
+        assert!(
+            finished
+                .stderr
+                .contains("reading each pull request in full"),
+            "{}",
+            finished.stderr
+        );
+    });
+}
+
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn github_reads_a_new_pull_requests_head_from_the_pull_request() {

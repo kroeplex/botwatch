@@ -223,8 +223,8 @@ nothing is waiting, and a typo would hide a stuck agent for good.
   that has stopped with nothing waiting.
 - **Make `--idle` longer than the agent's longest turn.** An agent at work isn't
   running botwatch either, and would look stuck.
-- **Every 5 to 10 minutes is often enough.** Each peek reads every source afresh,
-  which for a pull request is about seven calls on the agent's own token.
+- **Every 5 to 10 minutes is often enough.** Each peek calls Slack and GitHub for every source,
+  with the agent's own tokens.
 - **Run it as the agent's user.** It needs that agent's tokens. If the config [says how to
   get them](install.md#tokens), it does so itself. Otherwise, load them first. It also runs
   the agent's [command sources](sources/command.md).

@@ -115,7 +115,9 @@ tokens:
 That's worth doing in two cases:
 
 - **The token expires,** as a GitHub App's does after an hour. When GitHub or Slack
-  refuses it, botwatch runs the command again and carries on with the new one.
+  refuses it, botwatch runs the command again and carries on with the new one. Have the
+  command print the same token until that nearly expires, since [each new one
+  costs](sources/github.md#what-it-costs).
 - **You'd rather not have it in the environment** of whatever starts botwatch, where every
   program started from there can read it.
 
@@ -163,4 +165,5 @@ subscription of its own if you use one.
 
 Delete `~/.local/bin/botwatch`, or run `cargo uninstall botwatch-cli` if you
 built it. The only other files are the ones you chose, your config and your state
-file, and, next to the state file, a `.lock`, and a `.0x` if you upgraded from 0.x.
+file, and, next to the state file, a `.lock`, a `.github.json` if you watched a pull request,
+and a `.0x` if you upgraded from 0.x.

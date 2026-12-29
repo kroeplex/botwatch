@@ -454,13 +454,15 @@ pub struct Apis {
 
 impl Apis {
     /// The source types a run of the spec's config needs, each on its fake, and the services
-    /// they need: the Pub/Sub engine, on its own fake, and the process supervisor.
-    fn registry(&self) -> Registry {
+    /// they need: the Pub/Sub engine, on its own fake, and the process supervisor. GitHub's
+    /// cache is beside the state file at `state_path`.
+    fn registry(&self, state_path: &Path) -> Registry {
         let github = GitHubType::new(
             GITHUB_TOKEN.to_owned(),
             Some(self.github_url.clone()),
             Budget::default(),
-        );
+        )
+        .caching_beside(state_path);
         let slack: Arc<dyn SlackApi> = self.slack.clone();
         let iam: Arc<dyn IamApi> = self.iam.clone();
         let pubsub: Arc<dyn PubSubApi> = self.pubsub.clone();
@@ -503,7 +505,7 @@ impl Job {
     /// Reads the config and the state file, as `botwatch run` does, with the doorbell the
     /// config sets, if any.
     fn open(&self) -> Opened {
-        let mut registry = self.apis.registry();
+        let mut registry = self.apis.registry(&self.state_path);
         let config = registry
             .parse(&self.config, true)
             .expect("the spec's config checks");

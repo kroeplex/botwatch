@@ -213,7 +213,7 @@ async fn look(
 
 /// Runs `botwatch peek`, returning its exit status.
 pub async fn peek(args: PeekArgs) -> anyhow::Result<i32> {
-    let registry = types::registry()?;
+    let registry = types::registry_beside(Some(&args.state))?;
 
     let config = registry
         .load(&args.config)

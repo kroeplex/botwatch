@@ -986,11 +986,12 @@ the caller's credentials, and its lock has to be the caller's.
   every source finished its look and found nothing; 4 if a source failed or
   was unchecked; 3 for a live or recent run; 2 for an error, including
   another peek holding the lock.
-- **Cost.** Each source's opening poll, with no cache to make it cheaper: for
+- **Cost.** Each source's opening poll: for
   a Slack conversation, one `conversations.history` call, plus one
   `conversations.replies` call per thread off the shared page, watched or
   followed; for a GitHub pull request, eight calls, or more for a new review or a moved head,
-  against the caller's own token; for a file
+  against the caller's own token, of which only those for what has changed since the last run or peek
+  [count](#the-github-cache); for a file
   or git source, a local read; for a Pub/Sub source, one pull, or more
   past drops; and for a command source, one run of its command, which a
   peek runs as a run does, so a watched command is best read-only.
@@ -1422,8 +1423,9 @@ test vectors that botwatch's tests read too.
 
 A `github` source (`github.rs`), set by its `repo` and `pull`, with
 `poll_interval`, `exclude` and `quiet_after`, watches one pull request
-through the REST API, as a poller the driver runs. Its type builds every
-GitHub source in a run on one client.
+through the REST API, as a poller the driver runs. Every GitHub source in a run
+has a client of its own, which shares its connections, its token and its cache
+file with the others'.
 
 - **What it reports.**
   - `github.comment_posted` for each conversation comment.
@@ -1480,19 +1482,47 @@ GitHub source in a run on one client.
 - **The client** (`github/api.rs`) counts a list's pages, since a 304 carries
   no `Link` header, and keeps each page's `ETag` to ask again conditionally.
   An unchanged poll is then answered with 304s, which GitHub doesn't count
-  against the rate limit. It waits out rate limiting, honouring `Retry-After`,
-  the rate limit's reset, or a minute for a secondary limit, and retries server
-  errors, network errors and timeouts within its budget
-  ([outages](#slack-and-github-outages)). It retries a 401, since GitHub now and then
-  briefly rejects a valid token, but only three times, so a bad or revoked
-  token still fails. A command that prints the token is asked for [another
-  one](#tokens-from-a-command) first. It follows redirects. Any other error is
-  a `GitHubError` that fails the source, with one exception. GitHub answers
-  422 for a pull request's head ref until it has created the ref, a few seconds after the
-  pull request opens, and also when no pull request has that number. So on a
-  422 the client reads the pull request itself, which fails with a 404 for a
-  missing one and gives a new one's head. A source added as its pull request
-  opens would otherwise fail as it starts.
+  against the rate limit. It keeps them [across runs](#the-github-cache) too.
+  It waits out rate limiting, honouring `Retry-After`, the rate limit's reset,
+  or a minute for a secondary limit, and retries server errors, network errors
+  and timeouts within its budget ([outages](#slack-and-github-outages)). It
+  retries a 401, since GitHub now and then briefly rejects a valid token, but
+  only three times, so a bad or revoked token still fails. A command that
+  prints the token is asked for [another one](#tokens-from-a-command) first.
+  It follows redirects. Any other error is a `GitHubError` that fails the
+  source, with one exception. GitHub answers 422 for a pull request's head ref
+  until it has created the ref, a few seconds after the pull request opens,
+  and also when no pull request has that number. So on a 422 the client reads
+  the pull request itself, which fails with a 404 for a missing one and gives
+  a new one's head. A source added as its pull request opens would otherwise
+  fail as it starts.
+
+### The GitHub cache
+
+A run or a peek with a state file keeps what its GitHub sources last read in
+`<state>.github.json`, beside it, so that the next one's first poll asks only
+for what has changed ([RFC 0033](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0033.md)).
+The logic is in `github/cache.rs`.
+
+- **What it holds.** Each source's pages, by URL: the `ETag`, and the fields
+  that the client reads, of every item. A page's URL holds what was asked,
+  such as `since`, which moves only when an event is reported. An `ETag` holds
+  only for the token it was got with, so a new token costs one full read.
+- **What a poll keeps.** As a poll succeeds, the pages it used replace the
+  source's others, so an old head's checks go by themselves. They're saved if
+  they differ, before the poll hands over its events, which can end the run.
+- **A source that's no longer in the config** goes from the file as the next run
+  loads it. A run without a GitHub source deletes the file.
+- **It never decides what's reported.** A 304 gives the poll the same page as a
+  full answer would, and the state alone says what's new. So the file may be
+  newer than the state, as after a kill, or older, or gone.
+- **Its version** is botwatch's own. A file that another version wrote is
+  ignored, since a page in it may lack a field that this one reads.
+- **Failing to read or write it** is a warning on stderr, once, and costs full
+  reads: never a record or a failed source. It's written to a temporary name and
+  renamed, but not synced, so a power cut can leave it cut short, which reads as
+  damaged.
+- **One writer.** The run or the peek holds the state file's [lock](#the-lock).
 
 ## The capped delay
 
@@ -2098,7 +2128,7 @@ everything a run does, in `crates/botwatch/src/`:
 | `gcp.rs` | What the Google Cloud clients share: their authorization, its errors, `MAX_AUTH_FAILURES`, and reading Google's responses and the `Date` header |
 | `adc.rs` | Tokens from Application Default Credentials |
 | `slack.rs`, `slack/` | The Slack source type; its client (`api.rs`, over `web.rs`), timestamps (`ts.rs`), events, the pure step that folds a poll into the state (`state.rs`), the poller, its pacing, thread discovery (`threads.rs`), the checks of threads off the page (`checks.rs`), following threads (`follow.rs`) and exclude rules |
-| `github.rs`, `github/` | The GitHub source; its client (`api.rs`), events, the head's checks, and exclude rules |
+| `github.rs`, `github/` | The GitHub source; its client (`api.rs`), what it keeps across runs (`cache.rs`), events, the head's checks, and exclude rules |
 | `file.rs` | The file source |
 | `git.rs` | Running git, and the git source |
 | `pubsub.rs`, `pubsub/` | The Pub/Sub source; the REST API and its client, the engine, and the doorbell's service and ring source, `RingSource`, with each Slack source's `Listener` (`rings.rs`) |
