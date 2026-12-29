@@ -813,6 +813,21 @@ mod tests {
         }
     }
 
+    /// The service that refused the other source shows, at the start of each run, that the
+    /// machine is online.
+    #[tokio::test(start_paused = true)]
+    async fn run_wakes_the_caller_for_an_outage_beside_a_source_its_service_refuses() {
+        let mut world = World::reading(&[(KEY, SERVICE), (OTHER, SERVICE)]);
+        world.set(OTHER, failed());
+        world.run(waiting(10 * MINUTE)).await;
+        world.set(KEY, unreachable());
+
+        let (left, _earlier, waited) = run_until_woken(&mut world, waiting(10 * MINUTE)).await;
+
+        assert!(kinds(&left).contains(&(record::SOURCE_DOWN, true)));
+        assert!((30 * MINUTE..35 * MINUTE).contains(&waited), "{waited:?}");
+    }
+
     /// The other source shows that the machine is online, and then, as the network goes, isn't
     /// read again for a long time: its service has refused it, or it's seldom read.
     #[tokio::test(start_paused = true)]
@@ -866,6 +881,20 @@ mod tests {
             assert!(is_soon_after(12 * HOUR, waited), "{error}: {waited:?}");
             assert!(!after.concat().contains(&true));
         }
+    }
+
+    /// The command that prints its token fails for 11 hours. Then it works, but the service
+    /// can't be connected to.
+    #[tokio::test(start_paused = true)]
+    async fn run_holds_an_outage_once_its_source_cannot_connect_while_offline() {
+        let mut world = World::reading(&[(KEY, SERVICE), (OTHER, SERVICE)]);
+        world.set(OTHER, unreachable());
+        world.set(KEY, tokenless());
+        world.set_after(KEY, 11 * HOUR, unreachable());
+
+        let left = world.run(waiting(48 * HOUR)).await;
+
+        assert!(!wakes(&left).contains(&true));
     }
 
     /// Only the last source shows that the machine is offline, and it's held. The third is down
@@ -1217,6 +1246,31 @@ mod tests {
         let failing = wakes_of_runs(&mut failing, unacked, 4).await;
 
         assert_eq!(failing, [[true], [true], [false], [false]]);
+    }
+
+    /// The source is down, fails, and is down again, without working in between.
+    #[tokio::test(start_paused = true)]
+    async fn run_wakes_a_caller_that_never_acknowledges_four_times_at_most() {
+        let unacked = Call {
+            is_acking: false,
+            ..Call::default()
+        };
+        let mut world = World::new(&[KEY]);
+        world.set(KEY, down());
+        let outage = world.run(unacked).await;
+        let outage_again = world.run(unacked).await;
+        world.set(KEY, failed());
+        let failure = world.run(unacked).await;
+        world.set(KEY, down());
+
+        let failure_again = world.run(unacked).await;
+        let after = wakes_of_runs(&mut world, unacked, 3).await;
+
+        assert_eq!(kinds(&outage).last(), Some(&(record::SOURCE_DOWN, true)));
+        assert_eq!(kinds(&outage_again), [(record::SOURCE_DOWN, true)]);
+        assert_eq!(kinds(&failure), [(record::SOURCE_FAILED, true)]);
+        assert_eq!(kinds(&failure_again), [(record::SOURCE_DOWN, true)]);
+        assert_eq!(after, [[false], [false], [false]]);
     }
 
     /// A run too short for the source to say it's down still sees that it is.
