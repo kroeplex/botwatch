@@ -1485,8 +1485,8 @@ struct StreamSource {
 
     failures: u32,
 
-    /// Whether the run is owed word that the command works.
-    is_followed: bool,
+    /// From when the run is owed word that the command works, if it is.
+    followed_from: Option<tokio::time::Instant>,
 
     /// The update that the lines that showed it works make, to deliver next.
     ready: Option<Update<CommandState, CommandEvent>>,
@@ -1511,7 +1511,7 @@ impl StreamSource {
             running: None,
             held: Vec::new(),
             failures: 0,
-            is_followed: false,
+            followed_from: None,
             ready: None,
             backoff: FIRST_BACKOFF,
             restart_at: None,
@@ -1610,6 +1610,13 @@ impl StreamSource {
         Some(tokio::time::Instant::now() + wait)
     }
 
+    /// Whether the run is owed word that the command has just worked, which it's then given.
+    fn take_followed(&mut self) -> bool {
+        self.followed_from
+            .take_if(|from| *from <= tokio::time::Instant::now())
+            .is_some()
+    }
+
     /// Handles the command's end: in one-pass mode, the end of the look; otherwise a restart
     /// after the backoff, counting a failed start. Returns the step to take, if any.
     async fn end(&mut self) -> Result<Option<Step<CommandState, CommandEvent>>, SourceError> {
@@ -1666,7 +1673,7 @@ impl StreamSource {
                 Step::Failing(fault)
             })
         } else {
-            std::mem::take(&mut self.is_followed).then_some(Step::Up)
+            self.take_followed().then_some(Step::Up)
         };
 
         Ok(step)
@@ -1697,9 +1704,10 @@ impl StreamSource {
     /// When the command will have stayed up long enough to count as working without a record,
     /// if the run follows the source.
     fn proven(&self) -> Option<tokio::time::Instant> {
-        let running = self.running.as_ref().filter(|_running| self.is_followed)?;
+        let from = self.followed_from?;
+        let running = self.running.as_ref()?;
 
-        Some(running.started + STAYED_UP)
+        Some(from.max(running.started + STAYED_UP))
     }
 
     /// Streams until there's a step to take.
@@ -1712,7 +1720,7 @@ impl StreamSource {
             let proven = self.proven();
 
             if proven.is_some_and(|proven| proven <= tokio::time::Instant::now()) {
-                self.is_followed = false;
+                self.followed_from = None;
 
                 break Ok(Step::Up);
             }
@@ -1739,7 +1747,7 @@ impl StreamSource {
                         self.failures = 0;
                     }
 
-                    if has_records && std::mem::take(&mut self.is_followed) {
+                    if has_records && self.take_followed() {
                         self.ready = update;
 
                         Some(Step::Up)
@@ -1779,8 +1787,8 @@ impl Source for StreamSource {
 
     fn saved(&mut self) {}
 
-    fn follow(&mut self) {
-        self.is_followed = true;
+    fn follow(&mut self, from: tokio::time::Instant) {
+        self.followed_from = Some(from);
     }
 }
 
@@ -2313,7 +2321,7 @@ mod tests {
                 &Supervisor::default(),
             )
             .unwrap();
-        source.follow();
+        source.follow(tokio::time::Instant::now());
         source.next().await.unwrap();
         source.saved();
 

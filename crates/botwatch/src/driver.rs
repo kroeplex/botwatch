@@ -261,8 +261,8 @@ pub struct Driver<P: Poller> {
     phase: Phase,
     failures: Failures,
 
-    /// Whether the run is owed word of its next poll that succeeds.
-    is_followed: bool,
+    /// From when the run is owed word of its next poll that succeeds, if it is.
+    followed_from: Option<Instant>,
 
     /// What the poll that gave the run that word makes, to deliver next.
     ready: Option<DriverUpdate<P>>,
@@ -292,7 +292,7 @@ impl<P: Poller> Driver<P> {
             saved: start,
             phase: Phase::Starting,
             failures: Failures::default(),
-            is_followed: false,
+            followed_from: None,
             ready: None,
             is_owed_saved: false,
             checkpointed_at: Instant::now(),
@@ -377,6 +377,13 @@ impl<P: Poller> Driver<P> {
         Step::Update(update)
     }
 
+    /// Whether the run is owed word of a poll that has just succeeded, which it's then given.
+    fn take_followed(&mut self) -> bool {
+        self.followed_from
+            .take_if(|from| *from <= Instant::now())
+            .is_some()
+    }
+
     /// The checkpoint of its start, or first, for a source the run follows, word that it
     /// works, if its start was itself a poll.
     fn start(&mut self) -> DriverStep<P> {
@@ -388,7 +395,7 @@ impl<P: Poller> Driver<P> {
             (false, _) => Phase::Polling { is_first: true },
         };
 
-        if self.is_start_polled && std::mem::take(&mut self.is_followed) {
+        if self.is_start_polled && self.take_followed() {
             self.ready = Some(start);
 
             Step::Up
@@ -408,7 +415,7 @@ impl<P: Poller> Driver<P> {
             Ok(update) => {
                 self.failures = Failures::default();
 
-                let step = if std::mem::take(&mut self.is_followed) {
+                let step = if self.take_followed() {
                     self.ready = update;
 
                     Some(Step::Up)
@@ -493,8 +500,8 @@ impl<P: Poller> Source for Driver<P> {
         }
     }
 
-    fn follow(&mut self) {
-        self.is_followed = true;
+    fn follow(&mut self, from: Instant) {
+        self.followed_from = Some(from);
     }
 }
 
@@ -565,8 +572,8 @@ pub struct Deferred<P: Poller> {
     /// Its start's run of failed tries.
     failures: Failures,
 
-    /// Whether the run follows it, which its driver is told once it's built.
-    is_followed: bool,
+    /// From when the run follows it, if it does, which its driver is told once it's built.
+    followed_from: Option<Instant>,
 
     /// Whether it makes one look, for a peek.
     once: bool,
@@ -579,7 +586,7 @@ impl<P: Poller + 'static> Deferred<P> {
             building: Some(building),
             driver: None,
             failures: Failures::default(),
-            is_followed: false,
+            followed_from: None,
             once: pacing.once,
         }
     }
@@ -670,7 +677,7 @@ impl<P: Poller + 'static> Deferred<P> {
         let failing = match built {
             None => None,
             Some(Ok(mut driver)) => {
-                driver.is_followed = self.is_followed;
+                driver.followed_from = self.followed_from;
                 self.driver = Some(driver);
 
                 None
@@ -708,10 +715,10 @@ impl<P: Poller + 'static> Source for Deferred<P> {
         }
     }
 
-    fn follow(&mut self) {
+    fn follow(&mut self, from: Instant) {
         match self.driver.as_mut() {
-            Some(driver) => driver.follow(),
-            None => self.is_followed = true,
+            Some(driver) => driver.follow(from),
+            None => self.followed_from = Some(from),
         }
     }
 }
@@ -858,9 +865,11 @@ mod tests {
         }
     }
 
+    const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
     fn pacing(delay: Duration, once: bool) -> Pacing {
         Pacing {
-            poll_interval: Duration::from_millis(10),
+            poll_interval: POLL_INTERVAL,
             active: None,
             delay: Delay(delay),
             once,
@@ -1038,7 +1047,7 @@ mod tests {
             Ok(1),
         ];
         let mut driver = driver(script, Duration::ZERO, false);
-        driver.follow();
+        driver.follow(Instant::now());
         next_update(&mut driver).await;
 
         let mut steps = Vec::new();
@@ -1064,10 +1073,28 @@ mod tests {
         assert_eq!(unfollowed.events, vec![1]);
     }
 
+    /// The first poll finds something, before the run wants to know that the source works.
+    #[tokio::test(start_paused = true)]
+    async fn next_says_a_followed_source_works_no_sooner_than_asked() {
+        let started = Instant::now();
+        let from = Duration::from_millis(35);
+        let script = [vec![Ok(1)], vec![Ok(0); 8]].concat();
+        let mut driver = driver(script, Duration::ZERO, false);
+        driver.follow(started + from);
+        next_update(&mut driver).await;
+
+        let found = next_update(&mut driver).await;
+        let up = driver.next().await.unwrap();
+
+        assert_eq!(found.events, vec![0]);
+        assert_eq!(up, Step::Up);
+        assert!((from..from + 2 * POLL_INTERVAL).contains(&started.elapsed()));
+    }
+
     #[tokio::test]
     async fn next_says_a_followed_source_works_when_its_poll_finds_nothing_new() {
         let mut driver = driver(vec![Ok(0), Ok(1)], Duration::ZERO, false);
-        driver.follow();
+        driver.follow(Instant::now());
         next_update(&mut driver).await;
 
         let up = driver.next().await.unwrap();
@@ -1192,8 +1219,8 @@ mod tests {
         };
         let mut found = found_as_poll(None);
         let mut given = found_as_poll(Some(count(2)));
-        found.follow();
-        given.follow();
+        found.follow(Instant::now());
+        given.follow(Instant::now());
 
         let mut steps = Vec::new();
 
@@ -1260,7 +1287,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn retrying_says_a_followed_source_works_at_its_first_poll() {
         let mut source = retrying(vec![Ok(5)], false);
-        source.follow();
+        source.follow(Instant::now());
 
         let start = source.next().await.unwrap();
         source.saved();

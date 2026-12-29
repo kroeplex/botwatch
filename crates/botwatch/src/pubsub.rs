@@ -21,6 +21,7 @@ use serde::Deserialize;
 use serde::Deserializer;
 use serde::Serialize;
 use serde_json::Value;
+use tokio::time::Instant;
 
 use crate::config::Config;
 use crate::config::ConfigError;
@@ -678,8 +679,8 @@ impl Source for PubsubSource {
         self.feed.acknowledge(owed);
     }
 
-    fn follow(&mut self) {
-        self.feed.follow();
+    fn follow(&mut self, from: Instant) {
+        self.feed.follow(from);
     }
 }
 
@@ -1257,8 +1258,8 @@ mod tests {
         let fake = FakePubSub::new();
         let (_engine, mut quiet) = source(&fake, serde_json::json!({}), None, false);
         let (_other_engine, mut busy) = source(&fake, serde_json::json!({}), None, false);
-        quiet.follow();
-        busy.follow();
+        quiet.follow(Instant::now());
+        busy.follow(Instant::now());
 
         update(step(&mut quiet).await);
         let empty = step(&mut quiet).await;
@@ -1273,12 +1274,28 @@ mod tests {
         assert_eq!(data(&reported.events), ["new"]);
     }
 
+    /// Pub/Sub holds each pull open until a message comes, or for a while.
+    #[tokio::test(start_paused = true)]
+    async fn watch_says_a_followed_source_works_no_sooner_than_asked() {
+        let started = Instant::now();
+        let from = Duration::from_secs(300);
+        let fake = FakePubSub::new();
+        let (_engine, mut source) = source(&fake, serde_json::json!({}), None, false);
+        source.follow(started + from);
+        update(step(&mut source).await);
+
+        let up = step(&mut source).await;
+
+        assert_eq!(up, Step::Up);
+        assert!((from..2 * from).contains(&started.elapsed()));
+    }
+
     /// The subscription opens, which doesn't show that it can be pulled from.
     #[tokio::test(start_paused = true)]
     async fn watch_never_says_a_source_works_that_cannot_be_pulled_from() {
         let fake = FakePubSub::new();
         let (_engine, mut source) = source(&fake, serde_json::json!({}), None, false);
-        source.follow();
+        source.follow(Instant::now());
         update(step(&mut source).await);
         fake.state().failure = PubSubError::Status {
             status: 403,

@@ -237,8 +237,9 @@ struct FeedState {
 
     is_closed: bool,
 
-    /// Whether its source is owed word of the next pull that succeeds, even an empty one.
-    is_followed: bool,
+    /// From when its source is owed word of the next pull that succeeds, even an empty one,
+    /// if it is.
+    followed_from: Option<Instant>,
 
     /// Whether that pull has succeeded, until the source asks.
     is_up: bool,
@@ -252,6 +253,22 @@ struct FeedState {
 
     puller: Option<AbortHandle>,
     renewer: Option<AbortHandle>,
+}
+
+impl FeedState {
+    /// Has its source told of the first pull to succeed from `from` on, or sooner if it's to
+    /// be told sooner already.
+    fn follow(&mut self, from: Instant) {
+        let earlier = self.followed_from.unwrap_or(from);
+
+        self.followed_from = Some(earlier.min(from));
+    }
+
+    /// Whether its source is owed word of a pull that succeeds now.
+    fn is_followed(&self) -> bool {
+        self.followed_from
+            .is_some_and(|from| from <= Instant::now())
+    }
 }
 
 /// What a feed calls as its calls fail, and as it goes down and comes back up.
@@ -340,7 +357,9 @@ impl FeedShared {
     /// Has a source's feed say when a pull next succeeds, now that a call has failed. The run
     /// can't ask it to while the source waits for a pull.
     fn follow_itself(&self) {
-        self.lock().is_followed = self.mode == Mode::Report;
+        if self.mode == Mode::Report {
+            self.lock().follow(Instant::now());
+        }
     }
 
     /// Says that a call failed with `error`, short of taking the feed down, or once it's down.
@@ -628,7 +647,7 @@ impl FeedShared {
             }
 
             let started = Instant::now();
-            let until_any = until_any && !self.lock().is_followed;
+            let until_any = until_any && !self.lock().is_followed();
 
             match self.request_pull(until_any).await {
                 Err(error) if self.is_lasting(&error) => return Err(error),
@@ -644,12 +663,19 @@ impl FeedShared {
                     let mut state = self.lock();
                     state.unauthorized = 0;
                     state.next_backoff = None;
-                    state.is_up |= std::mem::take(&mut state.is_followed);
+
+                    let is_followed = state.is_followed();
+
+                    if is_followed {
+                        state.followed_from = None;
+                        state.is_up = true;
+                    }
+
                     drop(state);
 
                     failing.end();
 
-                    if !messages.is_empty() || !until_any {
+                    if is_followed || !messages.is_empty() || !until_any {
                         break messages;
                     }
                 }
@@ -807,10 +833,11 @@ impl Feed {
         self.shared.acknowledge(ack_ids);
     }
 
-    /// Asks for word of the next pull that succeeds, which [`Self::pull`] then returns with
-    /// even if it's empty, and [`Self::take_up`] gives. A feed whose call fails asks by itself.
-    pub fn follow(&self) {
-        self.shared.lock().is_followed = true;
+    /// Asks for word of the first pull that succeeds from `from` on, which [`Self::pull`] then
+    /// returns with even if it's empty, and [`Self::take_up`] gives. A feed whose call fails
+    /// asks by itself.
+    pub fn follow(&self, from: Instant) {
+        self.shared.lock().follow(from);
     }
 
     /// Whether the pull asked for with [`Self::follow`] has succeeded, saying so once.

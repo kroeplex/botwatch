@@ -254,12 +254,16 @@ struct Ledger {
     is_outage_told: bool,
 }
 
-/// What time it is, by `clock`, and by how long the run has been online, as `network` has it.
+/// What time it is, by `clock`, by the run's own, and by how long the run has been online, as
+/// `network` has it.
 fn now_by(clock: &Clock, network: &Network) -> Now {
+    let awake = Instant::now();
+
     Now {
         time: clock(),
-        online: network.online_for(Instant::now()),
-        is_offline: network.is_offline(),
+        awake,
+        online: network.online_for(awake),
+        is_offline: network.is_offline(awake),
     }
 }
 
@@ -617,13 +621,19 @@ impl Ledger {
         self.is_unsaved |= self.saved_failures.get(key).is_some_and(Failure::is_broken);
     }
 
-    /// `source`'s next step to wait on, following it while it's broken, or while the run has
-    /// yet to hear that it reached its service.
+    /// `source`'s next step to wait on, following it at once while it's broken, and otherwise
+    /// as the network asks.
     fn resume(&self, key: String, mut source: BoxSource) -> Pending {
         let is_broken = self.health.get(&key).is_some_and(Health::is_broken);
 
-        if is_broken || self.network.is_awaiting(&key) {
-            source.follow();
+        let from = if is_broken {
+            Some(Instant::now())
+        } else {
+            self.network.ask_from(&key)
+        };
+
+        if let Some(from) = from {
+            source.follow(from);
         }
 
         pend(key, source)
@@ -1243,7 +1253,7 @@ mod tests {
             *self.saves.lock().unwrap() += 1;
         }
 
-        fn follow(&mut self) {}
+        fn follow(&mut self, _from: Instant) {}
     }
 
     fn update(offset: u64, events: Vec<Value>) -> ErasedStep {
@@ -1435,7 +1445,7 @@ mod tests {
 
         fn saved(&mut self) {}
 
-        fn follow(&mut self) {}
+        fn follow(&mut self, _from: Instant) {}
     }
 
     #[tokio::test]
@@ -1557,7 +1567,7 @@ mod tests {
             assert!(self.panic != Panic::InSaved, "a panic in saved");
         }
 
-        fn follow(&mut self) {}
+        fn follow(&mut self, _from: Instant) {}
     }
 
     /// A run of a panicking source beside a well-behaved one, and the records it wrote.
@@ -1657,7 +1667,7 @@ mod tests {
             *self.seen.lock().unwrap() = Some((buffered, self.out.records().len()));
         }
 
-        fn follow(&mut self) {}
+        fn follow(&mut self, _from: Instant) {}
     }
 
     #[tokio::test]
@@ -1917,7 +1927,7 @@ mod tests {
             *self.saves.lock().unwrap() += 1;
         }
 
-        fn follow(&mut self) {}
+        fn follow(&mut self, _from: Instant) {}
     }
 
     /// Whether `count` deliveries are heard within [`HOLD`].

@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Map;
 use serde_json::Value;
+use tokio::time::Instant;
 
 use crate::network::Reach;
 
@@ -75,7 +76,8 @@ pub enum Step<S, E> {
     Failing(Fault),
 
     /// A read succeeded, whether or not it found anything new. Only a source the run
-    /// [follows](Source::follow) says so, once, before any update that read makes.
+    /// [follows](Source::follow) says so, once for each time it's asked, before any update
+    /// that read makes.
     Up,
 
     /// A one-pass source has made its look.
@@ -144,11 +146,11 @@ pub trait Source: Send {
     /// Tells the source that the run has saved the update it last delivered.
     fn saved(&mut self);
 
-    /// Asks the source to say [`Step::Up`] at its next read that succeeds. The run asks it of
-    /// a source that's broken, as far as it knows, since it would otherwise take the source's
-    /// next failure for the one it knows of; and of one that uses the network, until it has
-    /// reached its service.
-    fn follow(&mut self);
+    /// Asks the source to say [`Step::Up`] at its first read that succeeds from `from` on. The
+    /// run asks it of a source that's broken, as far as it knows, since it would otherwise take
+    /// the source's next failure for the one it knows of; and of one that uses the network,
+    /// every few minutes, since that shows that the machine is online.
+    fn follow(&mut self, from: Instant);
 }
 
 /// A step with its state and events as JSON values, as the engine handles them.
@@ -164,7 +166,7 @@ pub trait ErasedSource: Send {
     fn saved(&mut self);
 
     /// As [`Source::follow`].
-    fn follow(&mut self);
+    fn follow(&mut self, from: Instant);
 }
 
 /// A source the engine selects over.
@@ -225,8 +227,8 @@ impl<S: Source> ErasedSource for Erased<S> {
         self.source.saved();
     }
 
-    fn follow(&mut self) {
-        self.source.follow();
+    fn follow(&mut self, from: Instant) {
+        self.source.follow(from);
     }
 }
 
@@ -285,7 +287,7 @@ mod tests {
 
         fn saved(&mut self) {}
 
-        fn follow(&mut self) {}
+        fn follow(&mut self, _from: Instant) {}
     }
 
     #[tokio::test]

@@ -87,9 +87,10 @@ A source's failure wakes the agent when it's news:
   record of it has `"wake":false`. The next time the source can't be read after those 30
   minutes, it's written again, with `"wake":true`. The time starts with the first read
   that fails, adds up across runs, and leaves out any that the computer spent asleep or
-  [offline](guide/runs.md#while-the-computer-is-offline).
+  [offline](guide/runs.md#while-the-computer-is-offline). While the computer looks
+  offline, only an outage that may have another cause is news, after 12 hours awake.
 - **Outages come together.** When one wakes the agent, the run also writes each other
-  outage that has lasted 25 minutes, with `"wake":true`.
+  outage that would be news within 5 minutes, with `"wake":true`.
 - **After that, it isn't news** until the source has worked again. Runs go on
   reporting it, with `"wake":false`.
 - **If you didn't acknowledge the record** that woke the agent, and the source is
