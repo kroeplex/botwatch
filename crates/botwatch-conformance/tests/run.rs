@@ -40,6 +40,14 @@ fn configure_a_broken_source(harness: &Harness, quiet_timeout: &str) {
     ));
 }
 
+/// Whether each record is a replay, and whether it woke the caller.
+fn marks(records: &[Record]) -> Vec<(bool, bool)> {
+    records
+        .iter()
+        .map(|record| (record.replay, record.wake))
+        .collect()
+}
+
 /// Each record's type, and whether it woke the caller.
 fn kinds_and_wakes(records: &[Record]) -> Vec<(&str, bool)> {
     records
@@ -185,7 +193,7 @@ fn run_lasts_its_quiet_timeout_once_a_failure_is_acknowledged() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
-fn run_after_a_killed_one_tells_the_caller_of_a_failure_again_once() {
+fn run_after_a_killed_one_repeats_a_failure_until_its_acknowledged() {
     Harness::test(|harness| {
         configure_a_broken_source(harness, config::AWAKE);
         let mut edited = harness.yaml(CONFIG);
@@ -199,10 +207,24 @@ fn run_after_a_killed_one_tells_the_caller_of_a_failure_again_once() {
 
         let second = harness.watch(&[]).records();
         let third = harness.watch(&[]).records();
+        let acknowledged = third[0].seq().to_string();
+        let fourth = harness.watch(&["--ack", &acknowledged]).records();
 
-        assert!(first.wake);
-        assert_eq!(kinds_and_wakes(&second), [("botwatch.source_failed", true)]);
-        assert_eq!(kinds_and_wakes(&third), [("botwatch.source_failed", false)]);
+        let told = [
+            first,
+            second[0].clone(),
+            third[0].clone(),
+            fourth[0].clone(),
+        ];
+        assert_eq!(
+            marks(&told),
+            [(false, true), (true, true), (true, false), (false, false)]
+        );
+        assert!(
+            told.iter()
+                .all(|record| record.kind() == "botwatch.source_failed")
+        );
+        assert!(told.is_sorted_by(|one, next| one.seq() < next.seq()));
     });
 }
 

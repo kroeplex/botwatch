@@ -28,8 +28,8 @@ use crate::http::Retry;
 use crate::network::Reach;
 use crate::source;
 
-/// How long a call may take to connect, and to answer.
-pub const TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a call waits for each part of its response.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Retries rate limiting, a timeout and server errors, as well as the network failing, each
 /// after the call's backoff.
@@ -133,7 +133,7 @@ impl IamClient {
         budget: Budget,
     ) -> Result<Self, HttpError> {
         Ok(Self {
-            http: http::client(TIMEOUT, TIMEOUT)?,
+            http: http::client(READ_TIMEOUT)?,
             resource_manager_url: resource_manager_url.to_owned(),
             storage_url: storage_url.to_owned(),
             authorizer,
@@ -462,6 +462,23 @@ mod tests {
                 reach: Reach::Unconnected,
             })
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fetch_policy_tells_a_network_that_drops_every_packet_from_a_slow_answer() {
+        let (_server, url) = http::testing::silent_server().await;
+        let credentials: Arc<Credentials> = Arc::default();
+        let client = IamClient::new(credentials, &url, &url, Budget::default()).unwrap();
+
+        let failed = client.fetch_policy("projects/my-project".to_owned()).await;
+
+        assert!(matches!(
+            failed,
+            Err(IamError::Unavailable {
+                reach: Reach::Unconnected,
+                ..
+            })
+        ));
     }
 
     #[tokio::test]

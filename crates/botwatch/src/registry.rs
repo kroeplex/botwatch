@@ -742,7 +742,7 @@ mod tests {
 
         fn saved(&mut self) {}
 
-        fn follow(&mut self) {}
+        fn follow(&mut self, _from: tokio::time::Instant) {}
     }
 
     struct Clock(Log);

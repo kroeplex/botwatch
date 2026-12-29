@@ -259,12 +259,16 @@ struct Ledger {
     is_outage_told: bool,
 }
 
-/// What time it is, by `clock`, and by how long the run has been online, as `network` has it.
+/// What time it is, by `clock`, by the run's own, and by how long the run has been online, as
+/// `network` has it.
 fn now_by(clock: &Clock, network: &Network) -> Now {
+    let awake = Instant::now();
+
     Now {
         time: clock(),
-        online: network.online_for(Instant::now()),
-        is_offline: network.is_offline(),
+        awake,
+        online: network.online_for(awake),
+        is_offline: network.is_offline(awake),
     }
 }
 
@@ -480,18 +484,18 @@ impl Ledger {
         now_by(&self.clock, &self.network)
     }
 
-    /// Issues a `seq` to each of `events`, by source key, waking the caller if it's one that
-    /// does, or if `is_news`, and adds them, all but failures, to the buffer, returning their
-    /// records, to write once they're saved.
-    fn issue(&mut self, events: Vec<(String, Value)>, is_news: bool) -> Vec<Record> {
+    /// Issues a `seq` to each of `events`, by source key, and adds them, all but failures, to
+    /// the buffer, returning their records, to write once they're saved. Whether they repeat
+    /// something and wake the caller is as `report` has it, if they're of one.
+    fn issue(&mut self, events: Vec<(String, Value)>, report: Option<&Report>) -> Vec<Record> {
         let first = self.next_seq();
 
         let records: Vec<Record> = (first..)
             .zip(events)
             .map(|(seq, (source, event))| Record {
                 seq,
-                replay: false,
-                wake: is_news || record::wakes(&event),
+                replay: report.is_some_and(|report| report.replay),
+                wake: report.map_or_else(|| record::wakes(&event), |report| report.wake),
                 source,
                 event,
             })
@@ -565,7 +569,7 @@ impl Ledger {
             .map(|event| (key.clone(), event))
             .collect();
 
-        let records = self.issue(events, false);
+        let records = self.issue(events, None);
 
         self.queued.push(Entry {
             records,
@@ -578,17 +582,19 @@ impl Ledger {
     /// Takes in `report`, if any, about `key`, to save its `seq`, and that the caller has been
     /// told if it's news, and then write it.
     fn write_report(&mut self, key: &str, report: Option<Report>) {
-        if let Some(Report { event, wake }) = report {
+        if let Some(report) = report {
             let now = self.now();
-            let records = self.issue(vec![(key.to_owned(), event.to_value())], wake);
+            let event = (key.to_owned(), report.event.to_value());
+            let records = self.issue(vec![event], Some(&report));
 
-            if wake
-                && let Some(record) = records.first()
+            if let Some(record) = records.first()
                 && let Some(health) = self.health.get_mut(key)
             {
-                health.told(&event, record.seq, now);
-                self.is_outage_told |= matches!(event, RunEvent::SourceDown { .. });
+                health.take_written(&report, record.seq, now);
             }
+
+            self.is_outage_told |=
+                report.wake && matches!(report.event, RunEvent::SourceDown { .. });
 
             self.queued.push(Entry {
                 records,
@@ -609,6 +615,7 @@ impl Ledger {
             Some(health) => health.take_failing(fault, now),
             None => is_down.then(|| Report {
                 event: RunEvent::source_down(fault.error),
+                replay: false,
                 wake: false,
             }),
         };
@@ -627,6 +634,7 @@ impl Ledger {
             Some(health) => health.fail(error, now),
             None => Some(Report {
                 event: RunEvent::source_failed(error),
+                replay: false,
                 wake: false,
             }),
         };
@@ -639,7 +647,15 @@ impl Ledger {
         match notice {
             Notice::Failing(fault) => self.take_fault(key, fault, false),
             Notice::Down(fault) => self.take_fault(key, fault, true),
-            Notice::Event(event) => self.write_report(key, Some(Report { event, wake: false })),
+            Notice::Event(event) => {
+                let report = Report {
+                    event,
+                    replay: false,
+                    wake: false,
+                };
+
+                self.write_report(key, Some(report));
+            }
         }
     }
 
@@ -655,13 +671,19 @@ impl Ledger {
         self.is_unsaved |= self.saved_failures.get(key).is_some_and(Failure::is_broken);
     }
 
-    /// `source`'s next step to wait on, following it while it's broken, or while the run has
-    /// yet to hear that it reached its service.
+    /// `source`'s next step to wait on, following it at once while it's broken, and otherwise
+    /// as the network asks.
     fn resume(&self, key: String, mut source: BoxSource) -> Pending {
         let is_broken = self.health.get(&key).is_some_and(Health::is_broken);
 
-        if is_broken || self.network.is_awaiting(&key) {
-            source.follow();
+        let from = if is_broken {
+            Some(Instant::now())
+        } else {
+            self.network.ask_from(&key)
+        };
+
+        if let Some(from) = from {
+            source.follow(from);
         }
 
         pend(key, source)
@@ -874,7 +896,7 @@ impl Ledger {
                 }
             }
 
-            let records = self.issue(reports, false);
+            let records = self.issue(reports, None);
 
             self.queued.push(Entry {
                 records,
@@ -1283,7 +1305,7 @@ mod tests {
             *self.saves.lock().unwrap() += 1;
         }
 
-        fn follow(&mut self) {}
+        fn follow(&mut self, _from: Instant) {}
     }
 
     fn update(offset: u64, events: Vec<Value>) -> ErasedStep {
@@ -1408,7 +1430,7 @@ mod tests {
 
         fn saved(&mut self) {}
 
-        fn follow(&mut self) {}
+        fn follow(&mut self, _from: Instant) {}
     }
 
     /// Runs a source that starts one beside it, which delivers a record, and then makes
@@ -1577,12 +1599,12 @@ mod tests {
 
         fn saved(&mut self) {}
 
-        fn follow(&mut self) {}
+        fn follow(&mut self, _from: Instant) {}
     }
 
     #[tokio::test]
     async fn run_reports_a_failure_with_its_causes() {
-        let client = http::client(Duration::from_secs(5), Duration::from_secs(5)).unwrap();
+        let client = http::client(Duration::from_secs(5)).unwrap();
         let unsendable = http::attempt(client.get("api.github.com/rate_limit"))
             .await
             .unwrap_err();
@@ -1699,7 +1721,7 @@ mod tests {
             assert!(self.panic != Panic::InSaved, "a panic in saved");
         }
 
-        fn follow(&mut self) {}
+        fn follow(&mut self, _from: Instant) {}
     }
 
     /// A run of a panicking source beside a well-behaved one, and the records it wrote.
@@ -1799,7 +1821,7 @@ mod tests {
             *self.seen.lock().unwrap() = Some((buffered, self.out.records().len()));
         }
 
-        fn follow(&mut self) {}
+        fn follow(&mut self, _from: Instant) {}
     }
 
     #[tokio::test]
@@ -2059,7 +2081,7 @@ mod tests {
             *self.saves.lock().unwrap() += 1;
         }
 
-        fn follow(&mut self) {}
+        fn follow(&mut self, _from: Instant) {}
     }
 
     /// Whether `count` deliveries are heard within [`HOLD`].

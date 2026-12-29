@@ -2534,7 +2534,7 @@ mod tests {
             source(watch(&client, None, discovering(&[], seeds)), Some(state))
         };
         let mut first = run(SlackState::after(newest), &seeds);
-        first.follow();
+        first.follow(Instant::now());
         let start = next_update(&mut first).await.unwrap();
 
         // The channel works, and nothing is left to wait for.

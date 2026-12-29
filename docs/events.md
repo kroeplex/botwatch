@@ -41,7 +41,7 @@ carries one **event**. Here's one, spread out:
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `seq` | integer | The record's number. It only goes up, and can't be reset. Pass the last one you handled to the next run's [`--ack`](cli.md#run). |
-| `replay` | boolean | Whether an earlier run wrote this event already, and it hasn't been acknowledged. A replay keeps its `seq` and its event's `id`. |
+| `replay` | boolean | Whether an earlier run wrote this event already, and it hasn't been acknowledged. A replay keeps its `seq` and its event's `id`. A [broken source](#what-wakes-the-agent) is the exception: each run looks at it afresh, so what it reports has a `seq` and an `id` of its own. |
 | `wake` | boolean | Whether this record can end the wait. See [What wakes the agent](#what-wakes-the-agent). |
 | `source` | string | The [key](config.md#top-level) of the source it came from, or `botwatch:doorbell`. |
 | `event` | object | What happened. |
@@ -61,8 +61,8 @@ the order of an event's fields differs between sources.
 
 ### Order
 
-Replays come first, in their original order. New events follow as they're found,
-with failures among them. Quiet reports come last.
+Replayed events come first, in their original order. New events follow as they're
+found, with failures among them, repeated ones too. Quiet reports come last.
 
 ### What wakes the agent
 
@@ -72,8 +72,8 @@ with failures among them. Quiet reports come last.
 | A replay, until a run that wrote it as a replay has ended normally | `true` | yes |
 | A replay after that | `false` | yes |
 | [`slack.threads_dropped`](#slackthreads_dropped), [`botwatch.source_quiet`](#botwatchsource_quiet) | `false` | yes |
-| A source's failure that's news: [`botwatch.source_failed`](#botwatchsource_failed), [`botwatch.source_down`](#botwatchsource_down) | `true` | no |
-| A source's failure that isn't | `false` | no |
+| A source's failure that's news: [`botwatch.source_failed`](#botwatchsource_failed), [`botwatch.source_down`](#botwatchsource_down) | `true` | yes, while the source is broken, as a new record |
+| A source's failure that isn't | `false` | only if it says again what you haven't acknowledged |
 | [`botwatch.doorbell_failed`](#botwatchdoorbell_failed) | `false` | no |
 
 So an event you don't acknowledge wakes the agent once more, and then comes along
@@ -87,24 +87,37 @@ A source's failure wakes the agent when it's news:
   record of it has `"wake":false`. The next time the source can't be read after those 30
   minutes, it's written again, with `"wake":true`. The time starts with the first read
   that fails, adds up across runs, and leaves out any that the computer spent asleep or
-  [offline](guide/runs.md#while-the-computer-is-offline).
+  [offline](guide/runs.md#while-the-computer-is-offline). While the computer looks
+  offline, only an outage that may have another cause is news, after 12 hours awake.
 - **Outages come together.** When one wakes the agent, the run also writes each other
-  outage that has lasted 25 minutes, with `"wake":true`.
+  outage that would be news within 5 minutes, with `"wake":true`.
 - **After that, it isn't news** until the source has worked again. Runs go on
   reporting it, with `"wake":false`.
 - **If you didn't acknowledge the record** that woke the agent, and the source is
-  still broken, the next run to find it so wakes the agent once more.
+  still broken, the next run to find it so wakes the agent once more, with
+  `"replay":true`. Later runs report it with `"replay":true` too, but without waking the
+  agent, until you acknowledge one of those records.
 - **A source that keeps breaking** wakes the agent at most once an hour. If it breaks
   sooner than that, the run writes the failure when the hour is up, even if you've fixed
   the source by then, since only the next run tries it again. If the run ends first, it
   writes the failure as it ends, with `"wake":false`.
+
+So the two marks together say where you stand with a broken source:
+
+| `replay` | `wake` | What the record says |
+| --- | --- | --- |
+| `false` | `true` | It has broken |
+| `true` | `true` | It's still broken, and you didn't acknowledge that |
+| `true` | `false` | The same, without waking the agent for it again |
+| `false` | `false` | It's still broken, and you know. Or it's an outage that may pass |
 
 All of this needs a state file. Without `--state`, no failure wakes the agent.
 
 ### Duplicates
 
 If you must act on an event only once, remember the pairs of `source` and `id`
-you've handled. An unacknowledged event is written again with the same `id`.
+you've handled. An unacknowledged event is written again with the same `id`, unless
+it's of a broken source.
 
 Some ids count from when the state file first held the source: those of `file` and
 `gcp_iam` events, of a command's polls, and of `git.ref_forced`,

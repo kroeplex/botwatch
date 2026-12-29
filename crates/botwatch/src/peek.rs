@@ -494,7 +494,7 @@ mod tests {
             panic!("a peek told a source it was saved");
         }
 
-        fn follow(&mut self) {
+        fn follow(&mut self, _from: Instant) {
             panic!("a peek followed a source");
         }
     }
@@ -600,7 +600,7 @@ mod tests {
             panic!("a peek told a source it was saved");
         }
 
-        fn follow(&mut self) {
+        fn follow(&mut self, _from: Instant) {
             panic!("a peek followed a source");
         }
     }

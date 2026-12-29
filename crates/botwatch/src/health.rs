@@ -10,8 +10,10 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
+use tokio::time::Instant;
 
 use crate::duration::Span;
+use crate::network::Reach;
 use crate::record::RunEvent;
 use crate::source::Fault;
 use crate::time::Time;
@@ -20,9 +22,14 @@ use crate::time::Time;
 /// with the machine awake and online.
 pub const OUTAGE: Duration = Duration::from_secs(30 * 60);
 
-/// How long an outage lasts before it's told along with another that's news, so that sources
-/// that go down together wake the caller once.
-pub const JOINS_AFTER: Duration = Duration::from_secs(25 * 60);
+/// How long an outage lasts before it's news even while the machine looks offline, counting
+/// all the time that a run spent waiting with the machine awake. It's only for a source that
+/// fails in some other way than by not connecting, since its outage may not be the network's.
+pub const OUTAGE_OFFLINE: Duration = Duration::from_secs(12 * 3600);
+
+/// How much sooner than either an outage is told along with another that's news, so that
+/// sources that go down together wake the caller once.
+pub const JOINS_EARLY: Duration = Duration::from_secs(5 * 60);
 
 /// How long after a source last woke the caller for being broken it may break again and wake
 /// it, by the local clock.
@@ -48,6 +55,17 @@ pub enum Told {
     Failed,
 }
 
+/// How the caller is owed being told again of a broken source.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Owed {
+    /// Once, as news.
+    Wake,
+
+    /// In every run, without waking it, since it has been told again as news already.
+    Replay,
+}
+
 /// What the state file keeps of a source's failures: that it's broken, until it works again,
 /// and when it last woke the caller, for [`WAKE_EVERY`].
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -57,18 +75,25 @@ pub struct Failure {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub told: Option<Told>,
 
-    /// The `seq` of the record that first told the caller so, until it's acknowledged. The
-    /// next run to start takes one that isn't for `owed`.
+    /// The `seq` of the last record that told the caller so, until it's acknowledged. The next
+    /// run to start takes one that isn't for `owed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unacknowledged: Option<u64>,
 
-    /// Whether the caller is owed being told again, whatever it has acknowledged since.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub owed: bool,
+    /// How the caller is owed being told so again, if it is: until it acknowledges a record
+    /// that does, whatever else it acknowledges.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owed: Option<Owed>,
 
     /// How long it has been down, while the caller hasn't been told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub down_for: Option<Span>,
+
+    /// How long it has been down with the machine awake, whether it was online or not, since
+    /// it last failed to connect, while the caller hasn't been told or is owed being told
+    /// again as news.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awake_for: Option<Span>,
 
     /// Whether it uses the network and couldn't connect at its last try.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -89,12 +114,20 @@ impl Failure {
         self.told.is_some() || self.down_for.is_some()
     }
 
-    /// This failure, acknowledged if the record that told the caller is up to `seq`.
+    /// This failure, acknowledged if the last record that told the caller is up to `seq`.
     pub fn acknowledge(&self, seq: u64) -> Self {
-        Self {
-            unacknowledged: self.unacknowledged.filter(|told| *told > seq),
-            ..self.clone()
+        let mut failure = self.clone();
+
+        if failure
+            .unacknowledged
+            .take_if(|told| *told <= seq)
+            .is_some()
+        {
+            failure.owed = None;
+            failure.awake_for = None;
         }
+
+        failure
     }
 
     /// Nothing but when it last woke the caller, as for a source that works.
@@ -112,6 +145,9 @@ pub struct Now {
     /// By the local clock, which runs on between runs and while the machine sleeps.
     pub time: Time,
 
+    /// By the run's own clock, which stops while the machine sleeps.
+    pub awake: Instant,
+
     /// How long the run has been online, by its own clock, which stops while the machine
     /// sleeps.
     pub online: Duration,
@@ -120,17 +156,24 @@ pub struct Now {
     pub is_offline: bool,
 }
 
-/// A failure to write now, and whether it's news, so that it wakes the caller.
+/// A failure to write now.
 #[derive(Debug, PartialEq)]
 pub struct Report {
     pub event: RunEvent,
+
+    /// Whether an earlier run told the caller that the source is broken, and the caller hasn't
+    /// acknowledged that.
+    pub replay: bool,
+
+    /// Whether it's news, so that it wakes the caller.
     pub wake: bool,
 }
 
 /// One source's health, as a run has it.
 #[derive(Debug)]
 pub struct Health {
-    /// What the state file keeps, but for the time this run has added to `down_for`.
+    /// What the state file keeps, but for the time this run has added to `down_for` and
+    /// `awake_for`.
     failure: Failure,
 
     /// The `start_after` the config gives the source.
@@ -139,6 +182,9 @@ pub struct Health {
     /// How long the run had been online when it began to count the source as down, while it
     /// does.
     down_since: Option<Duration>,
+
+    /// When the run began to add to `awake_for`, while it does.
+    awake_since: Option<Instant>,
 
     /// Why the source couldn't be read, by its last read in this run that failed without
     /// failing the source; none until one has.
@@ -158,6 +204,7 @@ impl Health {
             failure,
             start_after,
             down_since: None,
+            awake_since: None,
             down_error: None,
             is_down_written: false,
             held: None,
@@ -179,10 +226,13 @@ impl Health {
             stored
         };
 
-        failure.owed |= failure.unacknowledged.take().is_some();
+        if failure.unacknowledged.take().is_some() {
+            failure.owed.get_or_insert(Owed::Wake);
+        }
 
         Self {
             down_since: failure.down_for.map(|_down_for| now.online),
+            awake_since: failure.awake_for.map(|_awake_for| now.awake),
             ..Self::of(failure, start_after.cloned())
         }
     }
@@ -205,6 +255,30 @@ impl Health {
         (earlier + since).min(OUTAGE)
     }
 
+    /// How long the source has been down with the machine awake, over every run, up to
+    /// [`OUTAGE_OFFLINE`], since it last failed to connect.
+    fn awake_for(&self, now: Now) -> Duration {
+        let earlier = self.failure.awake_for.map_or(Duration::ZERO, |span| span.0);
+
+        let since = self.awake_since.map_or(Duration::ZERO, |since| {
+            now.awake.saturating_duration_since(since)
+        });
+
+        (earlier + since).min(OUTAGE_OFFLINE)
+    }
+
+    /// What the state file keeps of the source, with the time this run has added by `now`.
+    fn counted(&self, now: Now) -> Failure {
+        let down_for = self.failure.down_for;
+        let awake_for = self.failure.awake_for;
+
+        Failure {
+            down_for: down_for.map(|_earlier| Span(self.down_for(now))),
+            awake_for: awake_for.map(|_earlier| Span(self.awake_for(now))),
+            ..self.failure.clone()
+        }
+    }
+
     /// How much longer the source can't wake the caller for. A clock set back counts as if
     /// the source had just woken the caller, so that it's never kept from it for longer.
     fn wait(&self, now: Time) -> Duration {
@@ -213,28 +287,45 @@ impl Health {
         })
     }
 
-    /// Whether the caller hasn't been told of an outage that has lasted `least`, and may be.
-    /// While the machine looks offline, there's no telling whether the source is down.
-    fn is_untold(&self, least: Duration, now: Now) -> bool {
-        self.failure.told.is_none()
-            && self.down_for(now) >= least
-            && self.wait(now.time).is_zero()
-            && !now.is_offline
+    /// Whether the caller is owed being told again, as news, that the source is broken.
+    fn is_owed_news(&self) -> bool {
+        self.failure.owed == Some(Owed::Wake)
     }
 
-    /// The report that the source is down, as `error` says, as news.
-    fn tell_down(&mut self, error: String) -> Report {
-        self.is_down_written = true;
+    /// Whether the source has been down for long enough to tell the caller, or will have been
+    /// in `early`. An outage that the caller is owed has been, as soon as the machine is online.
+    fn is_due(&self, early: Duration, now: Now) -> bool {
+        let is_outage = self.is_owed_news() || self.down_for(now) + early >= OUTAGE;
 
+        (is_outage && !now.is_offline) || self.awake_for(now) + early >= OUTAGE_OFFLINE
+    }
+
+    /// Whether the caller hasn't been told of an outage that [`Self::is_due`], and may be.
+    fn is_untold(&self, early: Duration, now: Now) -> bool {
+        self.failure.told.is_none() && self.is_due(early, now) && self.wait(now.time).is_zero()
+    }
+
+    /// The report of `event`, which is news if it's to `wake` the caller.
+    fn report(&self, event: RunEvent, wake: bool) -> Report {
         Report {
-            event: RunEvent::source_down(error),
-            wake: true,
+            event,
+            replay: self.failure.owed.is_some(),
+            wake,
         }
     }
 
+    /// The report that the source is down, as `error` says, which is news if it's to `wake`
+    /// the caller.
+    fn report_down(&mut self, error: String, wake: bool) -> Report {
+        self.is_down_written = true;
+
+        self.report(RunEvent::source_down(error), wake)
+    }
+
     /// Takes in that a read of the source failed, as `fault` says, short of failing it. Unless
-    /// another source reports it, that starts an outage, if there's none. Returns the outage
-    /// to write, once it has lasted [`OUTAGE`], or if the caller is owed it.
+    /// another source reports it, that starts an outage, if there's none. Returns what to write
+    /// of it: the outage once it's due, or that the source is still broken, once a run, if the
+    /// caller is owed that.
     pub fn take_failing(&mut self, fault: Fault, now: Now) -> Option<Report> {
         if self.failure.told.is_none() && (!fault.is_shared || self.is_broken()) {
             self.failure.down_for.get_or_insert_default();
@@ -242,30 +333,30 @@ impl Health {
             self.down_error = Some(fault.error.clone());
         }
 
-        let is_owed = self.failure.owed && self.failure.told == Some(Told::Down) && !now.is_offline;
+        // An outage that may be the network's is told only while the machine is online.
+        if fault.reach == Reach::Unconnected {
+            self.failure.awake_for = None;
+            self.awake_since = None;
+        } else if self.failure.down_for.is_some() || self.is_owed_news() {
+            self.failure.awake_for.get_or_insert_default();
+            self.awake_since.get_or_insert(now.awake);
+        }
 
-        (is_owed || self.is_untold(OUTAGE, now)).then(|| self.tell_down(fault.error))
+        let is_news = self.is_untold(Duration::ZERO, now)
+            || (self.is_owed_news() && self.is_due(Duration::ZERO, now));
+
+        let is_repeat = self.failure.owed.is_some() && !self.is_down_written;
+
+        (is_news || is_repeat).then(|| self.report_down(fault.error, is_news))
     }
 
     /// Takes in that a read of the source failed, as `fault` says, which has taken it down.
     /// Returns what to write of it: that it's news, or else that it's down, once per outage.
     pub fn go_down(&mut self, fault: Fault, now: Now) -> Option<Report> {
         let error = fault.error.clone();
-        let is_owed = self.failure.owed && !now.is_offline;
-        let news = self.take_failing(fault, now);
 
-        if news.is_some() {
-            news
-        } else if is_owed {
-            Some(self.tell_down(error))
-        } else {
-            let is_written = std::mem::replace(&mut self.is_down_written, true);
-
-            (!is_written).then(|| Report {
-                event: RunEvent::source_down(error),
-                wake: false,
-            })
-        }
+        self.take_failing(fault, now)
+            .or_else(|| (!self.is_down_written).then(|| self.report_down(error, false)))
     }
 
     /// Takes in that the source has failed, as `error` says. The run no longer reads it, so an
@@ -273,17 +364,14 @@ impl Health {
     /// even after an outage the caller has been told of.
     pub fn fail(&mut self, error: String, now: Now) -> Option<Report> {
         let event = RunEvent::source_failed(error);
-        let down_for = Span(self.down_for(now));
 
-        self.failure.down_for = self.failure.down_for.map(|_down_for| down_for);
+        self.failure = self.counted(now);
         self.down_since = None;
+        self.awake_since = None;
         self.down_error = None;
 
-        if self.failure.owed || self.failure.told == Some(Told::Failed) {
-            Some(Report {
-                event,
-                wake: self.failure.owed,
-            })
+        if self.is_owed_news() || self.failure.told == Some(Told::Failed) {
+            Some(self.report(event, self.is_owed_news()))
         } else {
             self.held = Some(event);
 
@@ -305,29 +393,39 @@ impl Health {
 
         self.held
             .take_if(|_event| may_wake)
-            .map(|event| Report { event, wake: true })
+            .map(|event| self.report(event, true))
     }
 
     /// The outage to tell the caller of along with another source's, if this run has seen it
-    /// and it has lasted [`JOINS_AFTER`].
+    /// and it's due in [`JOINS_EARLY`].
     pub fn join(&mut self, now: Now) -> Option<Report> {
         let error = self
             .down_error
             .clone()
-            .filter(|_error| self.is_untold(JOINS_AFTER, now))?;
+            .filter(|_error| self.is_untold(JOINS_EARLY, now))?;
 
-        Some(self.tell_down(error))
+        Some(self.report_down(error, true))
     }
 
     /// Takes back a failure still held as the run departs, to write without waking the
     /// caller. The next run takes it for news again.
     pub fn release(&mut self) -> Option<Report> {
-        self.held.take().map(|event| Report { event, wake: false })
+        self.held.take().map(|event| self.report(event, false))
     }
 
-    /// Takes in that the run has told the caller that the source is broken, with `event`,
-    /// under `seq`. The first time it's told so, it's to be acknowledged.
-    pub fn told(&mut self, event: &RunEvent, seq: u64, now: Now) {
+    /// Takes in that the run writes `report`, under `seq`, for the caller to acknowledge if it
+    /// tells it that the source is broken, for the first time or again.
+    pub fn take_written(&mut self, report: &Report, seq: u64, now: Now) {
+        if report.wake {
+            self.told(&report.event, seq, now);
+        } else if report.replay {
+            self.failure.unacknowledged = Some(seq);
+        }
+    }
+
+    /// Takes in that the run has told the caller that the source is broken, as news, with
+    /// `event`, under `seq`. Told so for the second time, it's owed no more news of it.
+    fn told(&mut self, event: &RunEvent, seq: u64, now: Now) {
         let is_down = matches!(event, RunEvent::SourceDown { .. });
 
         let told = if is_down && self.failure.told != Some(Told::Failed) {
@@ -340,26 +438,39 @@ impl Health {
 
         self.failure = Failure {
             told: Some(told),
-            unacknowledged: is_first.then_some(seq),
+            unacknowledged: Some(seq),
+            owed: (!is_first).then_some(Owed::Replay),
             woke_at: Some(now.time),
             ..Failure::default()
         };
 
         self.down_since = None;
+        self.awake_since = None;
         self.down_error = None;
     }
 
     /// How long until how long the source has been down is next to be saved, if the run is
-    /// counting it, `saved` being what the state file has of the source.
+    /// counting it, `saved` being what the state file has of the source: by the time online,
+    /// or while the machine looks offline, by the time awake.
     pub fn checkpoint_in(&self, saved: Option<&Failure>, now: Now) -> Option<Duration> {
-        let saved = saved
-            .and_then(|failure| failure.down_for)
-            .map_or(Duration::ZERO, |span| span.0);
-        let due = (saved + CHECK_EVERY).min(OUTAGE);
+        let until_due = |saved: Option<Span>, lasted: Duration, most: Duration| {
+            let saved = saved.map_or(Duration::ZERO, |span| span.0);
+            let due = (saved + CHECK_EVERY).min(most);
 
-        let is_counting = self.down_since.is_some() && !now.is_offline && saved < OUTAGE;
+            (saved < most).then(|| due.saturating_sub(lasted))
+        };
 
-        is_counting.then(|| due.saturating_sub(self.down_for(now)))
+        if now.is_offline {
+            let saved = saved.and_then(|failure| failure.awake_for);
+
+            self.awake_since
+                .and_then(|_since| until_due(saved, self.awake_for(now), OUTAGE_OFFLINE))
+        } else {
+            let saved = saved.and_then(|failure| failure.down_for);
+
+            self.down_since
+                .and_then(|_since| until_due(saved, self.down_for(now), OUTAGE))
+        }
     }
 
     /// How long until the run is to look again at the failure it holds, if it holds one.
@@ -379,14 +490,10 @@ impl Health {
 
         let failure = if self.is_broken() {
             Failure {
-                down_for: self
-                    .failure
-                    .down_for
-                    .map(|_down_for| Span(self.down_for(now))),
                 unconnected: is_unconnected,
                 woke_at,
                 start_after: self.start_after.clone(),
-                ..self.failure.clone()
+                ..self.counted(now)
             }
         } else {
             Failure {
@@ -413,7 +520,6 @@ mod tests {
     use crate::health::testing::RETRY_TIME;
     use crate::health::testing::Reading;
     use crate::health::testing::World;
-    use crate::network::Reach;
     use crate::record;
 
     const KEY: &str = "test:alerts";
@@ -449,6 +555,18 @@ mod tests {
         Condition::Unreachable("connection refused".to_owned())
     }
 
+    fn tokenless() -> Condition {
+        Condition::Tokenless("login expired".to_owned())
+    }
+
+    /// A service on the network, polled every `poll_interval`.
+    fn polled_every(poll_interval: Duration) -> Reading {
+        Reading {
+            poll_interval,
+            ..SERVICE
+        }
+    }
+
     /// Whether `actual` is `least`, or longer by no more than a poll takes to come round.
     fn is_soon_after(least: Duration, actual: Duration) -> bool {
         (least..=least + FAILS_EVERY).contains(&actual)
@@ -476,6 +594,36 @@ mod tests {
             .into_iter()
             .map(|(_source, kind, wake, _error)| (kind, wake))
             .collect()
+    }
+
+    /// The marks of a failure that's none of the caller's business, as it's too short, or as
+    /// the caller has acknowledged it.
+    const NOT_NEWS: (bool, bool) = (false, false);
+
+    /// Those of one the caller is told of for the first time.
+    const TOLD: (bool, bool) = (false, true);
+
+    /// Those of one it's told of for the second time, not having acknowledged the first.
+    const TOLD_AGAIN: (bool, bool) = (true, true);
+
+    /// Those of one it still hasn't acknowledged.
+    const REPEATED: (bool, bool) = (true, false);
+
+    /// Whether each failure `left` has is a replay, and whether it woke the caller, in order.
+    fn marks(left: &Left) -> Vec<(bool, bool)> {
+        left.records
+            .iter()
+            .filter(|record| record::is_failure(&record.event))
+            .map(|record| (record.replay, record.wake))
+            .collect()
+    }
+
+    /// A call that acknowledges nothing.
+    fn unacked() -> Call {
+        Call {
+            is_acking: false,
+            ..Call::default()
+        }
     }
 
     /// Whether each failure of [`KEY`] woke the caller, for each of `count` runs of `call`.
@@ -699,11 +847,18 @@ mod tests {
         assert!(waited <= 12 * MINUTE);
     }
 
-    /// The other service is reached, whatever it answers, so the machine is online.
+    /// The other service is reached, whatever it answers, so the machine is online. It has
+    /// nothing new, and is read as often as a source is by default, or as seldom as while a
+    /// doorbell rings for it, or less.
     #[tokio::test(start_paused = true)]
     async fn run_wakes_the_caller_for_a_service_it_cannot_connect_to_while_online() {
-        for condition in [Condition::Works, failed()] {
-            let mut world = World::reading(&[(KEY, SERVICE), (OTHER, SERVICE)]);
+        for (condition, poll_interval) in [
+            (Condition::Works, MINUTE),
+            (Condition::Works, 5 * MINUTE),
+            (Condition::Works, 12 * MINUTE),
+            (Condition::Down("HTTP 503".to_owned()), MINUTE),
+        ] {
+            let mut world = World::reading(&[(KEY, SERVICE), (OTHER, polled_every(poll_interval))]);
             world.set(OTHER, condition.clone());
             world.run(Call::default()).await;
             world.set(KEY, unreachable());
@@ -718,9 +873,161 @@ mod tests {
             )));
             assert!(
                 is_soon_after(30 * MINUTE, waited),
-                "{condition:?}: {waited:?}"
+                "{condition:?}, {poll_interval:?}: {waited:?}"
             );
         }
+    }
+
+    /// The service that refused the other source shows, at the start of each run, that the
+    /// machine is online.
+    #[tokio::test(start_paused = true)]
+    async fn run_wakes_the_caller_for_an_outage_beside_a_source_its_service_refuses() {
+        let mut world = World::reading(&[(KEY, SERVICE), (OTHER, SERVICE)]);
+        world.set(OTHER, failed());
+        world.run(waiting(10 * MINUTE)).await;
+        world.set(KEY, unreachable());
+
+        let (left, _earlier, waited) = run_until_woken(&mut world, waiting(10 * MINUTE)).await;
+
+        assert!(kinds(&left).contains(&(record::SOURCE_DOWN, true)));
+        assert!((30 * MINUTE..35 * MINUTE).contains(&waited), "{waited:?}");
+    }
+
+    /// The other source shows that the machine is online, and then, as the network goes, isn't
+    /// read again for a long time: its service has refused it, or it's seldom read.
+    #[tokio::test(start_paused = true)]
+    async fn run_tells_of_no_outage_that_began_as_the_network_went() {
+        for (condition, poll_interval) in [
+            (failed(), MINUTE),
+            (Condition::Works, HOUR),
+            (Condition::Works, 24 * HOUR),
+        ] {
+            let mut world = World::reading(&[(KEY, SERVICE), (OTHER, polled_every(poll_interval))]);
+            world.set(OTHER, condition.clone());
+            world.run(waiting(5 * MINUTE)).await;
+            world.set_after(KEY, MINUTE, unreachable());
+            world.set_after(OTHER, MINUTE, unreachable());
+
+            let left = world.run(waiting(48 * HOUR)).await;
+
+            let outages: Vec<bool> = left
+                .failures()
+                .into_iter()
+                .filter(|(_source, kind, _wake, _error)| *kind == record::SOURCE_DOWN)
+                .map(|(_source, _kind, wake, _error)| wake)
+                .collect();
+            assert!(
+                !outages.is_empty() && !outages.contains(&true),
+                "{condition:?}, {poll_interval:?}: {left:?}"
+            );
+        }
+    }
+
+    /// The source beside it can't connect for as long as the runs go on, and isn't told of.
+    #[tokio::test(start_paused = true)]
+    async fn run_tells_of_an_outage_after_12_hours_awake_while_offline() {
+        for (reading, condition, error) in [
+            (Reading::default(), down(), "exit status 1"),
+            (SERVICE, tokenless(), "login expired"),
+        ] {
+            let mut world = World::reading(&[(KEY, reading), (OTHER, SERVICE)]);
+            world.set(KEY, condition);
+            world.set(OTHER, unreachable());
+
+            let (left, _earlier, waited) = run_until_woken(&mut world, waiting(HOUR)).await;
+            let after = wakes_of_runs(&mut world, waiting(HOUR), 48).await;
+
+            let news: Vec<(&str, &str, bool, &str)> = left
+                .failures()
+                .into_iter()
+                .filter(|(_source, _kind, wake, _error)| *wake)
+                .collect();
+            assert_eq!(news, [(KEY, record::SOURCE_DOWN, true, error)]);
+            assert!(is_soon_after(12 * HOUR, waited), "{error}: {waited:?}");
+            assert!(!after.concat().contains(&true));
+        }
+    }
+
+    /// The command that prints its token fails for 11 hours. Then it works, but the service
+    /// can't be connected to.
+    #[tokio::test(start_paused = true)]
+    async fn run_holds_an_outage_once_its_source_cannot_connect_while_offline() {
+        let mut world = World::reading(&[(KEY, SERVICE), (OTHER, SERVICE)]);
+        world.set(OTHER, unreachable());
+        world.set(KEY, tokenless());
+        world.set_after(KEY, 11 * HOUR, unreachable());
+
+        let left = world.run(waiting(48 * HOUR)).await;
+
+        assert!(!wakes(&left).contains(&true));
+    }
+
+    /// Only the last source shows that the machine is offline, and it's held. The third is down
+    /// for too short a time.
+    #[tokio::test(start_paused = true)]
+    async fn run_tells_of_outages_that_began_minutes_apart_together_while_offline() {
+        const THIRD: &str = "test:releases";
+
+        const HELD: &str = "test:incidents";
+
+        let mut world = World::reading(&[
+            (KEY, Reading::default()),
+            (OTHER, Reading::default()),
+            (THIRD, Reading::default()),
+            (HELD, SERVICE),
+        ]);
+        world.set(HELD, unreachable());
+        world.set(OTHER, down());
+        world.set_after(KEY, 4 * MINUTE, down());
+        world.set_after(THIRD, HOUR, down());
+
+        let left = world.run(waiting(24 * HOUR)).await;
+
+        let news: Vec<&str> = left
+            .failures()
+            .into_iter()
+            .filter(|(_source, _kind, wake, _error)| *wake)
+            .map(|(source, _kind, _wake, _error)| source)
+            .collect();
+        assert_eq!(news, [OTHER, KEY]);
+    }
+
+    /// The first answer once the network is back is an error, as a service gives that's
+    /// swamped, or a sign-in page. All the time before was the network's.
+    #[tokio::test(start_paused = true)]
+    async fn run_starts_an_outage_afresh_once_the_network_is_back() {
+        let mut world = World::reading(&[(KEY, SERVICE)]);
+        world.set(KEY, unreachable());
+        world.set_after(KEY, 13 * HOUR, Condition::Down("HTTP 503".to_owned()));
+
+        let left = world.run(waiting(48 * HOUR)).await;
+
+        assert_eq!(
+            kinds(&left),
+            [(record::SOURCE_DOWN, false), (record::SOURCE_DOWN, true)]
+        );
+        assert!((13 * HOUR + 30 * MINUTE..=13 * HOUR + 34 * MINUTE).contains(&left.lasted));
+    }
+
+    /// The agent can't act while the machine is offline, so it never acknowledges.
+    #[tokio::test(start_paused = true)]
+    async fn run_tells_of_an_outage_again_after_12_hours_more_while_offline() {
+        let mut world = World::reading(&[(KEY, Reading::default()), (OTHER, SERVICE)]);
+        world.set(KEY, down());
+        world.set(OTHER, unreachable());
+        let unacked = Call {
+            is_acking: false,
+            ..waiting(HOUR)
+        };
+
+        let (_left, _earlier, first) = run_until_woken(&mut world, unacked).await;
+        let (_left, _earlier, second) = run_until_woken(&mut world, unacked).await;
+        world.set(OTHER, Condition::Works);
+        let after = wakes_of_runs(&mut world, unacked, 6).await;
+
+        assert!(is_soon_after(12 * HOUR, first));
+        assert!(is_soon_after(12 * HOUR, second));
+        assert!(!after.concat().contains(&true));
     }
 
     /// There's nothing to tell that the machine is offline by.
@@ -794,6 +1101,23 @@ mod tests {
             [(record::SOURCE_DOWN, false), (record::SOURCE_DOWN, true)]
         );
         assert!(left.lasted <= 11 * MINUTE + Call::default().linger);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn run_killed_loses_no_more_than_a_minute_of_an_outage_while_offline() {
+        let mut world = World::reading(&[(KEY, Reading::default()), (OTHER, SERVICE)]);
+        world.set(KEY, down());
+        world.set(OTHER, unreachable());
+        let killed = Call {
+            kill: Some(Kill::At(11 * HOUR)),
+            ..waiting(24 * HOUR)
+        };
+        world.run(killed).await;
+
+        let left = world.run(waiting(24 * HOUR)).await;
+
+        assert!(wakes(&left).contains(&true));
+        assert!(left.lasted <= HOUR + 2 * MINUTE + Call::default().linger);
     }
 
     #[tokio::test(start_paused = true)]
@@ -977,16 +1301,202 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn run_wakes_a_caller_that_never_acknowledges_twice_for_one_failure() {
-        let unacked = Call {
-            is_acking: false,
-            ..Call::default()
-        };
         let mut failing = World::new(&[KEY, OTHER]);
         failing.set(KEY, failed());
 
-        let failing = wakes_of_runs(&mut failing, unacked, 4).await;
+        let failing = wakes_of_runs(&mut failing, unacked(), 4).await;
 
         assert_eq!(failing, [[true], [true], [false], [false]]);
+    }
+
+    /// The caller acknowledges after any number of runs that tell it.
+    #[tokio::test(start_paused = true)]
+    async fn run_repeats_a_failure_until_the_caller_acknowledges_it() {
+        for (condition, first) in [(failed(), vec![TOLD]), (down(), vec![NOT_NEWS, TOLD])] {
+            for unacked_runs in 1..=4 {
+                let mut world = World::new(&[KEY]);
+                world.set(KEY, condition.clone());
+                let mut told = Vec::new();
+
+                for _ in 0..unacked_runs {
+                    told.push(marks(&world.run(unacked()).await));
+                }
+
+                let acked = world.run(Call::default()).await;
+                let later = world.run(unacked()).await;
+
+                let expected = [
+                    first.clone(),
+                    vec![TOLD_AGAIN],
+                    vec![REPEATED],
+                    vec![REPEATED],
+                ];
+                assert_eq!(told, expected[..unacked_runs]);
+                assert_eq!(marks(&acked), [NOT_NEWS]);
+                assert_eq!(marks(&later), [NOT_NEWS]);
+            }
+        }
+    }
+
+    /// Runs that find the source broken only after an event has ended them say nothing of it.
+    /// The caller acknowledges the events.
+    #[tokio::test(start_paused = true)]
+    async fn run_repeats_a_failure_whatever_else_the_caller_acknowledges() {
+        let slow = Reading {
+            read_time: Duration::from_secs(10),
+            ..Reading::default()
+        };
+
+        for told_runs in 1..=3 {
+            let mut world = World::reading(&[(KEY, slow), (OTHER, Reading::default())]);
+            world.set(KEY, down());
+
+            for _ in 0..told_runs {
+                world.run(unacked()).await;
+            }
+
+            world.happen(OTHER);
+            let event = world
+                .run(Call {
+                    linger: Duration::ZERO,
+                    ..unacked()
+                })
+                .await;
+            let after = world.run(Call::default()).await;
+
+            let expected = if told_runs == 1 { TOLD_AGAIN } else { REPEATED };
+            assert_eq!(event.records.len(), 1);
+            assert_eq!(event.records[0].source, OTHER);
+            assert_eq!(marks(&after), [expected]);
+        }
+    }
+
+    /// The runs are killed as a save lands, among them both that would have woken the caller.
+    #[tokio::test(start_paused = true)]
+    async fn run_repeats_a_failure_that_killed_runs_never_wrote() {
+        let mut world = World::new(&[KEY]);
+        world.set(KEY, failed());
+        let mut printed = 0;
+
+        for saves in [1, 2, 1, 2] {
+            let killed = Call {
+                kill: Some(Kill::AsSaved(saves)),
+                ..unacked()
+            };
+
+            printed += world.run(killed).await.records.len();
+        }
+
+        let after = world.run(unacked()).await;
+        let acked = world.run(Call::default()).await;
+
+        assert_eq!(printed, 0);
+        assert_eq!(marks(&after), [REPEATED]);
+        assert_eq!(marks(&acked), [NOT_NEWS]);
+    }
+
+    /// Runs too short for the source to say it's down still see that a read of it fails, even
+    /// if what the caller was told is that it had failed.
+    #[tokio::test(start_paused = true)]
+    async fn run_repeats_an_outage_in_short_runs() {
+        for told in [down(), failed()] {
+            let mut world = World::new(&[KEY]);
+            world.set(KEY, told);
+            world.run(unacked()).await;
+            world.run(unacked()).await;
+            world.set(KEY, down());
+            let short = Call {
+                quiet_timeout: MINUTE / 2,
+                ..unacked()
+            };
+
+            let repeated = [world.run(short).await, world.run(short).await];
+
+            assert_eq!(repeated.each_ref().map(marks), [[REPEATED], [REPEATED]]);
+        }
+    }
+
+    /// The second telling waits until the machine is online.
+    #[tokio::test(start_paused = true)]
+    async fn run_repeats_an_outage_while_offline() {
+        let mut world = World::reading(&[(KEY, SERVICE), (OTHER, SERVICE)]);
+        world.set(KEY, unreachable());
+        world.run(unacked()).await;
+        world.set(OTHER, unreachable());
+
+        let offline = world.run(unacked()).await;
+        world.set(OTHER, Condition::Works);
+        let online = world.run(unacked()).await;
+
+        let of_key: Vec<(bool, bool)> = offline
+            .records
+            .iter()
+            .filter(|record| record.source == KEY)
+            .map(|record| (record.replay, record.wake))
+            .collect();
+        assert_eq!(of_key, [REPEATED]);
+        assert_eq!(marks(&online).last(), Some(&TOLD_AGAIN));
+    }
+
+    /// The machine is offline throughout. A run that counts how long the outage lasts saves that
+    /// every minute.
+    #[tokio::test(start_paused = true)]
+    async fn run_stops_counting_an_outage_the_caller_has_acknowledged() {
+        let mut world = World::reading(&[(KEY, Reading::default()), (OTHER, SERVICE)]);
+        world.set(KEY, down());
+        world.set(OTHER, unreachable());
+        run_until_woken(&mut world, unacked()).await;
+        world.run(unacked()).await;
+        let counted = world.state().failures[KEY].awake_for;
+
+        world.run(Call::default()).await;
+
+        assert!(counted.is_some());
+        assert_eq!(world.state().failures[KEY].awake_for, None);
+    }
+
+    /// The failure is news an hour after the outage was, and until then, the run that finds it
+    /// still says that the outage is unacknowledged.
+    #[tokio::test(start_paused = true)]
+    async fn run_repeats_an_outage_that_has_turned_into_a_failure() {
+        let mut world = World::new(&[KEY]);
+        world.set(KEY, down());
+        world.run(unacked()).await;
+        world.run(unacked()).await;
+        world.set(KEY, failed());
+
+        let soon = Call {
+            quiet_timeout: 5 * MINUTE,
+            ..unacked()
+        };
+        let within_the_hour = world.run(soon).await;
+        let news = world.run(unacked()).await;
+        let acked = world.run(Call::default()).await;
+
+        assert_eq!(marks(&within_the_hour), [REPEATED]);
+        assert_eq!(marks(&news), [TOLD_AGAIN]);
+        assert_eq!(marks(&acked), [NOT_NEWS]);
+    }
+
+    /// The source is down, fails, and is down again, without working in between.
+    #[tokio::test(start_paused = true)]
+    async fn run_wakes_a_caller_that_never_acknowledges_four_times_at_most() {
+        let mut world = World::new(&[KEY]);
+        world.set(KEY, down());
+        let outage = world.run(unacked()).await;
+        let outage_again = world.run(unacked()).await;
+        world.set(KEY, failed());
+        let failure = world.run(unacked()).await;
+        world.set(KEY, down());
+
+        let failure_again = world.run(unacked()).await;
+        let after = wakes_of_runs(&mut world, unacked(), 3).await;
+
+        assert_eq!(kinds(&outage).last(), Some(&(record::SOURCE_DOWN, true)));
+        assert_eq!(kinds(&outage_again), [(record::SOURCE_DOWN, true)]);
+        assert_eq!(kinds(&failure), [(record::SOURCE_FAILED, true)]);
+        assert_eq!(kinds(&failure_again), [(record::SOURCE_DOWN, true)]);
+        assert_eq!(after, [[false], [false], [false]]);
     }
 
     /// A run too short for the source to say it's down still sees that it is.
@@ -1241,6 +1751,7 @@ mod tests {
     fn now(time: &str, online: Duration) -> Now {
         Now {
             time: Time::parse(time).unwrap(),
+            awake: Instant::now() + online,
             online,
             is_offline: false,
         }
@@ -1255,6 +1766,28 @@ mod tests {
     }
 
     /// The local clock goes on while the machine sleeps, and the run's own doesn't.
+    #[test]
+    fn acknowledge_takes_no_failure_told_after_seq() {
+        let failure = Failure {
+            told: Some(Told::Failed),
+            unacknowledged: Some(5),
+            owed: Some(Owed::Replay),
+            ..Failure::default()
+        };
+
+        let earlier = failure.acknowledge(4);
+        let same = failure.acknowledge(5);
+
+        assert_eq!(earlier, failure);
+        assert_eq!(
+            same,
+            Failure {
+                told: Some(Told::Failed),
+                ..Failure::default()
+            }
+        );
+    }
+
     #[test]
     fn take_failing_leaves_the_time_asleep_out_of_an_outage() {
         let mut health = Health::new(None, None, now("2026-08-01T09:00:00Z", Duration::ZERO));

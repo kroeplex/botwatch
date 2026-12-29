@@ -39,7 +39,8 @@ pub const BASE_URL: &str = "https://api.github.com/";
 /// The most items a list page holds, which the client asks for.
 const PAGE_SIZE: usize = 100;
 
-const TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a call waits for each part of its response.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 const API_VERSION: &str = "2022-11-28";
 
@@ -400,7 +401,7 @@ impl Client {
         Url::parse(base_url).map_err(|_| GitHubError::BadUrl(base_url.to_owned()))?;
 
         Ok(Self {
-            http: http::client(TIMEOUT, TIMEOUT)?,
+            http: http::client(READ_TIMEOUT)?,
             base_url: base_url.to_owned(),
             tokens,
             budget,
@@ -1054,5 +1055,19 @@ mod tests {
             requests[0].url.path(),
             "/api/v3/repos/octo-org/octo-repo/pulls/26/reviews"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn get_tells_a_network_that_drops_every_packet_from_a_slow_answer() {
+        let (_server, url) = http::testing::silent_server().await;
+        let client = Client::new(fixed(), Some(&url), Budget::default()).unwrap();
+
+        let error = client
+            .fetch_reviews(fake::REPO, fake::PULL)
+            .await
+            .unwrap_err();
+
+        assert!(error.is_outage());
+        assert_eq!(error.reach(), Reach::Unconnected);
     }
 }

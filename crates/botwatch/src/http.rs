@@ -28,6 +28,11 @@ pub const MAX_FLAKY_RETRIES: u32 = 3;
 /// and 16s, with the default budget.
 pub const MAX_RETRIES: u32 = 5;
 
+/// How long a call waits to connect. It's less than any client waits for a response, since that
+/// wait starts with the call too, and if it ended first, a network that drops every packet would
+/// look like a service that never answers.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
 const USER_AGENT: &str = concat!("botwatch/", env!("CARGO_PKG_VERSION"));
 
 /// A response, its body read whole.
@@ -129,15 +134,12 @@ impl HttpError {
     }
 }
 
-/// An HTTP client on rustls that gives up on connecting after `connect_timeout`, and on a
+/// An HTTP client on rustls that gives up on connecting after [`CONNECT_TIMEOUT`], and on a
 /// response after `read_timeout` without a byte of it.
-pub fn client(
-    connect_timeout: Duration,
-    read_timeout: Duration,
-) -> Result<reqwest::Client, HttpError> {
+pub fn client(read_timeout: Duration) -> Result<reqwest::Client, HttpError> {
     reqwest::Client::builder()
         .user_agent(USER_AGENT)
-        .connect_timeout(connect_timeout)
+        .connect_timeout(CONNECT_TIMEOUT)
         .read_timeout(read_timeout)
         .build()
         .map_err(HttpError::Client)
@@ -364,6 +366,20 @@ pub async fn send_without_flaky_retries(
 }
 
 #[cfg(test)]
+pub(crate) mod testing {
+    use tokio::net::TcpListener;
+
+    /// A server that never says a word, as if the network dropped every packet, for as long as
+    /// the listener lives, and its URL. Connecting to it never ends, since TLS never starts.
+    pub(crate) async fn silent_server() -> (TcpListener, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}/", listener.local_addr().unwrap());
+
+        (listener, url)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -449,7 +465,7 @@ mod tests {
     }
 
     fn get(server: &MockServer) -> RequestBuilder {
-        let client = client(Duration::from_secs(5), Duration::from_secs(5)).unwrap();
+        let client = client(Duration::from_secs(5)).unwrap();
 
         client.get(join(
             &format!("{}/api/", server.uri()),
@@ -578,7 +594,7 @@ mod tests {
             ResponseTemplate::new(200),
         ])
         .await;
-        let client = client(Duration::from_secs(5), Duration::from_millis(200)).unwrap();
+        let client = client(Duration::from_millis(200)).unwrap();
         let request = client.get(format!("{}/api/repos/kroeplex/botwatch", server.uri()));
 
         let outcome = attempt(request).await.unwrap();
@@ -620,7 +636,7 @@ mod tests {
             ResponseTemplate::new(200),
         ])
         .await;
-        let client = client(Duration::from_secs(5), Duration::from_millis(200)).unwrap();
+        let client = client(Duration::from_millis(200)).unwrap();
         let request = client.get(format!("{}/api/repos/kroeplex/botwatch", server.uri()));
 
         let response = send_within(request, &Hasty, budget(1)).await.unwrap();
@@ -659,7 +675,7 @@ mod tests {
     async fn send_within_gives_up_on_the_network_failing_through_its_budget() {
         let slow = ResponseTemplate::new(200).set_delay(Duration::from_secs(5));
         let server = server(&vec![slow; 6]).await;
-        let client = client(Duration::from_secs(5), Duration::from_millis(100)).unwrap();
+        let client = client(Duration::from_millis(100)).unwrap();
         let request = client.get(format!("{}/api/repos/kroeplex/botwatch", server.uri()));
 
         let sent = send_within(request, &Rules, budget(1)).await;
@@ -674,7 +690,7 @@ mod tests {
     /// Neither a host that refuses connections nor one whose name isn't found is reached.
     #[tokio::test]
     async fn send_within_tells_a_service_it_never_reached() {
-        let client = client(Duration::from_secs(5), Duration::from_secs(5)).unwrap();
+        let client = client(Duration::from_secs(5)).unwrap();
 
         for url in [
             "http://127.0.0.1:9/rate_limit",
@@ -701,7 +717,7 @@ mod tests {
 
     #[tokio::test]
     async fn send_within_refuses_a_malformed_url() {
-        let client = client(Duration::from_secs(5), Duration::from_secs(5)).unwrap();
+        let client = client(Duration::from_secs(5)).unwrap();
 
         let sent = send_within(
             client.get("ftp://api.github.com/rate_limit"),

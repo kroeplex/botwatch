@@ -54,9 +54,7 @@ const ASSERTION_LIFETIME: Duration = Duration::from_secs(3600);
 /// How long before its expiry a token is refreshed, as google-auth's threshold has it.
 const REFRESH_MARGIN: Duration = Duration::from_secs(225);
 
-/// How long a token request may take to connect, and to answer.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-
+/// How long a token request waits for each part of its response.
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long the metadata server has to answer, as google-auth gives it, since on a machine
@@ -139,7 +137,7 @@ pub struct HttpTransport {
 impl HttpTransport {
     pub fn new() -> Result<Self, HttpError> {
         Ok(Self {
-            http: http::client(CONNECT_TIMEOUT, READ_TIMEOUT)?,
+            http: http::client(READ_TIMEOUT)?,
         })
     }
 
@@ -1049,6 +1047,16 @@ mod tests {
         let authorization = credentials.authorize(false).await.unwrap();
 
         assert_eq!(authorization.token, "ya29.granted");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn http_transport_tells_a_network_that_drops_every_packet_from_a_slow_answer() {
+        let (_server, url) = http::testing::silent_server().await;
+        let transport = HttpTransport::new().unwrap();
+
+        let error = transport.post_form(url, Vec::new()).await.unwrap_err();
+
+        assert_eq!(error.reach, Reach::Unconnected);
     }
 
     #[tokio::test]

@@ -123,7 +123,8 @@ pub struct Record {
     /// one before it.
     pub seq: u64,
 
-    /// Whether it repeats a buffered event, written by an earlier run and not yet acknowledged.
+    /// Whether it repeats something that an earlier run wrote and that isn't acknowledged yet:
+    /// a buffered event, or that a source is broken, as the caller was told.
     pub replay: bool,
 
     /// Whether it can end the wait: true for a new event, for a replay that hasn't woken the

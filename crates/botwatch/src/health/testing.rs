@@ -80,6 +80,10 @@ pub enum Condition {
     /// can't connect.
     Unreachable(String),
 
+    /// Each poll fails, as this says, since the command that prints the service's token does,
+    /// so the service is never called.
+    Tokenless(String),
+
     /// The poll fails the source, as this says.
     Failed(String),
 }
@@ -173,7 +177,7 @@ impl Poller for Script {
 
         if matches!(
             content.condition,
-            Condition::Down(_) | Condition::Unreachable(_)
+            Condition::Down(_) | Condition::Unreachable(_) | Condition::Tokenless(_)
         ) {
             tokio::time::sleep(reading.failing_time() - reading.read_time).await;
         }
@@ -191,6 +195,7 @@ impl Poller for Script {
             }),
             Condition::Down(error) => Err(fail(reading, error, Reach::Reached)),
             Condition::Unreachable(error) => Err(fail(reading, error, Reach::Unconnected)),
+            Condition::Tokenless(error) => Err(fail(reading, error, Reach::Unknown)),
             Condition::Failed(error) if reading.uses_network => {
                 Err(PollError::Refused(error.into()))
             }
