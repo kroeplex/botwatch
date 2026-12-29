@@ -65,7 +65,8 @@ RFC 3339, with any offset: `2026-08-01T16:00:00Z` or
 
 Regular expressions in the
 [`regex` crate's syntax](https://docs.rs/regex/latest/regex/#syntax), which has
-no lookarounds or backreferences. Flags go inline, such as `(?i)`.
+no lookarounds or backreferences. Flags go inline, such as `(?i)`. For "everything
+but", give the rule an [`unless`](#unless).
 
 - In [`exclude`](#exclude), a pattern can match **anywhere** in the text.
   `text: deploy` matches `redeployed`. Anchor it with `^` and `$`.
@@ -188,7 +189,7 @@ sources:
 ```
 
 - A record is reported if it matches **any** rule. To match a rule, it must match
-  **every** field in it.
+  **every** field in it, and not its [`unless`](#unless), if it has one.
 - A field is a dotted path into the record. Paths don't go into arrays, and can't
   reach a key that has a dot in its name.
 - A value is a [pattern](#patterns) for the whole field. Numbers, booleans and
@@ -222,8 +223,43 @@ sources:
 ```
 
 An event is skipped if it matches **any** rule. To match a rule, it must match
-**every** field in it. The fields depend on the type: see [Slack](#slack) and
-[GitHub](#github). Rules in [`defaults`](#defaults) apply too.
+**every** field in it, and not its [`unless`](#unless), if it has one. The fields
+depend on the type: see [Slack](#slack) and [GitHub](#github). Rules in
+[`defaults`](#defaults) apply too.
+
+### `unless`
+
+In a rule, for `exclude` and `include` alike. The rule's exceptions: it doesn't match
+what they match.
+
+```yaml
+sources:
+  - type: slack
+    conversation: C0123456789
+    exclude:
+      # Skip the CI bot, unless a build failed or it's about production.
+      - username: ci-bot
+        unless: [{text: (?i)fail}, {text: production}]
+  - type: file
+    path: /home/me/agent/session.jsonl
+    include:
+      # Report everything but heartbeats.
+      - {unless: {type: heartbeat}}
+```
+
+- An exception is a mapping of the same fields that the rule can set, and an event has
+  to match **every** field in it. With a list of them, matching **any** one is enough.
+- A rule can be only an `unless`. It then matches everything but its exceptions.
+- An `unless` limits its own rule and no other, so what one rule leaves alone, another
+  can still match.
+- A field that an event is missing doesn't match. So `{unless: {user: U0456ABC}}` skips an
+  app's post that has no `user`, and the file source above reports a record that has no
+  `type`. On GitHub, some types of event never have a `user` or `text`, and [a rule can
+  leave those alone](#github).
+- An `unless` can't be empty, or hold an `unless` of its own. In an `exclude` rule that has
+  one, no field can be left without a value, as in `{username: , unless: …}`, or be `''`.
+- An `include` rule can't match a record's own field called `unless`. It can match one
+  inside it, such as `unless.reason`.
 
 ## slack
 
@@ -275,8 +311,9 @@ An `exclude` rule can set:
 | `username` | The display name the app posted under, exactly. |
 | `text` | A [pattern](#patterns), found anywhere in the message's raw text, where `&`, `<` and `>` are `&amp;`, `&lt;` and `&gt;`. |
 
-Rules don't apply to `slack.thread_active`. A skipped message still makes its
-conversation active.
+Rules don't apply to `slack.thread_active`. An edit is matched by its new text,
+whatever became of the message before. A skipped message still makes its conversation
+active.
 
 **Rate limits.** Slack allows an app about 50 calls a minute to each method,
 across every process that uses it. Each conversation costs a run about 2 calls a
@@ -329,11 +366,35 @@ An `exclude` rule can set:
 | --- | --- |
 | `type` | The event's type, such as `github.head_changed` for a push. |
 | `user` | The login of whoever did it, in any case. For a push, the new head commit's committer. |
-| `text` | A [pattern](#patterns), found anywhere in a comment's or review's body, or in a new head commit's message. A review with no body matches when all of its comments do. |
+| `text` | A [pattern](#patterns), found anywhere in a comment's or review's body, or in a new head commit's message. A review with no body matches when all of its comments do. In an [`unless`](#unless), a review matches when its body or any of its comments does. |
 
 A `github.checks_concluded` event has neither user nor text, and a
-`github.state_changed` event has no text. A rule that names one of those types
-with a field it lacks fails the config.
+`github.state_changed` event has no text. A rule that names one of those types with a
+field it lacks fails the config.
+
+A rule leaves alone any event whose type lacks a field it names, in its `unless` too. So
+`{unless: {text: '(?i)@octo-agent'}}` skips comments, reviews and pushes that don't
+mention the agent, and never a merge or a check's result. In an `unless`, a review with no
+body and no comments has no `text` either, so this leaves a bare approval alone as well.
+
+An exception that sets a `type` is about that type only, and the rule applies to every
+other. So `{unless: {type: github.comment_posted, text: '(?i)@octo-agent'}}` **skips merges
+and check results too**, along with everything else but comments that mention the agent. To
+keep those, add them to the list:
+
+```yaml
+sources:
+  - type: github
+    repo: octo-org/octo-repo
+    pull: 26
+    exclude:
+      - unless:
+          - {type: github.comment_posted, text: '(?i)@octo-agent'}
+          - {type: github.state_changed}
+          - {type: github.checks_concluded}
+```
+
+In a rule that sets a `type` itself, an exception can't set another.
 
 ## file
 

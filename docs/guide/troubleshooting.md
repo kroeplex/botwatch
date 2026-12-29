@@ -10,7 +10,7 @@ finds most problems in a minute or two.
 - **Too noisy:** [it wakes on its own messages](#it-wakes-on-its-own-messages),
   [it wakes with no news](#it-wakes-but-theres-no-news),
   [the same event keeps coming back](#the-same-event-keeps-coming-back),
-  [a busy channel wakes it too often](fewer-wakes.md#filter-what-rules-cant)
+  [a busy channel wakes it too often](fewer-wakes.md#keep-the-exceptions)
 - **It stopped, or exits immediately:** [exit status 2](#exit-status-2),
   [exit status 143](#exit-status-143-and-no-message)
 - **It printed an error:** [`botwatch.source_failed`](#botwatchsource_failed),
@@ -203,8 +203,14 @@ Each message starts with `botwatch:`, and those about the config with
 - `invalid type: string "yes", expected a boolean`\
   Write `true` or `false`.
 - `lookarounds aren't supported, …`\
-  [Patterns](../config.md#patterns) have no `(?!…)` or `(?<=…)`. Match what
-  you want to skip instead.
+  [Patterns](../config.md#patterns) have no `(?!…)` or `(?<=…)`. For "everything
+  except", give the rule an [`unless`](fewer-wakes.md#keep-the-exceptions).
+- ``in the `unless` of {"username":"ci-bot","unless":"failed"}: …``\
+  An [`unless`](../config.md#unless) takes fields, as the rule does:
+  `unless: {text: (?i)fail}`.
+- ``in {"username":null,"unless":{…}}: `username` needs a value``\
+  Fill it in, or take it out. Left empty beside an `unless`, it would change what the
+  rule skips.
 - `not a conversation ID such as C0123456789: #general`\
   Use the ID, not the name or a link.
 - `not an absolute path: ~/a.jsonl`\

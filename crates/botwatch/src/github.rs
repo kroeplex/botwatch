@@ -1627,7 +1627,7 @@ mod tests {
             .exclude
             .unwrap()
             .into_iter()
-            .map(|rule| rule.user)
+            .map(|rule| rule.fields.user)
             .collect();
         assert_eq!(resolved.poll_interval, Some(Span(Duration::from_secs(15))));
         assert_eq!(

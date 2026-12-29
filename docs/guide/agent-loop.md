@@ -97,9 +97,8 @@ printf '%s\n' "$events"
 
 - **A quiet night costs nothing.** If a run ends with no news, another starts, and the
   agent sleeps on. So one *wait* can be many runs of botwatch.
-- **`filter`** can keep things from the agent, such as [messages that don't mention
-  it](fewer-wakes.md#filter-what-rules-cant) or [anyone you don't
-  trust](unattended.md#events-are-input-not-instructions).
+- **`filter`** can keep things from the agent that [no rule in the config
+  can](fewer-wakes.md#filter-what-rules-cant), such as checks that passed.
 - **A source that breaks** [wakes the agent too](runs.md#when-a-source-breaks). Until
   it's fixed, every run reports it again as it ends. So if nothing else happens, the
   agent is reminded every two hours, the `quiet_timeout` set above.
