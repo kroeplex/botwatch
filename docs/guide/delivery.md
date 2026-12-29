@@ -44,6 +44,12 @@ $ botwatch --config watch.yaml --state state.yaml --ack 1785600200041
 That clears the tray up to and including that event, whichever sources the events
 came from.
 
+**An agent that uses [`botwatch wait`](agent-loop.md#the-command-that-waits) needn't
+remember the number.** It passes `--ack last`, for everything that its last wait printed.
+botwatch keeps that in the state file, along with whose wait it was. So if a session is
+closed before it has read the output, and you start another, its `--ack last` clears
+nothing, and it's shown the events again.
+
 - **Acknowledge an event once it's safe without botwatch**, which won't show it
   again. For an agent that starts afresh at every wake, that's when the work is
   done. For a session that saves its conversation, it's once the output has been
@@ -90,8 +96,8 @@ read it, so do acknowledge.
 
 ## If your agent crashed
 
-Start its loop again, without `--ack`. The first run prints what was still in the
-tray, then whatever happened while the agent was down.
+Start it again. `--ack last` clears nothing for a new process, so the first wait prints
+what was still in the tray, then whatever happened while the agent was down.
 
 If it acknowledges events before it acts on them, as the [Claude Code
 loop](agent-loop.md#claude-code) does, the tray may be empty. Those events are in
@@ -160,7 +166,14 @@ A run locks its state file. Start another on the same file and **the newest
 wins**: the older run stops with exit status 143 and no message, and the new one
 carries on from its bookmarks and tray.
 
-So you can always start a run without checking for an old one, and that's also how
-you [apply a config change](watch-set.md#when-a-change-takes-effect). But two
-agents that share a state file will keep stopping each other. Give each
+`botwatch wait` holds the lock all the time it waits, and looks at [whose the other wait
+is](../cli.md#the-owner):
+
+- **The same agent's:** it exits 3 at once, and the other goes on. The agent is already
+  waiting.
+- **Another agent's:** it takes over, and the other exits 3. So a new session always gets
+  its events, whatever an old one has left running.
+
+So you can always start a wait without checking for an old one. But two agents that share
+a state file will keep taking it from each other. Give each
 [its own](many-agents.md).

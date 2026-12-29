@@ -9,6 +9,53 @@
 
 ## [Unreleased]
 
+### What's new
+
+#### Wait with one command
+
+`botwatch wait` runs botwatch again and again until there's something for your agent to
+read, and only then exits. So a quiet night no longer wakes the agent, and you don't need a
+script around botwatch for that. It also:
+
+- **leaves a wait alone if the agent already has one.** A second one exits at once with
+  status 3. If another session starts one, that takes over.
+- **notices a changed config,** so a thread that the agent adds is watched at once.
+- **remembers what it printed.** With `--ack last`, the agent acknowledges that without
+  keeping track of a number. A new session is shown again what the old one may not have read.
+- **ends with its agent,** so a crashed session leaves nothing waiting.
+
+[Connect your agent](docs/guide/agent-loop.md) has new, shorter instructions to give your
+agent, and [the reference](docs/cli.md#wait) has the options and exit statuses.
+
+### Deployment notes
+
+#### Move from `wait.sh`, or a loop of your own
+
+This is optional: a loop around `botwatch` goes on working. To move, first have the config
+[say how to get the tokens](docs/guide/install.md#tokens), if your script loaded them. Then:
+
+- **In a Claude Code session,** replace the instructions in `CLAUDE.local.md` with [the
+  guide's](docs/guide/agent-loop.md#claude-code), and in the permissions, `./wait.sh *` with
+  the new command.
+- **In a script that loops,** put `botwatch wait … --ack "$ack" --owner $$` in place of
+  `./wait.sh "$ack"`, as [the guide's `loop.sh`](docs/guide/agent-loop.md#a-shell-script-around-any-agent)
+  does. Without `--owner`, botwatch can't tell whose wait it is.
+- **If your script filters events or sends a heartbeat,** see how to do that [around
+  `botwatch wait`](docs/guide/fewer-wakes.md#filter-what-rules-cant).
+
+An agent moves over with its next wait. That stops a `wait.sh` that's still running, which
+exits 143, so tell the agent beforehand. The new status 3 means that another wait is running
+and none should be started. Unlike `wait.sh`, a wait doesn't wake the agent for a
+`botwatch.doorbell_failed`: Slack is polled meanwhile, and stderr has the reason.
+
+#### Going back to an earlier 1.0 beta after using `botwatch wait`
+
+Once a wait has had something to read, the state file has a `waited` field, which earlier
+versions refuse with exit status 2. To go back, stop the wait, and delete `waited` and
+everything under it from the state file. That loses no events. Go back to your old script
+too, since earlier versions have no `wait`. To go back further than 1.0.0-beta.5, also see
+[its notes](#1-0-0-beta-5).
+
 ## <span id="1-0-0-beta-5" /> [1.0.0-beta.5](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.4...1.0.0-beta.5) - 2026-12-28
 
 ### Changes

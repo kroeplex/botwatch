@@ -77,7 +77,6 @@ differently.
   ```
 
 Console sessions and scripts aren't checked. Run them, and paste what they print.
-`wait.sh` is on two pages, and a test fails if they differ.
 
 ## Adding a page or a diagram
 

@@ -124,8 +124,8 @@ $ botwatch --config watch.yaml --state state.yaml --ack 1785600200041
 This time there's no replay. If you still see the event, check the number.
 
 Now leave it alone. After a minute the prompt comes back, with nothing printed.
-That isn't an error: it's a quiet run, and it means nothing happened. An agent's
-loop would run botwatch again.
+That isn't an error: it's a quiet run, and it means nothing happened. An agent uses
+`botwatch wait` instead, which goes on until something does.
 
 ## Miss nothing in between
 
@@ -168,9 +168,14 @@ $ botwatch add --config watch.yaml slack C0123456789 --thread 1785600000.000200
 added slack:C0123456789/1785600000.000200
 ```
 
-Before you run it, change `quiet_timeout` in `watch.yaml` to `20m`. botwatch looks
-at these less often than at a file, so a one-minute wait could end before it sees
-anything.
+This time, wait for as long as it takes, as an agent would:
+
+```console
+$ botwatch wait --config watch.yaml --state state.yaml --ack 1785600200042
+```
+
+It does one run after another, and exits once there's something to read. botwatch looks at
+these sources less often than at a file, so an event can take a minute to show up.
 
 ## Next: connect your agent
 

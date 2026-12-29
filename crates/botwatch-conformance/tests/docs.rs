@@ -1,7 +1,6 @@
 //! The README and the user guide: each config they show is one that botwatch accepts, so a
-//! reader can copy it, the command line's reference lists the flags botwatch has, and a script
-//! shown on two pages is the same on both. Any YAML that isn't a config has to be named here, so
-//! that a typo can't hide a config.
+//! reader can copy it, and the command line's reference lists the flags botwatch has. Any YAML
+//! that isn't a config has to be named here, so that a typo can't hide a config.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -93,7 +92,7 @@ fn cli_reference_lists_every_flag() {
     Harness::test(|harness| {
         let reference =
             std::fs::read_to_string(docs::root().join("docs/cli.md")).expect("reading a doc");
-        let help: String = ["run", "peek", "add", "remove", "show", "defaults"]
+        let help: String = ["run", "wait", "peek", "add", "remove", "show", "defaults"]
             .iter()
             .map(|command| harness.run(&[command, "--help"]).stdout)
             .collect();
@@ -113,19 +112,4 @@ fn cli_reference_lists_every_flag() {
             "flags in only one of docs/cli.md and --help",
         );
     });
-}
-
-#[test]
-fn both_pages_show_the_same_wait_script() {
-    let script = |page: &str| {
-        let markdown = std::fs::read_to_string(docs::root().join("docs/guide").join(page))
-            .expect("reading a page");
-
-        docs::blocks(&markdown, "bash")
-            .into_iter()
-            .find(|block| block.contains("# Usage: ./wait.sh"))
-            .expect("the page shows wait.sh")
-    };
-
-    assert_eq!(script("tutorial.md"), script("agent-loop.md"));
 }

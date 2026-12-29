@@ -79,6 +79,9 @@ found, with failures among them, repeated ones too. Quiet reports come last.
 So an event you don't acknowledge wakes the agent once more, and then comes along
 with whatever wakes it next.
 
+[`botwatch wait`](cli.md#wait) ends with the first run that writes a record with `wake` or
+`replay` set.
+
 A source's failure wakes the agent when it's news:
 
 - **`botwatch.source_failed`** is news if the source worked before, or if the agent has

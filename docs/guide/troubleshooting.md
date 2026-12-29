@@ -12,6 +12,7 @@ finds most problems in a minute or two.
   [the same event keeps coming back](#the-same-event-keeps-coming-back),
   [a busy channel wakes it too often](fewer-wakes.md#keep-the-exceptions)
 - **It stopped, or exits immediately:** [exit status 2](#exit-status-2),
+  [exit status 3](#exit-status-3-from-a-wait),
   [exit status 143](#exit-status-143-and-no-message)
 - **It printed an error:** [`botwatch.source_failed`](#botwatchsource_failed),
   [`botwatch.source_down`](#botwatchsource_down),
@@ -25,8 +26,9 @@ finds most problems in a minute or two.
 
 ## A three-command checkup
 
-Steps 2 and 3 need your agent's tokens. If it keeps them in a file, load that for each
-command, in parentheses: `(. ~/.config/my-agent/tokens; botwatch peek …)`.
+Steps 2 and 3 need your agent's tokens. If the config [says how to get
+them](install.md#tokens), there's nothing to do. Otherwise, load them into your terminal
+first.
 
 **1. Does the config load, and has each source started?**
 
@@ -83,8 +85,9 @@ Check these in order:
 
 1. **Is a run waiting?** `peek` exits 3 if so. If not, your loop has stopped, and
    its last [exit status](#exit-status-2) should say why.
-2. **Is it running the config you think?** A run reads its config once, as it
-   starts. After a change, [start a new run](watch-set.md#when-a-change-takes-effect).
+2. **Is it running the config you think?** `botwatch wait` picks up each change by itself.
+   A plain run reads its config once, so [start a new
+   one](watch-set.md#when-a-change-takes-effect).
 3. **Has the source failed?** That's printed as `botwatch.source_failed`, which wakes
    the agent [only the first time](runs.md#when-a-source-breaks), and never in a run
    without `--state`. A Slack bot that isn't in the channel is
@@ -93,8 +96,8 @@ Check these in order:
    [the ID in a message's link](../config.md#slack). A file or git ref that
    doesn't exist isn't an error, since it may appear later. In `show`, a mistyped
    path stays `at byte 0`, and a mistyped ref stays `waiting for the ref`.
-5. **Are there any sources?** A config without them waits out its
-   `quiet_timeout` and exits 0, silently. `show` says `no sources`.
+5. **Are there any sources?** A config without them waits for nothing, silently. `show`
+   says `no sources`.
 6. **Is it a thread reply?** [Those need their own source.](#a-reply-in-a-slack-thread-never-arrived)
 7. **Does a rule drop it?** `show --json` lists each source's `exclude` rules,
    defaults included. [Try them on the past.](fewer-wakes.md#try-a-rule-on-the-past)
@@ -126,14 +129,16 @@ Two cases need more than that:
 
 ## It wakes, but there's no news
 
-**It printed nothing.** The run reached its `quiet_timeout`. Raise it, or
-start another run [without waking the agent](agent-loop.md#write-the-wait).
+**It printed nothing.** Your agent runs plain `botwatch`, which gives up after its
+`quiet_timeout`. Have it run [`botwatch
+wait`](agent-loop.md#the-command-that-waits), which doesn't.
 
-**Every line has `"wake":false`.** The run lasted its whole `quiet_timeout`. What it
-printed is an event you haven't acknowledged, so [pass its `seq` as
-`--ack`](delivery.md#acknowledge-what-youve-handled), or a source that can't be read,
-which [the agent already knows of](runs.md#when-a-source-breaks) and someone has yet to
-fix.
+**Every line has `"wake":false`.** Look at the `replay`. If that's `true`, it's something
+you haven't acknowledged, which comes again at each `quiet_timeout`: [acknowledge
+it](delivery.md#acknowledge-what-youve-handled). If every line has both `false`, your agent
+runs plain `botwatch`, and a source can't be read, which [the agent already knows
+of](runs.md#when-a-source-breaks) and someone has yet to fix. `botwatch wait` doesn't wake
+it for that.
 
 **It's news, but not worth a wake.** See
 [Keeping wakes few and useful](fewer-wakes.md).
@@ -155,10 +160,22 @@ Look at the line's `replay` and `id`:
 If stderr says `--ack 5 was never issued, so it acknowledges nothing`, the number
 came from another state file, or isn't a `seq`.
 
+If it says `--ack last acknowledges nothing`, it goes on to say why:
+
+- `no wait has had anything to read yet`\
+  That's normal for the first wait on a state file.
+- `the last wait with something to read was for claude (process 4242), and this one is for …`\
+  That's normal after a restart, once. If you see it at every wait, each one has another
+  [owner](../cli.md#the-owner), such as a helper that starts it. Name your agent's process
+  with `--owner`.
+- `no agent was found that this wait is for; …`\
+  Your agent runs as a service or straight from a terminal, and botwatch won't guess. Name
+  its process with `--owner`: in a shell script, that's `--owner $$`.
+
 ## A reply in a Slack thread never arrived
 
 A source on a Slack channel reports its top level only. Watch the thread itself, from
-its first message, and start a new run:
+its first message:
 
 ```console
 $ botwatch add --config watch.yaml slack C0123456789 \
@@ -166,8 +183,9 @@ $ botwatch add --config watch.yaml slack C0123456789 \
 added slack:C0123456789/1785600000.000200
 ```
 
-That prints the replies you've missed as well. Or set `discover_threads: true` on the
-channel, and botwatch [tells you when a thread comes alive](watch-set.md#let-threads-come-and-go).
+Your agent's wait then prints the replies you've missed as well. Or set
+`discover_threads: true` on the channel, and botwatch [tells you when a thread comes
+alive](watch-set.md#let-threads-come-and-go).
 
 **You have that, and a reply in an old thread was still missed?** Discovery covers
 threads that start in the channel's newest 200 messages, unless you have a
@@ -235,6 +253,11 @@ Each message starts with `botwatch:`, and those about the config with
 - `another run still holds state.yaml.lock after 10s`\
   [Two loops](#exit-status-143-and-no-message) are fighting over it, or a run
   is stuck.
+- `stopped waiting, as claude (process 4242), which this wait was for, has ended; …`\
+  Nothing is wrong if you stopped that agent. If it's not your agent but a helper that
+  starts each command, name the agent with [`--owner`](../cli.md#the-owner).
+- `--owner 4242: no such process`\
+  Give the process ID of an agent that's running.
 - `cannot write the output: Broken pipe`\
   Whatever read the output left early, as `head -n 1` does. Read all of it.
 
@@ -250,9 +273,24 @@ $ kill -CONT 4242
 A run that was only suspended then stops by itself, because it's been asked to.
 If it's still there, use `kill -9 4242`. Nothing is lost.
 
+## Exit status 3, from a wait
+
+Another wait has the state file. Nothing is lost, and stderr says which of the two it is:
+
+- **`another wait has taken over`:** another agent, or a new session of the same one, has
+  started a wait on this state file. If you still need both, give each [its own state
+  file](many-agents.md).
+- **Your agent is waiting already,** and that wait goes on. If the agent isn't woken when it
+  ends, whatever started it has let go of it, as when a command puts it in the background
+  with `&`. Start one that takes over, with `--replace`, and let it run as the command
+  itself.
+
+If your agent can't have started two, botwatch may have [taken two agents for
+one](../cli.md#the-owner). Tell them apart with `--owner`.
+
 ## Exit status 143, and no message
 
-A newer run took over the state file, or something else ended this one with
+A plain run took over the state file, or something else ended this one with
 `kill`. Nothing is lost. If you started another run, that's how it should be:
 leave the newer one waiting.
 

@@ -6,12 +6,19 @@ since that tells you which of the rest you need.
 
 ## See what woke you
 
-Have [`wait.sh`](agent-loop.md#write-the-wait) keep a copy of what it prints. Change its
-last line to these two:
+Keep a copy of what each wait prints. Save this as `wait.sh`, make it executable, and have
+your agent or your loop run it in place of `botwatch wait`, with the same `--ack` and
+`--owner`. In Claude Code, allow `Bash(./wait.sh --ack last)` as well.
 
 ```bash
+#!/usr/bin/env bash
+# Usage: ./wait.sh --ack SEQ|last [--owner PID]
+# Waits, and keeps a copy of what it prints.
+set -o pipefail
+cd "$(dirname "$0")" || exit
 mkdir -p wakes
-printf '%s\n' "$events" | tee "wakes/$(date +%s).jsonl"
+botwatch wait --config watch.yaml --state state.yaml "$@" |
+  tee "wakes/$(date +%s).jsonl"
 ```
 
 The copies hold people's messages, so keep that directory out of any repository.
@@ -168,14 +175,29 @@ subscription.
 ### Filter what rules can't
 
 Rules can test only [a few fields](../config.md#exclude) of a Slack or GitHub event, and
-`jq` can test anything in it. This wakes the agent when a pull request's checks fail, but
-not when they pass. Give it to [`wait.sh`](agent-loop.md#write-the-wait) as its `filter`:
+`jq` can test anything in it. This `wait.sh` wakes the agent when a pull request's checks
+fail, but not when they pass:
 
 ```bash
+#!/usr/bin/env bash
+# Usage: ./wait.sh --ack SEQ|last [--owner PID]
+# Waits for something that passes the filter, and prints it.
+cd "$(dirname "$0")" || exit
 filter='select(
   .event.type != "github.checks_concluded"
   or .event.conclusion != "success"
 )'
+# Whether what's left is worth a wake: not if it only says again that a source is broken.
+news='any(.wake or .replay or .event.type == "botwatch.source_quiet")'
+
+options=("$@")
+while true; do
+  all=$(botwatch wait --config watch.yaml --state state.yaml "${options[@]}") || exit
+  events=$(jq -c "$filter" <<<"$all") || exit
+  if jq -se "$news" <<<"$events" >/dev/null; then break; fi
+  options=(--ack last "${@:3}")
+done
+printf '%s\n' "$events"
 ```
 
 To use two filters, join them with `|`.
@@ -237,12 +259,12 @@ it off anything that needs a prompt answer. Slack and GitHub sources don't take
 one. For them, raise the linger to 20 or 30 seconds, knowing that it holds up
 every source's events.
 
-## Match `quiet_timeout` to your prompt cache
+## Keep the prompt cache warm
 
 Many model providers cache the start of a prompt, and charge far less to read it
 again than to read it afresh. The cache expires after a while, and each use starts
-the time again. So a [heartbeat](runs.md#the-quiet-timeout-is-a-heartbeat) that comes
-in time costs a little, and keeps the next real wake cheap.
+the time again. So a **heartbeat**, a wake with nothing to read that comes in time, costs a
+little, and keeps the next real wake cheap.
 
 How long the cache lasts depends on your account and settings. Claude Code
 [uses an hour](https://code.claude.com/docs/en/prompt-caching#which-ttl-each-request-gets)
@@ -256,20 +278,18 @@ five-minute one. That decides it:
 
 | Your cache lasts | Keep it warm |
 | --- | --- |
-| An hour | While the next event is likely to come within about six hours, such as during a working day. Set `quiet_timeout: 55m`, and let the agent take its heartbeats. |
-| Five minutes | Hardly ever. It pays only if something happens every quarter of an hour. |
+| An hour | While the next event is likely to come within about six hours, such as during a working day |
+| Five minutes | Hardly ever. It pays only if something happens every quarter of an hour |
 
-The rest of the time, let quiet runs pass without waking the agent, as
-[`wait.sh`](agent-loop.md#write-the-wait) does. To keep the cache warm, add this line to
-it, just above `done`:
+To have one, put a limit on the wait:
 
-```bash
-  [ -n "$all" ] || events='{"seq":0,"heartbeat":true}'
+```console
+$ timeout 55m botwatch wait --config watch.yaml --state state.yaml --ack last
 ```
 
-A run that had nothing to print then wakes the agent with that. If you use a `filter`,
-though, each event it drops starts the `quiet_timeout` again, so in a busy channel the
-heartbeat comes too late to help.
+It then exits 124 if nothing has happened after 55 minutes, and nothing is lost. Tell the
+agent that 124 means "start the next wait, and end your turn", and allow this command too.
+On a Mac, `timeout` comes with `brew install coreutils`.
 
 ## Stop watching what's gone quiet
 

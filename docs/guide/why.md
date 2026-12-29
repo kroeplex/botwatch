@@ -41,7 +41,7 @@ something to do, the other 268 were wasted, and each of the 20 still came up to
 five minutes late.
 
 The same agent waiting with botwatch wakes those 20 times, plus 26 times for a
-[heartbeat](runs.md#the-quiet-timeout-is-a-heartbeat) every 55 minutes, if you
+[heartbeat](fewer-wakes.md#keep-the-prompt-cache-warm) every 55 minutes, if you
 want one: 4.6 million tokens, counting one read per wake.
 
 <div data-widget="cost"></div>
@@ -52,8 +52,8 @@ is how you get both.
 **In money, it depends on your prompt cache,** which makes a re-read cheaper if it
 comes soon enough after the last one. If yours lasts an hour, waiting saves about
 as large a share of the cost as of the tokens. If it lasts five minutes, an agent
-that polls often enough to keep it warm can even cost less than one that waits. [Match `quiet_timeout` to your prompt
-cache](fewer-wakes.md#match-quiet_timeout-to-your-prompt-cache) helps you choose.
+that polls often enough to keep it warm can even cost less than one that waits. [Keep the
+prompt cache warm](fewer-wakes.md#keep-the-prompt-cache-warm) helps you choose.
 
 ## What else you could use
 

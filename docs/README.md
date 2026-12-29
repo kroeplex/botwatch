@@ -16,7 +16,7 @@ Slack threads, files, or the output of any command, all at once. When something
 happens, it prints the news and exits, and that's what wakes your agent:
 
 ```console
-$ botwatch --config watch.yaml --state state.yaml | jq -r .event.body
+$ botwatch wait --config watch.yaml --state state.yaml | jq -r .event.body
 Could this wait for the cart to load, rather than sleep for 2 seconds?
 ```
 

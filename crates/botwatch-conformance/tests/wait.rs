@@ -575,33 +575,45 @@ fn ack_last_leaves_a_resumed_session_what_the_closed_one_may_not_have_read() {
     });
 }
 
-#[test]
-#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
-fn ack_last_acknowledges_nothing_a_stopped_wait_printed() {
-    Harness::test(|harness| {
-        configure(harness, config::AWAKE);
-        let mut edited = harness.yaml(CONFIG);
-        edited["linger"] = serde_json::json!("30s");
-        harness.configure(&edited);
-        let mut stopped = start_wait(harness, &[]);
-        happen(harness, 1);
-        stopped.next_record();
-        stopped.signal(Signal::SIGTERM);
-        stopped.wait().assert_code(143);
-        configure_linger(harness);
-
-        let finished = harness.wait(&["--ack", "last"]);
-
-        assert_read(&finished, &[1]);
-        assert!(finished.records()[0].replay);
-    });
-}
-
 /// Sets the config's linger back to a short one.
 fn configure_linger(harness: &Harness) {
     let mut edited = harness.yaml(CONFIG);
     edited["linger"] = serde_json::json!(config::LINGER);
     harness.configure(&edited);
+}
+
+/// Has a wait print two events, each saved before the next, and ends it with `signal` before
+/// it's done, so that nobody was woken to read them.
+fn assert_comes_again_after(harness: &Harness, signal: Signal, code: i32) {
+    configure(harness, config::AWAKE);
+    let mut edited = harness.yaml(CONFIG);
+    edited["linger"] = serde_json::json!("30s");
+    harness.configure(&edited);
+    let mut ended = start_wait(harness, &[]);
+    happen(harness, 1);
+    ended.next_record();
+    happen(harness, 2);
+    ended.next_record();
+    ended.signal(signal);
+    ended.wait().assert_code(code);
+    configure_linger(harness);
+
+    let finished = harness.wait(&["--ack", "last"]);
+
+    assert_read(&finished, &[1, 2]);
+    assert!(finished.records().iter().all(|record| record.replay));
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn ack_last_acknowledges_nothing_a_stopped_wait_printed() {
+    Harness::test(|harness| assert_comes_again_after(harness, Signal::SIGTERM, 143));
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn ack_last_acknowledges_nothing_a_killed_wait_printed() {
+    Harness::test(|harness| assert_comes_again_after(harness, Signal::SIGKILL, 137));
 }
 
 #[test]

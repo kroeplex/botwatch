@@ -18,7 +18,7 @@ botwatch reads GitHub with the token in `GITHUB_TOKEN`. If you're signed in to
 $ export GITHUB_TOKEN=$(gh auth token)
 ```
 
-For an agent, [keep it in a file instead](../agent-loop.md#write-the-wait).
+For an agent, [keep it out of its environment](../agent-loop.md#set-it-up).
 
 Or let botwatch run that command itself, by naming it in `watch.yaml`. Then the token
 never has to be in your environment:

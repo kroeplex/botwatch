@@ -251,6 +251,8 @@ command sources need, and any type whose token a command prints.
    - Both are timed on the runtime's monotonic clock, which stops while the
      machine sleeps, so a run that spans a sleep lasts that much longer by
      the wall clock.
+   - A [wait](#the-wait) can cut a round short, which departs as the quiet
+     timeout does. It has no effect once the linger has started.
    - If every source has failed and none of that is news, the run still lasts
      the quiet timeout, so a loop around botwatch is paced rather than
      spinning. Once the linger has started, the last source failing departs at

@@ -113,8 +113,8 @@ announces it. This is the `event`, cut down to the fields that matter here:
 }
 ```
 
-**2. The agent adds the thread,** with `since` as its `--start-after`, and starts
-a new run. That run prints the reply itself.
+**2. The agent adds the thread,** with `since` as its `--start-after`. Its wait then
+prints the reply itself.
 
 ```console
 $ botwatch add --config watch.yaml slack C0123456789 \
@@ -172,14 +172,21 @@ no such announcement: remove one when it's
 
 ## When a change takes effect
 
-A run reads its config once, as it starts. So the order that wastes nothing is:
-read the output, change the watch set, start the next wait, and then act.
+[`botwatch wait`](agent-loop.md#the-command-that-waits) looks at the config every second.
+When it changes, the wait goes on with the new one, without waking the agent. If it has
+just seen an event, it finishes with that first, and the agent's next wait has the change.
+So the agent can change what it watches at any time.
 
-For a change that comes up later, while a run is waiting, start another with the
-same `--config` and `--state`. The newest run replaces the older one, which exits
-with status 143, and [nothing is lost](delivery.md#one-run-at-a-time). That exit
-costs the agent a turn, so make all the changes first. Without a new run, a change
-waits until the old one ends, which can take the whole `quiet_timeout`.
+- **It doesn't matter who makes the change:** `botwatch add`, an editor, or a script of
+  yours.
+- **If the config is broken or gone,** and stays so for 5 seconds, the wait exits 2 and
+  says why. It would be watching something else than you think.
+- **While the agent is awake,** this order wastes nothing: read the output, change the
+  watch set, start the next wait, and then act.
+
+**A plain `botwatch` run** reads its config once, as it starts. To apply a change, start
+another with the same `--config` and `--state`. The newest run replaces the older one,
+which exits with status 143, and [nothing is lost](delivery.md#one-run-at-a-time).
 
 Removing a source doesn't take back what it already reported. Those events are
 printed again until you [acknowledge](delivery.md#acknowledge-what-youve-handled)

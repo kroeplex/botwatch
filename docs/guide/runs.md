@@ -4,6 +4,10 @@ A **run** is one execution of `botwatch`. It waits for the first event, stays a
 moment longer in case more follow, then exits. If nothing happens at all, it
 gives up after a while and exits with no output.
 
+Your agent starts [`botwatch wait`](agent-loop.md#the-command-that-waits), which does one
+run after another until there's something to read. So it never sees a run that ended with
+nothing.
+
 ![Two timelines. When something happens, the run waits until the first event, collects for the linger, and exits having printed every event it saw. When nothing does, it waits for the whole quiet timeout and exits, printing nothing.](../images/run.svg)
 
 Two settings at the top of the config decide the timing:
@@ -32,20 +36,18 @@ do, since whatever comes later ends the next wait. For one source that chatters 
 day, such as a log, leave the linger alone and give that source a
 [`delay`](fewer-wakes.md#batch-a-busy-source-linger-or-delay) instead.
 
-## The quiet timeout is a heartbeat
+## When nothing happens
 
-A run that ends quietly printed nothing, so there's nothing for the agent to
-read. The timeout is there for two reasons:
+A run that reaches its `quiet_timeout` printed nothing, so there's nothing for the agent
+to read. `botwatch wait` starts the next run at once, and the agent sleeps on. So for a
+wait, the timeout only says how often botwatch tries [a source that
+failed](#when-a-source-breaks) again, and tells your agent again of what it hasn't
+acknowledged. The default, 20 minutes, suits most. A few hours is fine, but don't set
+days.
 
-- **It can keep a prompt cache warm,** which [sometimes pays for the
-  wake](fewer-wakes.md#match-quiet_timeout-to-your-prompt-cache).
-- **It gives the agent a moment to look up.** It can check on what botwatch
-  can't see, such as a job it started an hour ago.
-
-If you need neither, run botwatch again without waking the agent, as
-[`wait.sh`](agent-loop.md#write-the-wait) does. The default is 20 minutes. A few hours
-is fine, but don't set days: a run keeps the config it started with, and any token from
-its environment.
+Some agents are better off waking now and then all the same, to keep a prompt cache warm
+or to check on something that botwatch can't see. That's a
+[heartbeat](fewer-wakes.md#keep-the-prompt-cache-warm).
 
 **To look once and carry on,** set `quiet_timeout: 10s`. The run prints everything
 that's new and exits. [`botwatch peek`](../cli.md#peek) is quicker, but stops at the
@@ -87,12 +89,14 @@ wait too, as an event does:
 Each ends the wait once, and an outage that turns into a failure ends it once more. While
 the source stays broken, runs go on reporting it, but with `"wake":false`, and they last
 their whole quiet timeout. So a loop around botwatch doesn't spin, even if every source is
-broken. It ends a wait again only if:
+broken, and `botwatch wait` prints each such record only once. It ends a wait again only
+if:
 
 - **your agent didn't [acknowledge](delivery.md#acknowledge-what-youve-handled) the
   record.** It may have missed it, so the next run tells it once more. If it doesn't
   acknowledge that either, later runs don't end sooner for it, but mark what they report
-  with `"replay":true`, until it does.
+  with `"replay":true`, until it does. `botwatch wait` then hands it over at the
+  `quiet_timeout`.
 - **the source worked, and then broke again.** Each source ends a wait at most once an
   hour for that, so one that comes and goes can't keep your agent busy.
 
@@ -131,7 +135,7 @@ as getting through. While the computer looks offline:
 ### Check a fix with peek
 
 After a fix, the next run won't say whether it worked, since a source that's still
-failing is no longer news. To find out, stop the run that's waiting, and look:
+failing is no longer news. To find out, stop the wait, and look:
 
 ```console
 $ botwatch peek --config watch.yaml --state state.yaml
@@ -149,9 +153,11 @@ and stopped there, so it may not have got to the source you fixed.
 
 | Exit status | What happened | What to do |
 | --- | --- | --- |
-| 0 | A normal run, with or without output | Read the output, if any, and run it again |
-| 2 | A bad config, a missing token, or a state file it can't use. The reason is on stderr | Fix it. Running it again unchanged fails the same way |
+| 0 | There's something to read. Or, if you started a plain run, its `quiet_timeout` may have passed with nothing | Read the output, and wait again |
+| 2 | A bad config, a missing token, or a state file it can't use. Or the agent that a wait was for has ended. The reason is on stderr | Fix it. Running it again unchanged fails the same way |
+| 3 | Only from a wait: your agent has one running already, or another agent has taken over the state file | Leave the other one waiting |
 | 130, 143 | Something stopped it: Ctrl-C, a `kill`, or a newer run on the same state file | Nothing is lost. If a newer run took over, leave that one waiting |
 
-Neither `quiet_timeout` nor `linger` counts the time that [the computer is
-asleep](unattended.md#laptops-that-sleep).
+The `linger` doesn't count the time that [the computer is
+asleep](unattended.md#laptops-that-sleep), and nor does a plain run's `quiet_timeout`. A
+wait's goes by the clock.

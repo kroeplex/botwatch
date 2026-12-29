@@ -94,6 +94,8 @@ reason. At 0, it found an event first and stopped there, so the rest is unchecke
 
 Do check. Otherwise a wrong token may be the first thing that wakes your agent.
 
+<span id="write-the-wait"></span>
+
 ## The command that waits
 
 ```console

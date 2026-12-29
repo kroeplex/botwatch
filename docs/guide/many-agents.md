@@ -19,9 +19,9 @@ Give each agent a directory of its own:
     └── state.yaml
 ```
 
-**Never share a state file.** Only one run can hold it, and a new run
-[ends the one before](delivery.md#one-run-at-a-time), so two agents would keep
-stopping each other's waits. They'd lose events too: each would acknowledge what
+**Never share a state file.** Only one wait can hold it, and a new agent's
+[takes over](delivery.md#one-run-at-a-time), so two agents would keep
+stopping each other's. They'd lose events too: each would acknowledge what
 the other hasn't handled, and each run forgets the position of any source that
 isn't in its own config.
 
@@ -203,17 +203,17 @@ nothing is waiting, and a typo would hide a stuck agent for good.
   acts](agent-loop.md#claude-code). To catch that, check the agent itself, such as a
   transcript that has stopped growing halfway through a task. Nor does it mean that
   every source can be read. A broken one [wakes the agent
-  once](runs.md#when-a-source-breaks), and after that, `peek` still exits 3 while a run
-  waits. The run's stderr names it.
+  once](runs.md#when-a-source-breaks), and after that, `peek` still exits 3 during a
+  wait. The wait's stderr names it.
 - **Report each stuck agent once,** not at every check, and look less often at one
   that has stopped with nothing waiting.
 - **Make `--idle` longer than the agent's longest turn.** An agent at work isn't
   running botwatch either, and would look stuck.
 - **Every 5 to 10 minutes is often enough.** Each peek reads every source afresh,
   which for a pull request is about seven calls on the agent's own token.
-- **Run it as the agent's user,** with that agent's tokens loaded first, as [`wait.sh`
-  loads them](agent-loop.md#write-the-wait). It also runs the agent's [command
-  sources](sources/command.md).
+- **Run it as the agent's user.** It needs that agent's tokens. If the config [says how to
+  get them](install.md#tokens), it does so itself. Otherwise, load them first. It also runs
+  the agent's [command sources](sources/command.md).
 
 ## Move a watch set to another agent or computer
 
@@ -222,8 +222,9 @@ unfinished work. An agent that [acknowledges as it
 reads](agent-loop.md#claude-code) has events in its conversation that no new run will
 print, so have it write down what it's still doing.
 
-1. Stop the old agent, and any run it left waiting. That run's process ID is in
-   `state.yaml.lock`. Check that it's still botwatch before you stop it.
+1. Stop the old agent. Its wait ends with it, and then `state.yaml.lock` is empty. If it
+   isn't, its first line has the process ID of a wait that's still running. Check that it's
+   still botwatch before you stop it.
 2. Copy both files:
 
    ```console
@@ -233,7 +234,8 @@ print, so have it write down what it's still doing.
 3. In the new config, change the name in the rule that skips the agent's own
    messages. A Pub/Sub subscription gives each message to one reader, so if both agents
    will run, [give the new one its own](sources/google-cloud.md).
-4. Start the new agent's loop on its own copies, without `--ack`.
+4. Start the new agent on its own copies. Its first `--ack last` acknowledges nothing,
+   since the last wait wasn't its own.
 
 Events that the old agent hadn't acknowledged come first, with `"replay": true`. It may
 have acted on some of them, so have the new agent check before it acts. Whatever
