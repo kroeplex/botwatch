@@ -782,13 +782,14 @@ for the first two:
 - **An owner that has ended.** The wait stops as on a signal, and exits 4.
 
 **A change that takes a place away counts only after 30s** (`GONE_FOR`), for which
-the file has to stay as it is. The next round drops the state of every source that
-isn't in its config, and it's gone for good. But a file that's being written can
-load with sources missing, for as long as whatever writes it pauses, and one that
-`remove` has written may be about to get the source back from `add`. So the places
-are compared: the sources' keys, and whether each Slack source finds threads,
-since the threads that it follows or has told of are dropped along with that
-setting. A round goes on with the old config meanwhile, and misses nothing.
+the same places have to be gone. Other edits don't start that time again. The next
+round drops the state of every source that isn't in its config, and it's gone for
+good. But a file that's being written can load with sources missing, for as long as
+whatever writes it pauses, and one that `remove` has written may be about to get the
+source back from `add`. So the places are compared: the sources' keys, and whether
+each Slack source finds threads, since the threads that it follows or has told of
+are dropped along with that setting. A round goes on with the old config meanwhile,
+and misses nothing from the sources there.
 
 **Changes cut rounds 30s apart** (`CUTS_APART`), and one may come early. A round
 polls every source as it starts, so this keeps a config that changes all the time

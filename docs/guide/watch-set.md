@@ -230,8 +230,8 @@ When it changes, the wait goes on with the new one, without waking the agent. If
 just seen an event, it finishes with that first, and the agent's next wait has the change.
 So the agent can change what it watches at any time.
 
-- **What you add counts within seconds.** If you keep making changes, they're taken
-  together every 30 seconds. Each time, the wait looks at every source afresh, and Slack
+- **What you add counts within seconds,** or within 30 if you've just taken something out.
+  If you keep making changes, they're taken together every 30 seconds. Each time, the wait looks at every source afresh, and Slack
   allows only so many calls. To miss nothing meanwhile, [say where a new source
   starts](#tell-a-new-source-where-to-start).
 - **What you take out goes on for 30 seconds.** Letting go of a source means forgetting how

@@ -120,11 +120,12 @@ second. Once two looks in a row have found the same change, it ends the run and 
 next with the new config, unless the run has events, which it finishes first. If changes keep
 coming, two count at once, and then one every 30 seconds.
 
-**A change that takes a source away** counts only once the file has stayed as it is for 30
-seconds, since the next run forgets where that source had got to. So a source that's removed
-and soon added again keeps its place, and so does one that's missing while the file is being
-written. The same goes for a Slack source that no longer has `follow_threads` or
-`discover_threads`, and the threads it found.
+**A change that takes a source away** counts only once that source has been gone from the
+file for 30 seconds, since the next run forgets where it had got to. So a source that's
+removed and soon added again keeps its place, and so does one that's missing while the file
+is being written. The same goes for a Slack source that no longer has `follow_threads` or
+`discover_threads`, and the threads it found. Whatever else has changed in the file counts
+along with it.
 
 **If the config is missing or can't be read,** or isn't one that a run would accept, and stays
 so for 5 seconds, the wait exits 2.

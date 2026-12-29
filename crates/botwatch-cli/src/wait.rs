@@ -327,6 +327,11 @@ impl Contents {
 
         Ok(Self { text, places })
     }
+
+    /// The places that `changed`, a later state of the file, takes away.
+    fn places_gone_from(&self, changed: &Self) -> BTreeSet<(String, bool)> {
+        self.places.difference(&changed.places).cloned().collect()
+    }
 }
 
 /// What the config file has become since the round began.
@@ -334,7 +339,7 @@ impl Contents {
 struct Change {
     contents: Contents,
 
-    /// When a look first found that.
+    /// Since when looks have found the same places gone, whatever else has changed.
     since: Instant,
 }
 
@@ -387,19 +392,27 @@ impl ConfigFile {
         let change = match known {
             Some(change) => Some(change.clone()),
             None if text == self.contents.text => None,
-            None => Some(Change {
-                contents: Contents::of(&self.path, text)?,
-                since: now,
-            }),
+            None => {
+                let contents = Contents::of(&self.path, text)?;
+                let gone = self.contents.places_gone_from(&contents);
+
+                let since = self
+                    .changed
+                    .as_ref()
+                    .filter(|last| self.contents.places_gone_from(&last.contents) == gone)
+                    .map_or(now, |last| last.since);
+
+                Some(Change { contents, since })
+            }
         };
 
         Ok(change)
     }
 
     /// Whether `change`, found `now`, is to end the round. It counts once two looks have found
-    /// it, since one could find a file half written that loads all the same. If it takes a
-    /// place away, it has to have stood for [`GONE_FOR`]. And changes count [`CUTS_APART`], but
-    /// for one that may come early.
+    /// it, since one could find a file half written that loads all the same. If it takes
+    /// places away, those have to have been gone for [`GONE_FOR`]. And changes count
+    /// [`CUTS_APART`], but for one that may come early.
     fn has_settled(&self, change: &Change, now: Instant) -> bool {
         let is_found_again = self
             .changed
@@ -796,15 +809,27 @@ mod tests {
 
         let undone = find_turn(&mut file, now, &[(0, CONFIG), (29, LONGER)]);
         let changed = find_turn(&mut file, now, &[(0, CONFIG), (29, &back)]);
-        file.turn(now).unwrap();
-
-        // Each further change is a new one, with half a minute of its own.
-        let kept = format!("{CONFIG}  poll_interval: 1m\n");
-        let gone = find_turn(&mut file, now, &[(0, CONFIG), (20, &kept)]);
 
         assert_eq!(undone, None);
         assert_eq!(changed, Some(30));
-        assert_eq!(gone, Some(50));
+    }
+
+    #[test]
+    fn take_counts_the_half_minute_from_when_the_same_places_were_first_gone() {
+        let edited = format!("{CONFIG}  poll_interval: 1m\n");
+        let added = format!("{edited}- type: file\n  path: /home/me/more.jsonl\n");
+        let third = "- type: file\n  path: /home/me/third.jsonl\n";
+        let all = format!("{LONGER}{third}");
+        let one_back = format!("{CONFIG}{third}");
+
+        // Other edits don't start it again, but a place that goes or comes back does.
+        let (mut file, now) = open_config(LONGER);
+        let among_edits = find_turn(&mut file, now, &[(0, CONFIG), (15, &edited), (29, &added)]);
+        let (mut file, now) = open_config(&all);
+        let written_slowly = find_turn(&mut file, now, &[(0, CONFIG), (20, &one_back)]);
+
+        assert_eq!(among_edits, Some(30));
+        assert_eq!(written_slowly, Some(50));
     }
 
     #[test]
