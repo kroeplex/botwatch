@@ -192,7 +192,7 @@ filter='select(
   or .event.conclusion != "success"
 )'
 # Whether what's left is worth a wake: not if it only says again that a source is broken.
-news='any(.wake or .replay or .event.type == "botwatch.source_quiet")'
+news='any(.wake or .replay or (.event.type | test("^botwatch.*_(failed|down)$") | not))'
 
 options=("$@")
 while true; do

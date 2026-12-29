@@ -97,10 +97,12 @@ sleep until it exits, and never be woken for a quiet run.
 | `--owner PID` | Says [whom the wait is for](#the-owner), if botwatch can't tell. |
 | `--replace` | Takes over from another wait even if it has the same owner. |
 
-**What ends it.** The first run that writes a record with `wake` or `replay` set. That's
-[news](events.md#what-wakes-the-agent), or something you haven't acknowledged. A replay
-that no longer wakes you ends the wait only after the
-[`quiet_timeout`](config.md#top-level). Nothing else does, so a wait can last for weeks.
+**What ends it.** The first run that writes something for you to read. That's any record but
+a failure with both `wake` and `replay` false, which is [no
+news](events.md#what-wakes-the-agent). If nothing it writes has `wake` set, the run lasts
+until its [`quiet_timeout`](config.md#top-level), and then the wait ends. That's so for a
+replay that has woken you before, and for a `slack.threads_dropped`. Nothing else ends it, so
+a wait can last for weeks.
 
 **A source that stays broken is mentioned once.** When it's no news that a source is
 broken, each run would say so again. A wait writes the first such record for each source
@@ -110,9 +112,10 @@ and type, and leaves out the rest.
 sources again, and [gets each token afresh](config.md#tokens). It goes by the clock, so
 a computer that slept past it starts another run within a second or two of waking.
 
-**A change to the config takes effect at once.** The wait looks at the file every second.
-Once a change has settled, it ends the run and starts the next with the new config, unless
-the run has events, which it finishes first. If the file is missing, or isn't a config that
+**A change to the config takes effect within seconds.** The wait looks at the file every
+second. Once a change has settled, it ends the run and starts the next with the new config,
+unless the run has events, which it finishes first. Any further changes take effect together,
+25 seconds after the last that did. If the file is missing, or isn't a config that
 a run would accept, for 5 seconds, the wait exits 2.
 
 ### The owner

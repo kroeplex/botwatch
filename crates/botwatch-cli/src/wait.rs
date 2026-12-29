@@ -23,6 +23,7 @@ use botwatch::state::Lock;
 use botwatch::state::LockError;
 use botwatch::state::StateFile;
 use botwatch::state::StateStore;
+use botwatch::wait::CUTS_APART;
 use botwatch::wait::Wait;
 use botwatch::writer::Writer;
 use tokio::signal::unix::Signal;
@@ -238,6 +239,9 @@ struct ConfigFile {
     /// Since when it hasn't been a config that loads.
     broken_since: Option<Instant>,
 
+    /// When a round last ended for a change to it.
+    turned_at: Option<Instant>,
+
     /// What the next round is to go by, or why there can't be one, once it's certain that the
     /// file has changed.
     next: Option<anyhow::Result<String>>,
@@ -254,6 +258,7 @@ impl ConfigFile {
             text,
             changed: None,
             broken_since: None,
+            turned_at: None,
             next: None,
         })
     }
@@ -277,13 +282,18 @@ impl ConfigFile {
     /// Looks at it, `now`, and returns whether the round is to end for what it has become. A
     /// change counts once two looks have found the same, since one could find a file half
     /// written that loads all the same, with sources missing, which would then lose their
-    /// place. A file that doesn't load counts once it hasn't for [`BROKEN_FOR`].
+    /// place. And it counts only once [`CUTS_APART`] has passed since the last that did. A file
+    /// that doesn't load counts once it hasn't for [`BROKEN_FOR`].
     fn look(&mut self, now: Instant) -> bool {
         match self.read_change() {
             Ok(changed) => {
+                let is_time = self
+                    .turned_at
+                    .is_none_or(|turned_at| now - turned_at >= CUTS_APART);
+
                 self.next = changed
                     .clone()
-                    .filter(|_text| changed == self.changed)
+                    .filter(|_text| changed == self.changed && is_time)
                     .map(Ok);
                 self.changed = changed;
                 self.broken_since = None;
@@ -299,11 +309,12 @@ impl ConfigFile {
         self.next.is_some()
     }
 
-    /// Goes on to what the next round is to go by, unless there can't be one.
-    fn turn(&mut self) -> anyhow::Result<()> {
+    /// Goes on, `now`, to what the next round is to go by, unless there can't be one.
+    fn turn(&mut self, now: Instant) -> anyhow::Result<()> {
         if let Some(next) = self.next.take() {
             self.text = next?;
             self.changed = None;
+            self.turned_at = Some(now);
         }
 
         Ok(())
@@ -407,7 +418,7 @@ impl Waiting {
             match end {
                 Some(end) => break end.conclude(&self.state),
                 None if self.wait.is_over() => break Ok(0),
-                None => self.config_file.turn()?,
+                None => self.config_file.turn(Instant::now())?,
             }
         }
     }
@@ -516,7 +527,7 @@ mod tests {
         std::fs::write(&file.path, LONGER).unwrap();
         let first = file.look(now);
         let second = file.look(now);
-        file.turn().unwrap();
+        file.turn(now).unwrap();
         let after = file.look(now);
 
         assert_eq!(
@@ -527,6 +538,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn look_holds_a_change_back_until_a_while_after_the_last() {
+        let (_directory, mut file, now) = open_config();
+        let soon = now + CUTS_APART / 2;
+
+        std::fs::write(&file.path, LONGER).unwrap();
+        file.look(now);
+        file.look(now);
+        file.turn(now).unwrap();
+        std::fs::write(&file.path, CONFIG).unwrap();
+        let too_soon = [soon, soon, soon].map(|at| file.look(at));
+        let in_time = file.look(now + CUTS_APART);
+        file.turn(now + CUTS_APART).unwrap();
+
+        assert_eq!(too_soon, [false; 3]);
+        assert!(in_time);
+        assert_eq!(file.text, CONFIG);
+    }
+
+    #[tokio::test]
     async fn look_forgets_a_change_that_is_undone() {
         let (_directory, mut file, now) = open_config();
 
@@ -534,7 +564,7 @@ mod tests {
         file.look(now);
         std::fs::write(&file.path, CONFIG).unwrap();
         let undone = file.look(now);
-        file.turn().unwrap();
+        file.turn(now).unwrap();
 
         assert!(!undone);
         assert_eq!(file.text, CONFIG);
@@ -554,7 +584,7 @@ mod tests {
             std::fs::remove_file(&file.path).unwrap();
             let missing = file.look(now + BROKEN_FOR);
             let at_last = file.look(now + 2 * BROKEN_FOR);
-            let turned = file.turn();
+            let turned = file.turn(now);
 
             assert_eq!(
                 [first, in_time, mended, missing, at_last],

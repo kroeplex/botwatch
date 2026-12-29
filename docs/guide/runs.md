@@ -41,9 +41,10 @@ day, such as a log, leave the linger alone and give that source a
 A run that reaches its `quiet_timeout` printed nothing, so there's nothing for the agent
 to read. `botwatch wait` starts the next run at once, and the agent sleeps on. So for a
 wait, the timeout only says how often botwatch tries [a source that
-failed](#when-a-source-breaks) again, and tells your agent again of what it hasn't
-acknowledged. The default, 20 minutes, suits most. A few hours is fine, but don't set
-days.
+failed](#when-a-source-breaks) again, and how long your agent may sleep on what isn't worth
+a wake at once: something it has been given before and hasn't acknowledged, or [threads that
+had to make room](watch-set.md#let-threads-come-and-go). The default, 20 minutes, suits most.
+A few hours is fine, but don't set days.
 
 Some agents are better off waking now and then all the same, to keep a prompt cache warm
 or to check on something that botwatch can't see. That's a

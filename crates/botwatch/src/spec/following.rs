@@ -1,6 +1,7 @@
 //! The design spec "with `follow_threads`, no reply is lost or repeated", as a property test: a
 //! Slack channel posted to at random, while a caller runs botwatch again and again, some runs
-//! killed, and changes the config between them. In some cases every thread is on the channel's
+//! killed, some of them rounds of a wait, which may be cut short, and changes the config
+//! between them. In some cases every thread is on the channel's
 //! newest page. In others the page is tiny, so that threads scroll off it and more are
 //! followed than the limit allows, with a doorbell to ring for each reply, or without one, when
 //! only the replies in threads already followed are sure to be found. In the rest, many
@@ -11,7 +12,8 @@
 //!
 //! Beside it, what no number of threads changes: how soon the channel's own messages are
 //! written, that the liveliest threads stay followed, and that an outage of the threads is told
-//! once, or if the caller doesn't acknowledge it, again.
+//! once, or if the caller doesn't acknowledge it, again. And that a wait calls Slack as often
+//! for them as plain runs do, and no more than twice as often if it's cut short all the time.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -25,6 +27,7 @@ use std::sync::PoisonError;
 use std::time::Duration;
 
 use futures::future::BoxFuture;
+use tokio::task::JoinHandle;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -59,6 +62,8 @@ use crate::slack::testing::USER;
 use crate::slack::ts::Ts;
 use crate::spec::chance::Chance;
 use crate::state::StateFile;
+use crate::wait::CUTS_APART;
+use crate::wait::Wait;
 
 /// How many cases there are, each from its own seed.
 const CASES: u64 = 64;
@@ -546,8 +551,15 @@ async fn check_pauses<F: Future>(seed: u64, case: F) -> F::Output {
     .await
 }
 
-/// Runs botwatch once on `channel`, as `call` says, with `settings`.
-async fn run_once(runner: &mut Runner, channel: &Channel, settings: &Settings, call: Call) -> Left {
+/// Runs botwatch once on `channel`, as `call` says, with `settings`, as a round of `wait`, if
+/// given.
+async fn run_as(
+    runner: &mut Runner,
+    channel: &Channel,
+    settings: &Settings,
+    call: Call,
+    wait: Option<&mut Wait>,
+) -> Left {
     let slack: Arc<dyn SlackApi> = channel.slack.clone();
     let cut = CancellationToken::new();
 
@@ -583,10 +595,26 @@ async fn run_once(runner: &mut Runner, channel: &Channel, settings: &Settings, c
         ..planned
     };
 
-    let left = runner.run(call, plan, state, None).await;
+    let left = runner.run(call, plan, state, wait).await;
     cut.cancel();
 
     left
+}
+
+/// Gives `wait` a new round, to be cut short once `after` has passed.
+fn cut_later(wait: &mut Wait, after: Duration) -> JoinHandle<()> {
+    let cut = CancellationToken::new();
+    wait.cut = cut.clone();
+
+    tokio::spawn(async move {
+        tokio::time::sleep(after).await;
+        cut.cancel();
+    })
+}
+
+/// Runs botwatch once on `channel`, as `call` says, with `settings`.
+async fn run_once(runner: &mut Runner, channel: &Channel, settings: &Settings, call: Call) -> Left {
+    run_as(runner, channel, settings, call, None).await
 }
 
 /// What the runs of a case wrote, and how often it did what the spec is about.
@@ -603,6 +631,9 @@ struct Seen {
     /// How often a thread was found followed that wasn't before, and the other way around.
     followed: usize,
     dropped: usize,
+
+    /// How many of those found followed were so by a round of a wait that was cut short.
+    followed_as_cut: usize,
 
     /// How often a thread's own source failed.
     failed: usize,
@@ -734,8 +765,26 @@ async fn check_case(seed: u64) -> Seen {
         configured: BTreeSet::new(),
     };
 
+    // The wait that the next run is a round of, if one goes on.
+    let mut waiting: Option<Wait> = None;
+
     for _run in 0..RUNS {
-        let call = choose_call(&mut chance);
+        let mut call = choose_call(&mut chance);
+
+        // Half the runs that may start a wait do, and only its first round acknowledges.
+        if waiting.is_some() {
+            call.is_acking = false;
+        } else if chance.pick(&[true, false]) {
+            waiting = Some(Wait::new(None));
+        }
+
+        let cut_after = chance
+            .pick(&[true, false])
+            .then(|| chance.within(call.quiet_timeout));
+
+        let cutting = waiting
+            .as_mut()
+            .map(|wait| cut_later(wait, cut_after.unwrap_or(Duration::MAX)));
         let before = find_followed(&runner.state(), &BTreeSet::new());
         let mut posting = JoinSet::new();
 
@@ -755,6 +804,14 @@ async fn check_case(seed: u64) -> Seen {
             .map(|_post| chance.next())
             .collect();
         choices.extend((0..flood).map(|_post| chance.next() / 4 * 4));
+
+        // In half the rounds to be cut short, only what the config excludes is posted, such as
+        // the agent's own replies. They have threads followed, and wake nobody before the cut.
+        if waiting.is_some() && cut_after.is_some() && chance.pick(&[true, false]) {
+            for choice in &mut choices {
+                *choice -= *choice / 8 % 8 * 8;
+            }
+        }
 
         for choice in choices {
             let channel = Arc::clone(&channel);
@@ -785,7 +842,14 @@ async fn check_case(seed: u64) -> Seen {
             }
         }
 
-        let left = run_once(&mut runner, &channel, &settings, call).await;
+        let left = run_as(&mut runner, &channel, &settings, call, waiting.as_mut()).await;
+
+        if let Some(cutting) = cutting {
+            cutting.abort();
+        }
+
+        let is_cut = waiting.is_some() && cut_after == Some(left.lasted);
+        waiting = waiting.filter(|wait| !wait.is_over() && !left.is_killed);
 
         // What the run ended before is posted before the next.
         while posting.join_next().await.is_some() {}
@@ -796,7 +860,9 @@ async fn check_case(seed: u64) -> Seen {
 
         assert!(after.is_disjoint(&left_alone), "seed {seed}: {after:?}");
         seen.note(seed, &left, &settings.configured);
-        seen.followed += after.difference(&before).count();
+        let found = after.difference(&before).count();
+        seen.followed += found;
+        seen.followed_as_cut += if is_cut { found } else { 0 };
         seen.dropped += before.difference(&after).count();
 
         settings.change(&mut chance, &state);
@@ -841,6 +907,7 @@ async fn check_case(seed: u64) -> Seen {
 #[tokio::test(start_paused = true)]
 async fn run_loses_and_repeats_nothing_in_the_threads_it_follows() {
     let mut followed = 0;
+    let mut followed_as_cut = 0;
     let mut dropped = 0;
     let mut crowded_out = 0;
     let mut failed = 0;
@@ -850,14 +917,16 @@ async fn run_loses_and_repeats_nothing_in_the_threads_it_follows() {
         let seen = check_pauses(seed, check_case(seed)).await;
 
         followed += seen.followed;
+        followed_as_cut += seen.followed_as_cut;
         dropped += seen.dropped;
         crowded_out += seen.crowded_out;
         failed += seen.failed;
         killed += seen.killed;
     }
 
-    // The cases do follow threads, drop them, and kill runs.
+    // The cases do follow threads, in rounds cut short too, drop them, and kill runs.
     assert!(followed > 300, "{followed}");
+    assert!(followed_as_cut > 20, "{followed_as_cut}");
     assert!(dropped > 300, "{dropped}");
     assert!(crowded_out > 100, "{crowded_out}");
     assert!(failed > 30, "{failed}");
@@ -1254,4 +1323,114 @@ async fn check_outage_repeats(is_followed: bool) {
 async fn run_repeats_an_outage_of_a_channels_threads_that_was_never_acknowledged() {
     check_outage_repeats(true).await;
     check_outage_repeats(false).await;
+}
+
+/// How botwatch runs again and again.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Rounds {
+    /// As plain runs, in a caller's loop.
+    Plain,
+
+    /// As rounds of a wait.
+    Whole,
+
+    /// As rounds of a wait, each cut short.
+    Cut,
+}
+
+/// How many calls Slack gets in an hour from a caller that follows ten quiet threads, which
+/// have left the channel's page, with nothing to read. Each run, or round, lasts for `each`.
+async fn count_calls(rounds: Rounds, each: Duration) -> usize {
+    let mut backlog = Backlog::new(10, true);
+    let mut wait = Wait::new(None);
+
+    let settling = Call {
+        quiet_timeout: 20 * MINUTE,
+        linger: 20 * MINUTE,
+        ..Call::default()
+    };
+
+    // The first reads what's new, and by the end of the second, all has gone quiet.
+    for _run in 0..2 {
+        run_once(
+            &mut backlog.runner,
+            &backlog.channel,
+            &backlog.settings,
+            settling,
+        )
+        .await;
+    }
+
+    backlog.channel.slack.take_calls();
+    let begun = Instant::now();
+
+    while begun.elapsed() < 60 * MINUTE {
+        let is_cut = rounds == Rounds::Cut;
+
+        let call = Call {
+            quiet_timeout: if is_cut { 60 * MINUTE } else { each },
+            ..Call::default()
+        };
+
+        let round = (rounds != Rounds::Plain).then_some(&mut wait);
+        let left = run_cut(&mut backlog, call, round, is_cut.then_some(each)).await;
+
+        assert_eq!(left.records.len(), 0);
+    }
+
+    backlog.channel.slack.take_calls().len()
+}
+
+/// Runs botwatch once on `backlog`, as `call` says, as a round of `wait`, if given, that's cut
+/// short after `cut_after`, if given.
+async fn run_cut(
+    backlog: &mut Backlog,
+    call: Call,
+    wait: Option<&mut Wait>,
+    cut_after: Option<Duration>,
+) -> Left {
+    let mut wait = wait;
+
+    let cutting = wait
+        .as_deref_mut()
+        .zip(cut_after)
+        .map(|(wait, after)| cut_later(wait, after));
+
+    let left = run_as(
+        &mut backlog.runner,
+        &backlog.channel,
+        &backlog.settings,
+        call,
+        wait,
+    )
+    .await;
+
+    if let Some(cutting) = cutting {
+        cutting.abort();
+    }
+
+    left
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_round_calls_slack_as_often_as_a_run_does_and_at_most_twice_if_cut_again_and_again() {
+    let one_run = count_calls(Rounds::Plain, 60 * MINUTE).await;
+
+    for each in [MINUTE / 2, 5 * MINUTE, 20 * MINUTE] {
+        let plain = count_calls(Rounds::Plain, each).await;
+        let whole = count_calls(Rounds::Whole, each).await;
+
+        assert_eq!(whole, plain, "each lasts {each:?}");
+    }
+
+    // As often as a changed config may cut one, and less often, past a second and third poll.
+    for later in [0, 1, 6, 15, 36] {
+        let each = CUTS_APART + Duration::from_secs(later);
+        let cut = count_calls(Rounds::Cut, each).await;
+
+        assert!(
+            cut <= one_run * 2,
+            "{cut} calls if cut after {each:?}, and {one_run} by one run"
+        );
+    }
 }

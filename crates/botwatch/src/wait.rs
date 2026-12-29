@@ -3,6 +3,7 @@
 //! it says so of each once, and not once a round.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
@@ -10,6 +11,12 @@ use crate::process::Process;
 use crate::record;
 use crate::record::Record;
 use crate::state::Waited;
+
+/// How long after a changed config has cut a round short the next may, at the soonest. Each
+/// round reads every source as it starts, so a config that keeps changing would otherwise have
+/// Slack called far more often than one run calls it. This is nearly the 30s between a run's
+/// polls of a quiet conversation, so that at the very worst, it's called twice as often.
+pub const CUTS_APART: Duration = Duration::from_secs(25);
 
 /// A wait, as its rounds see it.
 #[derive(Clone, Debug, Default)]
@@ -32,11 +39,11 @@ pub struct Wait {
     is_over: bool,
 }
 
-/// Whether `record` is for the caller to read, rather than just to go along with one that is:
-/// it's news, or it was, and hasn't been acknowledged. All that isn't is a failure that the
-/// caller knows of, or that may pass, and a report that a source has gone quiet.
+/// Whether `record` is for the caller to read. All that isn't is a failure that the caller
+/// knows of, or that may pass. An event is, even one that wakes nobody by itself, such as a
+/// report of threads dropped.
 fn is_for_reading(record: &Record) -> bool {
-    record.wake || record.replay
+    record.wake || record.replay || !record::is_failure(&record.event)
 }
 
 impl Wait {
@@ -138,6 +145,17 @@ mod tests {
         assert_eq!(admitted, [true, false, true, true, false]);
         assert!(!wait.is_over());
         assert_eq!(wait.waited(), None);
+    }
+
+    #[test]
+    fn admit_ends_the_wait_for_an_event_that_wakes_nobody() {
+        let mut wait = Wait::new(Some(owner()));
+
+        let is_admitted = wait.admit(&record(1, "a", record::THREADS_DROPPED, NEITHER));
+
+        assert!(is_admitted);
+        assert!(wait.is_over());
+        assert_eq!(wait.waited().map(|waited| waited.seq), Some(1));
     }
 
     #[test]

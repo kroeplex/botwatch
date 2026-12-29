@@ -131,7 +131,9 @@ Three settings are worth a thought:
   those at once. Past the limit, the one that's been quiet for longest makes room.
 
 A thread that makes room might be one your agent is still waiting on. So botwatch says which
-it was, along with whatever wakes the agent next. Tell your agent what to do about it:
+it was, and that ends the agent's wait, by the next
+[`quiet_timeout`](runs.md#when-nothing-happens) at the latest. Tell your agent what to do
+about it:
 
 ```text
 - `slack.threads_dropped`: botwatch no longer watches these threads. If you're
@@ -228,6 +230,10 @@ When it changes, the wait goes on with the new one, without waking the agent. If
 just seen an event, it finishes with that first, and the agent's next wait has the change.
 So the agent can change what it watches at any time.
 
+- **The first change counts within seconds, and the next up to 25 seconds later,** together
+  with any others by then. Each time, the wait looks at every source afresh, and Slack allows
+  only so many calls. To miss nothing meanwhile, [say where a new source
+  starts](#tell-a-new-source-where-to-start).
 - **It doesn't matter who makes the change:** `botwatch add`, an editor, or a script of
   yours.
 - **If the config is broken or gone,** and stays so for 5 seconds, the wait exits 2 and
