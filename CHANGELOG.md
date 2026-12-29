@@ -9,6 +9,13 @@
 
 ## [Unreleased]
 
+## <span id="1-0-0-beta-6" /> [1.0.0-beta.6](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.5...1.0.0-beta.6) - 2026-12-29
+
+### Changes
+
+* Follow a Slack channel's threads without adding each one ([#113](https://github.com/kroeplex/botwatch/pull/113))
+* Wait until there's something to read, with one command ([#115](https://github.com/kroeplex/botwatch/pull/115))
+
 ### What's new
 
 #### Wait with one command
