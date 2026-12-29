@@ -290,7 +290,16 @@ Going over isn't a failure. Slack says how long to wait, botwatch waits, and
 messages arrive later. If it happens often, try these in order:
 
 1. Remove conversations nobody needs.
-2. Slow the active pace, for every source at once:
+2. If an agent has a source for each of its own posts, replace them with [one for them
+   all](../watch-set.md#hear-replies-to-your-own-posts). In a busy channel, every post is
+   soon older than the newest 200 messages, and then each source costs calls of its own.
+   This helps if the [`HTTP 429` lines](../troubleshooting.md#http-429-ratelimited) name
+   `conversations.replies`, which Slack counts separately. Agents that share a token share
+   the relief, so moving most of them can be enough.
+
+   Keep the source of a post whose first answer may still come. Without a
+   [doorbell](#the-doorbell), the one source doesn't hear it once the post is that old.
+3. Slow the active pace, for every source at once:
 
    ```yaml
    defaults:
@@ -299,8 +308,8 @@ messages arrive later. If it happens often, try these in order:
        active_window: 3m
    ```
 
-3. Give some agents a Slack app of their own, with its own allowance.
-4. Add a [doorbell](#the-doorbell).
+4. Give some agents a Slack app of their own, with its own allowance.
+5. Add a [doorbell](#the-doorbell).
 
 > [!NOTE]
 > An app you make for your own workspace gets the full allowance. Slack allows

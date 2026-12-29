@@ -140,11 +140,9 @@ limit](sources/slack.md#how-often-it-polls-and-slacks-rate-limit). Eight agents 
 active channel use nearly all of it. botwatch waits when Slack tells it to, and loses
 nothing, but your agents hear about things late. To spend less:
 
-- Give each Slack channel one owner. An agent's threads in a channel share its
-  calls, but two agents share nothing.
-- Raise `poll_interval` and `active_poll_interval` where a minute's wait is fine.
-- Set up [a doorbell](sources/slack.md#the-doorbell), with a subscription for each
-  agent.
+- Give each Slack channel one owner, since two agents in one channel share no calls.
+- Then try [the steps in the Slack
+  guide](sources/slack.md#how-often-it-polls-and-slacks-rate-limit), in order.
 
 ## Watch another agent, or hand it work
 
