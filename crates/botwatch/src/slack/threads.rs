@@ -5,6 +5,8 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
+use tokio::time::Instant;
+
 use crate::slack::api::Client;
 use crate::slack::api::Message;
 use crate::slack::api::RecentHistory;
@@ -59,6 +61,9 @@ impl Discovery {
 /// after `since`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Checked {
+    /// When its call was made.
+    pub began: Instant,
+
     pub since: Ts,
 
     /// What the call returned: `None` for a thread that's gone.
@@ -143,8 +148,11 @@ pub struct Shown<'poll> {
     /// The threads that sources of their own watch.
     pub watched: &'poll BTreeSet<Ts>,
 
-    /// The threads off the page the poll checked.
+    /// The threads off the page whose checks have ended.
     pub checked: &'poll BTreeMap<Ts, Checked>,
+
+    /// The threads that still wait for a check.
+    pub waiting: &'poll BTreeSet<Ts>,
 }
 
 /// Compares one first message against its record, recording it if it has none, and returns
@@ -192,9 +200,10 @@ fn compare_checked(records: &mut Records, checked: &Checked) -> Option<Found> {
 
 /// Compares the records of threads no source watches against what a poll shows: every first
 /// message on the page or among its new messages that no source watches, and the threads off
-/// the page that it checked. Returns those found with a reply, oldest `latest_reply` first,
-/// and the records after them: those of watched threads dropped, those the page doesn't show
-/// otherwise left alone, and only the newest [`RECORDS`] kept.
+/// the page whose checks have ended. Returns those found with a reply, oldest `latest_reply`
+/// first, and the records after them: those of watched threads dropped, those the page doesn't
+/// show otherwise left alone, and only the newest [`RECORDS`] kept, beside those of threads
+/// that wait for a check, which goes by them.
 pub fn discover(threads: &Records, shown: &Shown<'_>) -> (Vec<Found>, Records) {
     let mut records: Records = threads
         .iter()
@@ -227,8 +236,12 @@ pub fn discover(threads: &Records, shown: &Shown<'_>) -> (Vec<Found>, Records) {
 
     found.sort_by_key(|found| (found.latest_reply, found.first.ts));
 
-    let excess = records.len().saturating_sub(RECORDS);
-    let kept = records.into_iter().skip(excess).collect();
+    let (mut kept, others): (Records, Records) = records
+        .into_iter()
+        .partition(|(thread_ts, _ts)| shown.waiting.contains(thread_ts));
+
+    let excess = others.len().saturating_sub(RECORDS);
+    kept.extend(others.into_iter().skip(excess));
 
     (found, kept)
 }
@@ -243,9 +256,30 @@ pub fn sinces(threads: &Records, recent: &RecentHistory, seeds: &BTreeSet<Ts>) -
         .collect()
 }
 
-/// Checks each thread in `sinces` for a reply after its position, with one
-/// `conversations.replies` call each, oldest thread first.
+/// Checks the thread `thread_ts` for a reply after `since`, with one `conversations.replies`
+/// call.
 pub async fn check(
+    client: &Client,
+    conversation: &str,
+    thread_ts: Ts,
+    since: Ts,
+) -> Result<Checked, SlackError> {
+    let began = Instant::now();
+
+    let thread = client
+        .fetch_thread_start(conversation, thread_ts, since)
+        .await?;
+
+    Ok(Checked {
+        began,
+        since,
+        thread,
+    })
+}
+
+/// Checks each thread in `sinces` from its position, one after the other, oldest thread
+/// first.
+pub async fn check_all(
     client: &Client,
     conversation: &str,
     sinces: &Records,
@@ -253,16 +287,9 @@ pub async fn check(
     let mut checked = BTreeMap::new();
 
     for (thread_ts, since) in sinces {
-        let thread = client
-            .fetch_thread_start(conversation, *thread_ts, *since)
-            .await?;
-
         checked.insert(
             *thread_ts,
-            Checked {
-                since: *since,
-                thread,
-            },
+            check(client, conversation, *thread_ts, *since).await?,
         );
     }
 
@@ -304,7 +331,10 @@ mod tests {
             .collect()
     }
 
-    /// What a poll with no checks and nothing beyond the page shows of `recent`.
+    static NO_THREADS: BTreeSet<Ts> = BTreeSet::new();
+
+    /// What a poll with nothing beyond the page shows of `recent`, with no thread waiting for
+    /// a check.
     fn shown<'poll>(
         recent: &'poll RecentHistory,
         after: &str,
@@ -317,6 +347,7 @@ mod tests {
             new_messages: Vec::new(),
             watched,
             checked,
+            waiting: &NO_THREADS,
         }
     }
 
@@ -425,7 +456,7 @@ mod tests {
     }
 
     #[test]
-    fn discover_keeps_only_the_newest_records() {
+    fn discover_keeps_the_newest_records_and_those_of_threads_waiting_for_a_check() {
         let threads: Records = (0..RECORDS as u64 + 5)
             .map(|second| {
                 let ts = testing::ts(&format!("{}.000000", 1_785_600_000 + second));
@@ -435,16 +466,30 @@ mod tests {
             .collect();
         let recent = page(Vec::new(), false);
         let (watched, checked) = (BTreeSet::new(), BTreeMap::new());
+        let shown = shown(&recent, "1785600000.000000", &watched, &checked);
+        let waiting = BTreeSet::from([
+            testing::ts("1785600001.000000"),
+            testing::ts("1785600003.000000"),
+        ]);
 
-        let (_, kept) = discover(
+        let (_, kept) = discover(&threads, &shown);
+        let (_, kept_waiting) = discover(
             &threads,
-            &shown(&recent, "1785600000.000000", &watched, &checked),
+            &Shown {
+                waiting: &waiting,
+                ..shown
+            },
         );
 
+        let newest: BTreeSet<Ts> = kept.keys().copied().collect();
         assert_eq!(kept.len(), RECORDS);
         assert_eq!(
-            kept.keys().next().copied(),
+            newest.first().copied(),
             Some(testing::ts("1785600005.000000"))
+        );
+        assert_eq!(
+            kept_waiting.into_keys().collect::<BTreeSet<Ts>>(),
+            &waiting | &newest
         );
     }
 
@@ -454,6 +499,7 @@ mod tests {
         let checked = BTreeMap::from([(
             first.ts,
             Checked {
+                began: Instant::now(),
                 since: testing::ts("1785600100.000000"),
                 thread: Some(ThreadStart {
                     first: first.clone(),

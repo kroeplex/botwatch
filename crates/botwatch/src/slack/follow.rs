@@ -4,17 +4,15 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::sync::Mutex;
-use std::sync::MutexGuard;
-use std::sync::PoisonError;
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde::Serialize;
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
+use crate::driver::Condition;
 use crate::duration::Span;
-use crate::network::Reach;
 use crate::pubsub::rings::Listener;
 use crate::pubsub::rings::RingSource;
 use crate::settings;
@@ -25,6 +23,7 @@ use crate::slack::state;
 use crate::slack::ts::Ts;
 use crate::source;
 use crate::source::Changes;
+use crate::source::Fault;
 use crate::source::Next;
 use crate::source::Source;
 use crate::source::Step;
@@ -38,6 +37,10 @@ pub const DEFAULT_QUIET_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// its own. Each costs a `conversations.replies` call per poll, 2 a minute while it's quiet,
 /// so this many cost 20 of the 50 or so that Slack allows an app.
 pub const DEFAULT_LIMIT: u32 = 10;
+
+/// How long a top level waits, once its threads' sources have read something it's to act on,
+/// for others to read theirs, so that it acts on them together.
+const SETTLING: Duration = Duration::from_secs(1);
 
 /// How a top level follows the threads that get a reply: its `follow_threads`.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -84,21 +87,14 @@ impl FollowThreads {
     }
 }
 
-/// Slack down for a call: why, and how far the call got on the network.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Outage {
-    pub reason: String,
-    pub reach: Reach,
-}
-
 /// How the source of one followed thread stands.
 #[derive(Default)]
 struct Standing {
     /// The newest message it has read, once it has read the thread in this run.
     newest: Option<Ts>,
 
-    /// The outage its last call met, if Slack was down for it.
-    outage: Option<Outage>,
+    /// Why its last call failed, if Slack was down for it.
+    outage: Option<Fault>,
 
     /// Whether it has failed, and so reads nothing more in this run.
     has_failed: bool,
@@ -107,37 +103,73 @@ struct Standing {
     is_over: CancellationToken,
 }
 
+/// The followed threads off the page that are too many.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Crowd {
+    /// Those to drop, each with the newest message its source has read.
+    pub read: Vec<(Ts, Ts)>,
+
+    /// If those aren't enough, those that have to be read first.
+    pub unread: BTreeSet<Ts>,
+}
+
+/// Where each followed thread's source stands, by the thread's first message's `ts`.
+type Standings = BTreeMap<Ts, Standing>;
+
+/// Whether the threads of `standings` can be read, by the last try at each.
+fn find_condition(standings: &Standings) -> Condition {
+    let outage = standings
+        .values()
+        .find_map(|standing| standing.outage.clone());
+
+    let is_unread = standings
+        .values()
+        .any(|standing| standing.newest.is_none() && !standing.has_failed);
+
+    match outage {
+        Some(outage) => Condition::Down(outage),
+        None if is_unread => Condition::Unknown,
+        None => Condition::Working,
+    }
+}
+
 /// What a top level that follows threads shares with the sources of those threads.
 pub struct Following {
     /// The rules for the first message of a thread to leave alone.
     exclude: Vec<ExcludeRule>,
 
     /// How many followed threads can be off the conversation's newest page.
-    limit: usize,
+    limit: u32,
 
     /// The doorbell its threads' sources are rung through, if there's one.
     doorbell: Option<RingSource>,
 
-    standings: Mutex<BTreeMap<Ts, Standing>>,
+    standings: watch::Sender<Standings>,
 }
 
 impl Following {
     /// Follows no thread yet, as `settings` say, each to be rung through `doorbell`, if given.
     pub fn new(settings: &FollowThreads, doorbell: Option<RingSource>) -> Self {
-        let limit = settings.limit.unwrap_or(DEFAULT_LIMIT);
-
         Self {
             exclude: settings.exclude.clone().unwrap_or_default(),
-            limit: usize::try_from(limit).unwrap_or(usize::MAX),
+            limit: settings.limit.unwrap_or(DEFAULT_LIMIT),
             doorbell,
-            standings: Mutex::default(),
+            standings: watch::Sender::default(),
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, BTreeMap<Ts, Standing>> {
-        self.standings
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    /// Changes where the source of `thread_ts` stands, if the thread is followed.
+    fn change(&self, thread_ts: Ts, change: impl FnOnce(&mut Standing)) {
+        self.standings.send_modify(|standings| {
+            if let Some(standing) = standings.get_mut(&thread_ts) {
+                change(standing);
+            }
+        });
+    }
+
+    /// How many followed threads can be off the conversation's newest page.
+    pub fn limit(&self) -> u32 {
+        self.limit
     }
 
     /// Whether the thread that `first` starts in `conversation` is one to leave alone.
@@ -157,7 +189,9 @@ impl Following {
         let standing = Standing::default();
         let is_over = standing.is_over.clone();
 
-        self.lock().insert(thread_ts, standing);
+        self.standings.send_modify(|standings| {
+            standings.insert(thread_ts, standing);
+        });
 
         let listener = self
             .doorbell
@@ -170,9 +204,11 @@ impl Following {
     /// Stops following the thread `thread_ts` of `conversation`: its source ends before it
     /// delivers anything more, and rings it hasn't answered go back to the top level.
     pub fn end(&self, conversation: &str, thread_ts: Ts) {
-        if let Some(standing) = self.lock().remove(&thread_ts) {
-            standing.is_over.cancel();
-        }
+        self.standings.send_modify(|standings| {
+            if let Some(standing) = standings.remove(&thread_ts) {
+                standing.is_over.cancel();
+            }
+        });
 
         if let Some(doorbell) = &self.doorbell {
             doorbell.stop_listening(conversation, thread_ts);
@@ -181,46 +217,65 @@ impl Following {
 
     /// The threads followed.
     pub fn threads(&self) -> BTreeSet<Ts> {
-        self.lock().keys().copied().collect()
+        self.standings.borrow().keys().copied().collect()
     }
 
     /// Notes that the source of `thread_ts` has read it, up to its newest message, `newest`.
     pub fn read(&self, thread_ts: Ts, newest: Ts) {
-        if let Some(standing) = self.lock().get_mut(&thread_ts) {
+        self.change(thread_ts, |standing| {
             standing.newest = Some(newest);
             standing.outage = None;
-        }
+        });
     }
 
     /// Notes `outage`, which the source of `thread_ts` met as it tried to read it.
-    pub fn note_outage(&self, thread_ts: Ts, outage: Outage) {
-        if let Some(standing) = self.lock().get_mut(&thread_ts) {
-            standing.outage = Some(outage);
-        }
+    pub fn note_outage(&self, thread_ts: Ts, outage: Fault) {
+        self.change(thread_ts, |standing| standing.outage = Some(outage));
     }
 
     /// Notes that the source of `thread_ts` has failed.
     pub fn fail(&self, thread_ts: Ts) {
-        if let Some(standing) = self.lock().get_mut(&thread_ts) {
+        self.change(thread_ts, |standing| {
             standing.has_failed = true;
             standing.outage = None;
-        }
+        });
     }
 
-    /// The outage that keeps a followed thread from being read, if Slack was down for the last
-    /// try at one.
-    pub fn outage(&self) -> Option<Outage> {
-        self.lock()
-            .values()
-            .find_map(|standing| standing.outage.clone())
+    /// Whether the followed threads can be read, by the last try at each.
+    pub fn condition(&self) -> Condition {
+        find_condition(&self.standings.borrow())
     }
 
-    /// The threads that have to make room, each with the newest message its source has read:
-    /// as many as `is_off_page` holds for beyond the limit, those quiet for longest. One not
-    /// yet read in this run stays until it is, since how long it's been quiet isn't known. One
-    /// whose source has failed costs no calls, so it takes no room.
-    pub fn find_crowded_out(&self, is_off_page: impl Fn(Ts) -> bool) -> Vec<(Ts, Ts)> {
-        let standings = self.lock();
+    /// Waits until the top level has reason to look at its threads again, as it last found
+    /// them in `condition`, with `crowd` to read before it can make room: once they're in
+    /// another, or one of `crowd` has been read.
+    pub async fn wait_for_change(&self, condition: &Condition, crowd: &BTreeSet<Ts>) {
+        let known = std::mem::discriminant(condition);
+
+        let is_changed = |standings: &Standings| {
+            let is_read = |thread_ts: &Ts| {
+                standings
+                    .get(thread_ts)
+                    .is_some_and(|standing| standing.newest.is_some())
+            };
+
+            std::mem::discriminant(&find_condition(standings)) != known || crowd.iter().any(is_read)
+        };
+
+        let mut standings = self.standings.subscribe();
+
+        // It fails only without a sender, which `self` holds. What it returns is a lock.
+        drop(standings.wait_for(is_changed).await);
+
+        tokio::time::sleep(SETTLING).await;
+    }
+
+    /// The threads that have to make room: as many as `is_off_page` holds for beyond the
+    /// limit, those quiet for longest. One not yet read in this run stays until it is, since
+    /// how long it's been quiet isn't known. One whose source has failed costs no calls, so
+    /// it takes no room.
+    pub fn find_crowd(&self, is_off_page: impl Fn(Ts) -> bool) -> Crowd {
+        let standings = self.standings.borrow();
 
         let off_page: Vec<(Ts, Option<Ts>)> = standings
             .iter()
@@ -228,17 +283,24 @@ impl Following {
             .map(|(thread_ts, standing)| (*thread_ts, standing.newest))
             .collect();
 
-        let excess = off_page.len().saturating_sub(self.limit);
+        let limit = usize::try_from(self.limit).unwrap_or(usize::MAX);
+        let excess = off_page.len().saturating_sub(limit);
 
         let mut read: Vec<(Ts, Ts)> = off_page
-            .into_iter()
-            .filter_map(|(thread_ts, newest)| Some((thread_ts, newest?)))
+            .iter()
+            .filter_map(|(thread_ts, newest)| Some((*thread_ts, (*newest)?)))
             .collect();
 
         read.sort_by_key(|(thread_ts, newest)| (*newest, *thread_ts));
         read.truncate(excess);
 
-        read
+        let unread = off_page
+            .iter()
+            .filter(|(_thread_ts, newest)| newest.is_none() && read.len() < excess)
+            .map(|(thread_ts, _newest)| *thread_ts)
+            .collect();
+
+        Crowd { read, unread }
     }
 }
 
@@ -314,7 +376,7 @@ mod tests {
     }
 
     #[test]
-    fn find_crowded_out_takes_the_quietest_that_cost_calls_and_have_been_read() {
+    fn find_crowd_takes_the_quietest_that_cost_calls_and_have_been_read() {
         let following = Following::new(&settings(serde_json::json!({"limit": 1})), None);
         let on_page = testing::ts("1785600000.000001");
         let unread = testing::ts("1785600000.000002");
@@ -331,14 +393,19 @@ mod tests {
         following.read(quiet, newest);
         following.read(livelier, testing::ts("1785600200.000000"));
 
-        let crowded_out = following.find_crowded_out(|thread_ts| thread_ts != on_page);
-        following.end(CONVERSATION, unread);
+        // Three take room.
+        let crowd = following.find_crowd(|thread_ts| thread_ts != on_page);
         following.end(CONVERSATION, quiet);
-        let within = following.find_crowded_out(|thread_ts| thread_ts != on_page);
+        following.end(CONVERSATION, livelier);
+        let within = following.find_crowd(|thread_ts| thread_ts != on_page);
+        following.start(CONVERSATION, quiet);
+        let not_read = following.find_crowd(|thread_ts| thread_ts != on_page);
 
-        // Three take room, two too many, but the one not yet read can't make any.
-        assert_eq!(crowded_out[0], (quiet, newest));
-        assert_eq!(crowded_out.len(), 2);
-        assert!(within.is_empty());
+        assert_eq!(crowd.read[0], (quiet, newest));
+        assert_eq!(crowd.read.len(), 2);
+        assert!(crowd.unread.is_empty());
+        assert_eq!(within, Crowd::default());
+        assert!(not_read.read.is_empty());
+        assert_eq!(not_read.unread, BTreeSet::from([unread, quiet]));
     }
 }

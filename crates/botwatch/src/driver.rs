@@ -54,6 +54,29 @@ pub struct Detected<S> {
     pub is_new: bool,
 }
 
+/// Whether a source works, as far as its poller can tell after a poll that succeeded.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Condition {
+    Working,
+
+    /// Part of what it watches hasn't been read yet in this run.
+    Unknown,
+
+    /// An API it reads is down for part of what it watches: a call's retries ran out.
+    Down(Fault),
+}
+
+impl Condition {
+    /// The condition of a source with one part in this condition, and another in `other`.
+    pub fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Down(fault), _) | (_, Self::Down(fault)) => Self::Down(fault),
+            (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
+            (Self::Working, Self::Working) => Self::Working,
+        }
+    }
+}
+
 /// Why a poll failed.
 #[derive(Debug, thiserror::Error)]
 pub enum PollError {
@@ -131,6 +154,13 @@ pub trait Poller: Send {
     /// asked for with its start, and after each full poll. By default, nothing.
     fn changes(&mut self) -> Changes<Self::State> {
         Changes::default()
+    }
+
+    /// Whether the source works, as of its last poll, if that succeeded: by default, yes. One
+    /// that doesn't, for a part its poll doesn't read, counts as a source whose polls fail,
+    /// but what the poll found is delivered.
+    fn condition(&self) -> Condition {
+        Condition::Working
     }
 
     /// Tells the poller that the run has saved what its last poll found, so a poller that keeps
@@ -242,18 +272,23 @@ impl Failures {
             reach,
             is_shared,
         };
+
+        Ok(self.note(fault, is_due))
+    }
+
+    /// Records `fault`, and logs it, returning the step that says so. If it `is_due`, the
+    /// source is down.
+    fn note<S, E>(&mut self, fault: Fault, is_due: bool) -> Step<S, E> {
         let is_newly_down = is_due && !self.is_down;
 
         tracing::warn!("{}", fault.error);
         self.is_down = self.is_down || is_due;
 
-        let step = if is_newly_down {
+        if is_newly_down {
             Step::Down(fault)
         } else {
             Step::Failing(fault)
-        };
-
-        Ok(step)
+        }
     }
 }
 
@@ -268,10 +303,11 @@ pub struct Driver<P: Poller> {
     phase: Phase,
     failures: Failures,
 
-    /// Whether the run is owed word of its next poll that succeeds.
+    /// Whether the run is owed word of its next poll that finds that it works.
     is_followed: bool,
 
-    /// What the poll that gave the run that word makes, to deliver next.
+    /// What the last poll makes, to deliver next, after a step that says whether the source
+    /// works.
     ready: Option<DriverUpdate<P>>,
 
     /// What the poller does to the sources beside it, to go with the next update.
@@ -413,14 +449,14 @@ impl<P: Poller> Driver<P> {
     }
 
     /// The step a poll's outcome makes, if any: how it failed, or its update, after word that
-    /// the source works if the run follows it. In one-pass mode any failure but an outage fails
-    /// the source.
+    /// the source works if the run follows it, or that part of it is down. In one-pass mode any
+    /// failure but an outage fails the source.
     fn step_after(
         &mut self,
         polled: Result<Option<DriverUpdate<P>>, PollError>,
     ) -> Result<Option<DriverStep<P>>, SourceError> {
-        match polled {
-            Ok(update) => {
+        match (polled, self.poller.condition()) {
+            (Ok(update), Condition::Working) => {
                 self.failures = Failures::default();
 
                 let step = if std::mem::take(&mut self.is_followed) {
@@ -433,7 +469,13 @@ impl<P: Poller> Driver<P> {
 
                 Ok(step)
             }
-            Err(error) => self.failures.fail(error, self.pacing.once).map(Some),
+            (Ok(update), Condition::Unknown) => Ok(update.map(|update| self.deliver(update))),
+            (Ok(update), Condition::Down(fault)) => {
+                self.ready = update;
+
+                Ok(Some(self.failures.note(fault, true)))
+            }
+            (Err(error), _) => self.failures.fail(error, self.pacing.once).map(Some),
         }
     }
 

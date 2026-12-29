@@ -225,6 +225,9 @@ struct Ledger {
     /// Each configured source's activity: as loaded, or else from the run's start.
     active: BTreeMap<String, Activity>,
 
+    /// The source that started each of those started beside it, whose activity theirs is.
+    started_by: BTreeMap<String, String>,
+
     /// Each configured source's health, for a run with a state file. Without one, there's no
     /// telling whether a failure is news, so none is.
     health: BTreeMap<String, Health>,
@@ -361,6 +364,7 @@ impl Ledger {
             queued: Vec::new(),
             latest,
             active,
+            started_by: BTreeMap::new(),
             health,
             network,
             clock,
@@ -510,17 +514,20 @@ impl Ledger {
         records
     }
 
-    /// Takes in what a source does to those beside it, to save with its update: the state of
-    /// each it starts, and none for each that's over. Returns the sources it starts.
-    fn take_changes(&mut self, changes: Changes<Value>) -> Vec<(String, BoxSource)> {
+    /// Takes in what the source `starter` does to those beside it, to save with its update:
+    /// the state of each it starts, and none for each that's over. Returns the sources it
+    /// starts.
+    fn take_changes(&mut self, starter: &str, changes: Changes<Value>) -> Vec<(String, BoxSource)> {
         for key in &changes.ended {
             self.latest.remove(key);
+            self.started_by.remove(key);
         }
 
         let mut started = Vec::new();
 
         for Started { key, state, source } in changes.started {
             self.latest.insert(key.clone(), state);
+            self.started_by.insert(key.clone(), starter.to_owned());
             started.push((key, source));
         }
 
@@ -528,8 +535,9 @@ impl Ledger {
     }
 
     /// Takes in `key`'s update, to save with its events in the buffer, holding its source
-    /// until that save lands. Nothing else moves a source's state. An update with events is
-    /// activity, which restarts the source's quiet time. Returns the sources it starts.
+    /// until that save lands. Nothing else moves a source's state. An update with an event
+    /// that wakes the caller is activity, the source's own or that of the source that started
+    /// it, which restarts its quiet time. Returns the sources it starts.
     fn take_update(
         &mut self,
         key: String,
@@ -539,13 +547,15 @@ impl Ledger {
         self.started.insert(key.clone());
         self.latest.insert(key.clone(), update.state);
 
-        let started = self.take_changes(source.changes());
+        let active = self.started_by.get(&key).unwrap_or(&key);
 
-        if !update.events.is_empty()
-            && let Some(activity) = self.active.get_mut(&key)
+        if update.events.iter().any(record::wakes)
+            && let Some(activity) = self.active.get_mut(active)
         {
             activity.at = Time::now();
         }
+
+        let started = self.take_changes(&key, source.changes());
 
         let events = update
             .events

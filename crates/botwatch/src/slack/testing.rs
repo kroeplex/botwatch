@@ -88,7 +88,8 @@ pub fn ids(events: &[SlackEvent]) -> Vec<String> {
         .map(|event| match event {
             SlackEvent::MessagePosted { id, .. }
             | SlackEvent::MessageEdited { id, .. }
-            | SlackEvent::ThreadActive { id, .. } => id.clone(),
+            | SlackEvent::ThreadActive { id, .. }
+            | SlackEvent::ThreadsDropped { id, .. } => id.clone(),
         })
         .collect()
 }

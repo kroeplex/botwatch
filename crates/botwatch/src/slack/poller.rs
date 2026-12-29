@@ -2,7 +2,8 @@
 //! page wherever it can, and the source that starts it just after Slack's newest message.
 //! Slack being down fails a poll, or a start, which the driver reports and tries again. A
 //! top level that follows threads starts a source for each it finds a reply in, and speaks
-//! for them all when Slack is down.
+//! for them all when Slack is down. What a top level has to check in its threads goes on
+//! beside its polls.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -12,6 +13,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
+use crate::driver::Condition;
 use crate::driver::Deferred;
 use crate::driver::Pacing;
 use crate::driver::PollError;
@@ -27,12 +29,15 @@ use crate::slack::api::Method;
 use crate::slack::api::RecentHistory;
 use crate::slack::api::SlackError;
 use crate::slack::api::ThreadReplies;
+use crate::slack::checks;
+use crate::slack::checks::Checks;
+use crate::slack::events::DroppedThread;
 use crate::slack::events::SlackEvent;
 use crate::slack::exclude;
 use crate::slack::exclude::ExcludeRule;
+use crate::slack::follow::Crowd;
 use crate::slack::follow::Followed;
 use crate::slack::follow::Following;
-use crate::slack::follow::Outage;
 use crate::slack::pacing;
 use crate::slack::state;
 use crate::slack::state::Folding;
@@ -46,7 +51,9 @@ use crate::slack::threads::Shown;
 use crate::slack::ts::Ts;
 use crate::source;
 use crate::source::Changes;
+use crate::source::Fault;
 use crate::source::Started;
+use crate::source::Update;
 use crate::time::Time;
 
 /// `error` as a failed poll's: Slack down, as the poll that found it or as an outage another
@@ -130,13 +137,15 @@ struct Read {
 }
 
 /// What thread discovery makes of a poll from `saved`: the threads it finds, and the records
-/// after them. A source that doesn't discover threads finds none, and keeps its records.
+/// after them, `waiting` being the threads still to check. A source that doesn't discover
+/// threads finds none, and keeps its records.
 fn discover(
     watch: &Watch,
     saved: &SlackState,
     messages: &[Message],
     recent: &RecentHistory,
     checked: &BTreeMap<Ts, Checked>,
+    waiting: &BTreeSet<Ts>,
 ) -> (Vec<Found>, Records) {
     match &watch.discovery {
         Some(discovery) => {
@@ -156,6 +165,7 @@ fn discover(
                     .collect(),
                 watched: &watched,
                 checked,
+                waiting,
             };
 
             threads::discover(&saved.threads, &shown)
@@ -192,15 +202,18 @@ fn find_recorded(rings: Vec<Ring>, threads: &Records) -> Vec<Ring> {
         .collect()
 }
 
-/// The rings among `rings` for a thread whose check in `checked` showed a reply after its
-/// position, which they all come after, so that its announcement answers them.
-fn find_confirmed(rings: Vec<Ring>, checked: &BTreeMap<Ts, Checked>) -> Vec<Ring> {
-    rings
-        .into_iter()
-        .filter(|ring| {
-            ring.thread_ts
-                .and_then(|thread_ts| checked.get(&thread_ts))
-                .is_some_and(|checked| checked.newest().is_some())
+/// The rings `listener` heard for a thread before its check in `checked`, where that showed a
+/// reply after the thread's position, which they all come after, so that its announcement
+/// answers them.
+fn find_confirmed(listener: &Listener, checked: &BTreeMap<Ts, Checked>) -> Vec<Ring> {
+    checked
+        .iter()
+        .filter(|(_thread_ts, checked)| checked.newest().is_some())
+        .flat_map(|(thread_ts, checked)| {
+            listener
+                .rung_threads(Some(checked.began))
+                .into_iter()
+                .filter(move |ring| ring.thread_ts == Some(*thread_ts))
         })
         .collect()
 }
@@ -231,18 +244,36 @@ fn acknowledge_answered(listener: &Listener, state: &SlackState) {
     listener.acknowledge_threads(&find_recorded(listener.rung_threads(None), &state.threads));
 }
 
+/// The rings `listener` has heard for unwatched threads, given `heard_before`, before then,
+/// but for those in `unchecked`, whose rings wait for a check.
+fn find_checkable(
+    listener: &Listener,
+    unchecked: &BTreeSet<Ts>,
+    heard_before: Option<Instant>,
+) -> Vec<Ring> {
+    listener
+        .rung_threads(heard_before)
+        .into_iter()
+        .filter(|ring| {
+            ring.thread_ts
+                .is_none_or(|thread_ts| !unchecked.contains(&thread_ts))
+        })
+        .collect()
+}
+
 /// Whether `listener` has a ring heard before `heard_before`, if given, that `state` and the
 /// threads it `checked` haven't answered: a new message's, an edit's to a message in
-/// `reported`, or an unwatched thread's.
+/// `reported`, or that of an unwatched thread that isn't in `unchecked`.
 fn is_unanswered(
     listener: &Listener,
     state: &SlackState,
     checked: &BTreeMap<Ts, Checked>,
+    unchecked: &BTreeSet<Ts>,
     heard_before: Option<Instant>,
 ) -> bool {
-    let threads = listener.rung_threads(heard_before);
+    let threads = find_checkable(listener, unchecked, heard_before);
     let recorded = find_recorded(threads.clone(), &state.threads);
-    let confirmed = find_confirmed(threads.clone(), checked);
+    let confirmed = find_confirmed(listener, checked);
 
     !listener.announced(state.after, heard_before).is_empty()
         || !listener
@@ -265,6 +296,16 @@ fn find_skipped(messages: &[Message], announced: &[Ts]) -> Vec<Ts> {
         .collect()
 }
 
+/// The rings a source has given up on, tried to the last without an answer.
+#[derive(Clone, Debug)]
+struct GivenUp {
+    /// When the first of the tries began. Later rings aren't among them.
+    since: Instant,
+
+    /// The threads the last try left unchecked, whose rings aren't either.
+    unchecked: BTreeSet<Ts>,
+}
+
 /// How a source stands with its doorbell.
 #[derive(Default)]
 struct Ringing {
@@ -282,14 +323,120 @@ struct Ringing {
     tries: usize,
     trying_since: Option<Instant>,
 
-    /// When the first of the tries began that it has given up on, whose rings it
-    /// acknowledges once the last try's update is saved.
-    given_up: Option<Instant>,
+    /// What it has given up on, whose rings it acknowledges once the last try's update is
+    /// saved.
+    given_up: Option<GivenUp>,
 
     /// The state its last poll made, which its update, once saved, answers rings with, and the
-    /// threads that poll checked.
+    /// checks that poll took in.
     polled: Option<SlackState>,
     checked: BTreeMap<Ts, Checked>,
+}
+
+/// How long after its last poll a ring may prompt the next, for a source paced by `pacing`:
+/// the active poll interval, or while it retries what a doorbell rang, `tries` in, the
+/// retry's delay.
+fn ring_wait(pacing: Pacing, tries: usize) -> Duration {
+    let active = pacing
+        .active
+        .map_or(Duration::ZERO, |active| active.poll_interval);
+
+    match tries.checked_sub(1) {
+        Some(retry) => RETRY_DELAYS[retry.min(RETRY_DELAYS.len() - 1)],
+        None => active,
+    }
+}
+
+impl Ringing {
+    /// Acknowledges what it has given up on, with `state` saved.
+    fn settle_given_up(&mut self, listener: &Listener, state: &SlackState) {
+        if let Some(GivenUp { since, unchecked }) = self.given_up.take() {
+            listener.acknowledge(state.after, &state.reported, Some(since));
+            listener.acknowledge_threads(&find_checkable(listener, &unchecked, Some(since)));
+        }
+    }
+
+    /// Counts a try at answering what `listener` rang before `started`, when a poll of
+    /// `conversation` it prompted began, by whether `polled` and the threads it `checked`
+    /// answer it, and after the last try, gives up on it, acknowledging what was rung before
+    /// the first. A poll that left the threads in `unchecked` unchecked was no try at theirs.
+    fn count_try(
+        &mut self,
+        listener: &Listener,
+        conversation: &str,
+        polled: &SlackState,
+        checked: &BTreeMap<Ts, Checked>,
+        unchecked: BTreeSet<Ts>,
+        started: Instant,
+    ) {
+        if is_unanswered(listener, polled, checked, &unchecked, Some(started)) {
+            self.tries += 1;
+            let since = *self.trying_since.get_or_insert(started);
+
+            if self.tries > RETRY_DELAYS.len() {
+                tracing::warn!("slack:{conversation}: no poll showed what its doorbell rang");
+
+                self.given_up = Some(GivenUp { since, unchecked });
+                self.tries = 0;
+                self.trying_since = None;
+            }
+        } else {
+            self.tries = 0;
+            self.trying_since = None;
+        }
+    }
+
+    /// Waits until the doorbell of `watch` prompts a poll: once it has come up after the last
+    /// poll began, since nothing rang for what came before; once something rung waits, but
+    /// for a check that's `under_way`, no sooner than [`ring_wait`] after the last poll; or,
+    /// while it's down, once `interval`, the source's own pace, has one due. Without a
+    /// doorbell, never.
+    async fn wait(&mut self, watch: &Watch, interval: Duration, under_way: &BTreeSet<Ts>) {
+        match &watch.doorbell {
+            None => std::future::pending::<()>().await,
+            Some(listener) => loop {
+                // Its last poll's state is saved by now: the run saves an update before it
+                // asks for the next, and a poll without one left it as it was saved.
+                if let Some(state) = self.polled.clone() {
+                    self.settle_given_up(listener, &state);
+                    acknowledge_answered(listener, &state);
+                }
+
+                let now = Instant::now();
+                let is_up = listener.is_up();
+                let ended = self.ended_at.unwrap_or(now);
+
+                let came_up = is_up
+                    && listener
+                        .up_at()
+                        .is_some_and(|up_at| self.started_at.is_none_or(|started| started < up_at));
+
+                let is_rung = is_up
+                    && self.polled.as_ref().is_some_and(|state| {
+                        is_unanswered(listener, state, &BTreeMap::new(), under_way, None)
+                    });
+
+                let earliest = ended + ring_wait(watch.pacing, self.tries);
+                let own_due = ended + interval;
+
+                if came_up || (is_rung && now >= earliest) || (!is_up && now >= own_due) {
+                    self.is_prompted = is_rung;
+
+                    break;
+                }
+
+                let wait = if is_rung {
+                    earliest - now
+                } else if is_up {
+                    DOORBELL_IDLE
+                } else {
+                    own_due - now
+                };
+
+                listener.wait(wait).await;
+            },
+        }
+    }
 }
 
 /// The poller of one Slack source, and how it paces its reads.
@@ -309,6 +456,19 @@ pub struct SlackPoller {
     replies_fetched_at: Option<Time>,
 
     ringing: Ringing,
+
+    /// Its checks of threads off the page.
+    checks: Checks,
+
+    /// Whether only a check's end prompted the next poll, which then starts no more of them,
+    /// so that they keep to its pace.
+    is_check_prompted: bool,
+
+    /// Whether the threads it follows can be read, as its last poll ended.
+    threads_condition: Condition,
+
+    /// The followed threads that have to be read before it can make room for others.
+    unread_crowd: BTreeSet<Ts>,
 
     /// The sources of followed threads to start and to end with its next update. A source can't
     /// be shared between threads, so what awaits a call borrows the poller mutably.
@@ -340,6 +500,10 @@ impl SlackPoller {
             replies_at: None,
             replies_fetched_at: None,
             ringing: Ringing::default(),
+            checks: Checks::default(),
+            is_check_prompted: false,
+            threads_condition: Condition::Working,
+            unread_crowd: BTreeSet::new(),
             changes: Changes {
                 started,
                 ended: Vec::new(),
@@ -438,115 +602,6 @@ impl SlackPoller {
                     message.ts
                 );
             }
-        }
-    }
-
-    /// Acknowledges what it has given up on, with `state` saved: every ring heard before the
-    /// first of the tries it gave up on.
-    fn settle_given_up(&mut self, listener: &Listener, state: &SlackState) {
-        if let Some(since) = self.ringing.given_up.take() {
-            listener.acknowledge(state.after, &state.reported, Some(since));
-            listener.acknowledge_threads(&listener.rung_threads(Some(since)));
-        }
-    }
-
-    /// Counts a try at answering what `listener` rang before `started`, when a poll it
-    /// prompted began, by whether `polled` and the threads it `checked` answer it, and after
-    /// the last try, gives up on it, acknowledging what was rung before the first.
-    fn count_try(
-        &mut self,
-        listener: &Listener,
-        polled: &SlackState,
-        checked: &BTreeMap<Ts, Checked>,
-        started: Instant,
-    ) {
-        if is_unanswered(listener, polled, checked, Some(started)) {
-            self.ringing.tries += 1;
-            let since = *self.ringing.trying_since.get_or_insert(started);
-
-            if self.ringing.tries > RETRY_DELAYS.len() {
-                tracing::warn!(
-                    "slack:{}: no poll showed what its doorbell rang",
-                    self.watch.conversation
-                );
-
-                self.ringing.given_up = Some(since);
-                self.ringing.tries = 0;
-                self.ringing.trying_since = None;
-            }
-        } else {
-            self.ringing.tries = 0;
-            self.ringing.trying_since = None;
-        }
-    }
-
-    /// How long after its last poll a ring may prompt the next: the active poll interval, or
-    /// while it retries what a doorbell rang, the retry's delay.
-    fn ring_wait(&self) -> Duration {
-        let active = self
-            .watch
-            .pacing
-            .active
-            .map_or(Duration::ZERO, |active| active.poll_interval);
-
-        match self.ringing.tries.checked_sub(1) {
-            Some(retry) => RETRY_DELAYS[retry.min(RETRY_DELAYS.len() - 1)],
-            None => active,
-        }
-    }
-
-    /// Waits until its doorbell prompts a poll: once it has come up after the last poll
-    /// began, since nothing rang for what came before; once something rung waits, no sooner
-    /// than [`Self::ring_wait`] after the last poll; or, while it's down, once its own pace
-    /// has one due. Without a doorbell, never.
-    async fn wait_for_doorbell(&mut self) {
-        let watch = Arc::clone(&self.watch);
-
-        match &watch.doorbell {
-            None => std::future::pending::<()>().await,
-            Some(listener) => loop {
-                // Its last poll's state is saved by now: the run saves an update before it
-                // asks for the next, and a poll without one left it as it was saved.
-                if let Some(state) = self.ringing.polled.clone() {
-                    self.settle_given_up(listener, &state);
-                    acknowledge_answered(listener, &state);
-                }
-
-                let now = Instant::now();
-                let is_up = listener.is_up();
-                let ended = self.ringing.ended_at.unwrap_or(now);
-
-                let came_up = is_up
-                    && listener.up_at().is_some_and(|up_at| {
-                        self.ringing
-                            .started_at
-                            .is_none_or(|started| started < up_at)
-                    });
-
-                let is_rung = is_up
-                    && self.ringing.polled.as_ref().is_some_and(|state| {
-                        is_unanswered(listener, state, &BTreeMap::new(), None)
-                    });
-
-                let earliest = ended + self.ring_wait();
-                let own_due = ended + self.interval;
-
-                if came_up || (is_rung && now >= earliest) || (!is_up && now >= own_due) {
-                    self.ringing.is_prompted = is_rung;
-
-                    break;
-                }
-
-                let wait = if is_rung {
-                    earliest - now
-                } else if is_up {
-                    DOORBELL_IDLE
-                } else {
-                    own_due - now
-                };
-
-                listener.wait(wait).await;
-            },
         }
     }
 
@@ -707,132 +762,221 @@ impl SlackPoller {
         })
     }
 
-    /// Checks each seed still unchecked that `recent`, the poll's page, finds off it, with
-    /// one `conversations.replies` call each.
-    async fn check_threads(
-        &mut self,
+    /// The threads off `recent`, the poll's page, to check, each with the position to check it
+    /// from: first those that its doorbell, up, rang before `started`, and then those that
+    /// wait in `saved`.
+    fn find_sinces(
+        &self,
         saved: &SlackState,
         recent: &RecentHistory,
         started: Instant,
-    ) -> Result<BTreeMap<Ts, Checked>, SlackError> {
+    ) -> Vec<(Ts, Ts)> {
         let rings = self
             .up_doorbell()
+            .filter(|_listener| self.watch.discovery.is_some())
             .map(|listener| listener.rung_threads(Some(started)))
             .unwrap_or_default();
 
-        let sinces = if self.watch.discovery.is_some() {
-            let mut sinces = find_rung_sinces(&rings, &saved.threads, recent);
-            sinces.extend(threads::sinces(&saved.threads, recent, &saved.unchecked));
+        let rung = find_rung_sinces(&rings, &saved.threads, recent);
 
-            sinces
+        let others: Records = threads::sinces(&saved.threads, recent, &saved.unchecked)
+            .into_iter()
+            .filter(|(thread_ts, _since)| !rung.contains_key(thread_ts))
+            .collect();
+
+        rung.into_iter().chain(others).collect()
+    }
+
+    /// Starts checking the first of the threads in `sinces`, and takes in what has come of the
+    /// checks so far. It waits a little for those it starts, unless the poll `is_delivering`,
+    /// when they start once its update is saved. In one-pass mode, it checks every thread
+    /// instead.
+    async fn check_threads(
+        &mut self,
+        sinces: Vec<(Ts, Ts)>,
+        is_delivering: bool,
+    ) -> Result<BTreeMap<Ts, Checked>, SlackError> {
+        let Watch {
+            client,
+            conversation,
+            pacing,
+            ..
+        } = &*self.watch;
+
+        let is_waiting = !sinces.is_empty();
+        let may_start = !std::mem::take(&mut self.is_check_prompted);
+
+        if pacing.once {
+            threads::check_all(client, conversation, &sinces.into_iter().collect()).await
         } else {
-            Records::new()
-        };
+            if may_start && self.checks.start(client, conversation, sinces) && !is_delivering {
+                // Those that take longer go on beside the polls.
+                let _settled = tokio::time::timeout(checks::WAIT, self.checks.settle()).await;
+            }
 
-        threads::check(&self.watch.client, &self.watch.conversation, &sinces).await
+            self.checks.take(is_waiting)
+        }
     }
 
     /// Starts a source for each thread `found`, from the position its announcement would
-    /// give, unless it's one to leave alone, and makes room for them, as of `recent`, the
-    /// poll's page. Returns `state`, the poll's, with a record for each thread dropped, to be
-    /// checked once for a reply posted since its source last read it.
-    fn follow_found(
-        &mut self,
-        following: &Arc<Following>,
-        found: Vec<Found>,
-        recent: &RecentHistory,
-        mut state: SlackState,
-    ) -> SlackState {
+    /// give, unless it's one to leave alone.
+    fn start_found(&mut self, following: &Arc<Following>, found: Vec<Found>) {
         let watch = Arc::clone(&self.watch);
-        let conversation = &watch.conversation;
 
         for found in found {
             let thread_ts = found.first.ts;
 
             // One poll can find a thread twice, by the page and by a call made since, first
             // from the earlier position.
-            if following.threads().contains(&thread_ts) {
-                continue;
-            }
+            let is_followed = following.threads().contains(&thread_ts);
+            let is_left_alone = following.leaves_alone(&found.first, &watch.conversation);
 
-            if following.leaves_alone(&found.first, conversation) {
-                if let Some(listener) = &watch.doorbell {
-                    listener.acknowledge_thread(thread_ts);
-                }
-            } else {
+            if !is_followed && !is_left_alone {
                 let start = SlackState::after(found.since);
 
                 self.changes
                     .started
                     .push(follow(&watch, following, thread_ts, start));
             }
+
+            if !is_followed
+                && is_left_alone
+                && let Some(listener) = &watch.doorbell
+            {
+                listener.acknowledge_thread(thread_ts);
+            }
         }
+    }
+
+    /// Drops the threads that have to make room, as of `recent`, the poll's page, if any.
+    /// Returns `state`, the poll's, with a record for each, to be checked once for a reply
+    /// posted since its source last read it, and the event that says which they were.
+    fn make_room(
+        &mut self,
+        following: &Arc<Following>,
+        recent: &RecentHistory,
+        mut state: SlackState,
+    ) -> (SlackState, Option<SlackEvent>) {
+        let conversation = &self.watch.conversation;
+        let limit = following.limit();
 
         // A peek's sources each make one look, which dropping one could cut short.
-        let crowded_out = if watch.pacing.once {
-            Vec::new()
+        let crowd = if self.watch.pacing.once {
+            Crowd::default()
         } else {
-            following.find_crowded_out(|thread_ts| threads::is_off_page(recent, thread_ts))
+            following.find_crowd(|thread_ts| threads::is_off_page(recent, thread_ts))
         };
 
-        if !crowded_out.is_empty() && !self.is_limit_logged {
+        if !crowd.read.is_empty() && !self.is_limit_logged {
             tracing::warn!(
-                "slack:{conversation}: more followed threads than its limit are off the \
-                 newest page, so it drops those quiet for longest"
+                "slack:{conversation}: more old threads than follow_threads.limit, {limit}, so \
+                 it drops those quiet for longest"
             );
 
             self.is_limit_logged = true;
         }
 
-        for (thread_ts, newest) in crowded_out {
-            following.end(conversation, thread_ts);
+        let dropped: Vec<DroppedThread> = crowd
+            .read
+            .iter()
+            .map(|(thread_ts, newest)| DroppedThread {
+                thread_ts: *thread_ts,
+                since: *newest,
+            })
+            .collect();
 
-            state.threads.insert(thread_ts, newest);
-            state.unchecked.insert(thread_ts);
+        for DroppedThread { thread_ts, since } in &dropped {
+            following.end(conversation, *thread_ts);
+
+            state.threads.insert(*thread_ts, *since);
+            state.unchecked.insert(*thread_ts);
             self.changes
                 .ended
-                .push(slack::key(conversation, Some(thread_ts)));
+                .push(slack::key(conversation, Some(*thread_ts)));
         }
 
-        state
+        self.unread_crowd = crowd.unread;
+
+        let id = dropped
+            .first()
+            .map(|first| format!("{}/{}", first.thread_ts, first.since));
+
+        let event = id.map(|id| SlackEvent::ThreadsDropped {
+            id,
+            time: Time::now(),
+            conversation: conversation.clone(),
+            limit,
+            threads: dropped,
+        });
+
+        (state, event)
     }
 
-    /// Folds a poll into `saved`, returning its events, after its exclude rules, and the
-    /// state after them, and taking its pace from what it saw. A top level that discovers
-    /// threads compares its records against the page, the poll's new messages and the threads
-    /// it `checked`, and announces those it finds after the poll's other events, or follows
-    /// them. A page that shows messages settles every seed still unchecked. Messages too old
-    /// to edit are dropped as of when what the poll compared them against was fetched: for the
-    /// top level, the shared page, which can be older than the poll; for a thread, its last
-    /// replies call, which the poll can skip.
+    /// Folds the `messages` a poll read into `saved`, returning its events, after its exclude
+    /// rules, and the state after them. Messages too old to edit are dropped as of when what
+    /// the poll compared them against was fetched: for the top level, `recent`, the shared
+    /// page, which can be older than the poll; for a thread, its last replies call, which the
+    /// poll can skip.
+    fn fold(
+        &self,
+        saved: &SlackState,
+        messages: &[Message],
+        recent: &RecentHistory,
+    ) -> Update<SlackState, SlackEvent> {
+        let compared = match self.watch.thread_ts {
+            None => recent.fetched_at,
+            Some(_) => self.replies_fetched_at,
+        };
+
+        let folding = Folding {
+            conversation: &self.watch.conversation,
+            edit_window: self.watch.edit_window,
+            fetched_at: compared.unwrap_or_else(Time::now),
+        };
+
+        let Update { events, state } = state::fold(saved, messages, folding);
+
+        Update {
+            state,
+            events: events
+                .into_iter()
+                .filter(|event| !exclude::is_excluded(&self.watch.exclude, event))
+                .collect(),
+        }
+    }
+
+    /// What a poll from `saved` comes to that read `messages` and `recent`, the shared page,
+    /// and `folded` the messages in, taking its pace from what it saw. A top level that
+    /// discovers threads compares its records against the page, the poll's new messages and
+    /// the threads it `checked`, and announces those it finds after the poll's other events,
+    /// or follows them. A page that shows messages settles every waiting thread it shows.
     fn apply(
         &mut self,
         saved: &SlackState,
+        folded: Update<SlackState, SlackEvent>,
         messages: &[Message],
         recent: &RecentHistory,
         checked: &BTreeMap<Ts, Checked>,
     ) -> Polled<SlackState, SlackEvent> {
         let watch = Arc::clone(&self.watch);
 
-        let compared = match watch.thread_ts {
-            None => recent.fetched_at,
-            Some(_) => self.replies_fetched_at,
-        };
+        let waiting: BTreeSet<Ts> = saved
+            .unchecked
+            .iter()
+            .filter(|thread_ts| !checked.contains_key(thread_ts))
+            .filter(|thread_ts| {
+                recent.messages.is_empty() || threads::is_off_page(recent, **thread_ts)
+            })
+            .copied()
+            .collect();
 
-        let folding = Folding {
-            conversation: &watch.conversation,
-            edit_window: watch.edit_window,
-            fetched_at: compared.unwrap_or_else(Time::now),
-        };
+        let (found, threads) = discover(&watch, saved, messages, recent, checked, &waiting);
 
-        let folded = state::fold(saved, messages, folding);
-        let (found, threads) = discover(&watch, saved, messages, recent, checked);
-
-        let unchecked = if recent.messages.is_empty() {
-            saved.unchecked.clone()
-        } else {
-            BTreeSet::new()
-        };
+        // Only a record says where to check a thread from.
+        let unchecked = waiting
+            .into_iter()
+            .filter(|thread_ts| threads.contains_key(thread_ts))
+            .collect();
 
         let state = SlackState {
             threads,
@@ -840,11 +984,13 @@ impl SlackPoller {
             ..folded.state
         };
 
-        let (announcements, state) = match watch.as_follower() {
-            Some(following) => (
-                Vec::new(),
-                self.follow_found(following, found, recent, state),
-            ),
+        let (about_threads, state): (Vec<SlackEvent>, SlackState) = match watch.as_follower() {
+            Some(following) => {
+                self.start_found(following, found);
+                let (state, dropped) = self.make_room(following, recent, state);
+
+                (dropped.into_iter().collect(), state)
+            }
             None => (
                 found
                     .into_iter()
@@ -859,16 +1005,9 @@ impl SlackPoller {
         let newest = pacing::newest_ts(recent, self.is_in_view, state.after).time();
         self.interval = watch.pacing.interval(Some(newest), Time::now());
 
-        let events = folded
-            .events
-            .into_iter()
-            .filter(|event| !exclude::is_excluded(&watch.exclude, event))
-            .chain(announcements)
-            .collect();
-
         Polled {
             state,
-            events,
+            events: folded.events.into_iter().chain(about_threads).collect(),
             active_at: Some(newest),
         }
     }
@@ -897,6 +1036,62 @@ impl SlackPoller {
         }
     }
 
+    /// What a poll from `saved` comes to that began at `started` and read `read`, prompted by a
+    /// ring if `is_rung`. Its checks of threads wait until any event of its own is saved.
+    async fn take_in(
+        &mut self,
+        saved: &SlackState,
+        read: Read,
+        is_rung: bool,
+        started: Instant,
+    ) -> Result<Polled<SlackState, SlackEvent>, SlackError> {
+        let Read {
+            messages, recent, ..
+        } = read;
+
+        let watch = Arc::clone(&self.watch);
+
+        if !is_rung {
+            self.warn_of_missed_rings(saved, &messages);
+        }
+
+        let messages = match (&watch.doorbell, is_rung) {
+            (Some(listener), true) => self.cut_at_skipped(listener, saved, messages, started),
+            _ => messages,
+        };
+
+        let folded = self.fold(saved, &messages, &recent);
+
+        let sinces = self.find_sinces(saved, &recent, started);
+        let mut unchecked: BTreeSet<Ts> = sinces.iter().map(|(ts, _since)| *ts).collect();
+
+        let checked = self
+            .check_threads(sinces, !folded.events.is_empty())
+            .await?;
+        unchecked.retain(|thread_ts| !checked.contains_key(thread_ts));
+
+        let polled = self.apply(saved, folded, &messages, &recent, &checked);
+
+        if let (true, Some(listener)) = (is_rung, &watch.doorbell) {
+            self.ringing.count_try(
+                listener,
+                &watch.conversation,
+                &polled.state,
+                &checked,
+                unchecked,
+                started,
+            );
+        }
+
+        self.ringing.started_at = Some(started);
+        self.ringing.ended_at = Some(Instant::now());
+        self.ringing.is_prompted = false;
+        self.ringing.polled = Some(polled.state.clone());
+        self.ringing.checked = checked;
+
+        Ok(polled)
+    }
+
     /// Polls once from `saved`, which the run has saved, so that the rings it answers are
     /// acknowledged first.
     async fn poll_once(
@@ -911,42 +1106,18 @@ impl SlackPoller {
         let is_rung = self.ringing.is_prompted;
 
         let watch = Arc::clone(&self.watch);
+        let read = self.read(saved, is_rung, started).await?;
 
-        let Read {
-            messages,
-            recent,
-            first,
-        } = self.read(saved, is_rung, started).await?;
+        let left_alone = watch.as_followed().filter(|(_thread_ts, following)| {
+            read.first
+                .as_ref()
+                .is_some_and(|first| following.leaves_alone(first, &watch.conversation))
+        });
 
-        if let Some((thread_ts, following)) = watch.as_followed()
-            && first.is_some_and(|first| following.leaves_alone(&first, &watch.conversation))
-        {
-            return Ok(self.leave(following, thread_ts, saved));
+        match left_alone {
+            Some((thread_ts, following)) => Ok(self.leave(following, thread_ts, saved)),
+            None => self.take_in(saved, read, is_rung, started).await,
         }
-
-        if !is_rung {
-            self.warn_of_missed_rings(saved, &messages);
-        }
-
-        let messages = match (&watch.doorbell, is_rung) {
-            (Some(listener), true) => self.cut_at_skipped(listener, saved, messages, started),
-            _ => messages,
-        };
-
-        let checked = self.check_threads(saved, &recent, started).await?;
-        let polled = self.apply(saved, &messages, &recent, &checked);
-
-        if let (true, Some(listener)) = (is_rung, &watch.doorbell) {
-            self.count_try(listener, &polled.state, &checked, started);
-        }
-
-        self.ringing.started_at = Some(started);
-        self.ringing.ended_at = Some(Instant::now());
-        self.ringing.is_prompted = false;
-        self.ringing.polled = Some(polled.state.clone());
-        self.ringing.checked = checked;
-
-        Ok(polled)
     }
 
     /// What `polled`, a poll from `saved` of the followed thread `thread_ts`, comes to: noted
@@ -976,10 +1147,7 @@ impl SlackPoller {
             Err(error) if error.is_outage() => {
                 // The top level reads the shared page too, so it finds an outage of that itself.
                 if error.is_of(Method::Replies) {
-                    let outage = Outage {
-                        reason: source::chain(&error),
-                        reach: error.reach(),
-                    };
+                    let outage = Fault::new(source::chain(&error), error.reach());
 
                     following.note_outage(thread_ts, outage);
                 }
@@ -997,25 +1165,30 @@ impl SlackPoller {
         }
     }
 
-    /// What `polled`, a poll from `saved` of a top level that follows threads as `following`
-    /// says, comes to: one that found nothing to deliver while Slack is down for the threads'
-    /// own reads fails as they do, so that the outage is reported, once, and as this source's.
-    fn settle_follower(
-        &self,
-        following: &Following,
-        saved: &SlackState,
-        polled: Result<Polled<SlackState, SlackEvent>, SlackError>,
-    ) -> Result<Polled<SlackState, SlackEvent>, PollError> {
-        let polled = polled.map_err(poll_error)?;
+    /// Waits until something prompts a poll before its pace has one due: its doorbell, a
+    /// check of a thread that has ended, or what the sources of the threads it follows have
+    /// read, as far as it's to act on that.
+    async fn wait_for_prompt(&mut self) {
+        let watch = Arc::clone(&self.watch);
+        let under_way = self.checks.under_way();
 
-        let is_idle = polled.events.is_empty() && polled.state == *saved && self.changes.is_empty();
+        let threads_changed = async {
+            match watch.as_follower() {
+                Some(following) => {
+                    following
+                        .wait_for_change(&self.threads_condition, &self.unread_crowd)
+                        .await;
+                }
+                None => std::future::pending().await,
+            }
+        };
 
-        match following.outage().filter(|_outage| is_idle) {
-            Some(Outage { reason, reach }) => Err(PollError::Down {
-                error: reason.into(),
-                reach,
-            }),
-            None => Ok(polled),
+        tokio::select! {
+            biased;
+
+            () = self.ringing.wait(&watch, self.interval, &under_way) => {}
+            () = self.checks.ended() => self.is_check_prompted = true,
+            () = threads_changed => {}
         }
     }
 }
@@ -1031,6 +1204,8 @@ impl Poller for SlackPoller {
         &mut self,
         saved: &SlackState,
     ) -> Result<Polled<SlackState, SlackEvent>, PollError> {
+        self.unread_crowd.clear();
+
         let polled = self.poll_once(saved).await;
 
         if polled.is_err() {
@@ -1042,12 +1217,26 @@ impl Poller for SlackPoller {
 
         let watch = Arc::clone(&self.watch);
 
-        match (watch.as_followed(), watch.as_follower()) {
-            (Some((thread_ts, following)), _) => {
+        if let Some(following) = watch.as_follower() {
+            self.threads_condition = following.condition();
+        }
+
+        match watch.as_followed() {
+            Some((thread_ts, following)) => {
                 self.settle_followed(following, thread_ts, saved, polled)
             }
-            (None, Some(following)) => self.settle_follower(following, saved, polled),
-            (None, None) => polled.map_err(poll_error),
+            None => polled.map_err(poll_error),
+        }
+    }
+
+    /// For a top level, by its threads too: those it follows, whose sources never report an
+    /// outage themselves, and those that wait for a check. A peek's makes its one look
+    /// without them.
+    fn condition(&self) -> Condition {
+        if self.watch.pacing.once {
+            Condition::Working
+        } else {
+            self.threads_condition.clone().and(self.checks.condition())
         }
     }
 
@@ -1062,21 +1251,28 @@ impl Poller for SlackPoller {
         let watch = Arc::clone(&self.watch);
 
         if let (Some(listener), Some(state)) = (&watch.doorbell, self.ringing.polled.clone()) {
-            self.settle_given_up(listener, &state);
+            self.ringing.settle_given_up(listener, &state);
             acknowledge_answered(listener, &state);
 
-            let rings = listener.rung_threads(self.ringing.started_at);
-            listener.acknowledge_threads(&find_confirmed(rings, &self.ringing.checked));
+            listener.acknowledge_threads(&find_confirmed(listener, &self.ringing.checked));
         }
     }
 
     fn prompted(&mut self) -> impl Future<Output = ()> + Send {
-        self.wait_for_doorbell()
+        self.wait_for_prompt()
     }
 
-    /// The doorbell's safety net while it's up, and its own pace otherwise.
+    /// The doorbell's safety net while it's up, unless threads wait for a check, which no ring
+    /// prompts, and its own pace otherwise.
     fn pace(&self, paced: Duration) -> Duration {
+        let is_waiting = self
+            .ringing
+            .polled
+            .as_ref()
+            .is_some_and(|state| !state.unchecked.is_empty());
+
         self.up_doorbell()
+            .filter(|_listener| !is_waiting)
             .map_or(paced, |listener| listener.poll_interval())
     }
 }
@@ -1218,10 +1414,8 @@ mod tests {
     use crate::slack::testing::Call;
     use crate::slack::testing::FakeSlack;
     use crate::slack::testing::USER;
-    use crate::source::Fault;
     use crate::source::Source;
     use crate::source::Step;
-    use crate::source::Update;
 
     /// How long a test waits for an update that shouldn't come, in paused time.
     const NOTHING_FOR: Duration = Duration::from_secs(3600);

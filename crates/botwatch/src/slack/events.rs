@@ -1,5 +1,6 @@
 //! The events a Slack source reports: a message posted, a reported message edited, and, from
-//! a top level that discovers threads, a reply in a thread no source watches.
+//! a top level that discovers threads, a reply in a thread no source watches, or from one
+//! that follows them, that it has dropped some.
 
 use serde::Serialize;
 
@@ -31,6 +32,17 @@ pub struct MessageFields {
     pub subtype: Option<String>,
 
     pub text: String,
+}
+
+/// A followed thread that was dropped.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct DroppedThread {
+    /// Its first message's `ts`.
+    pub thread_ts: Ts,
+
+    /// A position to pass as a new thread source's `start_after`: the newest message that its
+    /// source had read.
+    pub since: Ts,
 }
 
 /// An event a Slack source reports.
@@ -91,17 +103,32 @@ pub enum SlackEvent {
         /// The first message's text.
         text: String,
     },
+
+    /// A top level that follows threads has dropped some to keep to its limit. Its `id` is the
+    /// first one's `<thread_ts>/<since>`, and its `time` is when it dropped them.
+    #[serde(rename = "slack.threads_dropped")]
+    ThreadsDropped {
+        id: String,
+        time: Time,
+        conversation: String,
+
+        /// The limit: how many threads off the conversation's newest page it follows at once.
+        limit: u32,
+
+        /// The threads, the one quiet for longest first.
+        threads: Vec<DroppedThread>,
+    },
 }
 
 impl SlackEvent {
     /// The message a posted or edited event is about, as exclude rules match it; `None` for
-    /// an announcement.
+    /// one about threads.
     pub fn message(&self) -> Option<&MessageFields> {
         match self {
             Self::MessagePosted { message, .. } | Self::MessageEdited { message, .. } => {
                 Some(message)
             }
-            Self::ThreadActive { .. } => None,
+            Self::ThreadActive { .. } | Self::ThreadsDropped { .. } => None,
         }
     }
 }

@@ -35,6 +35,7 @@ use crate::pubsub::rings;
 use crate::pubsub::testing::FakePubSub;
 use crate::pubsub::testing::SUBSCRIPTION;
 use crate::pubsub::testing::TOPIC;
+use crate::record;
 use crate::registry::Registry;
 use crate::slack;
 use crate::slack::SlackType;
@@ -433,6 +434,11 @@ struct Seen {
     /// The `seq`s under which each message was written, by its source's key and its `ts`.
     messages: BTreeMap<(String, String), BTreeSet<u64>>,
 
+    /// The `seq`s under which each report of threads dropped to make room was written, by its
+    /// `id`, and how many threads they name.
+    reports: BTreeMap<String, BTreeSet<u64>>,
+    crowded_out: usize,
+
     /// How often a thread was found followed that wasn't before, and the other way around.
     followed: usize,
     dropped: usize,
@@ -446,17 +452,30 @@ impl Seen {
         self.killed += usize::from(left.is_killed);
 
         for record in &left.records {
-            assert_eq!(
-                record.event["type"], "slack.message_posted",
-                "seed {seed}: {record:?}"
-            );
+            let text = |field: &str| record.event[field].as_str().unwrap_or_default().to_owned();
 
-            let ts = record.event["ts"].as_str().unwrap_or_default().to_owned();
+            match record::kind(&record.event) {
+                Some("slack.message_posted") => {
+                    self.messages
+                        .entry((record.source.clone(), text("ts")))
+                        .or_default()
+                        .insert(record.seq);
+                }
+                Some(record::THREADS_DROPPED) => {
+                    let threads = record.event["threads"].as_array().map_or(0, Vec::len);
+                    let is_new = self
+                        .reports
+                        .entry(text("id"))
+                        .or_default()
+                        .insert(record.seq);
 
-            self.messages
-                .entry((record.source.clone(), ts))
-                .or_default()
-                .insert(record.seq);
+                    assert_eq!(record.source, slack::key(CONVERSATION, None), "seed {seed}");
+                    assert!(threads > 0 && !record.wake, "seed {seed}: {record:?}");
+
+                    self.crowded_out += if is_new { threads } else { 0 };
+                }
+                _ => panic!("seed {seed}: {record:?}"),
+            }
         }
     }
 }
@@ -503,9 +522,19 @@ fn check_messages(seed: u64, channel: &Channel, seen: &Seen) {
         .filter(|(_message, seqs)| seqs.len() > 1)
         .collect();
 
+    let repeated_reports: Vec<_> = seen
+        .reports
+        .iter()
+        .filter(|(_id, seqs)| seqs.len() > 1)
+        .collect();
+
     assert!(lost.is_empty(), "seed {seed}: lost {lost:?}");
     assert!(unwanted.is_empty(), "seed {seed}: unwanted {unwanted:?}");
     assert!(repeated.is_empty(), "seed {seed}: repeated {repeated:?}");
+    assert!(
+        repeated_reports.is_empty(),
+        "seed {seed}: {repeated_reports:?}"
+    );
 }
 
 /// Runs the case of `seed`, and returns what its runs came to.
@@ -600,6 +629,7 @@ async fn check_case(seed: u64) -> Seen {
 async fn run_loses_and_repeats_nothing_in_the_threads_it_follows() {
     let mut followed = 0;
     let mut dropped = 0;
+    let mut crowded_out = 0;
     let mut killed = 0;
 
     for seed in 0..CASES {
@@ -607,11 +637,13 @@ async fn run_loses_and_repeats_nothing_in_the_threads_it_follows() {
 
         followed += seen.followed;
         dropped += seen.dropped;
+        crowded_out += seen.crowded_out;
         killed += seen.killed;
     }
 
     // The cases do follow threads, drop them, and kill runs.
     assert!(followed > 300, "{followed}");
     assert!(dropped > 300, "{dropped}");
+    assert!(crowded_out > 100, "{crowded_out}");
     assert!(killed > 300, "{killed}");
 }

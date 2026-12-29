@@ -14,6 +14,7 @@ pub(crate) mod testing;
 
 mod pacing;
 mod threads;
+mod checks;
 pub mod state;
 pub mod follow;
 mod poller;
