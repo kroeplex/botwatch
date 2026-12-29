@@ -84,12 +84,16 @@ it needs no mark.
 cd "$(dirname "$0")" || exit
 filter='.'  # which events the agent gets to see
 
+# Keeps back a broken source that the agent knows of, or that may recover.
+news='select(.wake or (.event.type |
+  IN("botwatch.source_failed", "botwatch.source_down") | not))'
+
 ack=${1:-0}
 events=
 while [ -z "$events" ]; do
   all=$(. ~/.config/my-agent/tokens
     botwatch --config watch.yaml --state state.yaml --ack "$ack") || exit
-  events=$(jq -c "$filter" <<<"$all") || exit
+  events=$(jq -c "$news | $filter" <<<"$all") || exit
   ack=$(jq -s 'last.seq // 0' <<<"$all")
 done
 printf '%s\n' "$events"
@@ -100,8 +104,7 @@ printf '%s\n' "$events"
 - **`filter`** can keep things from the agent that [no rule in the config
   can](fewer-wakes.md#filter-what-rules-cant), such as checks that passed.
 - **A source that breaks** [wakes the agent too](runs.md#when-a-source-breaks). Until
-  it's fixed, every run reports it again as it ends. So if nothing else happens, the
-  agent is reminded every two hours, the `quiet_timeout` set above.
+  it's fixed, every run reports it again, which the script keeps to itself.
 - **Set `quiet_timeout` to less than an hour** if your GitHub token lasts only that
   long, since a run keeps a token from its environment. Or [have botwatch fetch a new
   one](install.md#tokens) when it expires.
@@ -164,15 +167,13 @@ work.
 - `"replay": true`: this was printed before. Check whether you already acted on
   it, and don't act twice.
 - `botwatch.source_failed`: that source isn't being watched. Tell me which one,
-  and its `error`, but only once: later runs repeat it until it's fixed. When I
-  say it's fixed, stop the wait and run the command below, which prints each
-  source that still fails. Then start a new wait.
+  and its `error`. When I say it's fixed, stop the wait and run the command
+  below, which prints each source that still fails. Then start a new wait.
 
       (. ~/.config/my-agent/tokens; botwatch peek --config watch.yaml --state state.yaml)
 
-- `botwatch.source_down`: a service isn't answering, and botwatch keeps trying.
-  With `"wake": false`, do nothing: it usually passes. With `"wake": true`, it
-  has lasted half an hour, so tell me, once.
+- `botwatch.source_down`: that source couldn't be read for half an hour or more,
+  and botwatch keeps trying. Tell me which one, and its `error`.
 - Exit status 2: the config or the state file is wrong, or a token is missing.
   Tell me what the error says. Don't run it again unchanged.
 - Exit status 143: a newer wait took over, or something stopped this one. If
@@ -302,7 +303,8 @@ the scripts it answers with, what it's allowed to do, and one conversation that 
 - **If the agent fails,** its events aren't acknowledged, so it gets them again five
   minutes later, marked as replays, with anything newer. If it fails once more, they come
   back with the next news, or when a run ends, which can take the whole `quiet_timeout`:
-  two hours, as set above. The same goes for a loop that you stop and start again.
+  two hours, as set above. News of a broken source doesn't come a third time. All this
+  goes for a loop that you stop and start again, too.
 - **If botwatch fails, the loop stops** with the same [exit
   status](runs.md#how-a-run-can-end): 2 for something to fix, or 143 when a newer run
   has taken over.
@@ -314,6 +316,9 @@ The wait and the loop in Python, for an agent that lives in your program:
 ```python
 import asyncio
 import json
+
+
+BROKEN = {"botwatch.source_failed", "botwatch.source_down"}
 
 
 async def wait_for_events(ack: int) -> list[dict]:
@@ -336,12 +341,16 @@ async def main() -> None:
     ack = 0
     while True:
         records = await wait_for_events(ack)
-        if not records:
-            continue
-        if await handle(records):  # your agent: whether it dealt with them
-            ack = records[-1]["seq"]
-        else:
+        # Keeps back a broken source that the agent knows of, or that may recover.
+        news = [
+            record
+            for record in records
+            if record["wake"] or record["event"]["type"] not in BROKEN
+        ]
+        if news and not await handle(news):  # your agent: whether it dealt with them
             await asyncio.sleep(300)
+        elif records:
+            ack = records[-1]["seq"]
 
 
 asyncio.run(main())
@@ -356,15 +365,17 @@ its user's next message. Cancelling it stops the run and loses nothing.
 | --- | --- | --- |
 | `"replay": false` | Something new | Act on it |
 | `"replay": true` | It was printed before, and never acknowledged | Check whether it was handled. Act, or let it go |
-| `botwatch.source_failed` | That source broke, and the rest of this run goes on without it. The next run tries again | Tell a person, with its `error`, once. After a fix, [check it with `peek`](runs.md#check-a-fix-with-peek) |
-| `botwatch.source_down`, with `"wake": false` | A service such as Slack isn't answering, or a command keeps failing. botwatch keeps trying | Nothing: it usually passes |
-| `botwatch.source_down`, with `"wake": true` | It has lasted half an hour | Tell a person, with its `error`, once |
+| `botwatch.source_failed`, with `"wake": true` | That source broke, and the rest of this run goes on without it. The next run tries again | Tell a person, with its `error`. After a fix, [check it with `peek`](runs.md#check-a-fix-with-peek) |
+| `botwatch.source_failed`, with `"wake": false` | It's still broken, or it broke again too soon to be news | Nothing: the agent knows, or a later run will say |
+| `botwatch.source_down`, with `"wake": false` | A service such as Slack isn't answering, or a command keeps failing. botwatch keeps trying | Nothing: it usually passes, or the agent knows |
+| `botwatch.source_down`, with `"wake": true` | It has lasted half an hour | Tell a person, with its `error` |
 | `botwatch.source_quiet` | Nothing there for as long as [you asked](../config.md#quiet_after) | Remove the source, or keep it |
 | No output | Nothing happened before the [quiet timeout](runs.md#the-quiet-timeout-is-a-heartbeat) | Run again |
 
 `"wake": false` marks a line that didn't end the wait: a quiet report, a failure
 that's too short or that the agent knows of, or a replay it has already been woken
-for. It's there to be read with the rest.
+for. It's there to be read with the rest, but for the failures, which the scripts above
+keep back.
 
 **Keep to one wait per directory.** [The newest run wins](delivery.md#one-run-at-a-time),
 so two agents, or two sessions in one project, would keep ending each other's. Give each

@@ -17,7 +17,8 @@ When something botwatch watches stops working, such as a Slack channel the bot w
 removed from, your agent is now woken to hear of it. Before, that could take hours, and
 until then it looked like a quiet day. An outage wakes the agent only once it has lasted
 half an hour, not counting the time your computer was asleep or offline, and a source that
-stays broken doesn't end one run after another.
+stays broken doesn't end one run after another. While the computer is offline, a source
+that can't connect doesn't wake it at all, and other outages do only after 12 hours.
 [When a source breaks](docs/guide/runs.md#when-a-source-breaks) has the details, and says
 how to check a fix.
 
@@ -56,10 +57,11 @@ guide](docs/guide/install.md#tokens) shows how.
 With `--state`, a `botwatch.source_failed` or `botwatch.source_down` record can now have
 `"wake":true`, and end the run after its `linger`. If a source is broken when you
 upgrade, the first run says so and ends early. A loop that looks for these records itself
-goes on working. It can now leave out those with `"wake":false`, and a short
-`quiet_timeout` is no longer needed to hear of a failure in time. Update the instructions
-you gave your agent from [the guide's](docs/guide/agent-loop.md#claude-code). Without
-`--state`, nothing changes.
+goes on working. It can now leave out those with `"wake":false`, as [the guide's
+`wait.sh`](docs/guide/agent-loop.md#write-the-wait) now does, and a short `quiet_timeout`
+is no longer needed to hear of a failure in time. If you use that script, copy it again,
+and update the instructions you gave your agent from [the
+guide's](docs/guide/agent-loop.md#claude-code). Without `--state`, nothing changes.
 
 #### More outages are reported
 
