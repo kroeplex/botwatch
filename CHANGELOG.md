@@ -9,6 +9,24 @@
 
 ## [Unreleased]
 
+## <span id="1-0-0-beta-5" /> [1.0.0-beta.5](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.4...1.0.0-beta.5) - 2026-12-28
+
+### Changes
+
+* Reserve RFC 0027 - Wait with one command, so callers needn't wrap runs in a loop of their own
+* Reserve Enhancement 0028 - End the wait when a source fails
+* Reserve Enhancement 0029 - Let an exclude rule say "unless"
+* Stop a test failing now and then on a slow machine ([#108](https://github.com/kroeplex/botwatch/pull/108))
+* Add an illustrated user guide, and publish the docs as a website ([#103](https://github.com/kroeplex/botwatch/pull/103))
+* Propose an "unless" in exclude rules (0029) ([#107](https://github.com/kroeplex/botwatch/pull/107))
+* Tell people who upgrade what's new, not just what to change ([#109](https://github.com/kroeplex/botwatch/pull/109))
+* Propose ending the wait when a source fails (0028) ([#106](https://github.com/kroeplex/botwatch/pull/106))
+* Fetch tokens with a command, so a run outlasts one that expires ([#112](https://github.com/kroeplex/botwatch/pull/112))
+* Let exclude and include rules say "unless" ([#111](https://github.com/kroeplex/botwatch/pull/111))
+* RFC 0027: Wait with one command, so callers needn't wrap runs in a loop of their own ([#105](https://github.com/kroeplex/botwatch/pull/105))
+* Don't rerun a failing command without a pause ([#114](https://github.com/kroeplex/botwatch/pull/114))
+* End the wait when a source breaks ([#110](https://github.com/kroeplex/botwatch/pull/110))
+
 ### What's new
 
 #### Hear at once when a source breaks
