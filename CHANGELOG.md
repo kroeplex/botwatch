@@ -9,6 +9,15 @@
 
 ## [Unreleased]
 
+## <span id="1-0-0-beta-7" /> [1.0.0-beta.7](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.6...1.0.0-beta.7) - 2026-12-29
+
+### Changes
+
+* Install 1.0.0-beta.6 in the guide ([#116](https://github.com/kroeplex/botwatch/pull/116))
+* doc[rfc]: Keep GitHub's ETags across runs ([#117](https://github.com/kroeplex/botwatch/pull/117))
+* Start runs without spending GitHub's rate limit ([#118](https://github.com/kroeplex/botwatch/pull/118))
+* Leave the lock file empty when a wait is told to stop ([#119](https://github.com/kroeplex/botwatch/pull/119))
+
 ### What's new
 
 #### Start runs without spending GitHub's rate limit
