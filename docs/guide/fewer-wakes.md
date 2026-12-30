@@ -305,6 +305,18 @@ the next wait, and end your turn", and allow this command too.
 expired, and a heartbeat would only cost another full-price read. So there won't be one, and
 the wait goes on until something happens.
 
+**If your `wait.sh` [filters](#filter-what-rules-cant),** it starts another wait after each
+event that it drops, and both options count from the start of a wait. So have it pass on
+what's left of them. Add these lines before the one that runs `botwatch wait`, and
+`"${heartbeat[@]}"` after `"${options[@]}"` in that one:
+
+```bash
+  heartbeat=()
+  if ((SECONDS < 3300)); then
+    heartbeat=(--heartbeat "$((3300 - SECONDS))s" --heartbeat-by "$((3600 - SECONDS))s")
+  fi
+```
+
 **Don't use `timeout` for this.** It doesn't count the time that a computer sleeps, so on a
 laptop, its heartbeat can come after the cache has expired.
 

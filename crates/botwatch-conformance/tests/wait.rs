@@ -663,8 +663,8 @@ fn a_state_file_that_hangs_holds_no_wait_up_for_long() {
         configure(harness, config::AWAKE);
         hang(harness, STATE);
 
-        let start = || {
-            let waiting = harness.start_wait(&[]);
+        let start = |extra: &[&str]| {
+            let waiting = harness.start_wait(extra);
             let pid = format!(" {}\n", waiting.pid());
             process::wait_for("the wait to take the lock", || {
                 harness.sidecar().contains(&pid)
@@ -673,13 +673,17 @@ fn a_state_file_that_hangs_holds_no_wait_up_for_long() {
             (waiting, std::time::Instant::now())
         };
 
-        let (waiting, told) = start();
+        let (waiting, told) = start(&[]);
         waiting.signal(Signal::SIGTERM);
         waiting.wait().assert_code(143);
         assert!(told.elapsed() < ENDS_WITHIN);
 
+        let (waiting, started) = start(&["--heartbeat", "1s"]);
+        waiting.wait().assert_code(124);
+        assert!(started.elapsed() < Duration::from_secs(5) + ENDS_WITHIN);
+
         // The config is on the same disk.
-        let (waiting, told) = start();
+        let (waiting, told) = start(&[]);
         hang(harness, CONFIG);
         waiting.wait().assert_code(2);
         assert!(told.elapsed() < 2 * BROKEN_FOR + ENDS_WITHIN);

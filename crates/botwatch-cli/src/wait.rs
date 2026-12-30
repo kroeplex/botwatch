@@ -184,6 +184,8 @@ enum End {
 
     /// Its owner has gone.
     Orphaned(Process),
+
+    Heartbeat,
 }
 
 /// The signals that end a wait, handled from when this is made.
@@ -219,6 +221,7 @@ impl End {
     fn conclude(self, state: &Path) -> i32 {
         match self {
             Self::Signal(status) => status,
+            Self::Heartbeat => HEARTBEAT,
             Self::TakenOver => {
                 eprintln!("botwatch: another wait has taken over {}", state.display());
 
@@ -568,12 +571,6 @@ struct Waiting {
 }
 
 impl Waiting {
-    /// Whether it's time for its heartbeat.
-    fn is_heartbeat_due(&self) -> bool {
-        self.heartbeat
-            .is_some_and(|heartbeat| heartbeat.is_due((self.clock)()))
-    }
-
     /// Runs botwatch once, first acknowledging `ack`, if given. Returns what ended the wait,
     /// if that kept the round from ending normally with something to read.
     async fn run_round(&mut self, ack: Option<Ack>) -> anyhow::Result<Option<End>> {
@@ -586,7 +583,6 @@ impl Waiting {
 
         // The round's own timer stands still while the machine sleeps, and this one doesn't.
         let due = (self.clock)().checked_add(config.quiet_timeout());
-        let heartbeat = self.heartbeat;
 
         let config_path = self.config_file.path.clone();
         let state_path = self.state.clone();
@@ -624,6 +620,7 @@ impl Waiting {
         tokio::pin!(round);
 
         let mut end = None;
+        let mut is_beat = false;
         let mut disowning: Option<JoinHandle<()>> = None;
         let mut leave_at: Option<Instant> = None;
 
@@ -667,7 +664,7 @@ impl Waiting {
                     self.reader.start(now);
 
                     let time = (self.clock)();
-                    let is_beat = heartbeat.is_some_and(|heartbeat| heartbeat.is_due(time));
+                    is_beat |= self.heartbeat.is_some_and(|heartbeat| heartbeat.is_due(time));
 
                     if is_beat || due.is_some_and(|due| time >= due) {
                         cut.cancel();
@@ -679,9 +676,9 @@ impl Waiting {
                 cut.cancel();
             }
 
-            // A round that has events lingers before it ends for its config, but not for a
-            // signal.
-            let ends_within = match (&end, self.config_file.has_failed()) {
+            // A round that has events lingers before it ends for its config or a heartbeat, but
+            // not for a signal.
+            let ends_within = match (&end, is_beat || self.config_file.has_failed()) {
                 (Some(_end), _) => Some(ENDS_WITHIN),
                 (None, true) => Some(config.linger() + ENDS_WITHIN),
                 (None, false) => None,
@@ -702,12 +699,14 @@ impl Waiting {
 
         let is_over = is_over?;
 
-        Ok(end.filter(|_end| !is_over))
+        // What's wrong with the config is said first.
+        let beat = (is_beat && !self.config_file.has_failed()).then_some(End::Heartbeat);
+
+        Ok(end.or(beat).filter(|_end| !is_over))
     }
 
     /// Runs rounds until one leaves something to read, or something else ends the wait, and
-    /// returns the exit status. A heartbeat gives way to a config that there's something wrong
-    /// with.
+    /// returns the exit status.
     async fn run(mut self, ack: Option<Ack>) -> anyhow::Result<i32> {
         let mut ack = ack;
 
@@ -718,10 +717,6 @@ impl Waiting {
                 Some(end) => break Ok(end.conclude(&self.state)),
                 None if self.wait.is_over() => break Ok(0),
                 None => self.config_file.turn(Instant::now())?,
-            }
-
-            if self.is_heartbeat_due() {
-                break Ok(HEARTBEAT);
             }
         }
     }

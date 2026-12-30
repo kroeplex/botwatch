@@ -808,9 +808,9 @@ is for a file that was read half written, and is complete a moment later.
 **A disk that hangs holds nothing up.** The config is read off the event loop, one
 read at a time, and a read that takes longer than `BROKEN_FOR` counts as one that
 failed. The state file is often on the same disk, and a round can't end before its
-last save. So once a round has to end, for a signal, its owner or a config that
-can't be read, it's given 9s (`ENDS_WITHIN`), and in the last case its linger as
-well. Then the wait exits without it, which is as safe as a kill. The 9s are longer
+last save. So once a round has to end, for a signal, its owner, a config that
+can't be read or a heartbeat, it's given 9s (`ENDS_WITHIN`), and in the last two
+cases its linger as well. Then the wait exits without it, which is as safe as a kill. The 9s are longer
 than the round's commands and Pub/Sub take to close, and shorter than the 10s that
 the next wait waits for the lock.
 
