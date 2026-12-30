@@ -168,6 +168,16 @@ pub struct AddArgs {
     #[arg(long, overrides_with = "discover_threads")]
     pub no_discover_threads: bool,
 
+    /// Slack only: on a conversation's top level, also watch each thread that someone replies
+    /// in, until it goes quiet. A source that does so already keeps its settings for it; to
+    /// change those, edit the config.
+    #[arg(long, overrides_with = "no_follow_threads")]
+    pub follow_threads: bool,
+
+    /// Slack only: don't follow threads. The next run drops those followed.
+    #[arg(long, overrides_with = "follow_threads")]
+    pub no_follow_threads: bool,
+
     /// Hold what a source finds, and report it this long after the first, with whatever it
     /// finds meanwhile, e.g. 60s; 0s reports at once (built in: 0s).
     #[arg(long, value_name = "DURATION")]
@@ -295,6 +305,11 @@ fn describe_target(args: &AddArgs) -> anyhow::Result<Map<String, Value>> {
     anyhow::ensure!(
         is_slack || args.thread.is_none(),
         "--thread is only for slack sources"
+    );
+
+    anyhow::ensure!(
+        is_slack || !(args.follow_threads || args.no_follow_threads),
+        "--follow-threads and --no-follow-threads are only for slack sources"
     );
 
     anyhow::ensure!(
@@ -501,6 +516,14 @@ fn parse_source(
 
     let mut merged = kept;
     merged.extend(given);
+
+    if args.follow_threads {
+        merged
+            .entry("follow_threads")
+            .or_insert_with(|| Value::Object(Map::new()));
+    } else if args.no_follow_threads {
+        merged.remove("follow_threads");
+    }
 
     let source = Typed::parse(&SourceConfig::new(&args.kind, merged))?;
 

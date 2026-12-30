@@ -105,6 +105,8 @@ sources:
     follow_threads: {}
 ```
 
+`botwatch add --config watch.yaml slack C0123456789 --follow-threads` writes that for you.
+
 Your agent hears each reply, and has nothing to look after. Its own replies don't wake
 it, as long as it [excludes them](sources/slack.md#dont-wake-yourself). botwatch doesn't
 change the config. To see which threads it's following, use `show` with `--state`:

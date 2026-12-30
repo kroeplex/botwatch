@@ -20,6 +20,13 @@ expired. The new one goes by the clock, and is left out if it would be too late.
 too. [Keep the prompt cache warm](docs/guide/fewer-wakes.md#keep-the-prompt-cache-warm) has
 more.
 
+#### Follow a channel's threads with one command
+
+`botwatch add … slack C0123456789 --follow-threads` has a channel's source [follow its
+threads](docs/guide/watch-set.md#let-threads-come-and-go), and `--no-follow-threads` stops it.
+Before, that took an edit to the config. So an agent that manages its own watch set can now
+replace a source for each thread with one for the channel.
+
 #### Know when a Slack message has more than its text
 
 botwatch passes on only a message's text, so an agent could answer without knowing that there
