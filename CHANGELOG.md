@@ -9,6 +9,17 @@
 
 ## [Unreleased]
 
+## <span id="1-0-0-beta-9" /> [1.0.0-beta.9](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.8...1.0.0-beta.9) - 2026-12-30
+
+### Changes
+
+* Install 1.0.0-beta.8 in the guide ([#124](https://github.com/kroeplex/botwatch/pull/124))
+* doc[rfc]: Have a running wait move to a new version by itself ([#125](https://github.com/kroeplex/botwatch/pull/125))
+* Suggest one source for all of an agent's posts when Slack limits it ([#127](https://github.com/kroeplex/botwatch/pull/127))
+* Say when a Slack message has more than its text ([#126](https://github.com/kroeplex/botwatch/pull/126))
+* Keep an agent's prompt cache warm with a heartbeat that comes in time on a laptop ([#128](https://github.com/kroeplex/botwatch/pull/128))
+* Follow a Slack channel's threads with `botwatch add --follow-threads` ([#129](https://github.com/kroeplex/botwatch/pull/129))
+
 ### What's new
 
 #### Heartbeats that come in time on a laptop
