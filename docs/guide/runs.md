@@ -163,6 +163,7 @@ and stopped there, so it may not have got to the source you fixed.
 | 2 | A bad config, a missing token, or a state file it can't use. The reason is on stderr | Fix it. Running it again unchanged fails the same way |
 | 3 | Only from a wait: your agent has one running already, or another agent has taken over the state file | Leave the other one waiting |
 | 4 | Only from a wait: the process that it was for has ended | If your agent hasn't, wait again. If [it keeps happening](troubleshooting.md#exit-status-4-from-a-wait), botwatch took another process for your agent |
+| 124 | Only from a wait: the [heartbeat](fewer-wakes.md#keep-the-prompt-cache-warm) that you asked for | Wait again |
 | 130, 143 | Something stopped it: Ctrl-C, a `kill`, or a newer run on the same state file | If a newer run took over, leave that one waiting. Otherwise, wait again, unless you stopped it yourself |
 
 Whatever the status, read what it printed before you acknowledge it. Nothing that you

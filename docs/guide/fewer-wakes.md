@@ -291,16 +291,34 @@ five-minute one. That decides it:
 | An hour | While the next event is likely to come within about six hours, such as during a working day |
 | Five minutes | Hardly ever. It pays only if something happens every quarter of an hour |
 
-To have one, put a limit on the wait:
+To have one, ask the wait for it:
 
 ```console
-$ timeout 55m botwatch wait --config watch.yaml --state state.yaml --ack last
+$ botwatch wait --config watch.yaml --state state.yaml --ack last \
+    --heartbeat 55m --heartbeat-by 1h
 ```
 
-After 55 minutes, it exits 124, usually without a word. But an event can arrive in the last
-moment. So tell the agent that 124 means "read what it printed, if anything, start the next
-wait, and then act on what you read, or end your turn", and allow this command too.
-On a Mac, `timeout` comes with `brew install coreutils`.
+After 55 minutes with nothing to read, it exits 124. So tell the agent that 124 means "start
+the next wait, and end your turn", and allow this command too.
+
+`--heartbeat-by` is how long your cache lasts. If a laptop sleeps past that, the cache has
+expired, and a heartbeat would only cost another full-price read. So there won't be one, and
+the wait goes on until something happens.
+
+**If your `wait.sh` [filters](#filter-what-rules-cant),** it starts another wait after each
+event that it drops, and both options count from the start of a wait. So have it pass on
+what's left of them. Add these lines before the one that runs `botwatch wait`, and
+`"${heartbeat[@]}"` after `"${options[@]}"` in that one:
+
+```bash
+  heartbeat=()
+  if ((SECONDS < 3300)); then
+    heartbeat=(--heartbeat "$((3300 - SECONDS))s" --heartbeat-by "$((3600 - SECONDS))s")
+  fi
+```
+
+**Don't use `timeout` for this.** It doesn't count the time that a computer sleeps, so on a
+laptop, its heartbeat can come after the cache has expired.
 
 ## Stop watching what's gone quiet
 

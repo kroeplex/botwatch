@@ -15,6 +15,7 @@ use anyhow::Context;
 use anyhow::anyhow;
 use botwatch::config;
 use botwatch::config::Config;
+use botwatch::duration::Span;
 use botwatch::engine;
 use botwatch::process;
 use botwatch::process::Process;
@@ -46,6 +47,9 @@ const BUSY: i32 = 3;
 /// The exit status for the end of the process that the wait was for. It has one of its own,
 /// since the agent may have been given another process, which is then to wait again.
 const ORPHANED: i32 = 4;
+
+/// The exit status for a heartbeat: that of `timeout`, for which this stands in.
+const HEARTBEAT: i32 = 124;
 
 /// How often a wait looks at its config, its owner and the clock.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
@@ -89,8 +93,8 @@ impl FromStr for Ack {
 
 /// Wait until there is something to read, however long that takes, write it to stdout as JSON
 /// lines, and exit. A change to the config takes effect within seconds. Exit with status 3 if
-/// the same agent is waiting already, or another has taken over, and with 4 once the agent has
-/// ended.
+/// the same agent is waiting already, or another has taken over, with 4 once the agent has
+/// ended, and with 124 for a heartbeat.
 #[derive(clap::Args, Debug)]
 pub struct WaitArgs {
     /// A YAML (or JSON) file naming the sources to watch.
@@ -115,6 +119,59 @@ pub struct WaitArgs {
     /// Take over from another wait even if it has the same owner.
     #[arg(long)]
     replace: bool,
+
+    /// Exit with status 124 once this long has passed with nothing to read, such as 55m. It
+    /// goes by the clock, so time that the machine sleeps counts.
+    #[arg(long, value_name = "DURATION", value_parser = parse_heartbeat)]
+    heartbeat: Option<Span>,
+
+    /// Leave the heartbeat out if this long has passed by the time it could come, since the
+    /// machine slept, and go on waiting without one. For one that keeps a prompt cache warm,
+    /// that's how long the cache lasts.
+    #[arg(long, value_name = "DURATION", requires = "heartbeat")]
+    heartbeat_by: Option<Span>,
+}
+
+/// A `--heartbeat`. One of no time at all would have the caller wake again and again.
+fn parse_heartbeat(text: &str) -> anyhow::Result<Span> {
+    let heartbeat: Span = text.parse()?;
+
+    anyhow::ensure!(heartbeat.0 > Duration::ZERO, "must be more than 0");
+
+    Ok(heartbeat)
+}
+
+/// When a wait with nothing to read ends all the same, by the wall clock.
+#[derive(Clone, Copy, Debug)]
+struct Heartbeat {
+    due: SystemTime,
+
+    /// From when on it's too late to be of use.
+    late: Option<SystemTime>,
+}
+
+impl Heartbeat {
+    /// The heartbeat that `args` ask for, of a wait that started at `start`, if they do.
+    fn plan(args: &WaitArgs, start: SystemTime) -> anyhow::Result<Option<Self>> {
+        let after = |span: Span| start.checked_add(span.0);
+
+        if let (Some(heartbeat), Some(by)) = (args.heartbeat, args.heartbeat_by) {
+            anyhow::ensure!(
+                heartbeat < by,
+                "--heartbeat-by {by}: must be more than --heartbeat, which is {heartbeat}"
+            );
+        }
+
+        // One too far off to be a time never comes.
+        Ok(args.heartbeat.and_then(after).map(|due| Self {
+            due,
+            late: args.heartbeat_by.and_then(after),
+        }))
+    }
+
+    fn is_due(&self, now: SystemTime) -> bool {
+        now >= self.due && self.late.is_none_or(|late| now < late)
+    }
 }
 
 /// What ended a wait with nothing to read.
@@ -127,6 +184,8 @@ enum End {
 
     /// Its owner has gone.
     Orphaned(Process),
+
+    Heartbeat,
 }
 
 /// The signals that end a wait, handled from when this is made.
@@ -162,6 +221,7 @@ impl End {
     fn conclude(self, state: &Path) -> i32 {
         match self {
             Self::Signal(status) => status,
+            Self::Heartbeat => HEARTBEAT,
             Self::TakenOver => {
                 eprintln!("botwatch: another wait has taken over {}", state.display());
 
@@ -504,6 +564,8 @@ struct Waiting {
     /// What joins its rounds.
     wait: Wait,
 
+    heartbeat: Option<Heartbeat>,
+
     /// The wall clock, or a test's stand-in.
     clock: Box<dyn Fn() -> SystemTime>,
 }
@@ -558,6 +620,7 @@ impl Waiting {
         tokio::pin!(round);
 
         let mut end = None;
+        let mut is_beat = false;
         let mut disowning: Option<JoinHandle<()>> = None;
         let mut leave_at: Option<Instant> = None;
 
@@ -600,7 +663,10 @@ impl Waiting {
 
                     self.reader.start(now);
 
-                    if due.is_some_and(|due| (self.clock)() >= due) {
+                    let time = (self.clock)();
+                    is_beat |= self.heartbeat.is_some_and(|heartbeat| heartbeat.is_due(time));
+
+                    if is_beat || due.is_some_and(|due| time >= due) {
                         cut.cancel();
                     }
                 }
@@ -610,9 +676,9 @@ impl Waiting {
                 cut.cancel();
             }
 
-            // A round that has events lingers before it ends for its config, but not for a
-            // signal.
-            let ends_within = match (&end, self.config_file.has_failed()) {
+            // A round that has events lingers before it ends for its config or a heartbeat, but
+            // not for a signal.
+            let ends_within = match (&end, is_beat || self.config_file.has_failed()) {
                 (Some(_end), _) => Some(ENDS_WITHIN),
                 (None, true) => Some(config.linger() + ENDS_WITHIN),
                 (None, false) => None,
@@ -633,7 +699,10 @@ impl Waiting {
 
         let is_over = is_over?;
 
-        Ok(end.filter(|_end| !is_over))
+        // What's wrong with the config is said first.
+        let beat = (is_beat && !self.config_file.has_failed()).then_some(End::Heartbeat);
+
+        Ok(end.or(beat).filter(|_end| !is_over))
     }
 
     /// Runs rounds until one leaves something to read, or something else ends the wait, and
@@ -705,8 +774,11 @@ async fn prepare(args: &WaitArgs) -> anyhow::Result<Result<Prepared, i32>> {
 }
 
 /// Runs `botwatch wait`, returning its exit status: 0 with something to read, 3 if another
-/// wait has the watch set, 4 if its owner has ended, or the status of the signal that ended it.
+/// wait has the watch set, 4 if its owner has ended, 124 for a heartbeat, or the status of the
+/// signal that ended it.
 pub async fn wait(args: WaitArgs) -> anyhow::Result<i32> {
+    let heartbeat = Heartbeat::plan(&args, SystemTime::now())?;
+
     // The lock says that it's a wait's, so it's asked to hand over from then on.
     let mut signals = Signals::handle()?;
 
@@ -731,6 +803,7 @@ pub async fn wait(args: WaitArgs) -> anyhow::Result<i32> {
                 config_file: prepared.config_file,
                 ticker,
                 wait: Wait::new(prepared.owner),
+                heartbeat,
                 clock: Box::new(SystemTime::now),
             };
 
@@ -888,27 +961,22 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn run_round_ends_once_the_machine_has_slept_through_its_quiet_timeout() {
-        let directory = tempfile::tempdir().unwrap();
-        let config = directory.path().join("watch.yaml");
+    /// A wait on files in `directory`, whose machine goes to sleep half a second in, and wakes
+    /// `slept` later.
+    fn waiting_on_a_machine_that_sleeps(directory: &Path, slept: Duration) -> Waiting {
+        let config = directory.join("watch.yaml");
         std::fs::write(&config, CONFIG).unwrap();
 
-        let state = directory.path().join("state.yaml");
+        let state = directory.join("state.yaml");
         let began = std::time::Instant::now();
 
-        // The machine goes to sleep half a second in, and wakes a day later.
         let clock = move || {
-            let slept = if began.elapsed() > Duration::from_millis(500) {
-                Duration::from_secs(24 * 3600)
-            } else {
-                Duration::ZERO
-            };
+            let has_slept = began.elapsed() > Duration::from_millis(500);
 
-            SystemTime::now() + slept
+            SystemTime::now() + if has_slept { slept } else { Duration::ZERO }
         };
 
-        let mut waiting = Waiting {
+        Waiting {
             lock: Arc::new(Lock::take_for_wait(&state, None, false).unwrap()),
             state,
             signals: Signals::handle().unwrap(),
@@ -916,8 +984,17 @@ mod tests {
             config_file: ConfigFile::new(&config, CONFIG.to_owned()).unwrap(),
             ticker: tokio::time::interval(Duration::from_millis(50)),
             wait: Wait::new(None),
+            heartbeat: None,
             clock: Box::new(clock),
-        };
+        }
+    }
+
+    #[tokio::test]
+    async fn run_round_ends_once_the_machine_has_slept_through_its_quiet_timeout() {
+        let directory = tempfile::tempdir().unwrap();
+        let began = std::time::Instant::now();
+        let day = Duration::from_secs(24 * 3600);
+        let mut waiting = waiting_on_a_machine_that_sleeps(directory.path(), day);
 
         // Its quiet timeout is 20 minutes, the default.
         let ended = tokio::time::timeout(Duration::from_secs(30), waiting.run_round(None)).await;
@@ -925,6 +1002,50 @@ mod tests {
         assert!(ended.unwrap().unwrap().is_none());
         assert!(began.elapsed() > Duration::from_millis(500));
         assert!(!waiting.wait.is_over());
+    }
+
+    /// A heartbeat after `minutes`, unless it's `by` minutes by then, of a wait that starts now.
+    fn heartbeat(minutes: u64, by: Option<u64>) -> anyhow::Result<Option<Heartbeat>> {
+        let span = |minutes| Span(Duration::from_secs(minutes * 60));
+
+        let args = WaitArgs {
+            config: "watch.yaml".into(),
+            state: "state.yaml".into(),
+            ack: None,
+            owner: None,
+            replace: false,
+            heartbeat: Some(span(minutes)),
+            heartbeat_by: by.map(span),
+        };
+
+        Heartbeat::plan(&args, SystemTime::now())
+    }
+
+    #[tokio::test]
+    async fn run_ends_with_a_heartbeat_unless_the_machine_has_slept_until_too_late() {
+        let minutes = |minutes: u64| Duration::from_secs(minutes * 60);
+
+        for (slept, by, expected) in [
+            (minutes(57), Some(60), Some(HEARTBEAT)),
+            (minutes(61), Some(60), None),
+            (minutes(61), None, Some(HEARTBEAT)),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut waiting = waiting_on_a_machine_that_sleeps(directory.path(), slept);
+            waiting.heartbeat = heartbeat(55, by).unwrap();
+
+            let ended = tokio::time::timeout(Duration::from_secs(3), waiting.run(None)).await;
+
+            let status = ended.ok().map(Result::unwrap);
+            assert_eq!(status, expected, "slept for {slept:?}, by {by:?}");
+        }
+    }
+
+    #[test]
+    fn plan_refuses_a_heartbeat_that_would_always_be_too_late() {
+        assert!(heartbeat(55, Some(55)).is_err());
+        assert!(heartbeat(55, Some(54)).is_err());
+        assert!(heartbeat(55, Some(56)).is_ok());
     }
 
     fn process(pid: i32, started: &str) -> Process {

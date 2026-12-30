@@ -3,7 +3,7 @@
 ```console
 $ botwatch [run] --config CONFIG [--state STATE] [--ack SEQ]
 $ botwatch wait --config CONFIG --state STATE [--ack SEQ|last] \
-    [--owner PID] [--replace]
+    [--owner PID] [--replace] [--heartbeat DURATION [--heartbeat-by DURATION]]
 $ botwatch peek --config CONFIG --state STATE \
     [--idle DURATION] [--timeout DURATION]
 $ botwatch add --config CONFIG TYPE TARGET [OPTION]... [-- COMMAND [ARG]...]
@@ -81,7 +81,7 @@ only slow doesn't hold up the watching.
 
 ```console
 $ botwatch wait --config CONFIG --state STATE [--ack SEQ|last] \
-    [--owner PID] [--replace]
+    [--owner PID] [--replace] [--heartbeat DURATION [--heartbeat-by DURATION]]
 ```
 
 Runs botwatch again and again, as [`run`](#run) does, until there's something for you to
@@ -96,13 +96,22 @@ sleep until it exits, and never be woken for a quiet run.
 | `--ack last` | Acknowledges everything that the [same owner's](#the-owner) last wait wrote. |
 | `--owner PID` | Says [whom the wait is for](#the-owner), if botwatch can't tell. |
 | `--replace` | Takes over from another wait even if it has the same owner. |
+| `--heartbeat DURATION` | Ends the wait after this long with nothing to read, such as `55m`. It then exits 124. |
+| `--heartbeat-by DURATION` | Leaves the heartbeat out if it can't come before this long has passed, such as `1h`, since the computer slept. |
 
 **What ends it.** The first run that writes something for you to read. That's any record but
 a failure with both `wake` and `replay` false, which is [no
 news](events.md#what-wakes-the-agent). If nothing it writes has `wake` set, the run lasts
 until its [`quiet_timeout`](config.md#top-level), and then the wait ends. That's so for a
-replay that has woken you before, and for a `slack.threads_dropped`. Nothing else ends it, so
-a wait can last for weeks.
+replay that has woken you before, and for a `slack.threads_dropped`. Without a heartbeat,
+nothing else ends it, so a wait can last for weeks.
+
+**A heartbeat** wakes an agent that has nothing to read, mostly to [keep its prompt cache
+warm](guide/fewer-wakes.md#keep-the-prompt-cache-warm). Both options count from the start of the
+wait and go by the clock, so the time that a computer sleeps counts too. If it sleeps past
+`--heartbeat`, the heartbeat comes within a second or two of waking. If it sleeps past
+`--heartbeat-by`, none comes, and the wait goes on as if you had asked for none. If there's
+something to read just as the heartbeat is due, the wait exits 0 instead.
 
 **A source that stays broken is mentioned once.** When it's no news that a source is
 broken, each run would say so again. A wait writes the first such record for each source
@@ -171,6 +180,7 @@ keeps when the process started.
 | 2 | An error, with the reason on stderr, as for a run. |
 | 3 | Another wait has this state file: one with the same owner already did, or a newer one took over. |
 | 4 | The wait's [owner](#the-owner) has ended. If that wasn't your agent, give `--owner`. One that has ended before the wait starts gives 2 instead. |
+| 124 | It's the [heartbeat](#wait) that you asked for, and there's nothing to read, unless a source is down or still broken. |
 | 130 | It was stopped by SIGINT. |
 | 143 | It was stopped by SIGTERM, such as by a [run](#run) on the same state file. |
 
