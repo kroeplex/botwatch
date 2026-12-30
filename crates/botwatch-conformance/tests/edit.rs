@@ -144,6 +144,90 @@ fn add_keeps_follow_threads_and_refuses_discovery_beside_it() {
     });
 }
 
+/// The one source in the config.
+fn source(harness: &Harness) -> serde_json::Value {
+    harness.yaml(CONFIG)["sources"][0].clone()
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn add_has_a_channel_follow_threads_and_stop() {
+    Harness::test(|harness| {
+        let plain = serde_json::json!({"type": "slack", "conversation": "C0123456789"});
+        let mut following = plain.clone();
+        following["follow_threads"] = serde_json::json!({});
+
+        add(harness, "slack C0123456789 --follow-threads").assert_code(0);
+        assert_eq!(source(harness), following);
+
+        add(harness, "slack C0123456789 --no-follow-threads").assert_code(0);
+        assert_eq!(source(harness), plain);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn add_keeps_how_a_channel_follows_threads_already() {
+    Harness::test(|harness| {
+        harness.configure(&serde_json::json!({
+            "sources": [{
+                "type": "slack",
+                "conversation": "C0123456789",
+                "follow_threads": {"limit": 5},
+            }],
+        }));
+
+        let finished = add(harness, "slack C0123456789 --follow-threads");
+
+        assert_eq!(outcomes(&finished), [("unchanged", "slack:C0123456789")]);
+        assert_eq!(source(harness)["follow_threads"]["limit"], 5);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn add_moves_a_channel_from_discovering_threads_to_following_them_only_if_told_to() {
+    Harness::test(|harness| {
+        add(harness, "slack C0123456789 --discover-threads").assert_code(0);
+
+        let refused = add(harness, "slack C0123456789 --follow-threads");
+        let kept = source(harness);
+        let moved = add(
+            harness,
+            "slack C0123456789 --follow-threads --no-discover-threads",
+        );
+
+        refused.assert_code(2);
+        assert!(
+            refused.stderr.contains("discover_threads"),
+            "{}",
+            refused.stderr
+        );
+        assert_eq!(kept["discover_threads"], true);
+        moved.assert_code(0);
+        assert_eq!(source(harness)["discover_threads"], false);
+        assert_eq!(source(harness)["follow_threads"], serde_json::json!({}));
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn add_refuses_to_follow_threads_on_anything_but_a_channel() {
+    Harness::test(|harness| {
+        for arguments in [
+            "slack C0123456789 --thread 1785600000.000200 --follow-threads",
+            "file log.jsonl --follow-threads",
+            "file log.jsonl --no-follow-threads",
+        ] {
+            let refused = add(harness, arguments);
+
+            refused.assert_code(2);
+            assert_ne!(refused.stderr, "", "{arguments}");
+            assert!(!harness.path(CONFIG).exists(), "{arguments}");
+        }
+    });
+}
+
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn add_updates_a_source_already_watched_keeping_the_settings_not_given() {

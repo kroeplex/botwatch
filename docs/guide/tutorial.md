@@ -392,8 +392,8 @@ of whatever you missed.
 - **Give it another job.** Edit `instructions.md`, which the next wake uses. Allow the
   commands it needs in `loop.sh`, and restart that.
 - **Let people call it into any thread.** It hears replies only in threads it
-  watches. Put `follow_threads: {}` under the channel in `watch.yaml`, and it hears
-  [every thread someone replies in](watch-set.md#let-threads-come-and-go). Then say in
+  watches. Run `botwatch add --config watch.yaml slack C0123456789 --follow-threads`, and
+  it hears [every thread someone replies in](watch-set.md#let-threads-come-and-go). Then say in
   `instructions.md` that in a thread it hasn't joined, only a mention is for it. It needn't
   add or remove threads any more, so take that out.
 - **Move it to a busier channel**, once you've read how to

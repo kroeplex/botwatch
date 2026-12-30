@@ -355,8 +355,9 @@ sources:
 | `limit` | integer | `10` | How many old threads to follow at once. At least 1. Only a thread whose first message is older than the conversation's newest 200 counts. |
 | `exclude` | list | none | Threads to leave alone, by their **first** message. The rules are like the source's own, above, without `top_level`. |
 
-For all the defaults, write `follow_threads: {}`. With nothing after it, the config is
-refused.
+For all the defaults, write `follow_threads: {}`, or have
+[`botwatch add … --follow-threads`](cli.md#add-slack) do it. With nothing after it, the config
+is refused.
 
 **What you get.** Each message comes under the thread's own [key](#top-level), as if
 you had added the thread, starting with the reply that was noticed. Replies from before
@@ -384,7 +385,9 @@ what newer threads cost while [their replies can be edited](#slack).
 **A thread in the config** keeps its own source and settings. If you add a followed
 thread to the config, or remove one from it, it carries on from where it was.
 
-**To stop following,** remove `follow_threads`. The next run drops every followed thread.
+**To stop following,** remove `follow_threads`, or run
+[`botwatch add … --no-follow-threads`](cli.md#add-slack). The next run drops every followed
+thread.
 [`botwatch remove`](cli.md#remove) can't drop just one, but a rule in
 `follow_threads.exclude` can.
 
@@ -769,7 +772,8 @@ defaults:
 
 - A source's own setting wins over the default.
 - `exclude` adds up instead: the default rules come first, then the source's own.
-- `follow_threads` has no default. Set it on each source that should follow threads.
+- `follow_threads` has no default. Set it on each source that should follow threads. One that
+  has it ignores a default `discover_threads`.
 - Slack's `quiet_after` leaves top levels alone. To hear that a whole Slack
   conversation has gone quiet, set it on that source.
 - There's no default for `include`. A record is reported if any rule matches, so a

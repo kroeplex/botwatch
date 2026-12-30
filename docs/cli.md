@@ -299,7 +299,7 @@ Commands that change the config don't keep its comments. See
 ### add slack
 
 ```console
-$ botwatch add --config watch.yaml slack C0123456789 --discover-threads
+$ botwatch add --config watch.yaml slack C0123456789 --follow-threads
 added slack:C0123456789
 $ botwatch add --config watch.yaml slack C0123456789 --thread 1785600000.000200
 added slack:C0123456789/1785600000.000200
@@ -312,13 +312,20 @@ IDs](config.md#slack) says how to read it from one. The options set the keys of 
 | Option | Sets |
 | --- | --- |
 | `--thread TS` | `thread_ts`, to watch one thread |
+| `--follow-threads`, `--no-follow-threads` | [`follow_threads`](config.md#follow_threads), or takes it out |
 | `--discover-threads`, `--no-discover-threads` | `discover_threads` |
 | `--active-poll-interval DURATION` | `active_poll_interval` |
 | `--active-window DURATION` | `active_window` |
 | `--edit-window DURATION` | `edit_window` |
 
-To [follow the channel's threads](config.md#follow_threads), edit the config: there's no
-option for it. `add` keeps the setting when it changes others.
+**`--follow-threads`** has the source follow threads with the defaults. If it does so already,
+its settings for that stay. To change those, such as `quiet_after` or `limit`, edit the
+config.
+
+A source can't both follow threads and discover them. To move from one to the other, give two
+options, such as `--follow-threads --no-discover-threads`. If [`defaults`](config.md#defaults)
+turns discovery on, `--follow-threads` is enough by itself. After `--no-follow-threads`, the
+source discovers threads again, unless you give `--no-discover-threads` too.
 
 ### add github
 

@@ -274,8 +274,9 @@ token](install.md#tokens). Whoever can change `watch.yaml` can therefore run any
 
   Narrow `botwatch add … slack *` too. With `--discover-threads`, it announces a reply in
   any thread, with the text of the thread's first message, whoever wrote it and whatever
-  the rules say. In its place, allow a script that adds a thread and nothing else, since a
-  source on one thread can't discover others:
+  the rules say. And `--no-follow-threads`, then `--follow-threads`, has it follow threads
+  without your rules under `follow_threads.exclude`. In its place, allow a script that adds a
+  thread and nothing else, since a source on one thread can't discover or follow others:
 
   ```bash
   #!/usr/bin/env bash
