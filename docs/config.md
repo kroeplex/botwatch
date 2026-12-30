@@ -385,8 +385,9 @@ what newer threads cost while [their replies can be edited](#slack).
 **A thread in the config** keeps its own source and settings. If you add a followed
 thread to the config, or remove one from it, it carries on from where it was.
 
-**To stop following,** remove `follow_threads`, or give `--no-follow-threads`. The next run
-drops every followed thread.
+**To stop following,** remove `follow_threads`, or run
+[`botwatch add … --no-follow-threads`](cli.md#add-slack). The next run drops every followed
+thread.
 [`botwatch remove`](cli.md#remove) can't drop just one, but a rule in
 `follow_threads.exclude` can.
 
@@ -771,7 +772,8 @@ defaults:
 
 - A source's own setting wins over the default.
 - `exclude` adds up instead: the default rules come first, then the source's own.
-- `follow_threads` has no default. Set it on each source that should follow threads.
+- `follow_threads` has no default. Set it on each source that should follow threads. One that
+  has it ignores a default `discover_threads`.
 - Slack's `quiet_after` leaves top levels alone. To hear that a whole Slack
   conversation has gone quiet, set it on that source.
 - There's no default for `include`. A record is reported if any rule matches, so a

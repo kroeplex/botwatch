@@ -27,6 +27,10 @@ threads](docs/guide/watch-set.md#let-threads-come-and-go), and `--no-follow-thre
 Before, that took an edit to the config. So an agent that manages its own watch set can now
 replace a source for each thread with one for the channel.
 
+If more than ten of those threads are older than the channel's newest 200 messages, first give
+the channel a higher [`limit`](docs/config.md#follow_threads) in the config, such as
+`follow_threads: {limit: 30}`. `--follow-threads` then keeps it.
+
 #### Know when a Slack message has more than its text
 
 botwatch passes on only a message's text, so an agent could answer without knowing that there

@@ -323,7 +323,9 @@ its settings for that stay. To change those, such as `quiet_after` or `limit`, e
 config.
 
 A source can't both follow threads and discover them. To move from one to the other, give two
-options, such as `--follow-threads --no-discover-threads`.
+options, such as `--follow-threads --no-discover-threads`. If [`defaults`](config.md#defaults)
+turns discovery on, `--follow-threads` is enough by itself. After `--no-follow-threads`, the
+source discovers threads again, unless you give `--no-discover-threads` too.
 
 ### add github
 
