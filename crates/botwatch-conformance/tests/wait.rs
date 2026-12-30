@@ -1,6 +1,6 @@
 //! The wait: how it goes on through quiet runs until there's something to read, who may have
-//! one at a time, a config that changes meanwhile, what `--ack last` acknowledges, and its exit
-//! statuses.
+//! one at a time, a config that changes meanwhile, what `--ack last` acknowledges, its
+//! heartbeat, and its exit statuses.
 
 use std::process::Child;
 use std::process::Command;
@@ -772,10 +772,10 @@ fn ack_last_leaves_a_resumed_session_what_the_closed_one_may_not_have_read() {
     });
 }
 
-/// Sets the config's linger back to a short one.
-fn configure_linger(harness: &Harness) {
+/// Changes the config's linger.
+fn configure_linger(harness: &Harness, linger: &str) {
     let mut edited = harness.yaml(CONFIG);
-    edited["linger"] = serde_json::json!(config::LINGER);
+    edited["linger"] = serde_json::json!(linger);
     harness.configure(&edited);
 }
 
@@ -783,9 +783,7 @@ fn configure_linger(harness: &Harness) {
 /// it's done, so that nobody was woken to read them.
 fn assert_comes_again_after(harness: &Harness, signal: Signal, code: i32) {
     configure(harness, config::AWAKE);
-    let mut edited = harness.yaml(CONFIG);
-    edited["linger"] = serde_json::json!("30s");
-    harness.configure(&edited);
+    configure_linger(harness, "30s");
     let mut ended = start_wait(harness, &[]);
     happen(harness, 1);
     ended.next_record();
@@ -793,7 +791,7 @@ fn assert_comes_again_after(harness: &Harness, signal: Signal, code: i32) {
     ended.next_record();
     ended.signal(signal);
     ended.wait().assert_code(code);
-    configure_linger(harness);
+    configure_linger(harness, config::LINGER);
 
     let finished = harness.wait(&["--ack", "last"]);
 
@@ -869,6 +867,44 @@ fn wait_exits_with_the_signal_that_stops_it_in_any_round() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn a_wait_with_nothing_to_read_ends_with_its_heartbeat() {
+    Harness::test(|harness| {
+        // Shorter than one round, and longer than several.
+        for quiet_timeout in [config::AWAKE, "300ms"] {
+            configure(harness, quiet_timeout);
+
+            let finished = harness.wait(&["--heartbeat", "1s", "--heartbeat-by", "1h"]);
+
+            finished.assert_code(124);
+            assert_eq!(finished.stdout, "");
+            assert_eq!(finished.stderr, "");
+            assert!(finished.elapsed >= Duration::from_secs(1));
+            assert_eq!(harness.sidecar(), "");
+        }
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn a_wait_with_something_to_read_has_no_heartbeat() {
+    Harness::test(|harness| {
+        configure(harness, config::AWAKE);
+        configure_linger(harness, "3s");
+        happen(harness, 1);
+
+        // The heartbeat comes due as the round lingers.
+        assert_read(&harness.wait(&["--heartbeat", "2s"]), &[1]);
+
+        // What nobody has acknowledged wakes the agent once more, and from then on, it's there
+        // to read once the round ends.
+        configure_linger(harness, config::LINGER);
+        assert_read(&harness.wait(&[]), &[1]);
+        assert_read(&harness.wait(&["--heartbeat", "1s"]), &[1]);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn wait_exits_2_for_something_to_fix() {
     Harness::test(|harness| {
         configure(harness, config::AWAKE);
@@ -876,12 +912,17 @@ fn wait_exits_2_for_something_to_fix() {
         let no_state = harness.run(&["wait", "--config", CONFIG]);
         let no_owner = harness.wait(&["--owner", "2147483647"]);
         let bad_ack = harness.wait(&["--ack", "latest"]);
+        let no_time = harness.wait(&["--heartbeat", "0s"]);
+        let too_late = harness.wait(&["--heartbeat", "1h", "--heartbeat-by", "55m"]);
+        let no_heartbeat = harness.wait(&["--heartbeat-by", "1h"]);
         harness.write(STATE, "sources: [");
         let bad_state = harness.wait(&[]);
         harness.write(CONFIG, "sources: [");
         let bad_config = harness.wait(&[]);
 
-        for finished in [no_state, no_owner, bad_ack, bad_state, bad_config] {
+        let bad_arguments = [no_state, no_owner, bad_ack, no_time, too_late, no_heartbeat];
+
+        for finished in bad_arguments.into_iter().chain([bad_state, bad_config]) {
             finished.assert_code(2);
             assert_eq!(finished.stdout, "");
             assert_ne!(finished.stderr, "");

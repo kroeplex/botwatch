@@ -11,6 +11,15 @@
 
 ### What's new
 
+#### Heartbeats that come in time on a laptop
+
+If your agent wakes now and then to keep its prompt cache warm, use the new
+`botwatch wait --heartbeat 55m --heartbeat-by 1h` in place of `timeout 55m botwatch wait`.
+`timeout` stands still while a computer sleeps, so its heartbeat could come after the cache had
+expired. The new one goes by the clock, and is left out if it would be too late. It exits 124
+too. [Keep the prompt cache warm](docs/guide/fewer-wakes.md#keep-the-prompt-cache-warm) has
+more.
+
 #### Know when a Slack message has more than its text
 
 botwatch passes on only a message's text, so an agent could answer without knowing that there

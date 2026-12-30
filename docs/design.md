@@ -742,15 +742,17 @@ the one that a command prints, as the config's
 ## The wait
 
 `botwatch wait --config CONFIG --state STATE [--ack SEQ|last] [--owner PID]
-[--replace]` runs botwatch again and again, in one process, until a run leaves
-its caller something to read. Each of those runs is a **round**: an ordinary
-[run](#the-run), through `engine::run_round`, with a registry, services and
-sources of its own, so that nothing of one, such as a token, reaches the next.
-The state file alone joins them, as it joins any two runs, so a wait adds
-nothing to delivery. The rounds are in `botwatch-cli`'s `wait.rs`, and what a
-round knows of its wait is the library's `Wait`. [0027](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0027.md)
-and [0032](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0032.md)
-have the reasoning.
+[--replace] [--heartbeat DURATION [--heartbeat-by DURATION]]` runs botwatch
+again and again, in one process, until a run leaves its caller something to
+read. Each of those runs is a **round**: an ordinary [run](#the-run), through
+`engine::run_round`, with a registry, services and sources of its own, so that
+nothing of one, such as a token, reaches the next. The state file alone joins
+them, as it joins any two runs, so a wait adds nothing to delivery. The rounds
+are in `botwatch-cli`'s `wait.rs`, and what a round knows of its wait is the
+library's `Wait`.
+[0027](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0027.md) and
+[0032](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0032.md) have
+the reasoning.
 
 **What ends it** is the first round that prints something for the caller to
 read. That's any record but a source's failure with neither `wake` nor
@@ -769,11 +771,18 @@ source and type, since every round would say it again. That goes for a
 **A round can be cut short** (`Wait::cut`), which acts as its quiet timeout
 does: what it has taken in is saved and written, and the final save made. Once
 something has woken the caller, a cut does nothing, and the round ends after
-its linger. A wait looks out for three things every second, and cuts the round
-for the first two:
+its linger. A wait looks out for four things every second, and cuts the round
+for the first three:
 
 - **The quiet timeout, by the wall clock.** The round's own timer stands still
   while the machine sleeps, and the wall clock doesn't.
+- **The heartbeat,** if `--heartbeat` asks for one, by the wall clock too. If the
+  round leaves nothing to read, the wait exits 124, as `timeout` does. A caller
+  could run a wait under `timeout`, but that stands still as the machine sleeps,
+  so a laptop's heartbeat would come after the prompt cache that it's to keep
+  warm has expired. By then it's worse than none, as it has the whole prompt read
+  afresh. So `--heartbeat-by` says when it's too late, and it's left out from
+  then on.
 - **A changed config.** The file is read and compared with what the round was
   started from, so it doesn't matter how it was changed: replaced, written to or
   linked elsewhere. A change that loads counts once two looks in a row have found the
