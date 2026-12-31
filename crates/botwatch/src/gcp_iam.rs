@@ -1060,6 +1060,14 @@ mod tests {
             "resource": "projects/my-project",
             "start_after": [{"role": "roles/viewer", "member": "allUsers", "titel": "a"}],
         })));
+        assert!(junk(serde_json::json!({
+            "resource": "projects/my-project",
+            "start_after": [{
+                "role": "roles/viewer",
+                "member": "allUsers",
+                "condition": {"title": "a", "expression": "true", "titel": "b"},
+            }],
+        })));
         assert_eq!(
             config(serde_json::json!({}))
                 .resolve(&defaults)

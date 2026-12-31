@@ -311,9 +311,9 @@ helper that starts each command and then exits. Name the agent with
 A wait [tries a new version](../cli.md#a-new-version) before it goes on as that one, and this
 one failed. The rest of the message says why. If that's your config, fix it, and the wait moves
 after its next run. `unexpected argument '--check'` means that the program there is an older
-version, from before waits could move. `a state file of version 2, which this botwatch doesn't
-read` means that it's an older one too, and would lose events if it went on from what a newer
-one has saved.
+version, from before waits could move. `its version is 2, which this botwatch doesn't read`
+means that it's an older one too, and could lose events if it went on from what a newer one has
+saved.
 
 The wait goes on with the version it has, so no events are lost meanwhile. To see what the new
 one says, run it yourself, with the wait's own config and state file:

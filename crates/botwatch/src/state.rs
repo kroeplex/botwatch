@@ -166,12 +166,14 @@ pub enum ParseError {
 
     /// It's empty, or ends before what botwatch writes last, so some of what it held is lost.
     #[error(
-        "it's empty or cut short, so where a source had got to is lost: restore it from a copy, or delete it to start afresh"
+        "it isn't a whole state file, as if it had been emptied or cut short: check the path, and if it's the right one, restore the file from a copy, or delete it to start afresh"
     )]
     Incomplete,
 
     /// Its `version` is one this botwatch doesn't read, such as a later one's.
-    #[error("a state file of version {0}, which this botwatch doesn't read")]
+    #[error(
+        "its version is {0}, which this botwatch doesn't read, and going on from it could lose events: check the path, and if it's the right one, use the later botwatch that wrote the file, or delete it to start afresh"
+    )]
     Version(Value),
 
     /// It's a state file 0.x wrote, which couldn't be read to migrate it.

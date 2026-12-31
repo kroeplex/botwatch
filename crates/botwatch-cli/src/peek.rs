@@ -171,6 +171,8 @@ async fn look_at(
     let state = StateFile::load(&args.state)
         .with_context(|| format!("bad state file {}", args.state.display()))?;
 
+    run::check_places(registry, config, &state, &args.state)?;
+
     let output = run::open_output()?;
 
     let plan = plan(

@@ -120,8 +120,21 @@ pub fn config_directory(config_path: &Path) -> anyhow::Result<PathBuf> {
     Ok(absolute.parent().unwrap_or(Path::new("/")).to_path_buf())
 }
 
+/// Checks that each place in `state`, which the file at `path` holds, can be read. Without
+/// this, a thread that's followed would be dropped with what's new in it.
+pub fn check_places(
+    registry: &Registry,
+    config: &Config,
+    state: &StateFile,
+    path: &Path,
+) -> anyhow::Result<()> {
+    registry
+        .check_stored(config, &state.sources)
+        .with_context(|| format!("bad state file {}", path.display()))
+}
+
 /// What the run runs, as [`engine::plan`] has it, for the config at `config_path`. It fails
-/// if a token a source reads isn't set. It deletes what the GitHub sources of an earlier run
+/// if a token a source reads isn't set, or a source's place can't be read. It deletes what the GitHub sources of an earlier run
 /// left beside the state file at `state_path`, if this one has none.
 pub async fn plan(
     registry: &Registry,
@@ -133,10 +146,12 @@ pub async fn plan(
 ) -> anyhow::Result<Run> {
     types::check_tokens(config)?;
 
-    if let Some(state_path) = state_path
-        && !types::watches(config, github::TYPE)
-    {
-        cache::discard(state_path);
+    if let Some(state_path) = state_path {
+        check_places(registry, config, state, state_path)?;
+
+        if !types::watches(config, github::TYPE) {
+            cache::discard(state_path);
+        }
     }
 
     let directory = config_directory(config_path)?;
