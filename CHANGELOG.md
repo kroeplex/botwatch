@@ -9,6 +9,15 @@
 
 ## [Unreleased]
 
+## <span id="1-0-0-rc-1" /> [1.0.0-rc.1](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.10...1.0.0-rc.1) - 2026-12-31
+
+### Changes
+
+* Install 1.0.0-beta.10 in the guide ([#133](https://github.com/kroeplex/botwatch/pull/133))
+* Report a held record and an outage as soon as they're due ([#135](https://github.com/kroeplex/botwatch/pull/135))
+* Refuse a state file that's empty or cut short, instead of losing events ([#134](https://github.com/kroeplex/botwatch/pull/134))
+* Go back to an earlier version without editing the state file ([#136](https://github.com/kroeplex/botwatch/pull/136))
+
 ### What's new
 
 #### Going back to an earlier version
