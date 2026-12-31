@@ -569,7 +569,11 @@ nor does one in a peek, whose exit status covers it.
     more than that.
   - **It's told only as a read fails,** so a run never says that a source is
     down on the word of an earlier one. A source says each read that fails,
-    `Failing` or `Down`, and a Pub/Sub engine each call.
+    `Failing` or `Down`, and a Pub/Sub engine each call. If the machine still
+    looked offline then, and another source shows within a minute that it's
+    online, the outage is told at once, unless the read couldn't connect.
+    Otherwise a command that each run tries only once, as it starts, would fail
+    each time before any service has answered.
 - **Offline.** While the machine looks offline (`network.rs`), an outage's 30
   minutes don't run, a command's included, since it may need the network too.
   - **It looks offline** while a source that uses the network failed to connect
@@ -1618,10 +1622,12 @@ meanwhile. [RFC 0021](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues
   hold with whether there's anything new (`Poller::detect`). A Pub/Sub source
   and a command stream hold for themselves, to the same timing.
 - **`held_since`.** The source's state holds the time it first found the
-  events it holds. It's saved by a checkpoint as holding starts, the only
-  checkpoint while it holds, so that the deadline outlives the run: a run
-  that departs first, beside a busier source or after its linger, doesn't
-  reset it.
+  events it holds. It's saved by a checkpoint as holding starts, so that the
+  deadline outlives the run: a run that departs first, beside a busier source
+  or after its linger, doesn't reset it. That's the only checkpoint while it
+  holds, but for a command stream whose command starts again: that one saves
+  its cursor past the records that `include` doesn't match before what it
+  held, and keeps `held_since`.
 - **The deadline.** While holding, the source polls at its pace, and once more
   at `held_since + delay`, so what was appended since its last poll is
   included. Then it reports, clearing `held_since` in the same update. If
@@ -1635,7 +1641,11 @@ meanwhile. [RFC 0021](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues
   Pub/Sub source has no position to read again from: the previous run handed
   back what it held, and Pub/Sub delivers it again
   ([the Pub/Sub source](#the-pubsub-source)). A command poll holds a
-  baseline, not a position, and compares its next poll with it.
+  baseline, not a position, and compares its next poll with it. A Pub/Sub
+  source or a command stream may take a while to get back what was held. If
+  the deadline has passed, a Pub/Sub source reports as the first of it comes.
+  A command may print it line by line, so a stream waits 1s more
+  (`REST_WAIT`), or its delay if that's shorter, for the rest.
 
 ## The file source
 
@@ -2377,7 +2387,8 @@ botwatch.
 The other way round, a source that breaks and stays broken wakes the caller
 while runs wait. One that a run has seen work, and that then fails, does so
 within an hour. One that's down does so at the first read to fail once the
-outage has lasted 30 minutes with the machine looking online, or an hour after
+outage has lasted 30 minutes with the machine looking online, or up to a minute
+later if the machine turns out to be online only then, or an hour after
 the source last woke the caller, if that's later. That holds whatever the runs'
 lengths, even if each reads the source once, and if some are killed, each losing
 up to a minute of the outage's time. But a run has to last long enough for a

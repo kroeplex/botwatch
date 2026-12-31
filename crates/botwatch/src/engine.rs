@@ -675,6 +675,15 @@ impl<'wait> Ledger<'wait> {
         }
     }
 
+    /// Takes in that a read of the source `key` has succeeded, and has left part of it unread.
+    fn take_reached(&mut self, key: &str) {
+        self.network.note(key, Reach::Reached, Instant::now());
+
+        if let Some(health) = self.health.get_mut(key) {
+            health.take_reached();
+        }
+    }
+
     /// Takes in that the source `key` works. If the state file has it as broken, it's saved at
     /// once, so that the source's next failure is news to the next run too.
     fn take_up(&mut self, key: &str) {
@@ -714,8 +723,9 @@ impl<'wait> Ledger<'wait> {
             .min()
     }
 
-    /// Takes in every failure that has become news, with the outages told along with another,
-    /// and notes whether how long an outage has lasted is due to be saved.
+    /// Takes in every failure that has become news, as the hour is up or the machine turns out
+    /// to be online, with the outages told along with another, and notes whether how long an
+    /// outage has lasted is due to be saved.
     fn review(&mut self) {
         let now = self.now();
         let is_outage_told = self.is_outage_told;
@@ -725,7 +735,9 @@ impl<'wait> Ledger<'wait> {
             .iter_mut()
             .filter_map(|(key, health)| {
                 let joining = is_outage_told.then(|| health.join(now)).flatten();
-                let report = joining.or_else(|| health.review(now))?;
+                let report = joining
+                    .or_else(|| health.catch_up(now))
+                    .or_else(|| health.review(now))?;
 
                 Some((key.clone(), report))
             })
@@ -1012,7 +1024,7 @@ fn take(
             vec![(key, source)]
         }
         Ok(Ok(Step::Reached)) => {
-            ledger.network.note(&key, Reach::Reached, Instant::now());
+            ledger.take_reached(&key);
 
             vec![(key, source)]
         }
