@@ -14,8 +14,8 @@ preferred-dark-theme = "navy"
 additional-css = ["theme/site.css"]
 additional-js = ["theme/site.js", "theme/widgets.js"]
 site-url = "/botwatch/" # where 404.html finds its styles; every other page uses relative links
-git-repository-url = "https://github.com/kroeplex/botwatch/tree/v1"
-edit-url-template = "https://github.com/kroeplex/botwatch/edit/v1/docs/{path}"
+git-repository-url = "https://github.com/kroeplex/botwatch/tree/main"
+edit-url-template = "https://github.com/kroeplex/botwatch/edit/main/docs/{path}"
 no-section-label = true
 
 [output.html.print]

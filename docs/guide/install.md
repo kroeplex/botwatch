@@ -133,6 +133,11 @@ which features you may want to use, and *Deployment notes* what to change in you
 Then install the new release over the old one, the same way you installed it. Your config
 and state file stay as they are.
 
+Until 2.0, an upgrade won't break your setup. Each 1.x release reads the config and state
+file of the ones before it, and keeps their commands, options, exit statuses, and events
+with their fields. It can add to all of these, so have your scripts ignore an event or a field
+that they don't know.
+
 You don't have to stop your agents. A wait that's running [moves to the new
 version](../cli.md#a-new-version) by itself, without waking its agent. That takes up to one
 `quiet_timeout`, 20 minutes unless you've set another. If the new version can't read your
@@ -143,8 +148,9 @@ once it's installed. One that's started by a path with the version in it stays o
 
 ## Coming from 0.x
 
-0.x is the Python version, on the repository's `main` branch. Your state file moves to
-1.0 by itself, on the first run. Each source keeps its place, and what wasn't
+0.x is the Python version, which ended with
+[0.16](https://github.com/kroeplex/botwatch/tree/0.16.0). Your state file moves to 1.0
+by itself, on the first run. Each source keeps its place, and what wasn't
 acknowledged is kept too. Your config may need a few edits. `show` names what
 1.0 refuses, one problem at a time, without starting a run:
 
@@ -154,7 +160,7 @@ botwatch: bad config watch.yaml: invalid type: string "yes", expected a boolean
 ```
 
 The [deployment notes for
-1.0](https://github.com/kroeplex/botwatch/blob/v1/CHANGELOG.md#1-0-0-beta-1) have an
+1.0](https://github.com/kroeplex/botwatch/blob/HEAD/CHANGELOG.md#1-0-0-beta-1) have an
 example of each edit, and say how to go back.
 
 > [!WARNING]

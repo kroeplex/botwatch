@@ -30,7 +30,7 @@ _check_links() {
   ##
   base::show_banner 'Checking the links ...'
   lychee --offline --include-fragments --no-progress \
-    --remap "https://github.com/kroeplex/botwatch/blob/(?:HEAD|v1)/(.*) file://${PWD}/\$1" \
+    --remap "https://github.com/kroeplex/botwatch/blob/(?:HEAD|main)/(.*) file://${PWD}/\$1" \
     -- README.md CHANGELOG.md 'docs/**/*.md'
   lychee --offline --include-fragments --no-progress --exclude-path '/404\.html$' \
     -- 'target/site/**/*.html'

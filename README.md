@@ -90,10 +90,13 @@ all of it reads here on GitHub too:
 
 ## Status
 
-Version 1.0 is a rewrite in Rust, first released as a beta in December 2026. The
-[changelog](CHANGELOG.md) lists what each release changes, and what to do when you
-upgrade. botwatch comes from [Kroeplex](https://github.com/kroeplex), whose own
-agents wait on it all day.
+botwatch 1.0 is stable: [every 1.x release](docs/guide/install.md#upgrade) keeps your
+config, state file and scripts working. The [changelog](CHANGELOG.md) lists what each
+release changes. [0.16](https://github.com/kroeplex/botwatch/tree/0.16.0), the last
+version in Python, gets no more updates.
+
+botwatch comes from [Kroeplex](https://github.com/kroeplex), whose own agents wait on it
+all day.
 
 ## License
 

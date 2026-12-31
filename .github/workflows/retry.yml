@@ -1,0 +1,39 @@
+# GitHub drops a job that finds no runner within about 15 minutes, as often happens to macOS
+# jobs. This runs it again. It covers the runs of every branch and tag, though GitHub reads a
+# `workflow_run` workflow only from the default branch.
+name: Retry dropped jobs
+on:
+  workflow_run:
+    workflows: [CI, Release]
+    types: [completed]
+permissions: {}
+jobs:
+
+  # A dropped job is `cancelled`, but its run is a `failure`. A run that somebody cancelled is
+  # `cancelled` too, and stays that way.
+  retry:
+    name: retry
+    if: >-
+      github.event.workflow_run.conclusion == 'failure'
+      && github.event.workflow_run.run_attempt < 10
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Re-run the dropped jobs, unless another job failed or there's a newer run
+        env:
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+          WORKFLOW: ${{ github.event.workflow_run.workflow_id }}
+        run: |
+          only_dropped="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN}/jobs?per_page=100" --jq '
+            [.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")]
+            | length > 0 and all(.conclusion == "cancelled" and .steps == [])
+          ')"
+          newest="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW}/runs" \
+            -f branch="${BRANCH}" -F per_page=1 --jq '.workflow_runs[0].id')"
+          echo "Only dropped jobs are left: ${only_dropped}. The newest run there: ${newest}"
+          if [[ "${only_dropped}" == true && "${newest}" == "${RUN}" ]]; then
+            gh run rerun "${RUN}" --failed --repo "${GITHUB_REPOSITORY}"
+          fi

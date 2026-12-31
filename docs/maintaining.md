@@ -97,6 +97,6 @@ Console sessions and scripts aren't checked. Run them, and paste what they print
 
 ## Publishing
 
-Every push to `v1` or `main` publishes the site, by replacing the `gh-pages`
+Every push to `main` publishes the site, by replacing the `gh-pages`
 branch (see [`docs.yml`](../.github/workflows/docs.yml)). GitHub Pages serves that
 branch at <https://kroeplex.github.io/botwatch/>.

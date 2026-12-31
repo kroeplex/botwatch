@@ -9,6 +9,40 @@
 
 ## [Unreleased]
 
+### What's new
+
+#### One binary, and a wait that looks after itself
+
+botwatch is now written in Rust and [installs as a single file](docs/guide/install.md), with
+no Python. [`botwatch wait`](docs/cli.md#wait) takes the place of the loop that each agent
+needed around 0.x. It goes on until there's something to read, keeps to one wait per agent,
+and picks up changes to the config, and new versions, by itself.
+
+Coming from 0.x, you may also want to [follow a Slack channel's
+threads](docs/config.md#follow_threads) with one source, and to read the [user
+guide](https://kroeplex.github.io/botwatch/). The notes of each beta, below, have the rest.
+
+#### Upgrades that don't break your setup
+
+Until 2.0, each release keeps reading your config and state file, and keeps its commands, exit
+statuses and events. [What that covers](docs/guide/install.md#upgrade).
+
+### Deployment notes
+
+#### Coming from 0.x
+
+[Move your setup to 1.0](docs/guide/install.md#coming-from-0x): the state file is converted by
+itself, but the config may need [a few edits](#1-0-0-beta-1). Where those rewrite a pattern that
+says "doesn't start with", use [`unless`](#1-0-0-beta-5) instead.
+
+There's no Python package any more, so a `pip install` of this repository fails. To stay on 0.x,
+pin the tag `0.16.0`. A program that imported `botwatch.slack.doorbells` can follow [the doorbell
+contract](docs/doorbell.md) instead.
+
+#### If you follow the `v1` branch
+
+Development is on `main` now, and `v1` gets no more commits.
+
 ## <span id="1-0-0-beta-10" /> [1.0.0-beta.10](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.9...1.0.0-beta.10) - 2026-12-31
 
 ### Changes
