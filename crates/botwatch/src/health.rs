@@ -401,6 +401,12 @@ impl Health {
         }
     }
 
+    /// Takes in that a read of the source has succeeded, and has left part of it unread, so that
+    /// there's no telling yet whether all of it works. The read before is no longer its last.
+    pub fn take_reached(&mut self) {
+        self.passed_over = None;
+    }
+
     /// Takes in that the source works.
     pub fn take_up(&mut self) {
         *self = Self::of(self.failure.mended(), self.start_after.take());
@@ -561,6 +567,8 @@ mod tests {
     const KEY: &str = "test:alerts";
 
     const OTHER: &str = "test:deploys";
+
+    const SECOND: Duration = Duration::from_secs(1);
 
     const MINUTE: Duration = Duration::from_secs(60);
 
@@ -1046,6 +1054,86 @@ mod tests {
             assert!(again.failures().contains(&news), "{again:?}");
             assert!(!after.concat().contains(&true), "{after:?}");
         }
+    }
+
+    /// The source has been down for longer than an outage takes to be news, and fails once more
+    /// as the run starts, while the machine looks offline. Then the third source answers.
+    #[tokio::test(start_paused = true)]
+    async fn run_tells_of_a_read_that_failed_offline_only_within_the_minute_and_if_it_connected() {
+        const THIRD: &str = "test:releases";
+
+        let command = Reading {
+            poll_interval: 24 * HOUR,
+            read_time: Duration::from_millis(100),
+            ..Reading::default()
+        };
+        let service = Reading {
+            uses_network: true,
+            ..command
+        };
+
+        // The third source is read every 41 seconds or so while it's down.
+        for (seldom, condition, mended_after, is_told) in [
+            (command, down(), 20 * SECOND, true),
+            (command, down(), MINUTE, false),
+            (service, unreachable(), 20 * SECOND, false),
+        ] {
+            let answering = polled_every(10 * SECOND);
+            let mut world = World::reading(&[(KEY, seldom), (OTHER, SERVICE), (THIRD, answering)]);
+            world.set(OTHER, unreachable());
+            run_until_woken(&mut world, waiting(20 * MINUTE)).await;
+            world.run(waiting(MINUTE)).await;
+            world.set(KEY, condition.clone());
+
+            for _ in 0..2 {
+                let left = world.run(waiting(16 * MINUTE)).await;
+                assert!(!wakes(&left).contains(&true), "{condition:?}: {left:?}");
+            }
+
+            world.set(THIRD, unreachable());
+            world.run(waiting(MINUTE)).await;
+            world.set_after(THIRD, mended_after, Condition::Works);
+
+            let left = world.run(waiting(10 * MINUTE)).await;
+
+            assert_eq!(
+                wakes(&left).contains(&true),
+                is_told,
+                "{condition:?}, {mended_after:?}: {left:?}"
+            );
+        }
+    }
+
+    /// The login works again within the minute, and that read, which leaves part of the source
+    /// unread, is what shows that the machine is online.
+    #[tokio::test(start_paused = true)]
+    async fn run_tells_of_no_outage_that_the_sources_own_next_read_has_ended() {
+        // So that the machine looks offline by the time that the source fails.
+        let quick = Reading {
+            read_time: SECOND,
+            ..SERVICE
+        };
+        let mut world = World::reading(&[(KEY, polled_every(HOUR)), (OTHER, quick)]);
+        world.run(waiting(MINUTE)).await;
+        world.set(KEY, tokenless());
+
+        for _ in 0..2 {
+            world.run(waiting(16 * MINUTE)).await;
+        }
+
+        world.set(OTHER, unreachable());
+        world.run(waiting(MINUTE)).await;
+        let mut later = World::reading(&[(KEY, polled_every(10 * SECOND)), (OTHER, quick)]);
+        later.runner = world.runner;
+        later.set(OTHER, unreachable());
+        later.set(KEY, tokenless());
+        later.set_after(KEY, 40 * SECOND, Condition::PartUnread);
+
+        let left = later.run(waiting(10 * MINUTE)).await;
+
+        let failure = &later.state().failures[KEY];
+        assert!(failure.told.is_none(), "{failure:?}");
+        assert!(!wakes(&left).contains(&true), "{left:?}");
     }
 
     /// The command that prints its token fails for 11 hours. Then it works, but the service

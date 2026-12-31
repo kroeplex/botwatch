@@ -675,6 +675,15 @@ impl<'wait> Ledger<'wait> {
         }
     }
 
+    /// Takes in that a read of the source `key` has succeeded, and has left part of it unread.
+    fn take_reached(&mut self, key: &str) {
+        self.network.note(key, Reach::Reached, Instant::now());
+
+        if let Some(health) = self.health.get_mut(key) {
+            health.take_reached();
+        }
+    }
+
     /// Takes in that the source `key` works. If the state file has it as broken, it's saved at
     /// once, so that the source's next failure is news to the next run too.
     fn take_up(&mut self, key: &str) {
@@ -1015,7 +1024,7 @@ fn take(
             vec![(key, source)]
         }
         Ok(Ok(Step::Reached)) => {
-            ledger.network.note(&key, Reach::Reached, Instant::now());
+            ledger.take_reached(&key);
 
             vec![(key, source)]
         }
