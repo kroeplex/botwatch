@@ -69,7 +69,6 @@ pub enum Owed {
 /// What the state file keeps of a source's failures: that it's broken, until it works again,
 /// and when it last woke the caller, for [`WAKE_EVERY`].
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Failure {
     /// What the caller has been told of it, if anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]

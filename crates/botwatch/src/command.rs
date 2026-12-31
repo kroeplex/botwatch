@@ -716,7 +716,6 @@ pub fn output_digest(output: &str) -> String {
 /// How far a command source has got: for a text poll, a digest of the last output; for a
 /// `json` poll, its ids; for a stream, its cursor.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct CommandState {
     /// A digest of the command, as it ran when this state was saved; `None` in a start
     /// state.

@@ -558,20 +558,21 @@ fn check_exits_2_for_what_a_wait_would() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
-fn check_exits_2_for_a_place_that_it_cant_read() {
+fn check_reads_each_place_that_the_config_goes_by() {
     Harness::test(|harness| {
         configure(harness, config::AWAKE);
         let file = harness.file_key("log.jsonl");
         let thread = "slack:C0123456789/1785600000.000200";
-        let later = |key: &str, kind: &str| {
-            format!(
-                "version: 1\nsources:\n  {key}: {{type: {kind}, added_later: 1}}\ngeneration: 1f2e3d4c5b6a7988\n"
-            )
+        let place = |key: &str, fields: &str| {
+            format!("version: 1\nsources:\n  {key}: {{{fields}}}\ngeneration: 1f2e3d4c5b6a7988\n")
         };
 
-        harness.write(STATE, &later(&file, "file"));
+        // As a later version may have left it.
+        harness.write(STATE, &place(&file, "type: file, added_later: 1"));
+        let later = check(harness, &[]);
+        harness.write(STATE, &place(&file, "type: file, offset: far"));
         let own = check(harness, &[]);
-        harness.write(STATE, &later(thread, "slack"));
+        harness.write(STATE, &place(thread, "type: slack, after: long ago"));
         let unused = check(harness, &[]);
         harness.set_env("SLACK_TOKEN", "xoxb-invented");
         harness.write(
@@ -580,11 +581,13 @@ fn check_exits_2_for_a_place_that_it_cant_read() {
         );
         let followed = check(harness, &[]);
 
-        for (refused, key) in [(own, file.as_str()), (followed, thread)] {
+        later.assert_code(0);
+
+        for (refused, key, value) in [(own, file.as_str(), "far"), (followed, thread, "long ago")] {
             refused.assert_code(2);
             assert_eq!(refused.stdout, "");
             assert!(refused.stderr.contains(key), "{}", refused.stderr);
-            assert!(refused.stderr.contains("added_later"), "{}", refused.stderr);
+            assert!(refused.stderr.contains(value), "{}", refused.stderr);
         }
 
         // Nothing in this config goes by it.

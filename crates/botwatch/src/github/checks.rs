@@ -34,7 +34,6 @@ const ACTIONS: &str = "github-actions";
 /// The latest start and the latest finish among the failed runs of a GitHub Actions job. A run
 /// that's copied into another attempt of its workflow keeps both, but not its ID.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct JobTimes {
     pub started_at: Time,
     pub finished_at: Time,

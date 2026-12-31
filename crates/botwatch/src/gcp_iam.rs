@@ -101,7 +101,6 @@ fn deserialize_member<'de, D: Deserializer<'de>>(
 /// What limits when a binding applies. Its `expression` is what it is: a retitle alone isn't
 /// a change.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Condition {
     pub title: String,
 
@@ -115,7 +114,6 @@ type Triple<'binding> = (&'binding str, &'binding str, Option<&'binding str>);
 /// One principal's grant of one role, under one condition, if any: one of a policy's
 /// triples, (role, member, condition expression).
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Binding {
     pub role: String,
     pub member: String,
@@ -192,7 +190,6 @@ pub fn select_bindings(bindings: &[Binding], member: Option<&str>) -> Vec<Bindin
 /// What a `gcp_iam` source has last reported or baselined: its resource's bindings, or with a
 /// member only that principal's, and how many of its polls have found a change.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct IamState {
     /// One per triple, with its condition's title, sorted by role and member.
     #[serde(default)]
@@ -408,6 +405,46 @@ impl Poller for IamPoller {
     }
 }
 
+/// A [`Condition`] as a config gives it, where a field that isn't known is a mistake.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GivenCondition {
+    title: String,
+    expression: String,
+}
+
+/// A [`Binding`] as a config gives it, likewise.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GivenBinding {
+    role: String,
+    member: String,
+
+    #[serde(default)]
+    condition: Option<GivenCondition>,
+}
+
+impl From<GivenBinding> for Binding {
+    fn from(given: GivenBinding) -> Self {
+        Self {
+            role: given.role,
+            member: given.member,
+            condition: given.condition.map(|condition| Condition {
+                title: condition.title,
+                expression: condition.expression,
+            }),
+        }
+    }
+}
+
+fn deserialize_given_bindings<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<Binding>>, D::Error> {
+    let given: Option<Vec<GivenBinding>> = Option::deserialize(deserializer)?;
+
+    Ok(given.map(|bindings| bindings.into_iter().map(Binding::from).collect()))
+}
+
 /// Settings for every `gcp_iam` source that doesn't set its own.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -445,7 +482,11 @@ pub struct GcpIamConfig {
 
     /// The bindings the caller already knows of, which it starts from while it has no saved
     /// state, so that its first poll reports the rest; `[]` reports every binding then.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_given_bindings",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub start_after: Option<Vec<Binding>>,
 }
 
@@ -1015,6 +1056,10 @@ mod tests {
         assert!(junk(
             serde_json::json!({"resource": "projects/my-project", "member": "user: alice"})
         ));
+        assert!(junk(serde_json::json!({
+            "resource": "projects/my-project",
+            "start_after": [{"role": "roles/viewer", "member": "allUsers", "titel": "a"}],
+        })));
         assert_eq!(
             config(serde_json::json!({}))
                 .resolve(&defaults)

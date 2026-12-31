@@ -116,7 +116,6 @@ const MAX_ANCESTORS: usize = 64;
 
 /// A process, told from a later one with its PID by when it started.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Process {
     pub pid: i32,
 

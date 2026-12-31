@@ -459,7 +459,6 @@ async fn list_range(repo: &Repo, cursor: &Sha, new: &Sha) -> Result<Range, GitEr
 
 /// How far a git source has got: the commit it last reported.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct GitState {
     /// The commit last reported, or that the source started from; `None` until the ref is
     /// first seen.

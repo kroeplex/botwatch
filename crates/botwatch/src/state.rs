@@ -74,7 +74,6 @@ fn is_false(value: &bool) -> bool {
 
 /// An event written and not yet acknowledged.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Buffered {
     /// Its place in print order, unique within its state file.
     pub seq: u64,
@@ -91,7 +90,6 @@ pub struct Buffered {
 
 /// What a wait that ended with something to read printed, for the owner's next to acknowledge.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Waited {
     /// The last `seq` it printed.
     pub seq: u64,
@@ -102,8 +100,10 @@ pub struct Waited {
 
 /// What a run hands the next: each configured source's latest state, when each was last
 /// active, which are broken, and every event written and not yet acknowledged.
+///
+/// A field it doesn't know, here or in anything it holds, is a later version's, and is
+/// ignored. A version that adds one whose loss could cost an event raises [`VERSION`].
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct StateFile {
     /// Each source's state, by key, tagged with its `type`.
     #[serde(default)]
@@ -940,6 +940,51 @@ generation: 1234567812345e67
         let later = StateFile::parse("version: 2\nsources: {}\n");
 
         assert!(matches!(later, Err(ParseError::Version(version)) if version == 2));
+    }
+
+    /// So that going back to this version works, whatever a later one has added.
+    #[test]
+    fn parse_ignores_what_a_later_version_has_added() {
+        let known = serde_json::json!({
+            "version": 1,
+            "sources": {},
+            "active": {"file:/home/me/a.jsonl": {"at": "2026-08-01T16:00:00.123Z"}},
+            "failures": {"file:/home/me/a.jsonl": {"unconnected": true}},
+            "buffer": [{"seq": 41, "source": "file:/home/me/a.jsonl", "event": {"type": "a"}}],
+            "next_seq": 42,
+            "waited": {"seq": 41, "owner": {"pid": 7, "started": "then", "name": "agent"}},
+            "generation": "0a1b2c3d4e5f6071",
+        });
+
+        let mut later = known.clone();
+        for place in [
+            "",
+            "/active/file:~1home~1me~1a.jsonl",
+            "/failures/file:~1home~1me~1a.jsonl",
+            "/buffer/0",
+            "/waited",
+            "/waited/owner",
+        ] {
+            later.pointer_mut(place).unwrap()["added_later"] = serde_json::json!({"n": 1});
+        }
+
+        assert_eq!(
+            StateFile::parse(&later.to_string()).unwrap(),
+            StateFile::parse(&known.to_string()).unwrap()
+        );
+    }
+
+    /// Without a `version`, it could be anything, and a run would replace it.
+    #[test]
+    fn parse_refuses_a_file_that_isnt_a_state_file() {
+        for text in ["name: my-project\n", "sources: {}\nname: my-project\n"] {
+            let read = StateFile::parse(text);
+
+            assert!(
+                matches!(read, Err(ParseError::Migration(_))),
+                "{text:?}: {read:?}"
+            );
+        }
     }
 
     #[test]

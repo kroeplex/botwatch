@@ -359,7 +359,6 @@ mod tests {
     use serde::Deserialize;
 
     #[derive(Debug, Deserialize, PartialEq, Serialize)]
-    #[serde(deny_unknown_fields)]
     struct Position {
         offset: u64,
     }

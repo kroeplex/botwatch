@@ -198,7 +198,6 @@ pub struct PubsubConfig {
 /// How far a Pub/Sub source has got. The subscription is its cursor, so this holds only when
 /// it started, what it's holding back, and what it has reported lately.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct PubsubState {
     /// When it started, by Pub/Sub's clock; messages published before then are dropped.
     pub started: Time,
