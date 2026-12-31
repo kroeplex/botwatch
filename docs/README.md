@@ -83,7 +83,7 @@ telemetry, and [installs](guide/install.md) as a single binary.
   [many agents at once](guide/many-agents.md).
 - **Fix something:** [troubleshooting](guide/troubleshooting.md).
 
-This guide describes the latest version. The
+This guide describes the latest release. The
 [changelog](https://github.com/kroeplex/botwatch/blob/HEAD/CHANGELOG.md) has each
 release. botwatch is open source under the [Apache License
 2.0](https://github.com/kroeplex/botwatch/blob/HEAD/LICENSE), and comes from

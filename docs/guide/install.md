@@ -134,13 +134,26 @@ Then install the new release over the old one, the same way you installed it. Yo
 and state file stay as they are.
 
 Until 2.0, an upgrade won't break your setup. Each 1.x release reads the config and state
-file of the ones before it, and keeps their commands, options, exit statuses, and events
-with their fields. It can add to all of these, so have your scripts ignore an event or a field
-that they don't know.
+file of the ones before it, and keeps:
+
+- the [commands](../cli.md), with their options and exit statuses;
+- the [records and events](../events.md) that they print, and the fields of `show --json`;
+- the [environment variables](../cli.md#environment), those that a
+  [stream's command](../config.md#command) gets too;
+- the [doorbell contract](../doorbell.md).
+
+A release can add to any of these. So have your scripts ignore an event, a field or a value
+that they don't know, and take an exit status that they don't know for an error.
+
+What can change at any time is what's meant for people to read: messages on stderr, and
+`show` without `--json`. So can what the state file holds, which `show --json` has as
+`state`, the [test settings](../cli.md#test-settings), and the Rust crates.
 
 If a release gives you trouble, [go back](../cli.md#a-new-version) to the one before in the same
-way. The state file can stay as it is. A setting that's new in the later one has to go from
-your config.
+way, and take any setting that's new in the later one out of your config. The state file can
+almost always stay as it is. The exception is a release that saves something there without
+which you'd lose events: the one before then refuses the file. That release's deployment
+notes say so.
 
 You don't have to stop your agents. A wait that's running [moves to the new
 version](../cli.md#a-new-version) by itself, without waking its agent. That takes up to one

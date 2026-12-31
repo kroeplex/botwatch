@@ -29,7 +29,7 @@ jobs:
   # Pages serves that branch, and any other static host could.
   publish:
     name: publish docs
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/latest'
     needs: build
     runs-on: ubuntu-24.04
     permissions:

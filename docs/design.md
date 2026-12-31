@@ -341,7 +341,8 @@ a source's own update moves its saved state.
   can go back to an earlier version, which costs only what the field was for. A
   later version raises the file's `version`, in the files that need it, if it
   adds a field whose loss could cost an event, or if it leaves out a known field,
-  writes it in another way, or gives it a new value. A run refuses a `version`
+  writes it in another way, or gives it a new value. Its deployment notes say so,
+  since nobody can go back from it with the same file. A run refuses a `version`
   it doesn't know. A 0.x file has no `version`, and nothing adds to its format,
   so any unknown field at the top of one is refused: the file could be anything,
   and a run would replace it.

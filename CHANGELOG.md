@@ -25,8 +25,8 @@ guide](https://kroeplex.github.io/botwatch/). The notes of each prerelease, belo
 #### Upgrades that don't break your setup
 
 Until 2.0, each release keeps reading your config and state file, and keeps its commands, exit
-statuses and events. If one gives you trouble, you can go back to the one before without editing
-the state file. [What that covers](docs/guide/install.md#upgrade).
+statuses and events. If one gives you trouble, you can go back to the one before, almost always
+with the same state file. [What that covers](docs/guide/install.md#upgrade).
 
 ### Deployment notes
 
@@ -34,7 +34,15 @@ the state file. [What that covers](docs/guide/install.md#upgrade).
 
 [Move your setup to 1.0](docs/guide/install.md#coming-from-0x): the state file is converted by
 itself, but the config may need [a few edits](#1-0-0-beta-1). Where those rewrite a pattern that
-says "doesn't start with", use [`unless`](#1-0-0-beta-5) instead.
+says "doesn't start with", use [`unless`](#1-0-0-beta-5) instead. Three more things differ:
+
+- **An empty state file is an error.** Have your script leave it to botwatch to [create
+  the file](#1-0-0-rc-1).
+- **A source that breaks can wake your agent,** with a [`botwatch.source_failed`
+  record](#1-0-0-beta-5). 0.x waited for the run to end.
+- **A second file appears beside the state file** if you watch pull requests:
+  [`state.yaml.github.json`](#1-0-0-beta-7). It holds text from them, so keep it out of version
+  control.
 
 There's no Python package any more, so a `pip install` of this repository fails. To stay on 0.x,
 pin the tag `0.16.0`. A program that imported `botwatch.slack.doorbells` can follow [the doorbell

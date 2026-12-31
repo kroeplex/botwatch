@@ -97,6 +97,10 @@ Console sessions and scripts aren't checked. Run them, and paste what they print
 
 ## Publishing
 
-Every push to `main` publishes the site, by replacing the `gh-pages`
-branch (see [`docs.yml`](../.github/workflows/docs.yml)). GitHub Pages serves that
-branch at <https://kroeplex.github.io/botwatch/>.
+The site describes the latest full release, so a change to these pages goes live with the
+next one. `scripts/release` moves the `latest` branch to each full release, and names it in
+the [install guide](guide/install.md)'s commands. Pushing `latest` publishes the site, so do
+that once the release has its files.
+
+[`docs.yml`](../.github/workflows/docs.yml) replaces the `gh-pages` branch, which GitHub
+Pages serves at <https://kroeplex.github.io/botwatch/>.
