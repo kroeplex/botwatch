@@ -7,6 +7,7 @@ mod edit;
 mod defaults;
 mod show;
 mod run;
+mod program;
 mod wait;
 mod peek;
 

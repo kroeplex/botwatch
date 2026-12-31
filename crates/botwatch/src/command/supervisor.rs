@@ -36,12 +36,12 @@ const HELD: &str = "a supervised command holds its process until it's finished o
 
 /// A command's process group, sent SIGKILL when dropped, so that whatever is left of it, once
 /// the command has exited or been stopped, doesn't outlive it.
-struct Group(Option<i32>);
+pub struct Group(Option<i32>);
 
 impl Group {
     /// The group of `child`, started in a process group of its own, which makes it the
     /// group's leader, so that its PID is the group's.
-    fn of(child: &Child) -> Self {
+    pub fn of(child: &Child) -> Self {
         Self(child.id().and_then(|pid| i32::try_from(pid).ok()))
     }
 

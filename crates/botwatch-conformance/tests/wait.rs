@@ -2,7 +2,6 @@
 //! one at a time, a config that changes meanwhile, what `--ack last` acknowledges, its
 //! heartbeat, and its exit statuses.
 
-use std::process::Child;
 use std::process::Command;
 use std::time::Duration;
 
@@ -11,6 +10,7 @@ use botwatch_conformance::harness::CONFIG;
 use botwatch_conformance::harness::Harness;
 use botwatch_conformance::harness::STATE;
 use botwatch_conformance::process;
+use botwatch_conformance::process::Agent;
 use botwatch_conformance::process::Finished;
 use botwatch_conformance::process::Running;
 use botwatch_conformance::record::Record;
@@ -26,37 +26,6 @@ const ENDS_WITHIN: Duration = Duration::from_secs(10);
 /// How long it takes for a change to the config to count, if it only adds something, with some
 /// to spare.
 const SETTLED_FOR: Duration = Duration::from_secs(4);
-
-/// A stand-in for an agent, of which a test needs only that it's a process: one that sleeps,
-/// until the test ends.
-struct Agent(Child);
-
-impl Agent {
-    fn start() -> Self {
-        let child = Command::new("sleep").arg("120").spawn();
-
-        Self(child.expect("starting a stand-in for an agent"))
-    }
-
-    /// Its PID, as `--owner` takes it.
-    fn pid(&self) -> String {
-        self.0.id().to_string()
-    }
-
-    /// Ends it, as an agent's session ends.
-    fn end(&mut self) {
-        self.0.kill().expect("ending the agent");
-        self.0.wait().expect("reaping the agent");
-    }
-}
-
-impl Drop for Agent {
-    fn drop(&mut self) {
-        // It's gone already, if the test ended it.
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
 
 /// Configures a file source on `log.jsonl`, which is empty, each round waiting up to
 /// `quiet_timeout`.

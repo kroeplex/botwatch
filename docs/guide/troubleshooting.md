@@ -304,6 +304,25 @@ If each wait ends that way, the message names something else than your agent, su
 helper that starts each command and then exits. Name the agent with
 [`--owner`](../cli.md#the-owner).
 
+## A wait that doesn't move to a new version
+
+`not moving to the new version at /home/me/.local/bin/botwatch, which can't take over: …`
+
+A wait [tries a new version](../cli.md#a-new-version) before it goes on as that one, and this
+one failed. The rest of the message says why. If that's your config, fix it, and the wait moves
+after its next run. `unexpected argument '--check'` means that the program there is an older
+version, from before waits could move.
+
+The wait goes on with the version it has, so no events are lost meanwhile. To see what the new
+one says, run it yourself, with the wait's own config and state file:
+
+```bash
+botwatch wait --config watch.yaml --state state.yaml --check
+```
+
+If there's no message and the wait still doesn't move, it was started by a path that still leads
+to the old version.
+
 ## Exit status 143, and no message
 
 A plain run took over the state file, or something else ended this one with
