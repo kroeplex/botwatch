@@ -222,7 +222,10 @@ fn state_file_thats_empty_or_cut_short_ends_the_run_with_an_error() {
         harness.watch(&[]).assert_code(0);
         let state = std::fs::read_to_string(harness.path(STATE)).expect("reading the state file");
 
-        for left in ["", &state[..state.len() / 2]] {
+        let (without_generation, _generation) =
+            state.split_once("generation:").expect("a generation");
+
+        for left in ["", without_generation] {
             harness.write(STATE, left);
 
             let finished = harness.watch(&[]);

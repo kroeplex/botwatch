@@ -39,7 +39,8 @@ const LOCK_POLL: Duration = Duration::from_millis(20);
 /// How much of the sidecar a run reads for its holder.
 const SIDECAR_READ: usize = 2048;
 
-/// How many random bytes a generation has.
+/// How many random bytes a generation has, each two characters in the file. Every 1.x has to
+/// write this many, last in the file, since the others refuse a file without them.
 const GENERATION_BYTES: usize = 8;
 
 /// How long a peek that finds the lock held with an empty sidecar reads it again, since the
@@ -61,6 +62,11 @@ const LOCK_SUFFIX: &str = ".lock";
 /// The `version` of the format a state file 1.0 writes is in, written first. A file 0.x wrote
 /// has none.
 const VERSION: u64 = 1;
+
+/// Whether `generation` is all there, so that the file it ends hasn't been cut short.
+fn is_whole(generation: &str) -> bool {
+    generation.len() == 2 * GENERATION_BYTES
+}
 
 fn is_false(value: &bool) -> bool {
     !value
@@ -226,12 +232,25 @@ impl StateFile {
         let state: Self =
             serde_json::from_value(Value::Object(document)).map_err(YamlError::from)?;
 
-        let is_whole = state
+        state
             .generation
-            .as_ref()
-            .is_some_and(|generation| generation.len() == 2 * GENERATION_BYTES);
+            .as_deref()
+            .is_some_and(is_whole)
+            .then_some(state)
+            .ok_or(ParseError::Incomplete)
+    }
 
-        is_whole.then_some(state).ok_or(ParseError::Incomplete)
+    /// The state a 0.x file holds. Only from 0.9 on has it a generation, so one without can be
+    /// whole.
+    fn of_legacy(text: &str) -> Result<Self, ParseError> {
+        let state = migration::read(text)?;
+
+        state
+            .generation
+            .as_deref()
+            .is_none_or(is_whole)
+            .then_some(state)
+            .ok_or(ParseError::Incomplete)
     }
 
     /// The state a state file's YAML holds, and which botwatch wrote it: 1.0, under its
@@ -242,7 +261,7 @@ impl StateFile {
 
         let read = match document.remove("version") {
             Some(version) => (Self::of_document(version, document)?, Origin::Current),
-            None => (migration::read(text)?, Origin::Legacy),
+            None => (Self::of_legacy(text)?, Origin::Legacy),
         };
 
         Ok(read)
@@ -988,6 +1007,15 @@ generation: 1234567812345e67
 
         assert!(StateFile::parse(whole).is_ok());
         assert_eq!(read, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn parse_reads_a_0x_file_without_a_generation_but_none_cut_short_within_it() {
+        let (without_generation, _generation) = ZERO_X_STATE.split_once("generation:").unwrap();
+        let cut = ZERO_X_STATE.trim_end().strip_suffix("67").unwrap();
+
+        assert!(StateFile::parse(without_generation).is_ok());
+        assert!(matches!(StateFile::parse(cut), Err(ParseError::Incomplete)));
     }
 
     #[test]
