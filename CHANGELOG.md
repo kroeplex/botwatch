@@ -9,6 +9,13 @@
 
 ## [Unreleased]
 
+## <span id="1-0-0-beta-10" /> [1.0.0-beta.10](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.9...1.0.0-beta.10) - 2026-12-31
+
+### Changes
+
+* Install 1.0.0-beta.9 in the guide ([#131](https://github.com/kroeplex/botwatch/pull/131))
+* Have a running wait move to a new version by itself ([#132](https://github.com/kroeplex/botwatch/pull/132))
+
 ### What's new
 
 #### Waits that move to a new version by themselves
