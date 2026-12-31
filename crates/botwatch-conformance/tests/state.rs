@@ -130,6 +130,44 @@ fn state_lets_the_next_run_resume_where_the_last_left_off() {
     });
 }
 
+/// As when somebody goes back to this version from a later one, which has added to the file.
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn run_goes_on_from_a_state_file_with_fields_it_doesnt_know() {
+    Harness::test(|harness| {
+        let log = harness.write("log.jsonl", &transcript::turns(1..=2));
+        let source = config::file_from_start(&log);
+        let key = harness.file_key("log.jsonl");
+
+        harness.configure(&config::watching(&[source], config::AWAKE));
+        let first = harness.watch(&[]).records();
+        let acknowledged = first[0].seq().to_string();
+
+        let mut state = harness.state();
+        state["added_later"] = serde_json::json!({"n": 1});
+        state["sources"][&key]["added_later"] = serde_json::json!(1);
+        state["active"][&key]["added_later"] = serde_json::json!(1);
+        state["buffer"][1]["added_later"] = serde_json::json!(1);
+        harness.replace_state(&state);
+        harness.append("log.jsonl", &transcript::turn(3));
+
+        let finished = harness.watch(&["--ack", &acknowledged]);
+
+        finished.assert_code(0);
+        assert_eq!(
+            replays_wakes_and_ids(&finished.records()),
+            [
+                (true, true, first[1].event["id"].clone()),
+                (
+                    false,
+                    true,
+                    serde_json::json!(format!("0:{}", transcript::END))
+                ),
+            ]
+        );
+    });
+}
+
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn run_without_a_state_file_starts_afresh_and_replays_nothing() {
@@ -210,6 +248,37 @@ fn run_exits_2_on_a_state_file_in_a_directory_it_cannot_write() {
         } else {
             finished.assert_code(2);
             assert_eq!(finished.records(), []);
+        }
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn state_file_thats_empty_or_cut_short_ends_the_run_with_an_error() {
+    Harness::test(|harness| {
+        configure_an_empty_log(harness, config::ASLEEP);
+        harness.watch(&[]).assert_code(0);
+        let state = std::fs::read_to_string(harness.path(STATE)).expect("reading the state file");
+
+        let (without_generation, _generation) =
+            state.split_once("generation:").expect("a generation");
+
+        for left in ["", without_generation] {
+            harness.write(STATE, left);
+
+            let finished = harness.watch(&[]);
+
+            finished.assert_code(2);
+            assert_eq!(finished.records(), []);
+            assert!(
+                finished.stderr.contains("bad state file"),
+                "{}",
+                finished.stderr
+            );
+            assert_eq!(
+                std::fs::read_to_string(harness.path(STATE)).ok().as_deref(),
+                Some(left)
+            );
         }
     });
 }

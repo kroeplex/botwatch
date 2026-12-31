@@ -35,6 +35,7 @@ use crate::command::supervisor::Process;
 use crate::command::supervisor::Supervised;
 use crate::command::supervisor::Supervisor;
 use crate::config::ConfigError;
+use crate::delay::Delay;
 use crate::delay::Held;
 use crate::driver::DOWN_AFTER;
 use crate::driver::Driver;
@@ -715,7 +716,6 @@ pub fn output_digest(output: &str) -> String {
 /// How far a command source has got: for a text poll, a digest of the last output; for a
 /// `json` poll, its ids; for a stream, its cursor.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct CommandState {
     /// A digest of the command, as it ran when this state was saved; `None` in a start
     /// state.
@@ -1357,6 +1357,10 @@ const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// How often, at most, a stream saves its cursor past records that don't match.
 const CURSOR_CHECKPOINT: Duration = Duration::from_secs(60);
 
+/// How long a stream whose delay is up waits, from the first record it holds, for the rest, or
+/// its delay if that's shorter. A command prints what an earlier run held again bit by bit.
+const REST_WAIT: Duration = Duration::from_secs(1);
+
 /// How much a stream reads from its command at once.
 const READ_SIZE: usize = 1 << 16;
 
@@ -1480,6 +1484,9 @@ struct StreamSource {
     /// The records read and not yet delivered, held under the delay.
     held: Vec<CommandEvent>,
 
+    /// When the first record in `held` was read, if it has any.
+    held_from: Option<tokio::time::Instant>,
+
     /// The id of the last record read, matched or not.
     read_cursor: Option<String>,
 
@@ -1510,6 +1517,7 @@ impl StreamSource {
             is_done: false,
             running: None,
             held: Vec::new(),
+            held_from: None,
             failures: 0,
             followed_from: None,
             ready: None,
@@ -1536,6 +1544,7 @@ impl StreamSource {
                 Ok((id, _record)) if is_first && running.cursor.as_ref() == Some(&id) => {}
                 Ok((id, record)) => {
                     if let Some(record) = record {
+                        self.held_from.get_or_insert_with(tokio::time::Instant::now);
                         self.held.push(CommandEvent::Record {
                             id: id.clone(),
                             time: now,
@@ -1555,16 +1564,34 @@ impl StreamSource {
         has_records
     }
 
-    /// The update that reports what's held, with the cursor past it.
+    /// The update that reports what's held, with the cursor past it. If nothing is, it only
+    /// moves the cursor, and the deadline stays, for what the command has yet to print again.
     fn report(&mut self) -> Update<CommandState, CommandEvent> {
+        let events = std::mem::take(&mut self.held);
+        let held_since = self.saved.held_since.filter(|_since| events.is_empty());
+        self.held_from = None;
+
         Update {
-            events: std::mem::take(&mut self.held),
+            events,
             state: CommandState {
                 cursor: self.read_cursor.clone(),
-                held_since: None,
+                held_since,
                 ..self.saved.clone()
             },
         }
+    }
+
+    /// Since when the records in `held` have been, by this run or an earlier one, if it has
+    /// any. The command may have yet to print again what an earlier start read.
+    fn held_since(&self) -> Option<Time> {
+        self.saved.held_since.filter(|_since| !self.held.is_empty())
+    }
+
+    /// When the rest of what's held should have come, if anything is held.
+    fn rest_due(&self) -> Option<tokio::time::Instant> {
+        let Delay(delay) = self.pacing.delay;
+
+        self.held_from.map(|from| from + REST_WAIT.min(delay))
     }
 
     /// What to deliver now, if anything: the report, once due or without a delay; the
@@ -1572,10 +1599,14 @@ impl StreamSource {
     fn choose(&mut self, is_final: bool) -> Option<Update<CommandState, CommandEvent>> {
         let delay = self.pacing.delay;
         let now = Time::now();
-        let held_since = self.saved.held_since;
+        let held_since = self.held_since();
 
         if held_since.is_some() {
-            (is_final || delay.is_due(held_since, now)).then(|| self.report())
+            let has_rest = self
+                .rest_due()
+                .is_none_or(|due| due <= tokio::time::Instant::now());
+
+            (is_final || (has_rest && delay.is_due(held_since, now))).then(|| self.report())
         } else if !self.held.is_empty() && delay.is_on() && !is_final {
             Some(Update::checkpoint(
                 self.saved.clone().with_held_since(Some(now)),
@@ -1601,13 +1632,14 @@ impl StreamSource {
 
     /// When the held records fall due, if any are held.
     fn due(&self) -> Option<tokio::time::Instant> {
-        let held_since = self.saved.held_since?;
+        let held_since = self.held_since()?;
         let wait = self
             .pacing
             .delay
             .wait(Some(held_since), MAX_BACKOFF, Time::now());
 
-        Some(tokio::time::Instant::now() + wait)
+        self.rest_due()
+            .max(Some(tokio::time::Instant::now() + wait))
     }
 
     /// Whether the run is owed word that the command has just worked, which it's then given.
@@ -1686,6 +1718,7 @@ impl StreamSource {
         }
 
         self.held.clear();
+        self.held_from = None;
         self.read_cursor = self.saved.cursor.clone();
 
         let running = start_stream(
@@ -2303,6 +2336,90 @@ mod tests {
         assert_eq!(read.events.len(), 1);
         assert_eq!(read.events[0]["id"], "b");
         assert_eq!(read.state["cursor"], "b");
+    }
+
+    /// The run before held the records, and their deadline passed before this one started. The
+    /// command prints them again one by one, a moment after it starts.
+    #[tokio::test]
+    async fn watch_reports_all_that_a_stream_held_once_its_deadline_has_passed() {
+        let config = config(
+            r#"{name: log, mode: stream, delay: 1h, argv: [sh, -c, 'for id in a b c; do sleep 0.1; echo "{\"id\": \"$id\"}"; done; sleep 30']}"#,
+        );
+        let watch = |stored: Option<&Value>| {
+            config
+                .watch(
+                    stored,
+                    Policy::Run {
+                        has_state_file: true,
+                    },
+                    &std::env::temp_dir(),
+                    &Supervisor::default(),
+                )
+                .unwrap()
+        };
+        let Step::Update(mut earlier) = watch(None).next().await.unwrap() else {
+            panic!("not a checkpoint");
+        };
+        earlier.state["held_since"] = serde_json::to_value(fixed_time()).unwrap();
+        let mut source = watch(Some(&earlier.state));
+        source.next().await.unwrap();
+        source.saved();
+
+        let first = tokio::time::timeout(PROCESS_WAIT, source.next())
+            .await
+            .unwrap()
+            .unwrap();
+
+        let Step::Update(first) = first else {
+            panic!("not an update: {first:?}");
+        };
+        let ids: Vec<&Value> = first.events.iter().map(|event| &event["id"]).collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert_eq!(first.state["held_since"], Value::Null);
+    }
+
+    /// The command starts again while a record is held, and prints one that `include` doesn't
+    /// match before it. That's when it saves its cursor.
+    #[tokio::test]
+    async fn stream_keeps_its_deadline_as_it_saves_its_cursor_before_what_it_held() {
+        let config = config(
+            r#"{name: log, mode: stream, include: [{state: open}], argv: [sh, -c, 'echo "{\"id\": \"b\"}"; sleep 0.2; echo "{\"id\": \"c\", \"state\": \"open\"}"; sleep 30']}"#,
+        );
+        let pacing = Pacing {
+            poll_interval: DEFAULT_POLL_INTERVAL,
+            active: None,
+            delay: Delay(Duration::from_secs(1)),
+            once: false,
+        };
+        let held_since = Some(Time::now());
+        let start = CommandState {
+            cursor: Some("a".to_owned()),
+            held_since,
+            ..CommandState::default()
+        };
+        let mut source = StreamSource::new(spec(&config), pacing, start, &Supervisor::default());
+        source.next().await.unwrap();
+        source.checkpointed_at -= CURSOR_CHECKPOINT;
+
+        let mut updates = Vec::new();
+
+        for _ in 0..2 {
+            let step = tokio::time::timeout(PROCESS_WAIT, source.next())
+                .await
+                .unwrap()
+                .unwrap();
+
+            let Step::Update(update) = step else {
+                panic!("not an update: {step:?}");
+            };
+            updates.push(update);
+        }
+
+        assert_eq!(updates[0].events, []);
+        assert_eq!(updates[0].state.cursor.as_deref(), Some("b"));
+        assert_eq!(updates[0].state.held_since, held_since);
+        assert_eq!(updates[1].events.len(), 1);
+        assert_eq!(updates[1].state.held_since, None);
     }
 
     /// The steps, past its start, that a followed stream of `script` takes, up to `count`.

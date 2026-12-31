@@ -249,8 +249,8 @@ Each message starts with `botwatch:`, and those about the config with
 - `cannot write a state file in /home/me/agent`\
   The directory is missing, or botwatch can't write to it.
 - `bad state file state.yaml: …`\
-  It's damaged, unreadable, or from a newer botwatch. Restore a copy if you have one.
-  Deleting it has [a price](../cli.md#files).
+  It's empty, damaged, unreadable, or from a newer botwatch. Restore a copy if you have
+  one. Deleting it has [a price](../cli.md#files).
 - `state.yaml has changed since this run last read or wrote it: …`\
   Something edited, restored or synced the file during a run. Leave it to
   botwatch.
@@ -311,8 +311,9 @@ helper that starts each command and then exits. Name the agent with
 A wait [tries a new version](../cli.md#a-new-version) before it goes on as that one, and this
 one failed. The rest of the message says why. If that's your config, fix it, and the wait moves
 after its next run. `unexpected argument '--check'` means that the program there is an older
-version, from before waits could move. `reading its stored state: unknown field` means that it's
-an older one too, which can't read what a newer one has saved.
+version, from before waits could move. `its version is 2, which this botwatch doesn't read`
+means that it's an older one too, and could lose events if it went on from what a newer one has
+saved.
 
 The wait goes on with the version it has, so no events are lost meanwhile. To see what the new
 one says, run it yourself, with the wait's own config and state file:

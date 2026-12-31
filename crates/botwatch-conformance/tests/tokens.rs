@@ -719,6 +719,7 @@ fn a_command_that_fails_is_one_outage_of_a_slack_channel_and_the_threads_it_foll
         source["follow_threads"] = serde_json::json!({"quiet_after": "36500d"});
         harness.replace_state(&serde_json::json!({
             "version": 1,
+            "generation": "1f2e3d4c5b6a7988",
             "sources": {CONVERSATION_KEY: state, &thread_key: state},
         }));
         set_token(harness, "slack", TOKEN);

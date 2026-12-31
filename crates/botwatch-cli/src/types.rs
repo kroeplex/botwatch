@@ -265,3 +265,74 @@ impl Typed {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use botwatch::registry::Stored;
+
+    const CONFIG: &str = r#"{"sources": [
+        {"type": "slack", "conversation": "C0123456789"},
+        {"type": "github", "repo": "octo-org/octo-repo", "pull": 26},
+        {"type": "file", "path": "/var/log/app.jsonl"},
+        {"type": "git", "repo": "/home/me/src", "ref": "refs/heads/main"},
+        {"type": "pubsub", "subscription": "projects/p/subscriptions/s"},
+        {"type": "gcp_iam", "resource": "projects/my-project"},
+        {"type": "command", "name": "ci-status", "argv": ["gh", "run", "list"]}
+    ]}"#;
+
+    /// So that going back to this version works, whatever a later one has added to what a
+    /// source keeps.
+    #[test]
+    fn check_stored_ignores_what_a_later_version_has_added_to_a_sources_place() {
+        let registry = registry().unwrap();
+        let config = registry.parse(CONFIG, true).unwrap();
+
+        let stored: Stored = serde_json::from_value(serde_json::json!({
+            "slack": {"type": "slack", "after": "1785600000.000200", "added_later": 1},
+            "github": {
+                "type": "github",
+                "after": "2026-08-01T16:00:00.000Z",
+                "checks": {
+                    "head": "4d88fab44cdf154e2b1a0f6a3c9b7e5d1f2a3b4c",
+                    "conclusion": "failure",
+                    "failed": {"test": {
+                        "started_at": "2026-08-01T16:00:00.000Z",
+                        "finished_at": "2026-08-01T16:01:00.000Z",
+                        "added_later": 1,
+                    }},
+                    "added_later": 1,
+                },
+                "added_later": 1,
+            },
+            "file": {
+                "type": "file",
+                "offset": 1834,
+                "pending_rewind": {
+                    "reason": "replaced",
+                    "time": "2026-08-01T16:00:00.000Z",
+                    "added_later": 1,
+                },
+                "added_later": 1,
+            },
+            "git": {"type": "git", "moves": 1, "added_later": 1},
+            "pubsub": {"type": "pubsub", "started": "2026-08-01T16:00:00.000Z", "added_later": 1},
+            "gcp_iam": {
+                "type": "gcp_iam",
+                "bindings": [{
+                    "role": "roles/viewer",
+                    "member": "user:alice@example.com",
+                    "condition": {"title": "a", "expression": "true", "added_later": 1},
+                    "added_later": 1,
+                }],
+                "added_later": 1,
+            },
+            "command": {"type": "command", "changes": 2, "added_later": 1},
+        }))
+        .unwrap();
+
+        assert_eq!(stored.len(), SOURCE_TYPES.len());
+        registry.check_stored(&config, &stored).unwrap();
+    }
+}

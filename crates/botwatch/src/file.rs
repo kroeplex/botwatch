@@ -109,7 +109,6 @@ pub enum RewindReason {
 
 /// A rewind found and not yet reported.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct PendingRewind {
     pub reason: RewindReason,
 
@@ -120,7 +119,6 @@ pub struct PendingRewind {
 /// How far a file source has got: an offset in one file, and enough of that file to tell
 /// whether it has since been replaced or truncated.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct FileState {
     /// The byte after the last line reported or skipped. One inside a line, such as a
     /// `start_after`, moves to the next line.

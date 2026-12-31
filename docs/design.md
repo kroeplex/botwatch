@@ -327,12 +327,24 @@ a source's own update moves its saved state.
 - **What it writes.** Each save writes the whole state file atomically,
   through a temporary file and a rename: the source states, each source's
   activity, the failures of those that are broken, the buffer, `next_seq`,
-  and a fresh random `generation`. The
+  and a fresh random `generation`. That comes last, so a state file without a
+  whole one has been emptied or cut short since, and is refused. A file from 0.x
+  is refused only for part of one, since 0.x wrote none before 0.9. Only a
+  missing file is a new one. The
   directory's sync after the rename makes the save durable; the file's own
   sync before it only keeps the rename from landing without its data. On
   macOS, where a full sync (`F_FULLFSYNC`) flushes the drive's whole cache,
   the file's is a barrier (`F_BARRIERFSYNC`), so a save flushes the drive
   once; elsewhere, it syncs the file's data.
+- **What a later version may add.** A run ignores a field that it doesn't know,
+  at the top or in what a source keeps, and its next save drops it. So a user
+  can go back to an earlier version, which costs only what the field was for. A
+  later version raises the file's `version`, in the files that need it, if it
+  adds a field whose loss could cost an event, or if it leaves out a known field,
+  writes it in another way, or gives it a new value. A run refuses a `version`
+  it doesn't know. A 0.x file has no `version`, and nothing adds to its format,
+  so any unknown field at the top of one is refused: the file could be anything,
+  and a run would replace it.
 
 Before each save, the store checks that the file still holds, byte for byte,
 what it last read or wrote, which holds the generation. If it doesn't, the
@@ -569,7 +581,11 @@ nor does one in a peek, whose exit status covers it.
     more than that.
   - **It's told only as a read fails,** so a run never says that a source is
     down on the word of an earlier one. A source says each read that fails,
-    `Failing` or `Down`, and a Pub/Sub engine each call.
+    `Failing` or `Down`, and a Pub/Sub engine each call. If the machine still
+    looked offline then, and another source shows within a minute that it's
+    online, the outage is told at once, unless the read couldn't connect.
+    Otherwise a command that each run tries only once, as it starts, would fail
+    each time before any service has answered.
 - **Offline.** While the machine looks offline (`network.rs`), an outage's 30
   minutes don't run, a command's included, since it may need the network too.
   - **It looks offline** while a source that uses the network failed to connect
@@ -889,8 +905,8 @@ next can as well be another version's.
   the next round, and stderr is told why once for each file. A version without `--check` refuses
   it, so a wait never moves to one that couldn't move on.
 - **`--check` reads each source's place** as its type does, those of threads that are followed
-  too. A state file can load without that, and an earlier version, as someone goes back to it,
-  may not know a field that a later one has saved.
+  too. Every run and peek does that as it starts, and exits 2 if it can't read one. So without
+  this, the wait would move, and then wake its agent to say so.
 - **`exec` keeps the process,** its PID and its start time. So a harness goes on waiting for it,
   its owner is still its ancestor, and the lock's sidecar still names it. The new version is
   started by the same name.
@@ -924,9 +940,6 @@ and otherwise nothing, and says why on stderr.
   again.
 - **It stays once it's acknowledged,** and plain runs carry it along, so
   `last` can be given again after a wait that was stopped.
-- **A botwatch without `wait` refuses the field,** as it does any it doesn't
-  know, and exits 2, leaving the file as it is. The field is absent until a
-  wait writes it.
 
 ## Peek
 
@@ -1618,10 +1631,12 @@ meanwhile. [RFC 0021](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues
   hold with whether there's anything new (`Poller::detect`). A Pub/Sub source
   and a command stream hold for themselves, to the same timing.
 - **`held_since`.** The source's state holds the time it first found the
-  events it holds. It's saved by a checkpoint as holding starts, the only
-  checkpoint while it holds, so that the deadline outlives the run: a run
-  that departs first, beside a busier source or after its linger, doesn't
-  reset it.
+  events it holds. It's saved by a checkpoint as holding starts, so that the
+  deadline outlives the run: a run that departs first, beside a busier source
+  or after its linger, doesn't reset it. That's the only checkpoint while it
+  holds, but for a command stream whose command starts again: that one saves
+  its cursor past the records that `include` doesn't match before what it
+  held, and keeps `held_since`.
 - **The deadline.** While holding, the source polls at its pace, and once more
   at `held_since + delay`, so what was appended since its last poll is
   included. Then it reports, clearing `held_since` in the same update. If
@@ -1635,7 +1650,11 @@ meanwhile. [RFC 0021](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues
   Pub/Sub source has no position to read again from: the previous run handed
   back what it held, and Pub/Sub delivers it again
   ([the Pub/Sub source](#the-pubsub-source)). A command poll holds a
-  baseline, not a position, and compares its next poll with it.
+  baseline, not a position, and compares its next poll with it. A Pub/Sub
+  source or a command stream may take a while to get back what was held. If
+  the deadline has passed, a Pub/Sub source reports as the first of it comes.
+  A command may print it line by line, so a stream waits 1s more
+  (`REST_WAIT`), or its delay if that's shorter, for the rest.
 
 ## The file source
 
@@ -2377,7 +2396,8 @@ botwatch.
 The other way round, a source that breaks and stays broken wakes the caller
 while runs wait. One that a run has seen work, and that then fails, does so
 within an hour. One that's down does so at the first read to fail once the
-outage has lasted 30 minutes with the machine looking online, or an hour after
+outage has lasted 30 minutes with the machine looking online, or up to a minute
+later if the machine turns out to be online only then, or an hour after
 the source last woke the caller, if that's later. That holds whatever the runs'
 lengths, even if each reads the source once, and if some are killed, each losing
 up to a minute of the outage's time. But a run has to last long enough for a

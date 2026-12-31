@@ -69,7 +69,6 @@ pub enum Owed {
 /// What the state file keeps of a source's failures: that it's broken, until it works again,
 /// and when it last woke the caller, for [`WAKE_EVERY`].
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Failure {
     /// What the caller has been told of it, if anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -190,6 +189,10 @@ pub struct Health {
     /// failing the source; none until one has.
     down_error: Option<String>,
 
+    /// The source's last read, if it failed and its outage would have been news then, had the
+    /// machine not looked offline: when, by the run's own clock, and why.
+    passed_over: Option<(Instant, String)>,
+
     /// Whether this run has written that the source is down, since it last worked.
     is_down_written: bool,
 
@@ -206,6 +209,7 @@ impl Health {
             down_since: None,
             awake_since: None,
             down_error: None,
+            passed_over: None,
             is_down_written: false,
             held: None,
         }
@@ -305,6 +309,13 @@ impl Health {
         self.failure.told.is_none() && self.is_due(early, now) && self.wait(now.time).is_zero()
     }
 
+    /// Whether an outage that a read has just shown to go on is news: the caller hasn't been
+    /// told of it, or is owed being told again.
+    fn is_outage_news(&self, now: Now) -> bool {
+        self.is_untold(Duration::ZERO, now)
+            || (self.is_owed_news() && self.is_due(Duration::ZERO, now))
+    }
+
     /// The report of `event`, which is news if it's to `wake` the caller.
     fn report(&self, event: RunEvent, wake: bool) -> Report {
         Report {
@@ -342,8 +353,17 @@ impl Health {
             self.awake_since.get_or_insert(now.awake);
         }
 
-        let is_news = self.is_untold(Duration::ZERO, now)
-            || (self.is_owed_news() && self.is_due(Duration::ZERO, now));
+        let is_news = self.is_outage_news(now);
+
+        let as_online = Now {
+            is_offline: false,
+            ..now
+        };
+
+        let is_passed_over =
+            !is_news && fault.reach != Reach::Unconnected && self.is_outage_news(as_online);
+
+        self.passed_over = is_passed_over.then(|| (now.awake, fault.error.clone()));
 
         let is_repeat = self.failure.owed.is_some() && !self.is_down_written;
 
@@ -369,6 +389,7 @@ impl Health {
         self.down_since = None;
         self.awake_since = None;
         self.down_error = None;
+        self.passed_over = None;
 
         if self.is_owed_news() || self.failure.told == Some(Told::Failed) {
             Some(self.report(event, self.is_owed_news()))
@@ -377,6 +398,12 @@ impl Health {
 
             self.review(now)
         }
+    }
+
+    /// Takes in that a read of the source has succeeded, and has left part of it unread, so that
+    /// there's no telling yet whether all of it works. The read before is no longer its last.
+    pub fn take_reached(&mut self) {
+        self.passed_over = None;
     }
 
     /// Takes in that the source works.
@@ -394,6 +421,19 @@ impl Health {
         self.held
             .take_if(|_event| may_wake)
             .map(|event| self.report(event, true))
+    }
+
+    /// The outage that a read of the last [`CHECK_EVERY`] passed over as the machine looked
+    /// offline, once another source has shown that it's online. A source that's seldom read
+    /// may not fail again for hours.
+    pub fn catch_up(&mut self, now: Now) -> Option<Report> {
+        let is_news = !now.is_offline && self.is_outage_news(now);
+
+        let (_failed_at, error) = self.passed_over.take_if(|(failed_at, _error)| {
+            is_news && now.awake.saturating_duration_since(*failed_at) <= CHECK_EVERY
+        })?;
+
+        Some(self.report_down(error, true))
     }
 
     /// The outage to tell the caller of along with another source's, if this run has seen it
@@ -447,6 +487,7 @@ impl Health {
         self.down_since = None;
         self.awake_since = None;
         self.down_error = None;
+        self.passed_over = None;
     }
 
     /// How long until how long the source has been down is next to be saved, if the run is
@@ -525,6 +566,8 @@ mod tests {
     const KEY: &str = "test:alerts";
 
     const OTHER: &str = "test:deploys";
+
+    const SECOND: Duration = Duration::from_secs(1);
 
     const MINUTE: Duration = Duration::from_secs(60);
 
@@ -623,6 +666,14 @@ mod tests {
         Call {
             is_acking: false,
             ..Call::default()
+        }
+    }
+
+    /// A call that waits `quiet_timeout`, and acknowledges nothing.
+    fn unacked_for(quiet_timeout: Duration) -> Call {
+        Call {
+            quiet_timeout,
+            ..unacked()
         }
     }
 
@@ -964,6 +1015,124 @@ mod tests {
             assert!(is_soon_after(12 * HOUR, waited), "{error}: {waited:?}");
             assert!(!after.concat().contains(&true));
         }
+    }
+
+    /// Each run reads the command once, as it starts. It looks offline until the third source
+    /// answers, a moment after the command has failed.
+    #[tokio::test(start_paused = true)]
+    async fn run_tells_of_an_outage_of_a_source_read_once_a_run_beside_a_service_thats_gone() {
+        const THIRD: &str = "test:releases";
+
+        for poll_interval in [20 * MINUTE, 30 * MINUTE, 24 * HOUR] {
+            let seldom = Reading {
+                poll_interval,
+                read_time: Duration::from_millis(100),
+                ..Reading::default()
+            };
+            let answering = Reading {
+                read_time: Duration::from_millis(400),
+                ..SERVICE
+            };
+            let mut world = World::reading(&[(KEY, seldom), (OTHER, SERVICE), (THIRD, answering)]);
+            world.set(OTHER, unreachable());
+            run_until_woken(&mut world, waiting(20 * MINUTE)).await;
+            world.run(waiting(MINUTE)).await;
+            world.set(KEY, down());
+
+            let (left, _earlier, waited) =
+                run_until_woken(&mut world, unacked_for(20 * MINUTE)).await;
+            let again = world.run(unacked_for(20 * MINUTE)).await;
+            let after = wakes_of_runs(&mut world, unacked_for(20 * MINUTE), 6).await;
+
+            let news = (KEY, record::SOURCE_DOWN, true, "exit status 1");
+            assert!(left.failures().contains(&news), "{left:?}");
+            assert!(
+                (30 * MINUTE..=45 * MINUTE).contains(&waited),
+                "{poll_interval:?}: {waited:?}"
+            );
+            assert!(again.failures().contains(&news), "{again:?}");
+            assert!(!after.concat().contains(&true), "{after:?}");
+        }
+    }
+
+    /// The source has been down for longer than an outage takes to be news, and fails once more
+    /// as the run starts, while the machine looks offline. Then the third source answers.
+    #[tokio::test(start_paused = true)]
+    async fn run_tells_of_a_read_that_failed_offline_only_within_the_minute_and_if_it_connected() {
+        const THIRD: &str = "test:releases";
+
+        let command = Reading {
+            poll_interval: 24 * HOUR,
+            read_time: Duration::from_millis(100),
+            ..Reading::default()
+        };
+        let service = Reading {
+            uses_network: true,
+            ..command
+        };
+
+        // The third source is read every 41 seconds or so while it's down.
+        for (seldom, condition, mended_after, is_told) in [
+            (command, down(), 20 * SECOND, true),
+            (command, down(), MINUTE, false),
+            (service, unreachable(), 20 * SECOND, false),
+        ] {
+            let answering = polled_every(10 * SECOND);
+            let mut world = World::reading(&[(KEY, seldom), (OTHER, SERVICE), (THIRD, answering)]);
+            world.set(OTHER, unreachable());
+            run_until_woken(&mut world, waiting(20 * MINUTE)).await;
+            world.run(waiting(MINUTE)).await;
+            world.set(KEY, condition.clone());
+
+            for _ in 0..2 {
+                let left = world.run(waiting(16 * MINUTE)).await;
+                assert!(!wakes(&left).contains(&true), "{condition:?}: {left:?}");
+            }
+
+            world.set(THIRD, unreachable());
+            world.run(waiting(MINUTE)).await;
+            world.set_after(THIRD, mended_after, Condition::Works);
+
+            let left = world.run(waiting(10 * MINUTE)).await;
+
+            assert_eq!(
+                wakes(&left).contains(&true),
+                is_told,
+                "{condition:?}, {mended_after:?}: {left:?}"
+            );
+        }
+    }
+
+    /// The login works again within the minute, and that read, which leaves part of the source
+    /// unread, is what shows that the machine is online.
+    #[tokio::test(start_paused = true)]
+    async fn run_tells_of_no_outage_that_the_sources_own_next_read_has_ended() {
+        // So that the machine looks offline by the time that the source fails.
+        let quick = Reading {
+            read_time: SECOND,
+            ..SERVICE
+        };
+        let mut world = World::reading(&[(KEY, polled_every(HOUR)), (OTHER, quick)]);
+        world.run(waiting(MINUTE)).await;
+        world.set(KEY, tokenless());
+
+        for _ in 0..2 {
+            world.run(waiting(16 * MINUTE)).await;
+        }
+
+        world.set(OTHER, unreachable());
+        world.run(waiting(MINUTE)).await;
+        let mut later = World::reading(&[(KEY, polled_every(10 * SECOND)), (OTHER, quick)]);
+        later.runner = world.runner;
+        later.set(OTHER, unreachable());
+        later.set(KEY, tokenless());
+        later.set_after(KEY, 40 * SECOND, Condition::PartUnread);
+
+        let left = later.run(waiting(10 * MINUTE)).await;
+
+        let failure = &later.state().failures[KEY];
+        assert!(failure.told.is_none(), "{failure:?}");
+        assert!(!wakes(&left).contains(&true), "{left:?}");
     }
 
     /// The command that prints its token fails for 11 hours. Then it works, but the service

@@ -153,6 +153,11 @@ and tries again after each run. So a config that the new version refuses costs y
 you've fixed it. And if you change the config to one that only the new version reads, the
 wait moves rather than exit 2.
 
+**Going back to an earlier version** works the same way. What the later one added to the state
+file is ignored, so all you lose is what that was for. If you could miss events that way, the
+earlier one refuses the file instead. It also refuses a setting in the config that it doesn't
+know. The betas of 1.0 are stricter, and refuse anything new in the state file.
+
 **To stay on one version,** start the wait by a path that no other version gets, such as
 `~/botwatch-1.0.0/botwatch`. To move along, use a plain `botwatch`, or a link that you point at
 the version to use.
@@ -601,9 +606,10 @@ Each source has:
 - **Don't edit it.** A run that finds its state file changed exits 2, and so does a wait.
 - **It holds message text,** for the events you haven't acknowledged, so keep it
   as private as what you watch.
-- **If you delete or empty it,** what your agent hadn't acknowledged is gone, and every source
+- **If you delete it,** what your agent hadn't acknowledged is gone, and every source
   starts again: from now, or from its [`start_after`](config.md#start_after), which
-  brings back old events as if they were new.
+  brings back old events as if they were new. One that's empty or cut short is an error,
+  since botwatch never leaves it like that.
 
 Edits to the config are safe to make at the same time: `add`, `defaults` and
 `remove` wait for each other. The design describes how a run

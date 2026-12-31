@@ -20,12 +20,13 @@ and picks up changes to the config, and new versions, by itself.
 
 Coming from 0.x, you may also want to [follow a Slack channel's
 threads](docs/config.md#follow_threads) with one source, and to read the [user
-guide](https://kroeplex.github.io/botwatch/). The notes of each beta, below, have the rest.
+guide](https://kroeplex.github.io/botwatch/). The notes of each prerelease, below, have the rest.
 
 #### Upgrades that don't break your setup
 
 Until 2.0, each release keeps reading your config and state file, and keeps its commands, exit
-statuses and events. [What that covers](docs/guide/install.md#upgrade).
+statuses and events. If one gives you trouble, you can go back to the one before without editing
+the state file. [What that covers](docs/guide/install.md#upgrade).
 
 ### Deployment notes
 
@@ -42,6 +43,38 @@ contract](docs/doorbell.md) instead.
 #### If you follow the `v1` branch
 
 Development is on `main` now, and `v1` gets no more commits.
+
+## <span id="1-0-0-rc-1" /> [1.0.0-rc.1](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.10...1.0.0-rc.1) - 2026-12-31
+
+### Changes
+
+* Install 1.0.0-beta.10 in the guide ([#133](https://github.com/kroeplex/botwatch/pull/133))
+* Report a held record and an outage as soon as they're due ([#135](https://github.com/kroeplex/botwatch/pull/135))
+* Refuse a state file that's empty or cut short, instead of losing events ([#134](https://github.com/kroeplex/botwatch/pull/134))
+* Go back to an earlier version without editing the state file ([#136](https://github.com/kroeplex/botwatch/pull/136))
+
+### What's new
+
+#### Going back to an earlier version
+
+You can [go back](docs/cli.md#a-new-version) to this version from a later 1.x without editing
+the state file. It ignores what the later one added, and a wait that follows `botwatch` on your
+`PATH` goes back by itself. If going back could lose events, it refuses the file and says so.
+
+### Deployment notes
+
+#### Don't create or empty the state file yourself
+
+A state file that's empty or cut short is now an error, `bad state file`. An empty one used to
+count as new, and a shortened one could load with a source's place missing or wrong, so events
+were lost without a word. A missing file is still a fresh start. So change a script that:
+
+- **creates the file before the first run,** as `touch state.yaml` or `mktemp` does. Remove that
+  step: botwatch creates it.
+- **empties the file to start over.** Have it delete the file instead.
+
+A file from 0.x that has been cut short can still look whole. If you're coming from 0.x with a
+copy of the state file, check that it's complete before the first run.
 
 ## <span id="1-0-0-beta-10" /> [1.0.0-beta.10](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.9...1.0.0-beta.10) - 2026-12-31
 

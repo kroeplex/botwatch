@@ -55,6 +55,10 @@ Every event has these fields, and then those of its type:
 | `id` | string | Unique within its source, and the same every time it's written. |
 | `time` | string | When it happened, in UTC, to the millisecond. |
 
+Any 1.x release can add a type of event, a field to a record or an event, or a value to a field
+that has a fixed set of them, such as `conclusion`. Have your code expect that, and ignore the
+types and fields that it doesn't know.
+
 A [`peek`](cli.md#peek) writes the same records, but only a replay has a `seq`.
 
 Diagnostics go to stderr. Stdout carries nothing but records. Parse them as JSON:

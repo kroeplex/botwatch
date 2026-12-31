@@ -39,7 +39,8 @@ const LOCK_POLL: Duration = Duration::from_millis(20);
 /// How much of the sidecar a run reads for its holder.
 const SIDECAR_READ: usize = 2048;
 
-/// How many random bytes a generation has.
+/// How many random bytes a generation has, each two characters in the file. Every 1.x has to
+/// write this many, last in the file, since the others refuse a file without them.
 const GENERATION_BYTES: usize = 8;
 
 /// How long a peek that finds the lock held with an empty sidecar reads it again, since the
@@ -62,13 +63,17 @@ const LOCK_SUFFIX: &str = ".lock";
 /// has none.
 const VERSION: u64 = 1;
 
+/// Whether `generation` is all there, so that the file it ends hasn't been cut short.
+fn is_whole(generation: &str) -> bool {
+    generation.len() == 2 * GENERATION_BYTES
+}
+
 fn is_false(value: &bool) -> bool {
     !value
 }
 
 /// An event written and not yet acknowledged.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Buffered {
     /// Its place in print order, unique within its state file.
     pub seq: u64,
@@ -85,7 +90,6 @@ pub struct Buffered {
 
 /// What a wait that ended with something to read printed, for the owner's next to acknowledge.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Waited {
     /// The last `seq` it printed.
     pub seq: u64,
@@ -96,8 +100,10 @@ pub struct Waited {
 
 /// What a run hands the next: each configured source's latest state, when each was last
 /// active, which are broken, and every event written and not yet acknowledged.
+///
+/// A field it doesn't know, here or in anything it holds, is a later version's, and is
+/// ignored. A version that adds one whose loss could cost an event raises [`VERSION`].
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct StateFile {
     /// Each source's state, by key, tagged with its `type`.
     #[serde(default)]
@@ -126,7 +132,8 @@ pub struct StateFile {
     pub waited: Option<Waited>,
 
     /// Random, and fresh with each save, so that a run can tell whether another has saved the
-    /// file since it last read or wrote it.
+    /// file since it last read or wrote it. It's written last, and always, so that a file
+    /// without a whole one has been cut short.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<String>,
 }
@@ -143,7 +150,7 @@ struct Written<'state> {
 /// Which botwatch wrote a state file.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Origin {
-    /// 1.0, or none yet, for a missing or empty file.
+    /// 1.0, or none yet, for a missing file.
     Current,
 
     /// 0.x, so that a run migrates it.
@@ -157,8 +164,16 @@ pub enum ParseError {
     #[error(transparent)]
     Yaml(#[from] YamlError),
 
+    /// It's empty, or ends before what botwatch writes last, so some of what it held is lost.
+    #[error(
+        "it isn't a whole state file, as if it had been emptied or cut short: check the path, and if it's the right one, restore the file from a copy, or delete it to start afresh"
+    )]
+    Incomplete,
+
     /// Its `version` is one this botwatch doesn't read, such as a later one's.
-    #[error("a state file of version {0}, which this botwatch doesn't read")]
+    #[error(
+        "its version is {0}, which this botwatch doesn't read, and going on from it could lose events: check the path, and if it's the right one, use the later botwatch that wrote the file, or delete it to start afresh"
+    )]
     Version(Value),
 
     /// It's a state file 0.x wrote, which couldn't be read to migrate it.
@@ -196,11 +211,11 @@ pub fn clock_seq() -> u64 {
     u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// The text of the state file at `path`; empty for a missing one.
-fn read_text(path: &Path) -> Result<String, StateError> {
+/// The text of the state file at `path`, or `None` if it's missing.
+fn read_text(path: &Path) -> Result<Option<String>, StateError> {
     match std::fs::read_to_string(path) {
-        Ok(text) => Ok(text),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(StateError::Io {
             path: path.to_path_buf(),
             source,
@@ -216,28 +231,45 @@ impl StateFile {
             return Err(ParseError::Version(version));
         }
 
-        Ok(serde_json::from_value(Value::Object(document)).map_err(YamlError::from)?)
+        let state: Self =
+            serde_json::from_value(Value::Object(document)).map_err(YamlError::from)?;
+
+        state
+            .generation
+            .as_deref()
+            .is_some_and(is_whole)
+            .then_some(state)
+            .ok_or(ParseError::Incomplete)
+    }
+
+    /// The state a 0.x file holds. Only from 0.9 on has it a generation, so one without can be
+    /// whole.
+    fn of_legacy(text: &str) -> Result<Self, ParseError> {
+        let state = migration::read(text)?;
+
+        state
+            .generation
+            .as_deref()
+            .is_none_or(is_whole)
+            .then_some(state)
+            .ok_or(ParseError::Incomplete)
     }
 
     /// The state a state file's YAML holds, and which botwatch wrote it: 1.0, under its
-    /// `version`, or 0.x, without one, read for migration. An empty document is an empty
-    /// state.
+    /// `version`, or 0.x, without one, read for migration.
     fn read(text: &str) -> Result<(Self, Origin), ParseError> {
         let document: Option<Map<String, Value>> = yaml::from_str(text)?;
+        let mut document = document.ok_or(ParseError::Incomplete)?;
 
-        let read = match document {
-            None => (Self::default(), Origin::Current),
-            Some(mut document) => match document.remove("version") {
-                Some(version) => (Self::of_document(version, document)?, Origin::Current),
-                None => (migration::read(text)?, Origin::Legacy),
-            },
+        let read = match document.remove("version") {
+            Some(version) => (Self::of_document(version, document)?, Origin::Current),
+            None => (Self::of_legacy(text)?, Origin::Legacy),
         };
 
         Ok(read)
     }
 
-    /// Parses a state file's YAML, as 1.0 wrote it or, without a `version`, as 0.x did. An
-    /// empty document is an empty state.
+    /// Parses a state file's YAML, as 1.0 wrote it or, without a `version`, as 0.x did.
     pub fn parse(text: &str) -> Result<Self, ParseError> {
         Ok(Self::read(text)?.0)
     }
@@ -252,10 +284,15 @@ impl StateFile {
 
     /// Reads a state file, as 1.0 wrote it or as 0.x did. A missing one is an empty state.
     pub fn load(path: &Path) -> Result<Self, StateError> {
-        Self::parse(&read_text(path)?).map_err(|source| StateError::Parse {
-            path: path.to_path_buf(),
-            source,
-        })
+        read_text(path)?.map_or_else(
+            || Ok(Self::default()),
+            |text| {
+                Self::parse(&text).map_err(|source| StateError::Parse {
+                    path: path.to_path_buf(),
+                    source,
+                })
+            },
+        )
     }
 
     /// Whether `seq` has been given to an event written from this file.
@@ -385,14 +422,17 @@ impl StateStore {
     pub fn open(path: &Path) -> Result<(Self, StateFile), StateError> {
         let text = read_text(path)?;
 
-        let (state, origin) = StateFile::read(&text).map_err(|source| StateError::Parse {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        let (state, origin) = match &text {
+            None => (StateFile::default(), Origin::Current),
+            Some(text) => StateFile::read(text).map_err(|source| StateError::Parse {
+                path: path.to_path_buf(),
+                source,
+            })?,
+        };
 
         let mut store = Self {
             path: path.to_path_buf(),
-            text,
+            text: text.unwrap_or_default(),
         };
 
         if origin == Origin::Legacy {
@@ -904,6 +944,51 @@ generation: 1234567812345e67
         assert!(matches!(later, Err(ParseError::Version(version)) if version == 2));
     }
 
+    /// So that going back to this version works, whatever a later one has added.
+    #[test]
+    fn parse_ignores_what_a_later_version_has_added() {
+        let known = serde_json::json!({
+            "version": 1,
+            "sources": {},
+            "active": {"file:/home/me/a.jsonl": {"at": "2026-08-01T16:00:00.123Z"}},
+            "failures": {"file:/home/me/a.jsonl": {"unconnected": true}},
+            "buffer": [{"seq": 41, "source": "file:/home/me/a.jsonl", "event": {"type": "a"}}],
+            "next_seq": 42,
+            "waited": {"seq": 41, "owner": {"pid": 7, "started": "then", "name": "agent"}},
+            "generation": "0a1b2c3d4e5f6071",
+        });
+
+        let mut later = known.clone();
+        for place in [
+            "",
+            "/active/file:~1home~1me~1a.jsonl",
+            "/failures/file:~1home~1me~1a.jsonl",
+            "/buffer/0",
+            "/waited",
+            "/waited/owner",
+        ] {
+            later.pointer_mut(place).unwrap()["added_later"] = serde_json::json!({"n": 1});
+        }
+
+        assert_eq!(
+            StateFile::parse(&later.to_string()).unwrap(),
+            StateFile::parse(&known.to_string()).unwrap()
+        );
+    }
+
+    /// Without a `version`, it could be anything, and a run would replace it.
+    #[test]
+    fn parse_refuses_a_file_that_isnt_a_state_file() {
+        for text in ["name: my-project\n", "sources: {}\nname: my-project\n"] {
+            let read = StateFile::parse(text);
+
+            assert!(
+                matches!(read, Err(ParseError::Migration(_))),
+                "{text:?}: {read:?}"
+            );
+        }
+    }
+
     #[test]
     fn to_yaml_writes_the_version_first_and_reads_back_the_same() {
         let state = StateFile::parse(ZERO_X_STATE).unwrap();
@@ -916,8 +1001,68 @@ generation: 1234567812345e67
     }
 
     #[test]
-    fn parse_takes_an_empty_document_as_an_empty_state() {
-        assert_eq!(StateFile::parse("").unwrap(), StateFile::default());
+    fn a_missing_file_is_an_empty_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.yaml");
+
+        let loaded = StateFile::load(&path).unwrap();
+        let (_store, opened) = StateStore::open(&path).unwrap();
+
+        assert_eq!(loaded, StateFile::default());
+        assert_eq!(opened, StateFile::default());
+    }
+
+    #[test]
+    fn a_file_that_holds_nothing_is_refused_and_left_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.yaml");
+
+        for text in ["", "\n", "# Nothing but a comment.\n", "---\n"] {
+            std::fs::write(&path, text).unwrap();
+
+            let loaded = StateFile::load(&path).unwrap_err();
+            let opened = StateStore::open(&path).unwrap_err();
+
+            for error in [loaded, opened] {
+                let is_incomplete = matches!(
+                    error,
+                    StateError::Parse {
+                        source: ParseError::Incomplete,
+                        ..
+                    }
+                );
+                assert!(is_incomplete, "{text:?}: {error:?}");
+            }
+
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn a_file_cut_short_anywhere_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.yaml");
+        let (mut store, _new) = StateStore::open(&path).unwrap();
+        store.save(&StateFile::parse(STATE).unwrap()).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        let whole = written.trim_end();
+
+        let read: Vec<&str> = (0..whole.len())
+            .filter_map(|length| whole.get(..length))
+            .filter(|cut| StateFile::parse(cut).is_ok())
+            .collect();
+
+        assert!(StateFile::parse(whole).is_ok());
+        assert_eq!(read, Vec::<&str>::new());
+    }
+
+    #[test]
+    fn parse_reads_a_0x_file_without_a_generation_but_none_cut_short_within_it() {
+        let (without_generation, _generation) = ZERO_X_STATE.split_once("generation:").unwrap();
+        let cut = ZERO_X_STATE.trim_end().strip_suffix("67").unwrap();
+
+        assert!(StateFile::parse(without_generation).is_ok());
+        assert!(matches!(StateFile::parse(cut), Err(ParseError::Incomplete)));
     }
 
     #[test]

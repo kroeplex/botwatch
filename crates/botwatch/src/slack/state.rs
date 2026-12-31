@@ -24,7 +24,6 @@ const EDIT_WINDOW_MARGIN: Duration = Duration::from_secs(60);
 
 /// How far a Slack source has got.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct SlackState {
     /// The source reports only messages after this `ts`.
     pub after: Ts,
