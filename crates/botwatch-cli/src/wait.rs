@@ -42,6 +42,7 @@ use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 
 use crate::program;
+use crate::program::Found;
 use crate::program::Program;
 use crate::run;
 use crate::types;
@@ -493,6 +494,14 @@ impl ConfigFile {
         load(&self.path, &self.contents.text, Some(state_path))
     }
 
+    /// Whether the file still holds what the round goes by. What else it may hold for a moment,
+    /// another program would go by at once.
+    async fn is_settled(&self) -> bool {
+        let text = read_now(&self.path).await;
+
+        text.is_ok_and(|text| text == self.contents.text)
+    }
+
     /// What has become of it, if a look finds `text`, `now`: nothing, if that's what the round
     /// goes by. It fails if that doesn't load.
     fn find_change(&self, text: String, now: Instant) -> anyhow::Result<Option<Change>> {
@@ -779,12 +788,33 @@ impl Waiting {
         Some(arguments)
     }
 
-    /// Whether the config file still holds what the next round is to go by. What else it may
-    /// hold for a moment, another program would go by at once.
-    async fn is_config_settled(&self) -> bool {
-        let text = read_now(&self.config_file.path).await;
+    /// Goes on as `successor`. So it returns only if that fails and this one is to go on, or with
+    /// the signal that has ended the wait before.
+    async fn become_successor(&mut self, successor: &Found) -> anyhow::Result<Option<End>> {
+        // A heartbeat may be too close by now.
+        let mut end = None;
 
-        text.is_ok_and(|text| text == self.config_file.contents.text)
+        if let Some(arguments) = self.arguments()
+            && let Some(program) = &mut self.program
+        {
+            // The lock itself goes with this program, so that it's still held if that fails.
+            end = tokio::select! {
+                biased;
+
+                end = self.signals.next() => Some(end),
+                _ = disown(&self.lock) => None,
+            };
+
+            if end.is_none() {
+                program.become_successor(successor, &arguments);
+
+                self.lock.own().with_context(|| {
+                    format!("cannot lock the state file {}", self.state.display())
+                })?;
+            }
+        }
+
+        Ok(end)
     }
 
     /// Goes on as the program that has taken this one's place, if there's one that can, once the
@@ -792,33 +822,31 @@ impl Waiting {
     /// is to go on, or with the signal that has ended the wait meanwhile.
     async fn move_on(&mut self, has_failed: bool) -> anyhow::Result<Option<End>> {
         let arguments = self.arguments();
+        let config_file = &self.config_file;
+        let program = &mut self.program;
 
-        let successor = match (&mut self.program, &arguments) {
-            (Some(program), Some(arguments)) => tokio::select! {
-                biased;
+        let finding = async {
+            let successor = program
+                .as_mut()?
+                .find_successor(arguments.as_ref()?)
+                .await?;
+            let can_move = has_failed || config_file.is_settled().await;
 
-                end = self.signals.next() => return Ok(Some(end)),
-                found = program.find_successor(arguments) => found,
-            },
-            _ => None,
+            can_move.then_some(successor)
         };
 
-        if let Some(successor) = successor
-            && (has_failed || self.is_config_settled().await)
-            // A heartbeat has less left by now.
-            && let Some(arguments) = self.arguments()
-            && let Some(program) = &mut self.program
-        {
-            // The lock itself goes with this program, so that it's still held if that fails.
-            self.lock.disown();
-            program.become_successor(&successor, &arguments);
+        let found = tokio::select! {
+            biased;
 
-            self.lock
-                .own()
-                .with_context(|| format!("cannot lock the state file {}", self.state.display()))?;
+            end = self.signals.next() => Err(end),
+            successor = finding => Ok(successor),
+        };
+
+        match found {
+            Ok(Some(successor)) => self.become_successor(&successor).await,
+            Ok(None) => Ok(None),
+            Err(end) => Ok(Some(end)),
         }
-
-        Ok(None)
     }
 
     /// Runs rounds until one leaves something to read, or something else ends the wait, and
@@ -896,19 +924,24 @@ async fn prepare(args: &WaitArgs) -> anyhow::Result<Result<Prepared, i32>> {
 }
 
 /// Checks what a wait with `args` goes by up to taking the lock, and that the state file can be
-/// read, and then says on stdout that it's ready. It writes to no file, runs no command and
-/// calls no service.
+/// read, with each source's place, and then says on stdout that it's ready. It writes to no file,
+/// runs no command and calls no service.
 async fn check(args: &WaitArgs) -> anyhow::Result<()> {
-    ConfigFile::new(&args.config, read_now(&args.config).await?)?;
-
     let state = args.state.clone();
+    let config_file = ConfigFile::new(&args.config, read_now(&args.config).await?)?;
+    let (registry, config) = config_file.load(&state)?;
     let pid = args.owner;
 
     let checking = tokio::task::spawn_blocking(move || {
         run::check_writable(&state)?;
         find_owner(pid)?;
 
-        StateFile::load(&state).with_context(|| format!("bad state file {}", state.display()))
+        let bad_state = || format!("bad state file {}", state.display());
+        let loaded = StateFile::load(&state).with_context(bad_state)?;
+
+        registry
+            .check_stored(&config, &loaded.sources)
+            .with_context(bad_state)
     });
 
     checking.await??;

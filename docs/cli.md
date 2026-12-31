@@ -202,7 +202,7 @@ keeps when the process started.
 | 0 | There's something to read. |
 | 2 | An error, with the reason on stderr, as for a run. |
 | 3 | Another wait has this state file: one with the same owner already did, or a newer one took over. |
-| 4 | The wait's [owner](#the-owner) has ended. If that wasn't your agent, give `--owner`. One that has ended before the wait starts gives 2 instead. |
+| 4 | The wait's [owner](#the-owner) has ended. If that wasn't your agent, give `--owner`. One that has ended before the wait starts, or just as it [moves to a new version](#a-new-version), gives 2 instead. |
 | 124 | It's the [heartbeat](#wait) that you asked for, and there's nothing to read, unless a source is down or still broken. |
 | 130 | It was stopped by SIGINT. |
 | 143 | It was stopped by SIGTERM, such as by a [run](#run) on the same state file. |

@@ -1,6 +1,9 @@
 //! A wait whose program is replaced: when it goes on as the new one, what it takes along, and
 //! what a new one that can't go on with it costs. Also `wait --check`, by which it tells.
 
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -312,6 +315,39 @@ fn a_program_that_hangs_holds_a_wait_up_for_a_while_and_no_signal_at_all() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn a_signal_still_ends_a_wait_that_is_about_to_move() {
+    Harness::test(|harness| {
+        configure(harness, config::ASLEEP);
+        let config = std::fs::read(harness.path(CONFIG)).expect("reading the config");
+        let program = install_first(harness);
+        let waiting = start(harness, &program, &[]);
+
+        // The new version can take over, but a read of the config hangs from then on.
+        let hang = format!("rm {CONFIG}; mkfifo {CONFIG}; echo botwatch 9.9.9; touch tried; exit");
+        let first = format!("case \"$*\" in *--check) {hang};; esac");
+        install(&program, &new_version(harness, &first));
+        process::wait_for("the wait to try it", || harness.path("tried").exists());
+        std::thread::sleep(Duration::from_millis(500));
+        waiting.signal(Signal::SIGTERM);
+        std::thread::sleep(Duration::from_millis(500));
+
+        // A wait that's still reading the config now finds it as it was, and would move.
+        let opened = OpenOptions::new()
+            .write(true)
+            .custom_flags(nix::libc::O_NONBLOCK)
+            .open(harness.path(CONFIG));
+
+        if let Ok(mut fifo) = opened {
+            fifo.write_all(&config).expect("writing the config");
+        }
+
+        waiting.wait().assert_code(143);
+        assert_eq!(count_starts(harness), (1, 0));
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn a_wait_keeps_its_place_if_the_new_program_wont_start_after_all() {
     Harness::test(|harness| {
         configure(harness, config::ASLEEP);
@@ -517,5 +553,39 @@ fn check_exits_2_for_what_a_wait_would() {
         refuses(&[], "SLACK_TOKEN");
         harness.write(CONFIG, "sources: [");
         refuses(&[], "bad config");
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn check_exits_2_for_a_place_that_it_cant_read() {
+    Harness::test(|harness| {
+        configure(harness, config::AWAKE);
+        let file = harness.file_key("log.jsonl");
+        let thread = "slack:C0123456789/1785600000.000200";
+        let later = |key: &str, kind: &str| {
+            format!("version: 1\nsources:\n  {key}: {{type: {kind}, added_later: 1}}\n")
+        };
+
+        harness.write(STATE, &later(&file, "file"));
+        let own = check(harness, &[]);
+        harness.write(STATE, &later(thread, "slack"));
+        let unused = check(harness, &[]);
+        harness.set_env("SLACK_TOKEN", "xoxb-invented");
+        harness.write(
+            CONFIG,
+            "sources:\n- type: slack\n  conversation: C0123456789\n  follow_threads: {}\n",
+        );
+        let followed = check(harness, &[]);
+
+        for (refused, key) in [(own, file.as_str()), (followed, thread)] {
+            refused.assert_code(2);
+            assert_eq!(refused.stdout, "");
+            assert!(refused.stderr.contains(key), "{}", refused.stderr);
+            assert!(refused.stderr.contains("added_later"), "{}", refused.stderr);
+        }
+
+        // Nothing in this config goes by it.
+        unused.assert_code(0);
     });
 }

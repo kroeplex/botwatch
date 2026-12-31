@@ -891,6 +891,8 @@ impl GitHubType {
 impl TypedSourceType for GitHubType {
     type Settings = GitHubConfig;
 
+    type State = GitHubState;
+
     const KIND: &'static str = TYPE;
 
     const USES_NETWORK: bool = true;

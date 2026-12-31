@@ -176,9 +176,11 @@ since Slack's thread discovery spans a conversation's sources, so each type:
   their settings as they run, every stored state of the type, configured or
   not, and the services: one source for each config, under its key, and the
   stored states of sources no longer configured that it still needs kept,
-  each with the source that needs it (`Built`).
+  each with the source that needs it (`Built`);
+- says whether it can read a stored state, for [`wait
+  --check`](#a-new-version-of-itself).
 
-A type implements `TypedSourceType`, with its settings typed, which a blanket
+A type implements `TypedSourceType`, with its settings and its state typed, which a blanket
 impl runs as the registry's erased `SourceType`. That derives each source's
 key and quiet time, and checks that the type built one source for each
 config, under its key. A built source is a `BoxSource`: its state and events
@@ -878,11 +880,17 @@ next can as well be another version's.
   through a path's symlinks. It's another program if the file's device, inode, size or
   modification time differ from those of the file that's running. A process can be started by
   any name (`exec -a`), so a wait whose own name doesn't find it as it starts never looks.
+  macOS tells a process its program's path, and not which file it was. So a wait whose program is
+  replaced in the moment that it starts takes the new file for its own, and moves only with the
+  next one.
 - **It's tried first,** with the arguments that it's to have and `--check`, for up to 10s. It
-  has to exit 0, and to print its name and version. An empty file, such as one that's still
-  being copied, runs as a shell script that succeeds. One that fails is tried again after the
-  next round, and stderr is told why once for each file. A version without `--check` refuses it,
-  so a wait never moves to one that couldn't move on.
+  has to exit 0, and to print its name and version. On macOS, an empty file, such as one that's
+  still being copied, runs as a shell script that succeeds. One that fails is tried again after
+  the next round, and stderr is told why once for each file. A version without `--check` refuses
+  it, so a wait never moves to one that couldn't move on.
+- **`--check` reads each source's place** as its type does, those of threads that are followed
+  too. A state file can load without that, and an earlier version, as someone goes back to it,
+  may not know a field that a later one has saved.
 - **`exec` keeps the process,** its PID and its start time. So a harness goes on waiting for it,
   its owner is still its ancestor, and the lock's sidecar still names it. The new version is
   started by the same name.
@@ -891,7 +899,7 @@ next can as well be another version's.
   which failures that aren't news were printed, so each can be printed once more.
 - **The lock goes with the old program,** as its descriptor closes on `exec`. If `exec` fails,
   the wait still holds it. The sidecar is cleared first, so that nobody signals the new program
-  before it listens. Another run or wait can take the lock before the new one does, and that one
+  before it listens, and then the wait looks once more for a signal of its own. Another run or wait can take the lock before the new one does, and that one
   then finds it held as it starts, with the owner's rule to go by.
 - **Not while the config is changing.** The new program goes by the file as it is, and would
   drop a source that's only missing for a moment. So the wait moves only if the file still holds

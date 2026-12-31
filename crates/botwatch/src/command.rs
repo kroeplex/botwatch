@@ -1799,6 +1799,8 @@ pub struct CommandType;
 impl TypedSourceType for CommandType {
     type Settings = CommandConfig;
 
+    type State = CommandState;
+
     const KIND: &'static str = TYPE;
 
     fn needs(&self, _configs: &Configs<CommandConfig>) -> Needs {

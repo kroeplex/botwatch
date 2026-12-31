@@ -28,8 +28,8 @@ const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
 /// The most bytes read of what a new program says to each of stdout and stderr.
 const MOST_SAID: u64 = 4096;
 
-/// How what [`READY`] says starts in every version. An empty file, for one, runs as a shell
-/// script that succeeds, so it takes more than that to tell that a program is botwatch.
+/// How what [`READY`] says starts in every version. On macOS, an empty file, for one, runs as a
+/// shell script that succeeds, so it takes more than that to tell that a program is botwatch.
 const NAME: &str = "botwatch ";
 
 /// What a program says if it can go on with a wait.
@@ -312,8 +312,9 @@ mod tests {
         assert_eq!(find_objection(refusing).await.unwrap(), "bad config");
         assert_eq!(find_objection(silent).await.unwrap(), "exit status: 2");
         assert!(find_objection(endless).await.is_some());
+        assert!(find_objection("").await.is_some());
 
-        for other in ["", "#!/bin/sh\n", "#!/bin/sh\necho hello\n"] {
+        for other in ["#!/bin/sh\n", "#!/bin/sh\necho hello\n"] {
             let objection = find_objection(other).await.unwrap();
 
             assert_eq!(objection, "it doesn't say that it's botwatch", "{other:?}");
