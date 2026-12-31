@@ -28,6 +28,7 @@ use crate::service::ServiceType;
 use crate::service::ServiceTypes;
 use crate::service::Services;
 use crate::settings::InvalidSetting;
+use crate::source;
 use crate::source::BoxSource;
 use crate::source::SourceError;
 use crate::token;
@@ -225,6 +226,9 @@ pub trait SourceType: Send + Sync {
         false
     }
 
+    /// Checks that it can read `stored`, a stored state of this type.
+    fn check_state(&self, stored: &Value) -> Result<(), SourceError>;
+
     /// The services this type's sources need, such as the Pub/Sub engine.
     fn needs(&self, configs: &Configs) -> Needs;
 
@@ -245,6 +249,9 @@ pub trait SourceType: Send + Sync {
 pub trait TypedSourceType: Send + Sync {
     /// Its sources' settings.
     type Settings: SourceSettings;
+
+    /// What each of its sources stores.
+    type State: DeserializeOwned;
 
     /// The config's `type` it reads.
     const KIND: &'static str;
@@ -331,6 +338,12 @@ impl<T: TypedSourceType> SourceType for T {
 
     fn reads_token(&self) -> bool {
         TypedSourceType::reads_token(self)
+    }
+
+    fn check_state(&self, stored: &Value) -> Result<(), SourceError> {
+        let _state: Option<T::State> = source::untag_state(T::KIND, Some(stored))?;
+
+        Ok(())
     }
 
     // A config the registry starts is checked first, so its sources read; one that doesn't
@@ -506,6 +519,24 @@ impl Registry {
                 listed.join(", ")
             ))))
         }
+    }
+
+    /// Checks that each state in `stored` can be read, if its type is one that `config` has:
+    /// those of sources it doesn't have too, such as a thread that a channel's source follows.
+    pub fn check_stored(&self, config: &Config, stored: &Stored) -> Result<(), ConfigError> {
+        let kinds: BTreeSet<&str> = config.sources().iter().map(SourceConfig::kind).collect();
+
+        for kind in kinds {
+            let source_type = self.source_type(kind)?;
+
+            for (key, state) in of_type(stored, kind) {
+                source_type
+                    .check_state(&state)
+                    .map_err(|error| ConfigError::Source { key, error })?;
+            }
+        }
+
+        Ok(())
     }
 
     /// Parses and checks a config, as JSON or YAML.
@@ -839,6 +870,10 @@ mod tests {
                 start_after: None,
                 uses_network: false,
             })
+        }
+
+        fn check_state(&self, _stored: &Value) -> Result<(), SourceError> {
+            Ok(())
         }
 
         fn needs(&self, _configs: &Configs) -> Needs {

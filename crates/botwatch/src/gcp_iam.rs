@@ -549,6 +549,8 @@ pub struct GcpIamType(pub Arc<dyn IamApi>);
 impl TypedSourceType for GcpIamType {
     type Settings = GcpIamConfig;
 
+    type State = IamState;
+
     const KIND: &'static str = TYPE;
 
     const USES_NETWORK: bool = true;

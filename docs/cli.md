@@ -98,6 +98,7 @@ sleep until it exits, and never be woken for a quiet run.
 | `--replace` | Takes over from another wait even if it has the same owner. |
 | `--heartbeat DURATION` | Ends the wait after this long with nothing to read, such as `55m`. It then exits 124. |
 | `--heartbeat-by DURATION` | Leaves the heartbeat out if it can't come before this long has passed, such as `1h`, since the computer slept. |
+| `--check` | Doesn't wait. [Checks](#a-new-version) that a wait with the other options could start, and prints the version if so. |
 
 **What ends it.** The first run that writes something for you to read. That's any record but
 a failure with both `wake` and `replay` false, which is [no
@@ -139,6 +140,28 @@ along with it.
 **If the config is missing or can't be read,** or isn't one that a run would accept, and stays
 so for 5 seconds, the wait exits 2.
 
+### A new version
+
+A wait moves to a new version by itself. After each run, it looks up its program again, by the
+name or path that you started it by. If another file is there now, as after an upgrade, the
+wait carries on as that one: the same process, with the same owner and what's left until the
+heartbeat. So it takes up to one `quiet_timeout`, and wakes nobody.
+
+**It tries the new version first,** on its own config and state file, with `--check`. If
+that fails, or takes longer than 10 seconds, the wait carries on as it was, says why on stderr,
+and tries again after each run. So a config that the new version refuses costs you nothing until
+you've fixed it. And if you change the config to one that only the new version reads, the
+wait moves rather than exit 2.
+
+**To stay on one version,** start the wait by a path that no other version gets, such as
+`~/botwatch-1.0.0/botwatch`. To move along, use a plain `botwatch`, or a link that you point at
+the version to use.
+
+**`--check`** is for you too, before you change versions by hand. It exits 0 if a wait with the
+same options could start, and 2 with the reason if not: the config, a token that isn't set, or a
+state file that can't be read. It changes nothing, runs no command, and calls no service, so
+it can't tell whether a token works. A wait that's running isn't disturbed.
+
 ### The owner
 
 The owner is the agent's process, which the wait's exit is meant to wake. botwatch finds
@@ -179,7 +202,7 @@ keeps when the process started.
 | 0 | There's something to read. |
 | 2 | An error, with the reason on stderr, as for a run. |
 | 3 | Another wait has this state file: one with the same owner already did, or a newer one took over. |
-| 4 | The wait's [owner](#the-owner) has ended. If that wasn't your agent, give `--owner`. One that has ended before the wait starts gives 2 instead. |
+| 4 | The wait's [owner](#the-owner) has ended. If that wasn't your agent, give `--owner`. One that has ended before the wait starts, or just as it [moves to a new version](#a-new-version), gives 2 instead. |
 | 124 | It's the [heartbeat](#wait) that you asked for, and there's nothing to read, unless a source is down or still broken. |
 | 130 | It was stopped by SIGINT. |
 | 143 | It was stopped by SIGTERM, such as by a [run](#run) on the same state file. |

@@ -9,6 +9,30 @@
 
 ## [Unreleased]
 
+### What's new
+
+#### Waits that move to a new version by themselves
+
+A `botwatch wait` can last for days, and until now it ran the version that it was started with
+until something woke the agent. Now it [moves to a new version by
+itself](docs/cli.md#a-new-version) within one `quiet_timeout` of an upgrade, without waking
+the agent. It tries the new version on its own config and state file first, and stays on the
+old one if that fails.
+
+`botwatch wait --check` is that trial, and you can run it too: it says whether a wait could
+start, without starting one.
+
+### Deployment notes
+
+#### Upgrade each wait by hand once more
+
+Waits that are running as you install this version don't know how to move yet. They change over
+as they end, or as you stop them and have their agents start others. From then on, it's by
+itself.
+
+If you'd rather decide when an agent changes versions, such as one whose script you've tested with
+a certain version, start its waits by a path that has the version in it.
+
 ## <span id="1-0-0-beta-9" /> [1.0.0-beta.9](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.8...1.0.0-beta.9) - 2026-12-30
 
 ### Changes

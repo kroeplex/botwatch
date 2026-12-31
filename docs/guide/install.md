@@ -133,9 +133,13 @@ which features you may want to use, and *Deployment notes* what to change in you
 Then install the new release over the old one, the same way you installed it. Your config
 and state file stay as they are.
 
-You don't have to stop your agents first. A wait that's running carries on with
-the old version, and the next uses the new one. That can take days. To change over now,
-stop the wait, and have the agent start another.
+You don't have to stop your agents. A wait that's running [moves to the new
+version](../cli.md#a-new-version) by itself, without waking its agent. That takes up to one
+`quiet_timeout`, 20 minutes unless you've set another. If the new version can't read your
+config, the wait stays on the old one until you've fixed that.
+
+This works for a wait that's started as `botwatch`, or by a path that leads to the new version
+once it's installed. One that's started by a path with the version in it stays on that version.
 
 ## Coming from 0.x
 

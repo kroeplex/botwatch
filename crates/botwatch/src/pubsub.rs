@@ -781,6 +781,8 @@ pub struct PubsubType;
 impl TypedSourceType for PubsubType {
     type Settings = PubsubConfig;
 
+    type State = PubsubState;
+
     const KIND: &'static str = TYPE;
 
     const USES_NETWORK: bool = true;

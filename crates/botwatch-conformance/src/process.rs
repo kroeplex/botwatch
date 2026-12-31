@@ -11,6 +11,8 @@ use std::process::ChildStdout;
 use std::process::Command;
 use std::process::ExitStatus;
 use std::process::Stdio;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::sync::mpsc::Receiver;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
@@ -31,6 +33,18 @@ const GRACE: Duration = Duration::from_secs(5);
 
 /// How often a wait checks on its condition.
 const PACE: Duration = Duration::from_millis(20);
+
+/// Held as a process that may go on for long starts. macOS makes a pipe first, and only then
+/// keeps it from being inherited, so one that another thread starts in between would hold the
+/// first one's output open for as long as it runs.
+static STARTING: Mutex<()> = Mutex::new(());
+
+/// Starts `command`, one at a time.
+fn spawn(command: &mut Command) -> std::io::Result<Child> {
+    let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+
+    command.spawn()
+}
 
 /// The exit status a shell would report: the code, or 128 plus the signal that ended it.
 fn code(status: ExitStatus) -> i32 {
@@ -107,6 +121,37 @@ fn read_all(stderr: ChildStderr) -> String {
     text
 }
 
+/// A stand-in for an agent, of which a test needs only that it's a process: one that sleeps,
+/// until the test ends.
+pub struct Agent(Child);
+
+impl Agent {
+    pub fn start() -> Self {
+        let child = spawn(Command::new("sleep").arg("120"));
+
+        Self(child.expect("starting a stand-in for an agent"))
+    }
+
+    /// Its PID, as `--owner` takes it.
+    pub fn pid(&self) -> String {
+        self.0.id().to_string()
+    }
+
+    /// Ends it, as an agent's session ends.
+    pub fn end(&mut self) {
+        self.0.kill().expect("ending the agent");
+        self.0.wait().expect("reaping the agent");
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        // It's gone already, if the test ended it.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// A finished process: its exit status, as a shell reports it, and its output.
 #[derive(Debug)]
 pub struct Finished {
@@ -173,7 +218,7 @@ impl Running {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let mut child = command.spawn().expect("starting the binary under test");
+        let mut child = spawn(&mut command).expect("starting the binary under test");
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
         let (sender, lines) = std::sync::mpsc::channel();

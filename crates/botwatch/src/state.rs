@@ -641,6 +641,9 @@ fn wait_for_lock(
 #[derive(Debug)]
 pub struct Lock {
     file: File,
+
+    /// What it says of its holder in the sidecar.
+    text: String,
 }
 
 impl Lock {
@@ -663,11 +666,21 @@ impl Lock {
 
         wait_for_lock(&file, &sidecar, LOCK_WAIT, taker)?;
 
-        let text = format!("{}{mark}", holder_line());
-        file.set_len(0).map_err(io_error)?;
-        file.write_at(text.as_bytes(), 0).map_err(io_error)?;
+        let lock = Self {
+            file,
+            text: format!("{}{mark}", holder_line()),
+        };
 
-        Ok(Self { file })
+        lock.own().map_err(io_error)?;
+
+        Ok(lock)
+    }
+
+    /// Says in the sidecar who holds the lock, as it does once it's taken, and again after a
+    /// [`Lock::disown`] that nothing came of.
+    pub fn own(&self) -> io::Result<()> {
+        self.file.set_len(0)?;
+        self.file.write_all_at(self.text.as_bytes(), 0)
     }
 
     /// Takes the lock on the state file at `path`. The newest run wins: if another holds it,
@@ -708,7 +721,9 @@ impl Lock {
     }
 
     /// Clears the sidecar, before a holder that was asked to end has released the lock, so that
-    /// whoever comes next waits for it, rather than leaving it to a wait that's ending.
+    /// whoever comes next waits for it, rather than leaving it to a wait that's ending. A wait
+    /// that goes on as another program does so too, so that nobody signals that one before it
+    /// listens.
     pub fn disown(&self) {
         let _ = self.file.set_len(0);
     }
@@ -787,11 +802,14 @@ impl Lock {
             None => {}
         }
 
-        let line = format!("{}{PEEK_MARK}\n", holder_line());
-        file.set_len(0).map_err(io_error)?;
-        file.write_at(line.as_bytes(), 0).map_err(io_error)?;
+        let lock = Self {
+            file,
+            text: format!("{}{PEEK_MARK}\n", holder_line()),
+        };
 
-        Ok(Self { file })
+        lock.own().map_err(io_error)?;
+
+        Ok(lock)
     }
 }
 

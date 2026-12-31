@@ -570,6 +570,8 @@ impl SlackType {
 impl TypedSourceType for SlackType {
     type Settings = SlackConfig;
 
+    type State = SlackState;
+
     const KIND: &'static str = TYPE;
 
     const USES_NETWORK: bool = true;

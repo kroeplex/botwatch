@@ -176,9 +176,11 @@ since Slack's thread discovery spans a conversation's sources, so each type:
   their settings as they run, every stored state of the type, configured or
   not, and the services: one source for each config, under its key, and the
   stored states of sources no longer configured that it still needs kept,
-  each with the source that needs it (`Built`).
+  each with the source that needs it (`Built`);
+- says whether it can read a stored state, for [`wait
+  --check`](#a-new-version-of-itself).
 
-A type implements `TypedSourceType`, with its settings typed, which a blanket
+A type implements `TypedSourceType`, with its settings and its state typed, which a blanket
 impl runs as the registry's erased `SourceType`. That derives each source's
 key and quiet time, and checks that the type built one source for each
 config, under its key. A built source is a `BoxSource`: its state and events
@@ -742,7 +744,7 @@ the one that a command prints, as the config's
 ## The wait
 
 `botwatch wait --config CONFIG --state STATE [--ack SEQ|last] [--owner PID]
-[--replace] [--heartbeat DURATION [--heartbeat-by DURATION]]` runs botwatch
+[--replace] [--heartbeat DURATION [--heartbeat-by DURATION]] [--check]` runs botwatch
 again and again, in one process, until a run leaves its caller something to
 read. Each of those runs is a **round**: an ordinary [run](#the-run), through
 `engine::run_round`, with a registry, services and sources of its own, so that
@@ -866,6 +868,46 @@ where `proc_pidinfo` doesn't. On Linux, they're in `/proc/PID/stat`, whose time
 counts from the boot, so the boot's ID goes with it. There, a script's name is
 its own, so its command line is read as well, which starts with its shell's. A zombie counts as
 gone.
+
+### A new version of itself
+
+A wait can last for days, so between two rounds it looks for a new version of itself
+(`program.rs`), and goes on as that one. Nothing but the state file joins two rounds, so the
+next can as well be another version's.
+[0034](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues/0034.md) has the reasoning.
+
+- **What counts as new.** The wait looks up the name that it was started by: on `PATH`, or
+  through a path's symlinks. It's another program if the file's device, inode, size or
+  modification time differ from those of the file that's running. A process can be started by
+  any name (`exec -a`), so a wait whose own name doesn't find it as it starts never looks.
+  macOS tells a process its program's path, and not which file it was. So a wait whose program is
+  replaced in the moment that it starts takes the new file for its own, and moves only with the
+  next one.
+- **It's tried first,** with the arguments that it's to have and `--check`, for up to 10s. It
+  has to exit 0, and to print its name and version. On macOS, an empty file, such as one that's
+  still being copied, runs as a shell script that succeeds. One that fails is tried again after
+  the next round, and stderr is told why once for each file. A version without `--check` refuses
+  it, so a wait never moves to one that couldn't move on.
+- **`--check` reads each source's place** as its type does, those of threads that are followed
+  too. A state file can load without that, and an earlier version, as someone goes back to it,
+  may not know a field that a later one has saved.
+- **`exec` keeps the process,** its PID and its start time. So a harness goes on waiting for it,
+  its owner is still its ancestor, and the lock's sidecar still names it. The new version is
+  started by the same name.
+- **It gets what's left of the wait:** the config, the state file, the owner that was found, and
+  the rest of the heartbeat's time. `--ack` and `--replace` have done their work. What's lost is
+  which failures that aren't news were printed, so each can be printed once more.
+- **The lock goes with the old program,** as its descriptor closes on `exec`. If `exec` fails,
+  the wait still holds it. The sidecar is cleared first, so that nobody signals the new program
+  before it listens, and then the wait looks once more for a signal of its own. Another run or wait can take the lock before the new one does, and that one
+  then finds it held as it starts, with the owner's rule to go by.
+- **Not while the config is changing.** The new program goes by the file as it is, and would
+  drop a source that's only missing for a moment. So the wait moves only if the file still holds
+  what the next round is to go by. A config that has ended the wait, since it doesn't load, is
+  the exception: the new version may read it.
+
+What `--check` prints, and the options of `wait`, are a contract between versions: an old wait
+starts a new version by them.
 
 ### Acknowledging the last wait
 
@@ -2183,6 +2225,7 @@ The binary, `botwatch-cli`, is the `botwatch` command, in
 | `main.rs` | The command line, with `run` the default command, and the exit status |
 | `run.rs` | `botwatch run`, with the state file's lock and the signals that end a run |
 | `wait.rs` | `botwatch wait`: its rounds, and the config, owner and clock it watches meanwhile |
+| `program.rs` | The program that a wait runs, and the new version that it goes on as |
 | `peek.rs` | `botwatch peek` |
 | `edit.rs` | `botwatch add` and `botwatch remove` |
 | `defaults.rs` | `botwatch defaults` |

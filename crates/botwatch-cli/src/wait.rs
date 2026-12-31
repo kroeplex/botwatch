@@ -1,9 +1,13 @@
 //! `botwatch wait`: run botwatch again and again, in one process, until a round leaves the
 //! caller something to read, holding the state file's lock throughout. As a round goes on, it
-//! looks out for a changed config, for its owner's end, and for a signal.
+//! looks out for a changed config, for its owner's end, and for a signal, and between two, for a
+//! new version of itself.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::io;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -37,6 +41,9 @@ use tokio::time::Interval;
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 
+use crate::program;
+use crate::program::Found;
+use crate::program::Program;
 use crate::run;
 use crate::types;
 use crate::types::Typed;
@@ -130,6 +137,19 @@ pub struct WaitArgs {
     /// that's how long the cache lasts.
     #[arg(long, value_name = "DURATION", requires = "heartbeat")]
     heartbeat_by: Option<Span>,
+
+    /// Only check that a wait with these arguments could start, and print the version if so.
+    #[arg(long)]
+    check: bool,
+}
+
+/// `value` for the option `name`, such as `--config`, as one argument.
+fn option(name: &str, value: impl AsRef<OsStr>) -> OsString {
+    let mut argument = OsString::from(name);
+    argument.push("=");
+    argument.push(value);
+
+    argument
 }
 
 /// A `--heartbeat`. One of no time at all would have the caller wake again and again.
@@ -171,6 +191,28 @@ impl Heartbeat {
 
     fn is_due(&self, now: SystemTime) -> bool {
         now >= self.due && self.late.is_none_or(|late| now < late)
+    }
+
+    /// The options for the rest of it, `now`, of a wait that goes on as another program: none
+    /// once it's too late. `None` if it's due, or about to be.
+    fn options(&self, now: SystemTime) -> Option<Vec<OsString>> {
+        let left = |time: SystemTime| time.duration_since(now).unwrap_or_default();
+        let option = |name, time| option(name, Span(left(time)).to_string());
+
+        if self.late.is_some_and(|late| now >= late) {
+            Some(Vec::new())
+        } else if left(self.due) < LOOK_EVERY {
+            None
+        } else {
+            let late = self.late.map(|late| option("--heartbeat-by", late));
+
+            Some(
+                [option("--heartbeat", self.due)]
+                    .into_iter()
+                    .chain(late)
+                    .collect(),
+            )
+        }
     }
 }
 
@@ -355,6 +397,16 @@ impl Reader {
     }
 }
 
+/// What the config file at `path` holds now, unless its disk hangs.
+async fn read_now(path: &Path) -> anyhow::Result<String> {
+    let mut reader = Reader::new(path);
+    reader.start(Instant::now());
+
+    tokio::time::timeout(BROKEN_FOR, reader.finish())
+        .await
+        .unwrap_or_else(|_elapsed| Err(hangs(path)))
+}
+
 /// Why the config at `path` counts as one that can't be read, while a read of it hangs.
 fn hangs(path: &Path) -> anyhow::Error {
     let error = anyhow!("no answer from its disk after {}s", BROKEN_FOR.as_secs());
@@ -440,6 +492,14 @@ impl ConfigFile {
     /// What a round on the state file at `state_path` runs.
     fn load(&self, state_path: &Path) -> anyhow::Result<(Registry, Config)> {
         load(&self.path, &self.contents.text, Some(state_path))
+    }
+
+    /// Whether the file still holds what the round goes by. What else it may hold for a moment,
+    /// another program would go by at once.
+    async fn is_settled(&self) -> bool {
+        let text = read_now(&self.path).await;
+
+        text.is_ok_and(|text| text == self.contents.text)
     }
 
     /// What has become of it, if a look finds `text`, `now`: nothing, if that's what the round
@@ -565,6 +625,9 @@ struct Waiting {
     wait: Wait,
 
     heartbeat: Option<Heartbeat>,
+
+    /// What it runs, if that can be told from its name.
+    program: Option<Program>,
 
     /// The wall clock, or a test's stand-in.
     clock: Box<dyn Fn() -> SystemTime>,
@@ -705,6 +768,87 @@ impl Waiting {
         Ok(end.or(beat).filter(|_end| !is_over))
     }
 
+    /// The arguments for another program to go on with this wait, unless its heartbeat is about
+    /// to end it. What it was to acknowledge or replace, it has.
+    fn arguments(&self) -> Option<Vec<OsString>> {
+        let owner = self.wait.owner.as_ref();
+
+        let mut arguments = vec![
+            "wait".into(),
+            option("--config", &self.config_file.path),
+            option("--state", &self.state),
+        ];
+
+        arguments.extend(owner.map(|owner| option("--owner", owner.pid.to_string())));
+
+        if let Some(heartbeat) = &self.heartbeat {
+            arguments.extend(heartbeat.options((self.clock)())?);
+        }
+
+        Some(arguments)
+    }
+
+    /// Goes on as `successor`. So it returns only if that fails and this one is to go on, or with
+    /// the signal that has ended the wait before.
+    async fn become_successor(&mut self, successor: &Found) -> anyhow::Result<Option<End>> {
+        // A heartbeat may be too close by now.
+        let mut end = None;
+
+        if let Some(arguments) = self.arguments()
+            && let Some(program) = &mut self.program
+        {
+            // The lock itself goes with this program, so that it's still held if that fails.
+            end = tokio::select! {
+                biased;
+
+                end = self.signals.next() => Some(end),
+                _ = disown(&self.lock) => None,
+            };
+
+            if end.is_none() {
+                program.become_successor(successor, &arguments);
+
+                self.lock.own().with_context(|| {
+                    format!("cannot lock the state file {}", self.state.display())
+                })?;
+            }
+        }
+
+        Ok(end)
+    }
+
+    /// Goes on as the program that has taken this one's place, if there's one that can, once the
+    /// config has settled, unless it `has_failed` for this one. So it returns only if this one
+    /// is to go on, or with the signal that has ended the wait meanwhile.
+    async fn move_on(&mut self, has_failed: bool) -> anyhow::Result<Option<End>> {
+        let arguments = self.arguments();
+        let config_file = &self.config_file;
+        let program = &mut self.program;
+
+        let finding = async {
+            let successor = program
+                .as_mut()?
+                .find_successor(arguments.as_ref()?)
+                .await?;
+            let can_move = has_failed || config_file.is_settled().await;
+
+            can_move.then_some(successor)
+        };
+
+        let found = tokio::select! {
+            biased;
+
+            end = self.signals.next() => Err(end),
+            successor = finding => Ok(successor),
+        };
+
+        match found {
+            Ok(Some(successor)) => self.become_successor(&successor).await,
+            Ok(None) => Ok(None),
+            Err(end) => Ok(Some(end)),
+        }
+    }
+
     /// Runs rounds until one leaves something to read, or something else ends the wait, and
     /// returns the exit status.
     async fn run(mut self, ack: Option<Ack>) -> anyhow::Result<i32> {
@@ -713,19 +857,31 @@ impl Waiting {
         loop {
             let end = self.run_round(ack.take()).await?;
 
-            match end {
-                Some(end) => break Ok(end.conclude(&self.state)),
-                None if self.wait.is_over() => break Ok(0),
-                None => self.config_file.turn(Instant::now())?,
+            if end.is_none() && self.wait.is_over() {
+                break Ok(0);
             }
+
+            // A new version may read a config that this one can't.
+            let turned = self.config_file.turn(Instant::now());
+
+            let end = match end {
+                Some(end) => Some(end),
+                None => self.move_on(turned.is_err()).await?,
+            };
+
+            if let Some(end) = end {
+                break Ok(end.conclude(&self.state));
+            }
+
+            turned?;
         }
     }
 }
 
 /// What a wait has once it's ready for its first round.
 struct Prepared {
-    reader: Reader,
     config_file: ConfigFile,
+    program: Option<Program>,
     owner: Option<Process>,
     lock: Lock,
 }
@@ -733,14 +889,7 @@ struct Prepared {
 /// Reads the config and takes the lock on the state file, each off the event loop, for a wait
 /// with `args`. Returns the exit status to end with instead, if another wait has the lock.
 async fn prepare(args: &WaitArgs) -> anyhow::Result<Result<Prepared, i32>> {
-    let mut reader = Reader::new(&args.config);
-    reader.start(Instant::now());
-
-    let text = tokio::time::timeout(BROKEN_FOR, reader.finish())
-        .await
-        .unwrap_or_else(|_elapsed| Err(hangs(&args.config)))?;
-
-    let config_file = ConfigFile::new(&args.config, text)?;
+    let config_file = ConfigFile::new(&args.config, read_now(&args.config).await?)?;
     let state = args.state.clone();
     let pid = args.owner;
     let replaces = args.replace;
@@ -749,17 +898,18 @@ async fn prepare(args: &WaitArgs) -> anyhow::Result<Result<Prepared, i32>> {
         run::check_writable(&state)?;
 
         let owner = find_owner(pid)?;
+        let program = Program::current();
         let taken = Lock::take_for_wait(&state, owner.as_ref(), replaces);
 
-        anyhow::Ok((owner, taken))
+        anyhow::Ok((owner, program, taken))
     });
 
-    let (owner, taken) = taking.await??;
+    let (owner, program, taken) = taking.await??;
 
     match taken {
         Ok(lock) => Ok(Ok(Prepared {
-            reader,
             config_file,
+            program,
             owner,
             lock,
         })),
@@ -773,11 +923,42 @@ async fn prepare(args: &WaitArgs) -> anyhow::Result<Result<Prepared, i32>> {
     }
 }
 
+/// Checks what a wait with `args` goes by up to taking the lock, and that the state file can be
+/// read, with each source's place, and then says on stdout that it's ready. It writes to no file,
+/// runs no command and calls no service.
+async fn check(args: &WaitArgs) -> anyhow::Result<()> {
+    let state = args.state.clone();
+    let config_file = ConfigFile::new(&args.config, read_now(&args.config).await?)?;
+    let (registry, config) = config_file.load(&state)?;
+    let pid = args.owner;
+
+    let checking = tokio::task::spawn_blocking(move || {
+        run::check_writable(&state)?;
+        find_owner(pid)?;
+
+        let bad_state = || format!("bad state file {}", state.display());
+        let loaded = StateFile::load(&state).with_context(bad_state)?;
+
+        registry
+            .check_stored(&config, &loaded.sources)
+            .with_context(bad_state)
+    });
+
+    checking.await??;
+    writeln!(io::stdout(), "{}", program::READY)?;
+
+    Ok(())
+}
+
 /// Runs `botwatch wait`, returning its exit status: 0 with something to read, 3 if another
 /// wait has the watch set, 4 if its owner has ended, 124 for a heartbeat, or the status of the
-/// signal that ended it.
+/// signal that ended it. With `--check`, that's 0 if it could start.
 pub async fn wait(args: WaitArgs) -> anyhow::Result<i32> {
     let heartbeat = Heartbeat::plan(&args, SystemTime::now())?;
+
+    if args.check {
+        return check(&args).await.map(|()| 0);
+    }
 
     // The lock says that it's a wait's, so it's asked to hand over from then on.
     let mut signals = Signals::handle()?;
@@ -799,11 +980,12 @@ pub async fn wait(args: WaitArgs) -> anyhow::Result<i32> {
                 state: args.state,
                 lock: Arc::new(prepared.lock),
                 signals,
-                reader: prepared.reader,
+                reader: Reader::new(&args.config),
                 config_file: prepared.config_file,
                 ticker,
                 wait: Wait::new(prepared.owner),
                 heartbeat,
+                program: prepared.program,
                 clock: Box::new(SystemTime::now),
             };
 
@@ -985,6 +1167,7 @@ mod tests {
             ticker: tokio::time::interval(Duration::from_millis(50)),
             wait: Wait::new(None),
             heartbeat: None,
+            program: None,
             clock: Box::new(clock),
         }
     }
@@ -1016,6 +1199,7 @@ mod tests {
             replace: false,
             heartbeat: Some(span(minutes)),
             heartbeat_by: by.map(span),
+            check: false,
         };
 
         Heartbeat::plan(&args, SystemTime::now())
@@ -1046,6 +1230,32 @@ mod tests {
         assert!(heartbeat(55, Some(55)).is_err());
         assert!(heartbeat(55, Some(54)).is_err());
         assert!(heartbeat(55, Some(56)).is_ok());
+    }
+
+    #[test]
+    fn options_leave_a_wait_that_goes_on_elsewhere_the_rest_of_its_heartbeat() {
+        let now = SystemTime::now();
+
+        let options = |due: u64, late: Option<u64>, passed: f64| {
+            let after = |seconds: u64| now + Duration::from_secs(seconds);
+            let heartbeat = Heartbeat {
+                due: after(due),
+                late: late.map(after),
+            };
+
+            heartbeat.options(now + Duration::from_secs_f64(passed))
+        };
+        let texts = |texts: &[&str]| Some(texts.iter().map(OsString::from).collect());
+
+        assert_eq!(options(3300, None, 1.0), texts(&["--heartbeat=3299s"]));
+        assert_eq!(
+            options(3300, Some(3600), 600.5),
+            texts(&["--heartbeat=2699500ms", "--heartbeat-by=2999500ms"])
+        );
+        assert_eq!(options(3300, Some(3600), 3299.5), None);
+        assert_eq!(options(3300, Some(3600), 3301.0), None);
+        assert_eq!(options(3300, None, 9000.0), None);
+        assert_eq!(options(3300, Some(3600), 3600.0), texts(&[]));
     }
 
     fn process(pid: i32, started: &str) -> Process {

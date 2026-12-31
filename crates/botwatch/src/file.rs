@@ -832,6 +832,8 @@ pub struct FileType;
 impl TypedSourceType for FileType {
     type Settings = FileConfig;
 
+    type State = FileState;
+
     const KIND: &'static str = TYPE;
 
     fn build(

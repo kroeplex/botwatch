@@ -823,6 +823,8 @@ pub struct GitType;
 impl TypedSourceType for GitType {
     type Settings = GitConfig;
 
+    type State = GitState;
+
     const KIND: &'static str = TYPE;
 
     fn build(
