@@ -1536,6 +1536,7 @@ fn crowd_threads(harness: &Harness, fake: &Fake, quiet_timeout: &str) {
 
     harness.replace_state(&serde_json::json!({
         "version": 1,
+        "generation": "1f2e3d4c5b6a7988",
         "sources": {
             KEY: state(THIRD),
             thread_key(FIRST): state("1785600130.000500"),
@@ -1821,6 +1822,7 @@ fn leave_checks_waiting(harness: &Harness, fake: &Fake) -> [serde_json::Value; 2
 
     harness.replace_state(&serde_json::json!({
         "version": 1,
+        "generation": "1f2e3d4c5b6a7988",
         "sources": {
             KEY: {
                 "type": "slack",
@@ -2075,6 +2077,7 @@ fn slack_reports_an_outage_once_as_the_top_levels_with_threads_followed() {
         serve_replies(&fake, &parents[1], &replies[1..]);
         harness.replace_state(&serde_json::json!({
             "version": 1,
+            "generation": "1f2e3d4c5b6a7988",
             "sources": {
                 KEY: state(SECOND),
                 thread_key(FIRST): state(FIRST),

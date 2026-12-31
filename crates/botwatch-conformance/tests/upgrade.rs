@@ -564,7 +564,9 @@ fn check_exits_2_for_a_place_that_it_cant_read() {
         let file = harness.file_key("log.jsonl");
         let thread = "slack:C0123456789/1785600000.000200";
         let later = |key: &str, kind: &str| {
-            format!("version: 1\nsources:\n  {key}: {{type: {kind}, added_later: 1}}\n")
+            format!(
+                "version: 1\nsources:\n  {key}: {{type: {kind}, added_later: 1}}\ngeneration: 1f2e3d4c5b6a7988\n"
+            )
         };
 
         harness.write(STATE, &later(&file, "file"));

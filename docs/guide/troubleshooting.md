@@ -249,8 +249,8 @@ Each message starts with `botwatch:`, and those about the config with
 - `cannot write a state file in /home/me/agent`\
   The directory is missing, or botwatch can't write to it.
 - `bad state file state.yaml: …`\
-  It's damaged, unreadable, or from a newer botwatch. Restore a copy if you have one.
-  Deleting it has [a price](../cli.md#files).
+  It's empty, damaged, unreadable, or from a newer botwatch. Restore a copy if you have
+  one. Deleting it has [a price](../cli.md#files).
 - `state.yaml has changed since this run last read or wrote it: …`\
   Something edited, restored or synced the file during a run. Leave it to
   botwatch.
