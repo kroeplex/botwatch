@@ -9,6 +9,14 @@
 
 ## [Unreleased]
 
+### What's new
+
+#### Going back to an earlier version
+
+You can [go back](docs/cli.md#a-new-version) to this version from a later 1.x without editing
+the state file. It ignores what the later one added, and a wait that follows `botwatch` on your
+`PATH` goes back by itself. If going back could lose events, it refuses the file and says so.
+
 ### Deployment notes
 
 #### Don't create or empty the state file yourself

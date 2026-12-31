@@ -11,7 +11,6 @@ use crate::time::Time;
 
 /// When a source was last active, and when its last quiet report was made.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct Activity {
     /// When it last delivered events, or else when a run first saw it.
     pub at: Time,

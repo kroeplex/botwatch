@@ -1763,6 +1763,44 @@ fn slack_stops_following_without_follow_threads_but_replays_what_is_unacknowledg
     });
 }
 
+/// Going on without it would drop the thread, and never report the reply that's new there.
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn slack_refuses_a_followed_thread_whose_place_it_cannot_read() {
+    Harness::test(|harness| {
+        let fake = serve_slack(harness);
+        let parent = message(FIRST, "U0GRACE", "Can someone review #26?");
+        let replies = [
+            reply("1785600180.000500", FIRST, "U0ADA", "On it."),
+            reply("1785600190.000600", FIRST, "U0ADA", "Two comments."),
+        ];
+        let source = following_with(&serde_json::json!({}));
+        let key = thread_key(FIRST);
+
+        serve_history(&fake, CONVERSATION, std::slice::from_ref(&parent));
+        report(harness, std::slice::from_ref(&source), config::ASLEEP);
+        serve_thread(&fake, &parent, &replies[..1]);
+        let first = report(harness, &[source], config::AWAKE);
+        serve_thread(&fake, &parent, &replies);
+
+        let mut state = harness.state();
+        state["sources"][&key]["after"] = serde_json::json!("long ago");
+        harness.replace_state(&state);
+        let last = first[0].seq().to_string();
+        let run = harness.watch(&["--ack", &last]);
+        let peek = harness.run(&["peek", "--config", CONFIG, "--state", STATE]);
+
+        for refused in [run, peek] {
+            refused.assert_code(2);
+            assert_eq!(refused.stdout, "");
+            assert!(refused.stderr.contains(&key), "{}", refused.stderr);
+            assert!(refused.stderr.contains("long ago"), "{}", refused.stderr);
+        }
+
+        assert_eq!(harness.state(), state);
+    });
+}
+
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn slack_drops_a_deleted_thread_with_a_line_on_stderr_and_no_record() {

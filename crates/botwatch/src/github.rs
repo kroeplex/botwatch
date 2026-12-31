@@ -85,7 +85,6 @@ static REPO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[\w.-]+/[\w.-]+\z
 
 /// A head commit's checks conclusion, as last seen.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct CheckResult {
     pub head: String,
 
@@ -157,7 +156,6 @@ impl CheckResult {
 /// seconds so that an event that becomes visible late is still listed by the next poll, and
 /// the events from then on already reported.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct GitHubState {
     /// The source reports only events at or after this time, by GitHub's clock.
     pub after: Time,

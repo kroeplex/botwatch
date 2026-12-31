@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde::Deserialize;
 use serde_json::Map;
 use serde_json::Number;
 use serde_json::Value;
@@ -19,6 +20,8 @@ use yaml_rust2::scanner::Marker;
 use yaml_rust2::scanner::TScalarStyle;
 
 use crate::files;
+use crate::quiet::Activity;
+use crate::state::Buffered;
 use crate::state::StateFile;
 
 /// What a migrated 0.x state file is kept under: its own name, then this.
@@ -249,11 +252,41 @@ fn parse(text: &str) -> Result<Value, MigrationError> {
     }
 }
 
+/// What 0.x wrote in a state file. Nothing adds to that any more, so a file with another field
+/// is something else, which a run mustn't replace.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ZeroX {
+    #[serde(default)]
+    sources: BTreeMap<String, Value>,
+
+    #[serde(default)]
+    active: BTreeMap<String, Activity>,
+
+    #[serde(default)]
+    buffer: Vec<Buffered>,
+
+    #[serde(default)]
+    next_seq: Option<u64>,
+
+    #[serde(default)]
+    generation: Option<String>,
+}
+
 /// The state a state file 0.x wrote holds: each source's stored state, configured or not,
 /// when each was last active, and the buffer, each event with its `seq`, id and `replayed`
 /// mark, and `next_seq`.
 pub fn read(text: &str) -> Result<StateFile, MigrationError> {
-    Ok(serde_json::from_value(parse(text)?)?)
+    let written: ZeroX = serde_json::from_value(parse(text)?)?;
+
+    Ok(StateFile {
+        sources: written.sources,
+        active: written.active,
+        buffer: written.buffer,
+        next_seq: written.next_seq,
+        generation: written.generation,
+        ..StateFile::default()
+    })
 }
 
 /// Where the 0.x state file at `path` is kept once a run has migrated it: beside it, with

@@ -936,12 +936,10 @@ async fn check(args: &WaitArgs) -> anyhow::Result<()> {
         run::check_writable(&state)?;
         find_owner(pid)?;
 
-        let bad_state = || format!("bad state file {}", state.display());
-        let loaded = StateFile::load(&state).with_context(bad_state)?;
+        let loaded = StateFile::load(&state)
+            .with_context(|| format!("bad state file {}", state.display()))?;
 
-        registry
-            .check_stored(&config, &loaded.sources)
-            .with_context(bad_state)
+        run::check_places(&registry, &config, &loaded, &state)
     });
 
     checking.await??;

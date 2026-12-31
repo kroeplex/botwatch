@@ -336,6 +336,15 @@ a source's own update moves its saved state.
   macOS, where a full sync (`F_FULLFSYNC`) flushes the drive's whole cache,
   the file's is a barrier (`F_BARRIERFSYNC`), so a save flushes the drive
   once; elsewhere, it syncs the file's data.
+- **What a later version may add.** A run ignores a field that it doesn't know,
+  at the top or in what a source keeps, and its next save drops it. So a user
+  can go back to an earlier version, which costs only what the field was for. A
+  later version raises the file's `version`, in the files that need it, if it
+  adds a field whose loss could cost an event, or if it leaves out a known field,
+  writes it in another way, or gives it a new value. A run refuses a `version`
+  it doesn't know. A 0.x file has no `version`, and nothing adds to its format,
+  so any unknown field at the top of one is refused: the file could be anything,
+  and a run would replace it.
 
 Before each save, the store checks that the file still holds, byte for byte,
 what it last read or wrote, which holds the generation. If it doesn't, the
@@ -896,8 +905,8 @@ next can as well be another version's.
   the next round, and stderr is told why once for each file. A version without `--check` refuses
   it, so a wait never moves to one that couldn't move on.
 - **`--check` reads each source's place** as its type does, those of threads that are followed
-  too. A state file can load without that, and an earlier version, as someone goes back to it,
-  may not know a field that a later one has saved.
+  too. Every run and peek does that as it starts, and exits 2 if it can't read one. So without
+  this, the wait would move, and then wake its agent to say so.
 - **`exec` keeps the process,** its PID and its start time. So a harness goes on waiting for it,
   its owner is still its ancestor, and the lock's sidecar still names it. The new version is
   started by the same name.
@@ -931,9 +940,6 @@ and otherwise nothing, and says why on stderr.
   again.
 - **It stays once it's acknowledged,** and plain runs carry it along, so
   `last` can be given again after a wait that was stopped.
-- **A botwatch without `wait` refuses the field,** as it does any it doesn't
-  know, and exits 2, leaving the file as it is. The field is absent until a
-  wait writes it.
 
 ## Peek
 

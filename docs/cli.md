@@ -153,6 +153,11 @@ and tries again after each run. So a config that the new version refuses costs y
 you've fixed it. And if you change the config to one that only the new version reads, the
 wait moves rather than exit 2.
 
+**Going back to an earlier version** works the same way. What the later one added to the state
+file is ignored, so all you lose is what that was for. If you could miss events that way, the
+earlier one refuses the file instead. It also refuses a setting in the config that it doesn't
+know. The betas of 1.0 are stricter, and refuse anything new in the state file.
+
 **To stay on one version,** start the wait by a path that no other version gets, such as
 `~/botwatch-1.0.0/botwatch`. To move along, use a plain `botwatch`, or a link that you point at
 the version to use.
