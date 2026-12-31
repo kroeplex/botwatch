@@ -138,8 +138,9 @@ file of the ones before it, and keeps their commands, options, exit statuses, an
 with their fields. It can add to all of these, so have your scripts ignore an event or a field
 that they don't know.
 
-Going back to an older version isn't covered. It works unless the state file or the config
-holds something that the older one doesn't know, which it refuses with exit 2.
+If a release gives you trouble, [go back](../cli.md#a-new-version) to the one before in the same
+way. The state file can stay as it is. A setting that's new in the later one has to go from
+your config.
 
 You don't have to stop your agents. A wait that's running [moves to the new
 version](../cli.md#a-new-version) by itself, without waking its agent. That takes up to one
