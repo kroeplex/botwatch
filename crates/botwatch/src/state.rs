@@ -143,7 +143,7 @@ struct Written<'state> {
 /// Which botwatch wrote a state file.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Origin {
-    /// 1.0, or none yet, for a missing or empty file.
+    /// 1.0, or none yet, for a missing file.
     Current,
 
     /// 0.x, so that a run migrates it.
@@ -156,6 +156,12 @@ pub enum ParseError {
     /// It isn't YAML for a state file.
     #[error(transparent)]
     Yaml(#[from] YamlError),
+
+    /// It holds nothing, which no botwatch writes, so what it held is lost.
+    #[error(
+        "it's empty, so where each source had got to is lost: restore it from a copy, or delete it to start afresh"
+    )]
+    Empty,
 
     /// Its `version` is one this botwatch doesn't read, such as a later one's.
     #[error("a state file of version {0}, which this botwatch doesn't read")]
@@ -196,11 +202,11 @@ pub fn clock_seq() -> u64 {
     u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// The text of the state file at `path`; empty for a missing one.
-fn read_text(path: &Path) -> Result<String, StateError> {
+/// The text of the state file at `path`, or `None` if it's missing.
+fn read_text(path: &Path) -> Result<Option<String>, StateError> {
     match std::fs::read_to_string(path) {
-        Ok(text) => Ok(text),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(StateError::Io {
             path: path.to_path_buf(),
             source,
@@ -220,24 +226,20 @@ impl StateFile {
     }
 
     /// The state a state file's YAML holds, and which botwatch wrote it: 1.0, under its
-    /// `version`, or 0.x, without one, read for migration. An empty document is an empty
-    /// state.
+    /// `version`, or 0.x, without one, read for migration.
     fn read(text: &str) -> Result<(Self, Origin), ParseError> {
         let document: Option<Map<String, Value>> = yaml::from_str(text)?;
+        let mut document = document.ok_or(ParseError::Empty)?;
 
-        let read = match document {
-            None => (Self::default(), Origin::Current),
-            Some(mut document) => match document.remove("version") {
-                Some(version) => (Self::of_document(version, document)?, Origin::Current),
-                None => (migration::read(text)?, Origin::Legacy),
-            },
+        let read = match document.remove("version") {
+            Some(version) => (Self::of_document(version, document)?, Origin::Current),
+            None => (migration::read(text)?, Origin::Legacy),
         };
 
         Ok(read)
     }
 
-    /// Parses a state file's YAML, as 1.0 wrote it or, without a `version`, as 0.x did. An
-    /// empty document is an empty state.
+    /// Parses a state file's YAML, as 1.0 wrote it or, without a `version`, as 0.x did.
     pub fn parse(text: &str) -> Result<Self, ParseError> {
         Ok(Self::read(text)?.0)
     }
@@ -252,10 +254,15 @@ impl StateFile {
 
     /// Reads a state file, as 1.0 wrote it or as 0.x did. A missing one is an empty state.
     pub fn load(path: &Path) -> Result<Self, StateError> {
-        Self::parse(&read_text(path)?).map_err(|source| StateError::Parse {
-            path: path.to_path_buf(),
-            source,
-        })
+        read_text(path)?.map_or_else(
+            || Ok(Self::default()),
+            |text| {
+                Self::parse(&text).map_err(|source| StateError::Parse {
+                    path: path.to_path_buf(),
+                    source,
+                })
+            },
+        )
     }
 
     /// Whether `seq` has been given to an event written from this file.
@@ -385,14 +392,17 @@ impl StateStore {
     pub fn open(path: &Path) -> Result<(Self, StateFile), StateError> {
         let text = read_text(path)?;
 
-        let (state, origin) = StateFile::read(&text).map_err(|source| StateError::Parse {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        let (state, origin) = match &text {
+            None => (StateFile::default(), Origin::Current),
+            Some(text) => StateFile::read(text).map_err(|source| StateError::Parse {
+                path: path.to_path_buf(),
+                source,
+            })?,
+        };
 
         let mut store = Self {
             path: path.to_path_buf(),
-            text,
+            text: text.unwrap_or_default(),
         };
 
         if origin == Origin::Legacy {
@@ -916,8 +926,41 @@ generation: 1234567812345e67
     }
 
     #[test]
-    fn parse_takes_an_empty_document_as_an_empty_state() {
-        assert_eq!(StateFile::parse("").unwrap(), StateFile::default());
+    fn a_missing_file_is_an_empty_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.yaml");
+
+        let loaded = StateFile::load(&path).unwrap();
+        let (_store, opened) = StateStore::open(&path).unwrap();
+
+        assert_eq!(loaded, StateFile::default());
+        assert_eq!(opened, StateFile::default());
+    }
+
+    #[test]
+    fn a_file_that_holds_nothing_is_refused_and_left_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.yaml");
+
+        for text in ["", "\n", "# Nothing but a comment.\n", "---\n"] {
+            std::fs::write(&path, text).unwrap();
+
+            let loaded = StateFile::load(&path).unwrap_err();
+            let opened = StateStore::open(&path).unwrap_err();
+
+            for error in [loaded, opened] {
+                let is_empty = matches!(
+                    error,
+                    StateError::Parse {
+                        source: ParseError::Empty,
+                        ..
+                    }
+                );
+                assert!(is_empty, "{text:?}: {error:?}");
+            }
+
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
     }
 
     #[test]

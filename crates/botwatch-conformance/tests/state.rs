@@ -216,6 +216,27 @@ fn run_exits_2_on_a_state_file_in_a_directory_it_cannot_write() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn emptied_state_file_ends_the_run_with_an_error_rather_than_losing_events() {
+    Harness::test(|harness| {
+        configure_an_empty_log(harness, config::ASLEEP);
+        harness.watch(&[]).assert_code(0);
+        std::fs::write(harness.path(STATE), "").expect("emptying the state file");
+
+        let finished = harness.watch(&[]);
+
+        finished.assert_code(2);
+        assert_eq!(finished.records(), []);
+        assert!(
+            finished.stderr.contains("bad state file"),
+            "{}",
+            finished.stderr
+        );
+        assert!(finished.stderr.contains("empty"), "{}", finished.stderr);
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn newer_run_on_the_state_file_ends_an_older_one_which_exits_143() {
     Harness::test(|harness| {
         let key = configure_an_empty_log(harness, config::AWAKE);

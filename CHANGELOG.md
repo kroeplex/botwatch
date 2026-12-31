@@ -9,6 +9,15 @@
 
 ## [Unreleased]
 
+### Deployment notes
+
+#### Don't create the state file yourself
+
+An empty state file is now an error, `bad state file`. It used to count as a new one, so a file
+that something had emptied lost events without a word. If your script creates the file before
+the first run, as `touch state.yaml` or `mktemp` does, remove that step: botwatch creates it. A
+missing file is still a fresh start.
+
 ## <span id="1-0-0-beta-10" /> [1.0.0-beta.10](https://github.com/kroeplex/botwatch/compare/1.0.0-beta.9...1.0.0-beta.10) - 2026-12-31
 
 ### Changes
