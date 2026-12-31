@@ -569,7 +569,11 @@ nor does one in a peek, whose exit status covers it.
     more than that.
   - **It's told only as a read fails,** so a run never says that a source is
     down on the word of an earlier one. A source says each read that fails,
-    `Failing` or `Down`, and a Pub/Sub engine each call.
+    `Failing` or `Down`, and a Pub/Sub engine each call. If the machine still
+    looked offline then, and another source shows within a minute that it's
+    online, the outage is told at once. Otherwise a command that each run
+    tries only once, as it starts, would fail each time before any service
+    has answered.
 - **Offline.** While the machine looks offline (`network.rs`), an outage's 30
   minutes don't run, a command's included, since it may need the network too.
   - **It looks offline** while a source that uses the network failed to connect
@@ -1635,7 +1639,9 @@ meanwhile. [RFC 0021](https://github.com/kroeplex/botwatch/blob/HEAD/docs/issues
   Pub/Sub source has no position to read again from: the previous run handed
   back what it held, and Pub/Sub delivers it again
   ([the Pub/Sub source](#the-pubsub-source)). A command poll holds a
-  baseline, not a position, and compares its next poll with it.
+  baseline, not a position, and compares its next poll with it. A Pub/Sub
+  source or a command stream may take a while to get back what was held, so
+  it reports as the first of it comes, if the deadline has passed.
 
 ## The file source
 

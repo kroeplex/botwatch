@@ -714,8 +714,9 @@ impl<'wait> Ledger<'wait> {
             .min()
     }
 
-    /// Takes in every failure that has become news, with the outages told along with another,
-    /// and notes whether how long an outage has lasted is due to be saved.
+    /// Takes in every failure that has become news, as the hour is up or the machine turns out
+    /// to be online, with the outages told along with another, and notes whether how long an
+    /// outage has lasted is due to be saved.
     fn review(&mut self) {
         let now = self.now();
         let is_outage_told = self.is_outage_told;
@@ -725,7 +726,9 @@ impl<'wait> Ledger<'wait> {
             .iter_mut()
             .filter_map(|(key, health)| {
                 let joining = is_outage_told.then(|| health.join(now)).flatten();
-                let report = joining.or_else(|| health.review(now))?;
+                let report = joining
+                    .or_else(|| health.catch_up(now))
+                    .or_else(|| health.review(now))?;
 
                 Some((key.clone(), report))
             })

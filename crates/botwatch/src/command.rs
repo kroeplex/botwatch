@@ -1569,10 +1569,15 @@ impl StreamSource {
 
     /// What to deliver now, if anything: the report, once due or without a delay; the
     /// checkpoint that starts holding; or a checkpoint of the cursor, at most once a minute.
+    /// While the command has yet to print again what an earlier run held, there's nothing to
+    /// report, due or not.
     fn choose(&mut self, is_final: bool) -> Option<Update<CommandState, CommandEvent>> {
         let delay = self.pacing.delay;
         let now = Time::now();
-        let held_since = self.saved.held_since;
+        let held_since = self
+            .saved
+            .held_since
+            .filter(|_since| is_final || !self.held.is_empty());
 
         if held_since.is_some() {
             (is_final || delay.is_due(held_since, now)).then(|| self.report())
@@ -1601,7 +1606,10 @@ impl StreamSource {
 
     /// When the held records fall due, if any are held.
     fn due(&self) -> Option<tokio::time::Instant> {
-        let held_since = self.saved.held_since?;
+        let held_since = self
+            .saved
+            .held_since
+            .filter(|_since| !self.held.is_empty())?;
         let wait = self
             .pacing
             .delay
@@ -2303,6 +2311,46 @@ mod tests {
         assert_eq!(read.events.len(), 1);
         assert_eq!(read.events[0]["id"], "b");
         assert_eq!(read.state["cursor"], "b");
+    }
+
+    /// The run before held the record, and its deadline passed before this one started. The
+    /// command prints it again a moment after it starts.
+    #[tokio::test]
+    async fn watch_reports_what_a_stream_held_at_once_after_its_deadline() {
+        let config = config(
+            r#"{name: log, mode: stream, delay: 1h, argv: [sh, -c, 'sleep 0.2; echo "{\"id\": \"a\"}"; sleep 30']}"#,
+        );
+        let watch = |stored: Option<&Value>| {
+            config
+                .watch(
+                    stored,
+                    Policy::Run {
+                        has_state_file: true,
+                    },
+                    &std::env::temp_dir(),
+                    &Supervisor::default(),
+                )
+                .unwrap()
+        };
+        let Step::Update(mut earlier) = watch(None).next().await.unwrap() else {
+            panic!("not a checkpoint");
+        };
+        earlier.state["held_since"] = serde_json::to_value(fixed_time()).unwrap();
+        let mut source = watch(Some(&earlier.state));
+        source.next().await.unwrap();
+        source.saved();
+
+        let first = tokio::time::timeout(PROCESS_WAIT, source.next())
+            .await
+            .unwrap()
+            .unwrap();
+
+        let Step::Update(first) = first else {
+            panic!("not an update: {first:?}");
+        };
+        assert_eq!(first.events.len(), 1, "{first:?}");
+        assert_eq!(first.events[0]["id"], "a");
+        assert_eq!(first.state["held_since"], Value::Null);
     }
 
     /// The steps, past its start, that a followed stream of `script` takes, up to `count`.
