@@ -327,7 +327,9 @@ a source's own update moves its saved state.
 - **What it writes.** Each save writes the whole state file atomically,
   through a temporary file and a rename: the source states, each source's
   activity, the failures of those that are broken, the buffer, `next_seq`,
-  and a fresh random `generation`. The
+  and a fresh random `generation`. That comes last, so a state file without a
+  whole one has been emptied or cut short since, and is refused. Only a missing
+  file is a new one. The
   directory's sync after the rename makes the save durable; the file's own
   sync before it only keeps the rename from landing without its data. On
   macOS, where a full sync (`F_FULLFSYNC`) flushes the drive's whole cache,

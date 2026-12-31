@@ -821,6 +821,7 @@ buffer:
     offset: 1702
     record: {}
 next_seq: 1785600200042
+generation: 1f2e3d4c5b6a7988
 "#;
 
     fn config() -> Config {
@@ -930,6 +931,7 @@ sources:
     after: '1785600000.000200'
     threads:
       '1785590000.000000': '1785590100.000000'
+generation: 1f2e3d4c5b6a7988
 "#,
         )
         .unwrap();
@@ -980,6 +982,7 @@ sources:
   slack:C9876543210/1785590000.000000:
     type: slack
     after: '1785600000.000100'
+generation: 1f2e3d4c5b6a7988
 "#,
         )
         .unwrap();

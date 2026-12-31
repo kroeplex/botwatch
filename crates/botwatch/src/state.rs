@@ -126,7 +126,8 @@ pub struct StateFile {
     pub waited: Option<Waited>,
 
     /// Random, and fresh with each save, so that a run can tell whether another has saved the
-    /// file since it last read or wrote it.
+    /// file since it last read or wrote it. It's written last, and always, so that a file
+    /// without a whole one has been cut short.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<String>,
 }
@@ -157,11 +158,11 @@ pub enum ParseError {
     #[error(transparent)]
     Yaml(#[from] YamlError),
 
-    /// It holds nothing, which no botwatch writes, so what it held is lost.
+    /// It's empty, or ends before what botwatch writes last, so some of what it held is lost.
     #[error(
-        "it's empty, so where each source had got to is lost: restore it from a copy, or delete it to start afresh"
+        "it's empty or cut short, so where a source had got to is lost: restore it from a copy, or delete it to start afresh"
     )]
-    Empty,
+    Incomplete,
 
     /// Its `version` is one this botwatch doesn't read, such as a later one's.
     #[error("a state file of version {0}, which this botwatch doesn't read")]
@@ -222,14 +223,22 @@ impl StateFile {
             return Err(ParseError::Version(version));
         }
 
-        Ok(serde_json::from_value(Value::Object(document)).map_err(YamlError::from)?)
+        let state: Self =
+            serde_json::from_value(Value::Object(document)).map_err(YamlError::from)?;
+
+        let is_whole = state
+            .generation
+            .as_ref()
+            .is_some_and(|generation| generation.len() == 2 * GENERATION_BYTES);
+
+        is_whole.then_some(state).ok_or(ParseError::Incomplete)
     }
 
     /// The state a state file's YAML holds, and which botwatch wrote it: 1.0, under its
     /// `version`, or 0.x, without one, read for migration.
     fn read(text: &str) -> Result<(Self, Origin), ParseError> {
         let document: Option<Map<String, Value>> = yaml::from_str(text)?;
-        let mut document = document.ok_or(ParseError::Empty)?;
+        let mut document = document.ok_or(ParseError::Incomplete)?;
 
         let read = match document.remove("version") {
             Some(version) => (Self::of_document(version, document)?, Origin::Current),
@@ -949,18 +958,36 @@ generation: 1234567812345e67
             let opened = StateStore::open(&path).unwrap_err();
 
             for error in [loaded, opened] {
-                let is_empty = matches!(
+                let is_incomplete = matches!(
                     error,
                     StateError::Parse {
-                        source: ParseError::Empty,
+                        source: ParseError::Incomplete,
                         ..
                     }
                 );
-                assert!(is_empty, "{text:?}: {error:?}");
+                assert!(is_incomplete, "{text:?}: {error:?}");
             }
 
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
+    }
+
+    #[test]
+    fn a_file_cut_short_anywhere_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("state.yaml");
+        let (mut store, _new) = StateStore::open(&path).unwrap();
+        store.save(&StateFile::parse(STATE).unwrap()).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        let whole = written.trim_end();
+
+        let read: Vec<&str> = (0..whole.len())
+            .filter_map(|length| whole.get(..length))
+            .filter(|cut| StateFile::parse(cut).is_ok())
+            .collect();
+
+        assert!(StateFile::parse(whole).is_ok());
+        assert_eq!(read, Vec::<&str>::new());
     }
 
     #[test]
