@@ -1,0 +1,5 @@
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "use BTreeMap (Rust style guide §9)" },
+    { path = "std::collections::HashSet", reason = "use BTreeSet (Rust style guide §9)" },
+]
+allow-panic-in-tests = true

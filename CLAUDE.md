@@ -19,7 +19,8 @@ stdout, advances the state, and exits. See the [README](README.md) for the shape
 of it and the design proposal, [0015](docs/issues/0015.md).
 
 How it works: [`docs/design.md`](docs/design.md), which every PR that changes
-what it describes keeps current.
+what it describes keeps current. So does the user's side, the reference and the
+guide: [`docs/maintaining.md`](docs/maintaining.md) says which page owns what.
 
 ## Repo-specific notes
 
@@ -39,15 +40,23 @@ what it describes keeps current.
   they raised in a PR, a commit, or the announcement channel is exactly right;
   narrating anything else about them is not. This is a best-effort habit, not
   a tripwire — write naturally and keep it in the back of your mind.
-- **Language: Python**, chosen for the paved path across Kroeplex rather than
-  for performance. Startup latency is dwarfed by the time spent waiting on the
-  sources being watched, and a port to a compiled language stays open. Design
-  documents may name the Python constructs the design rests on, such as async
-  generators and turbopipes. Beyond those, they describe behaviour; any code is
-  a labelled sketch.
+- **Language: Rust**, chosen for one binary with no interpreter to install,
+  among the reasons [0026](docs/issues/0026.md) gives. It's a Cargo workspace
+  under `crates/`: the `botwatch` library, the `botwatch-cli` binary and the
+  `botwatch-conformance` black-box suite. Code follows the
+  [Kroeplex Rust style guide](.dev-docs/docs/rust-style.md), and CI denies
+  clippy's warnings. The common guide's Poetry and pytest workflow doesn't
+  apply here: `scripts/ci` and `scripts/fixfmt` run the cargo equivalents.
+  Design documents may name the Rust constructs the design rests on, such as
+  traits and futures. Beyond those, they describe behaviour; any code is a
+  labelled sketch.
 - **A *source* is one thing being watched**: a Slack conversation's top level,
   one Slack thread, or one GitHub pull request. botwatch only reads from it.
   Don't use "channel" for a source; say "Slack channel" when you mean one.
+- **Release notes:** in `CHANGELOG.md`, under `## [Unreleased]`, a PR adds
+  `### What's new` for a feature worth using, linking to the guide, and
+  `### Deployment notes` for what an existing setup must change or will do
+  differently. [How](docs/maintaining.md#release-notes).
 - **Issue tracker:** [`docs/issues/`](docs/issues/); regenerate its index with
   `scripts/render_issues`.
 

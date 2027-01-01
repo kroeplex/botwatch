@@ -1,0 +1,2 @@
+# Modules are declared in dependency order, not alphabetically.
+reorder_modules = false

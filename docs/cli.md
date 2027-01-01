@@ -1,428 +1,675 @@
-# CLI reference
+# Command line
 
 ```console
 $ botwatch [run] --config CONFIG [--state STATE] [--ack SEQ]
-$ botwatch peek --config CONFIG --state STATE [--idle DURATION] [--timeout DURATION]
-$ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after TS] [--[no-]discover-threads] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--quiet-after DURATION] [--exclude RULE]…
-$ botwatch add --config CONFIG github PULL_REQUEST [--start-after TIME] [--poll-interval DURATION] [--quiet-after DURATION] [--exclude RULE]…
-$ botwatch add --config CONFIG file PATH [--include FIELD=PATTERN]… [--field PATH]… [--max-line BYTES] [--start-after OFFSET] [--poll-interval DURATION] [--delay DURATION] [--quiet-after DURATION]
-$ botwatch add --config CONFIG git REPO --ref REF [--start-after SHA] [--poll-interval DURATION] [--delay DURATION] [--quiet-after DURATION]
-$ botwatch add --config CONFIG pubsub SUBSCRIPTION [--topic TOPIC] [--include FIELD=PATTERN]… [--field PATH]… [--max-message BYTES] [--start-after TIME] [--delay DURATION] [--quiet-after DURATION]
-$ botwatch add --config CONFIG gcp_iam RESOURCE [--member PRINCIPAL] [--start-after BINDINGS] [--poll-interval DURATION] [--quiet-after DURATION]
-$ botwatch add --config CONFIG command NAME [--mode poll|stream] [--format text|json] [--id-field PATH] [--include FIELD=PATTERN]… [--field PATH]… [--cwd DIR] [--env NAME=VALUE]… [--start-after POSITION] [--poll-interval DURATION] [--timeout DURATION] [--max-output BYTES] [--max-line BYTES] [--delay DURATION] [--quiet-after DURATION] -- COMMAND [ARG…]
-$ botwatch defaults --config CONFIG TYPE [--reset] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--[no-]discover-threads] [--delay DURATION] [--timeout DURATION] [--max-message BYTES] [--quiet-after DURATION] [--exclude RULE]…
-$ botwatch remove --config CONFIG KEY…
+$ botwatch wait --config CONFIG --state STATE [--ack SEQ|last] \
+    [--owner PID] [--replace] [--heartbeat DURATION [--heartbeat-by DURATION]]
+$ botwatch peek --config CONFIG --state STATE \
+    [--idle DURATION] [--timeout DURATION]
+$ botwatch add --config CONFIG TYPE TARGET [OPTION]... [-- COMMAND [ARG]...]
+$ botwatch defaults --config CONFIG TYPE [--reset] [OPTION]...
+$ botwatch remove --config CONFIG KEY...
 $ botwatch show --config CONFIG [--state STATE] [--json]
 ```
 
-`run` is the default command, so `botwatch --config CONFIG` runs. Every command
-takes `-h` for its own help, and `botwatch --version` prints the version.
+| Command | What it does |
+| --- | --- |
+| [`run`](#run) | Waits for events and prints them. The default, so `botwatch --config CONFIG` runs. |
+| [`wait`](#wait) | Runs again and again, until there's something to read. |
+| [`peek`](#peek) | Prints what a run would report, without consuming it. |
+| [`add`](#add) | Watches a source, or changes the settings of one. |
+| [`defaults`](#defaults) | Changes the settings that every source of a type falls back on. |
+| [`remove`](#remove) | Stops watching sources. |
+| [`show`](#show) | Checks the config, and lists the sources and where each is up to. |
 
-**Exit status**, for every command but `peek`, which has
-[its own](#peek):
-- **0:** success. For `run`, a normal run, whether or not anything happened.
-- **2:** a bad command line, config, state file or source, a file that
-  couldn't be written, stdout's reader gone, or, for `run`, a state file
-  another run has saved, or whose lock another run held on to, reported on
-  stderr.
-- **130, 143:** `run` was stopped by SIGINT or SIGTERM, such as by a newer
-  run on the same state file. It closes its sources first.
-- **Anything else:** botwatch itself crashed. No file it was writing is left
-  half-written.
+`botwatch --version` prints the version. `-h` prints help, for botwatch or for
+one command.
 
-## `run`
+## Exit statuses
+
+For every command but [`wait`](#wait-exit-statuses) and [`peek`](#peek-exit-statuses),
+which have their own:
+
+| Status | Meaning |
+| --- | --- |
+| 0 | It worked. For `run`, that includes a run in which nothing happened. |
+| 2 | An error, with the reason on stderr: a bad command line, config or state file, a missing token, a file that can't be written, or stdout closed by its reader. For `run`, also a [state file](#files) that something else changed or holds locked. |
+| 130 | `run` was stopped by SIGINT. |
+| 143 | `run` was stopped by SIGTERM, such as by a newer run or wait on the same state file. |
+
+Any other status means that botwatch crashed. It never leaves a file half
+written.
+
+## run
 
 ```console
 $ botwatch [run] --config CONFIG [--state STATE] [--ack SEQ]
 ```
 
-Writes the events not yet acknowledged, then waits until something happens at
-a configured source, writes the new events to stdout as JSON lines, and exits.
-It saves the state as it goes.
+Writes the events you haven't acknowledged, then waits. When something happens,
+it collects for a further [`linger`](config.md#top-level), and exits. If nothing
+does, it exits after [`quiet_timeout`](config.md#top-level). A source that breaks
+[ends the wait too](events.md#what-wakes-the-agent), when that's news. See
+[Events and output](events.md) for what it writes.
 
 | Option | Meaning |
 | --- | --- |
-| `--config CONFIG` | A YAML (or JSON) file naming the sources to watch. See [Configuration](../README.md#configuration). |
-| `--state STATE` | Where to keep how far each source got between runs, and the events written and not yet acknowledged. It's created if missing, with a lock sidecar beside it, `STATE.lock`. Without it, every run starts each source from its `start_after`, or else from now, and nothing is written again. A Pub/Sub source needs it; the doorbell doesn't. |
-| `--ack SEQ` | Acknowledges the output up to and including the record with this `seq`, the last one the caller handled, before anything is written. `0` acknowledges nothing. A `SEQ` that's no longer buffered drops nothing more, and one never issued acknowledges nothing, with a warning on stderr. Needs `--state`. |
+| `--config CONFIG` | The [config](config.md): what to watch. Required. |
+| `--state STATE` | The [state file](#files), which remembers where each source got to and which events aren't acknowledged. Created if it's missing. |
+| `--ack SEQ` | Acknowledges every record up to and including this `seq`, so they aren't written again. Give the last one you handled. Needs `--state`. |
 
-| Environment | Meaning |
-| --- | --- |
-| `SLACK_TOKEN` | The Slack token Slack sources read with. Required when any are configured. |
-| `GITHUB_TOKEN` | The GitHub token GitHub sources read with. Required when any are configured. |
+**Without `--state`,** every run starts each source afresh, from its
+[`start_after`](config.md#start_after) or from now, so anything that happens
+between runs is missed. No source's failure ends the wait, since a run can't tell
+whether it's news. A [`pubsub`](config.md#pubsub) source refuses to run without it.
 
-The [test settings](#test-settings) point it at fakes of the APIs it calls.
+**A wrong `SEQ` never fails a run.** `0` acknowledges nothing, and an old `SEQ` has no
+further effect. One that was never issued acknowledges nothing, with a warning.
+With [`ack: exit`](config.md#top-level), you don't need it.
 
-File, git and command sources need no token; a command runs with botwatch's
-environment, tokens included. Pub/Sub and `gcp_iam` sources, like the
-doorbell, use Application Default Credentials, and need botwatch's `gcp`
-extra, or the `pubsub` extra, which names the same dependencies: without
-either, a run exits 2.
+**With `--state`, a killed run loses nothing.** Each event is saved before it's
+printed, and the next run prints it again.
 
-A command source's command runs in its `cwd`, or else the config file's
-directory. stderr is forwarded to botwatch's, each line prefixed with the
-source's key. As the run ends, every command still running is sent SIGTERM,
-and SIGKILL 3s later.
+**One run per state file.** Starting a run on a state file that another run or a
+[wait](#wait) is using stops the older one, which exits 143 without a message. If it
+hasn't stopped after 10 seconds, the new run exits 2.
 
-The config is read once, as the run starts, so a source added during a run is
-first watched by the next one. Without a `start_after`, it starts from that
-run's start.
+**If stdout is closed,** the run exits 2 and acknowledges nothing. A reader that's
+only slow doesn't hold up the watching.
 
-**Acknowledgement.** Until it's acknowledged, every run writes an event again,
-first, as a replay. The config's `ack` chooses what acknowledges it:
-`explicit`, the default, takes only `--ack`, and `exit` takes a run's normal
-end, which acknowledges everything it wrote. A replay wakes the caller once:
-it starts the run's `linger`, and after a run that replayed it has ended
-normally, it only rides along with later wakes. See
-[Output](../README.md#output).
-
-**Saving.** Each update is saved, with its events, before they're written, so
-a run that's killed has saved everything it wrote, and the next run writes it
-again if it wasn't acknowledged. A run that ends normally saves once more. A
-bad config or state file, a missing token, `--ack` without `--state`, or a
-state file in a directory botwatch can't write to exits 2 before the run, as
-does a Pub/Sub source without `--state`, since it consumes the messages it
-reports. A state file that can't be saved exits 2 when it happens, as does one
-that another run has saved since this one read or wrote it.
-
-**The lock.** A run holds a lock on its state file, an `flock` on `STATE.lock`,
-which is never removed, and writes its host and PID there while it holds it.
-The newest run wins: one that finds the lock held sends SIGTERM to the PID in
-the sidecar, which ends that run with exit status 143, and waits up to 10s for
-the lock, exiting 2 if it isn't freed. So starting a run on a state file that
-another run is using replaces that run.
-
-**Output.** stdout carries only JSON lines, one record each. See
-[Output](../README.md#output). A reader that stops reading stdout never holds
-up the sources, only the run's exit, and one that has gone ends the run with
-exit status 2, acknowledging nothing. Diagnostics and retries are logged to
-stderr.
-
-## `peek`
+## wait
 
 ```console
-$ botwatch peek --config CONFIG --state STATE [--idle DURATION] [--timeout DURATION]
+$ botwatch wait --config CONFIG --state STATE [--ack SEQ|last] \
+    [--owner PID] [--replace] [--heartbeat DURATION [--heartbeat-by DURATION]]
 ```
 
-Looks once at every source, from where the state file has it, and prints what
-a run would report, without consuming it, so that a supervisor can tell
-whether a caller that has stopped running botwatch has something waiting for
-it. Run it as the caller's user on the caller's host: it reads with the
-caller's tokens and credentials, and takes the caller's lock.
+Runs botwatch again and again, as [`run`](#run) does, until there's something for you to
+read. Then it exits, having written what those runs would have. An agent can start it,
+sleep until it exits, and never be woken for a quiet run.
 
 | Option | Meaning |
 | --- | --- |
-| `--config CONFIG` | The caller's config. |
-| `--state STATE` | The caller's state file, which a peek reads and never saves. |
-| `--idle DURATION` | Exits 3, printing nothing, if the state file was saved less than `DURATION` ago, such as `5m`. A run saves it as it goes and last as it ends, so its age is how long the caller has gone without a run, which tells a stalled caller from one still acting on its last output. |
-| `--timeout DURATION` | How long to look, `10s` unless given. Any length is safe: a newer run stops the look at once. |
+| `--config CONFIG` | The [config](config.md): what to watch. Required. |
+| `--state STATE` | The [state file](#files). Required. |
+| `--ack SEQ` | Acknowledges every record up to and including this `seq`, as for a run. |
+| `--ack last` | Acknowledges everything that the [same owner's](#the-owner) last wait wrote. |
+| `--owner PID` | Says [whom the wait is for](#the-owner), if botwatch can't tell. |
+| `--replace` | Takes over from another wait even if it has the same owner. |
+| `--heartbeat DURATION` | Ends the wait after this long with nothing to read, such as `55m`. It then exits 124. |
+| `--heartbeat-by DURATION` | Leaves the heartbeat out if it can't come before this long has passed, such as `1h`, since the computer slept. |
+| `--check` | Doesn't wait. [Checks](#a-new-version) that a wait with the other options could start, and prints the version if so. |
 
-It takes the tokens a run does, and needs the `gcp` extra only for a Pub/Sub
-or `gcp_iam` source.
+**What ends it.** The first run that writes something for you to read. That's any record but
+a failure with both `wake` and `replay` false, which is [no
+news](events.md#what-wakes-the-agent). If nothing it writes has `wake` set, the run lasts
+until its [`quiet_timeout`](config.md#top-level), and then the wait ends. That's so for a
+replay that has woken you before, and for a `slack.threads_dropped`. Without a heartbeat,
+nothing else ends it, so a wait can last for weeks.
 
-**What it prints.** First the events not yet acknowledged, as a run replays
-them, marking nothing replayed. If one of them would wake the caller, it
-stops there. Otherwise it makes each source's opening poll, all at once, and
-stops at the first source with something new, once every source has
-finished, or at the timeout. Each record is a run's, with `seq` only on a
-replay, since a peek issues none:
+**A heartbeat** wakes an agent that has nothing to read, mostly to [keep its prompt cache
+warm](guide/fewer-wakes.md#keep-the-prompt-cache-warm). Both options count from the start of the
+wait and go by the clock, so the time that a computer sleeps counts too. If it sleeps past
+`--heartbeat`, the heartbeat comes within a second or two of waking. If it sleeps past
+`--heartbeat-by`, none comes, and the wait goes on as if you had asked for none. If there's
+something to read just as the heartbeat is due, the wait exits 0 instead.
 
-```json
-{"replay": false, "wake": true, "source": "slack:C0123456789", "event": {"type": "slack.message_posted", "id": "…", "time": "…", …}}
-```
+**A source that stays broken is mentioned once.** When it's no news that a source is
+broken, each run would say so again. A wait writes the first such record for each source
+and type, and leaves out the rest.
 
-A source that fails is printed as `botwatch.source_failed`, as a run prints
-it, and one it couldn't fully look at as `botwatch.source_unchecked`, with a
-`reason`:
-- `dead_letter_policy`: its Pub/Sub subscription has a dead-letter policy,
-  under which handing a message back counts as a delivery attempt, so it
-  isn't pulled.
-- `missing_subscription`: its subscription doesn't exist. A peek never
-  creates one.
-- `cut_off`: a Pub/Sub pull request was in flight at the timeout, which is
-  rare, since a peek's pulls are answered at once. Its messages come back to
-  the caller after the subscription's acknowledgement deadline.
-- `timeout`: it hadn't finished its look by then, such as a command stream
-  that ignores `BOTWATCH_ONCE` and printed no record.
+**`quiet_timeout`** is how often a wait starts another run. That's when it tries failed
+sources again, and [gets each token afresh](config.md#tokens). It goes by the clock, so
+a computer that slept past it starts another run within a second or two of waking. Set
+minutes, and longer than your slowest source takes to answer. Each run reads every source
+afresh, which costs API calls, and one that ends before a source has answered never hears
+from it.
 
-Neither wakes the caller, and neither has a `seq`.
+**A change to the config takes effect within seconds.** The wait looks at the file every
+second. Once two looks in a row have found the same change, it ends the run and starts the
+next with the new config, unless the run has events, which it finishes first. If changes keep
+coming, two count at once, and then one every 30 seconds.
 
-**What it changes.** It never saves the state file, so every source's
-position stays where the caller left it. It starts no doorbell, since that
-would take its rings, so it can't see what only a ring shows, such as an
-edit to a message that has scrolled out of the conversation's newest 200, and
-it makes no quiet reports. A delay doesn't hold anything back from it. A
-Pub/Sub source alone changes:
-- It acknowledges what a run would drop: messages published before the
-  source started, already reported, or matching no `include` rule.
-- It hands back everything else it pulled, for the caller's next run to get
-  at once.
+**A change that takes a source away** counts only once that source has been gone from the
+file for 30 seconds, since the next run forgets where it had got to. So a source that's
+removed and soon added again keeps its place, and so does one that's missing while the file
+is being written. The same goes for a Slack source that no longer has `follow_threads` or
+`discover_threads`, and the threads it found. Whatever else has changed in the file counts
+along with it.
 
-**Who else is running.** A peek holds the state file's lock while it looks,
-writing its host and PID on the sidecar's first line and `peek` on its
-second.
-- A run holding the lock: the peek prints nothing and exits 3. A run is
-  never disturbed.
-- A run that starts during a peek ends it, as the newest run does: the peek
-  stops looking at once, whatever its `--timeout`, still hands back
-  everything it pulled, within its 5s drain, and exits 3, inside the run's
-  10s wait.
-- Another peek holding the lock: it exits 2.
+**If the config is missing or can't be read,** or isn't one that a run would accept, and stays
+so for 5 seconds, the wait exits 2.
 
-**Exit status:**
-- **0:** it printed a record that would wake the caller.
-- **1:** every source finished its look and found nothing.
-- **4:** the look was incomplete: a source failed or was unchecked.
-- **3:** a run holds the state file, saved it within `--idle`, or took over.
-- **2:** an error, as for any command, botwatch itself crashing included,
-  or another peek holding the state file.
-- **130:** it was stopped by SIGINT.
+### A new version
 
-**Cost.** Each source's opening poll, with no cache to make it cheaper: one
-`conversations.history` call per Slack conversation, plus one
-`conversations.replies` call per thread off its newest 200 messages; about
-seven calls per GitHub pull request, against the caller's own token; a local
-read for a file or git source; a pull per Pub/Sub source; one
-getIamPolicy call per `gcp_iam` source; and one run of each command source's
-command, a stream's started with `BOTWATCH_ONCE=1` so that it can print what's
-pending and exit. A peek runs the caller's commands as a run does, so a
-watched command is best read-only. Peek only
-callers that are idle, with `--idle`, and at intervals of minutes: a caller
-watching 30 pull requests, peeked every 5 minutes while idle, spends about
-half its GitHub budget.
+A wait moves to a new version by itself. After each run, it looks up its program again, by the
+name or path that you started it by. If another file is there now, as after an upgrade, the
+wait carries on as that one: the same process, with the same owner and what's left until the
+heartbeat. So it takes up to one `quiet_timeout`, and wakes nobody.
 
-## `add`
+**It tries the new version first,** on its own config and state file, with `--check`. If
+that fails, or takes longer than 10 seconds, the wait carries on as it was, says why on stderr,
+and tries again after each run. So a config that the new version refuses costs you nothing until
+you've fixed it. And if you change the config to one that only the new version reads, the
+wait moves rather than exit 2.
+
+**Going back to an earlier version** works the same way. What the later one added to the state
+file is ignored, so all you lose is what that was for. If you could miss events that way, the
+earlier one refuses the file instead. It also refuses a setting in the config that it doesn't
+know. The betas of 1.0 are stricter, and refuse anything new in the state file.
+
+**To stay on one version,** start the wait by a path that no other version gets, such as
+`~/botwatch-1.0.0/botwatch`. To move along, use a plain `botwatch`, or a link that you point at
+the version to use.
+
+**`--check`** is for you too, before you change versions by hand. It exits 0 if a wait with the
+same options could start, and 2 with the reason if not: the config, a token that isn't set, or a
+state file that can't be read. It changes nothing, runs no command, and calls no service, so
+it can't tell whether a token works. A wait that's running isn't disturbed.
+
+### The owner
+
+The owner is the agent's process, which the wait's exit is meant to wake. botwatch finds
+it by going up from its own parent, past shells, and past programs that only run another,
+such as `env`, `make`, `sudo` or `timeout`. The first process that's neither is the owner,
+such as `claude`, or your own program.
+
+If that's something that runs people's shells or services, such as a terminal, `tmux`,
+`sshd`, `cron`, `launchd` or `systemd`, no agent was found, and the wait has no owner.
+`BOTWATCH_LOG=info` has a wait say whom it's for.
+
+The owner decides three things:
+
+| | The same owner | Another, or none |
+| --- | --- | --- |
+| **Another wait has the state file** | The new one exits 3, and the other goes on | The new one takes over, and the other exits 3 |
+| **`--ack last`** | Acknowledges what the last wait wrote | Acknowledges nothing, and says so on stderr |
+| **The owner ends** | The wait ends too, and exits 4 | |
+
+**Give `--owner`** where that finds the wrong process, or none:
+
+- In a script that loops around `botwatch wait`, give `--owner $$`, the script itself.
+- In a program of your own that can be started by a service, give its process ID.
+- If each wait is started by a helper that isn't a shell, such as `npx` or a Python
+  script, give the agent's. In a command that the agent's own shell runs, `--owner $PPID`
+  is whatever started that shell.
+- In a terminal that botwatch doesn't know, such as one built into an editor. It's taken for
+  an agent, so everything you start there has the same owner.
+
+A wait that runs in a container or a sandbox can't see an agent outside it, and has no
+owner. Acknowledge with a `seq` there. A process ID can be used again, so botwatch also
+keeps when the process started.
+
+### Wait exit statuses
+
+| Status | Meaning |
+| --- | --- |
+| 0 | There's something to read. |
+| 2 | An error, with the reason on stderr, as for a run. |
+| 3 | Another wait has this state file: one with the same owner already did, or a newer one took over. |
+| 4 | The wait's [owner](#the-owner) has ended. If that wasn't your agent, give `--owner`. One that has ended before the wait starts, or just as it [moves to a new version](#a-new-version), gives 2 instead. |
+| 124 | It's the [heartbeat](#wait) that you asked for, and there's nothing to read, unless a source is down or still broken. |
+| 130 | It was stopped by SIGINT. |
+| 143 | It was stopped by SIGTERM, such as by a [run](#run) on the same state file. |
+
+**Read what a wait wrote, whatever its exit status,** before you give `--ack last` again. One
+that didn't exit 0 may have written something too. As a rule, `last` doesn't acknowledge that,
+and the next wait writes it again. But a wait that's killed just as it ends can have got far
+enough for `last` to go by it.
+
+## peek
 
 ```console
-$ botwatch add --config CONFIG slack CONVERSATION [--thread TS] [--start-after TS] [--[no-]discover-threads] [--poll-interval DURATION] [--active-poll-interval DURATION] [--active-window DURATION] [--edit-window DURATION] [--quiet-after DURATION] [--exclude RULE]…
+$ botwatch peek --config CONFIG --state STATE \
+    [--idle DURATION] [--timeout DURATION]
+```
+
+Looks once at every source and prints what a run would report, changing nothing
+for the next run. A supervisor can use it to tell whether an agent that has
+stopped running botwatch has something waiting. Run it as the agent's user, on the
+agent's machine, with the agent's [environment](#environment).
+
+| Option | Meaning |
+| --- | --- |
+| `--config CONFIG` | The agent's config. Required. |
+| `--state STATE` | The agent's state file. Read, never saved. Required. Check the path: one that doesn't exist isn't an error, and looks like an agent with nothing waiting. |
+| `--idle DURATION` | Exit 3 without looking if the state file was saved less than this long ago. A run saves it as it goes and as it ends, so a recent save means the agent is probably still busy with its last output. |
+| `--timeout DURATION` | How long to look. `10s` by default. |
+
+```console
+$ botwatch peek --config watch.yaml --state state.yaml --idle 5m
+{"replay":false,"wake":true,"source":"slack:C0123456789/1785600000.000200","event":{"type":"slack.message_posted","id":"1785600126.000400","time":"2026-08-01T16:02:06.000Z","conversation":"C0123456789","ts":"1785600126.000400","thread_ts":"1785600000.000200","user":"U0456ABC","bot_id":null,"username":null,"subtype":null,"text":"Hold off.","also_has":[]}}
+$ echo $?
+0
+```
+
+It stops at the first thing that would wake the agent: an unacknowledged event, or
+else the first source with something new. A source it couldn't look at is reported
+as [`botwatch.source_failed`](events.md#botwatchsource_failed),
+[`botwatch.source_down`](events.md#botwatchsource_down) or
+[`botwatch.source_unchecked`](events.md#botwatchsource_unchecked).
+
+### Peek exit statuses
+
+| Status | Meaning |
+| --- | --- |
+| 0 | Something would wake the agent. |
+| 1 | It looked at every source, and nothing would. |
+| 2 | An error, or another peek is using the state file. |
+| 3 | The agent is busy: a run or a wait is using the state file, saved it within `--idle`, or started during the peek. |
+| 4 | It found nothing, but couldn't look at every source. |
+| 130 | It was stopped by SIGINT. SIGTERM gives 3, as it's how a run ends a peek. |
+
+### What a peek touches
+
+- **The agent's runs.** A peek never disturbs a run or a wait. One that starts during a
+  peek ends it at once.
+- **The state file.** Never saved, so every source stays where it was. Only
+  [`STATE.github.json`](#files) is.
+- **Pub/Sub.** Messages it pulls are handed back for the next run. Those that a
+  run would drop, such as one that no `include` rule matches, are acknowledged.
+- **Commands.** It runs each source's command once, as a run would, with
+  `BOTWATCH_ONCE=1` set for a stream, and the commands that print
+  [the tokens](config.md#tokens) its sources need.
+- **Rate limits.** It uses the agent's tokens. A peek costs one call for each
+  Slack conversation, one more for each watched or followed thread whose first
+  message is older than the conversation's newest 200, and about 8 for each pull request. Only
+  those for what has changed since the last run or peek count against GitHub's limit. With [a new
+  token](config.md#tokens) each time, 7 of the 8 do.
+
+It ignores any `delay`, writes no quiet reports, and doesn't use the
+[doorbell](config.md#doorbell), so it can't see what only a doorbell shows, such
+as an edit to an old message.
+
+## add
+
+```console
+$ botwatch add --config CONFIG TYPE TARGET [OPTION]... [-- COMMAND [ARG]...]
+```
+
+Adds a source to the config, creating the file if needed, and prints `added`,
+`updated` or `unchanged`, and the source's [key](config.md#top-level). The next
+run starts watching it, and so does a [wait](#wait) that's under way. A run that's under
+way doesn't.
+
+If the source is already there, the options you give replace those settings, and
+the rest stay as they are. A list, such as `--exclude`, is replaced whole. To
+clear a setting, [remove](#remove) the source and add it again. Neither moves the
+source's place in the state file, as long as no run starts between the two. A
+[wait](#wait) that's under way starts one 30 seconds after the first, so do both in one go,
+as `botwatch remove … && botwatch add …`.
+
+Commands that change the config don't keep its comments. See
+[When a command rewrites the file](config.md#when-a-command-rewrites-the-file).
+
+### Shared options
+
+| Option | For | Sets |
+| --- | --- | --- |
+| `--start-after POSITION` | every type | [`start_after`](config.md#start_after) |
+| `--quiet-after DURATION` | every type | [`quiet_after`](config.md#quiet_after) |
+| `--poll-interval DURATION` | all but `pubsub` and command streams | [`poll_interval`](config.md#poll_interval) |
+| `--delay DURATION` | `file`, `git`, `pubsub`, `command` | [`delay`](config.md#delay) |
+| `--include FIELD=PATTERN` | `file`, `pubsub`, command streams and json polls | [`include`](config.md#include) |
+| `--field PATH` | the same | [`fields`](config.md#fields) |
+| `--exclude RULE` | `slack`, `github` | [`exclude`](config.md#exclude) |
+
+- **`--start-after`** should be the last thing you've *read* there. The time of
+  your own last reply can be later than a message you haven't seen.
+- **`--include`** can be repeated, and makes a single rule: every `FIELD` has to
+  match. For more than one rule, or one with an [`unless`](config.md#unless), edit the
+  config.
+- **`--field`** can be repeated, once for each field to keep.
+- **`--exclude`** can be repeated, once for each rule. A rule is a YAML mapping,
+  such as `'{bot_id: B0123BOT}'` or
+  `'{username: ci-bot, unless: {text: (?i)fail}}'`.
+
+### add slack
+
+```console
+$ botwatch add --config watch.yaml slack C0123456789 --follow-threads
+added slack:C0123456789
+$ botwatch add --config watch.yaml slack C0123456789 --thread 1785600000.000200
 added slack:C0123456789/1785600000.000200
-$ botwatch add --config CONFIG github PULL_REQUEST [--start-after TIME] [--poll-interval DURATION] [--quiet-after DURATION] [--exclude RULE]…
-added github:octo-org/octo-repo#26
-$ botwatch add --config CONFIG file PATH [--include FIELD=PATTERN]… [--field PATH]… [--max-line BYTES] [--start-after OFFSET] [--poll-interval DURATION] [--delay DURATION] [--quiet-after DURATION]
-added file:/home/me/session.jsonl
-$ botwatch add --config CONFIG git REPO --ref REF [--start-after SHA] [--poll-interval DURATION] [--delay DURATION] [--quiet-after DURATION]
-added git:/home/me/repo#refs/heads/main
-$ botwatch add --config CONFIG pubsub SUBSCRIPTION [--topic TOPIC] [--include FIELD=PATTERN]… [--field PATH]… [--max-message BYTES] [--start-after TIME] [--delay DURATION] [--quiet-after DURATION]
-added pubsub:projects/my-project/subscriptions/alerts
-$ botwatch add --config CONFIG gcp_iam RESOURCE [--member PRINCIPAL] [--start-after BINDINGS] [--poll-interval DURATION] [--quiet-after DURATION]
-added gcp_iam:buckets/my-bucket#user:alice@example.com
-$ botwatch add --config CONFIG command NAME [--mode poll|stream] [--format text|json] [--id-field PATH] [--include FIELD=PATTERN]… [--field PATH]… [--cwd DIR] [--env NAME=VALUE]… [--start-after POSITION] [--poll-interval DURATION] [--timeout DURATION] [--max-output BYTES] [--max-line BYTES] [--delay DURATION] [--quiet-after DURATION] -- COMMAND [ARG…]
-added command:repo-permission
 ```
 
-Watches a Slack conversation's top level, or with `--thread` one thread in it,
-a GitHub pull request's comments, reviews, pushes and state changes, the
-records appended to a JSON-lines file, the commits that land on a ref of a
-local git repository, the messages on a Pub/Sub subscription, the bindings
-in a Google Cloud project's or bucket's IAM policy, or the output of a command
-of the caller's own. Prints `added`, `updated` or `unchanged`, and the
-source's key.
+`TARGET` is the conversation's ID, not a link. [Finding the
+IDs](config.md#slack) says how to read it from one. The options set the keys of a
+[`slack`](config.md#slack) source.
 
-| Option | Meaning |
+| Option | Sets |
 | --- | --- |
-| `CONVERSATION` | The conversation ID, such as `C0123456789`. |
-| `PULL_REQUEST` | `OWNER/REPO#NUMBER`, such as `octo-org/octo-repo#26`, or the pull request's URL. |
-| `PATH` | The JSON-lines file, made absolute and normalized without resolving symlinks. It needn't exist yet. |
-| `REPO` | The local repository, made absolute and normalized. |
-| `SUBSCRIPTION` | The Pub/Sub subscription's full name, such as `projects/my-project/subscriptions/alerts`. Use one of your own: callers sharing one split its messages. |
-| `RESOURCE` | The Google Cloud resource whose IAM policy to watch: `projects/PROJECT_ID` or `buckets/BUCKET`. |
-| `NAME` | Command only: the source's name, such as `repo-permission`, letters, digits, `.`, `_` and `-`, which makes its key, `command:NAME`, so editing its command keeps its key. |
-| `-- COMMAND [ARG…]` | Command only, and required for a new source: the command and its arguments, after `--`, run without a shell; `sh -c '…'` opts into one. Given for a source already watched, it replaces the command, and its directory, as `--cwd` has it. |
-| `--mode poll\|stream` | Command only: `poll`, the default, runs the command every `--poll-interval` to completion and reports when its output changes; `stream` runs it as one long-running process printing JSON lines, each a record with an id, started with `BOTWATCH_CURSOR` set to the last record's id, if any, and started again, after a backoff, whenever it exits. |
-| `--format text\|json` | Command polls only: `text`, the default, reports the whole output when it differs from the last poll's, as `command.changed`; `json` reads it as JSON lines, each a record with an id, and reports each record whose id wasn't in the last poll's, as `command.record`. |
-| `--id-field PATH` | Command (`json` or stream) only: the dotted path of a record's id, a non-empty string or an integer. Unset, it's `id`. |
-| `--cwd DIR` | Command only: where the command runs, made absolute. When the command is given without it, the directory `add` runs in. A source with neither runs in the config file's directory. |
-| `--env NAME=VALUE` | Command only: a variable merged over botwatch's environment, split on the first `=`. Repeat it for more; together they replace the whole set. |
-| `--timeout DURATION` | Command polls only: how long the command may run before it's stopped, failing the poll. Unset, it falls back to the type's default, or else `30s`. |
-| `--max-output BYTES` | Command polls only: the most the command may print; more fails the poll. Unset, it's `65536`. |
-| `--member PRINCIPAL` | `gcp_iam` only: watch only this principal's bindings, as the policy writes it, such as `user:alice@example.com`, `group:…`, `serviceAccount:…` or `allUsers`, matched exactly. It's part of the key, so two sources can watch one resource for different principals. |
-| `--topic TOPIC` | Pub/Sub only: the topic's full name, such as `projects/app-project/topics/alerts`, to create a missing subscription on, which an existing one must then be attached to. Without it, a missing subscription fails the source. |
-| `--thread TS` | Slack only: the `ts` of the thread's first message, such as `1785600000.000200`. |
-| `--ref REF` | Git only, and required: the ref to watch, such as `main`, which is resolved to its full name, `refs/heads/main`, with `git rev-parse --symbolic-full-name`. A name starting `refs/` is kept as it is, so it can name a ref that doesn't exist yet. |
-| `--start-after POSITION` | Where the source starts until a run has saved its state: the newest `ts` (Slack) or time such as `2026-08-01T16:00:00Z` (GitHub) the caller has read there, not that of its own reply, which can land after messages it hasn't seen; a byte offset in the file, where one inside a line moves to the next line (file); the full SHA of the commit last read (git); a time (Pub/Sub), to report the messages published from then on that the subscription still holds; the bindings the caller already knows of (`gcp_iam`), as a YAML list of `{role, member, condition}`, the condition `{title, expression}` or `null`, so the first poll reports the rest, and `'[]'` reports every binding it finds, with entries for other principals than `--member` ignored; or for a command, the output the caller knows of, as given, so `''` reports the first poll's output, the ids it knows of for a `json` poll, as a YAML list, so `'[]'` reports every record the first poll finds, or a stream's first cursor. GitHub events in that second are reported again, and pushes are reported from the source's first run on. Without it, the source starts from the run that first watches it: at the end of the file, or at the beginning of one that appears, at the ref's commit, or at the policy or the command's output as it finds it, or for a stream, wherever its command starts. |
-| `--include FIELD=PATTERN` | File, Pub/Sub and command (`json` or stream) only: report only the records whose `FIELD`, a dotted path such as `message.stop_reason`, matches `PATTERN`, a regular expression, in full. For Pub/Sub, a record is the message's view, `{"attributes": …, "data": …}`, so a path starts `attributes.` or `data.`. Repeat it to narrow one rule: every `FIELD` must match. It's split on the first `=`. More than one rule, of which a record must match any, needs the config. A Pub/Sub message that matches no rule is acknowledged and dropped, and one whose payload can't be reported is reported whatever the rules say. |
-| `--field PATH` | File, Pub/Sub and command (`json` or stream) only: keep just this field of each record reported, a dotted path, nested as it was. Repeat it for more. Without it, the whole record is kept. |
-| `--max-line BYTES` | File and command streams only: the longest line read; longer ones are skipped with a warning. Unset, it's `1048576`. |
-| `--max-message BYTES` | Pub/Sub only: the largest payload decoded; a larger one is reported with `data: null` and an `error`. Unset, it falls back to the type's default, or else `1048576`. |
-| `--discover-threads`, `--no-discover-threads` | Slack only, for a conversation's top level: also announce a reply in any of its threads that no source watches, as `slack.thread_active`, or stop. Its `since` is the `--start-after` for a thread source that reads the reply. Unset, it falls back to the type's default (see `defaults`), or else off. |
-| `--poll-interval DURATION` | Not for Pub/Sub, which pulls, or a command stream: how often to poll, such as `15s`; for Slack, while the conversation is quiet; for a command, counted from the end of the last poll. Unset, it falls back to the type's default (see `defaults`), or else `30s` for Slack, `1m` for GitHub, `1s` for a file, `5s` for git, `1m` for `gcp_iam` and a command. |
-| `--delay DURATION` | File, git, Pub/Sub and command only: hold what the source finds, and report it this long after the first, with whatever it finds meanwhile, such as `60s`, so a busy source wakes the caller at most once per `DURATION`. New events never move the deadline, which outlives the run. Unset, it falls back to the type's default, or else `0s`, which reports at once. |
-| `--active-poll-interval DURATION` | Slack only: how often to poll while the conversation is active, if more often. Unset, it falls back likewise, or else `10s`. |
-| `--active-window DURATION` | Slack only: how long a message keeps its conversation active, such as `5m`; `0s` keeps it quiet. Unset, it falls back likewise, or else `10m`. |
-| `--edit-window DURATION` | Slack only: how long after a message's posting an edit to it is reported, as `slack.message_edited`, such as `5m`; `0s` reports none. Unset, it falls back likewise, or else `15m`. |
-| `--quiet-after DURATION` | How long the source can go without events, such as `3d`, before a run that wakes reports it as `botwatch.source_quiet`, and again after each further `DURATION` since its last report, while it stays quiet. Unset, it falls back to the type's default, for a Slack thread or a GitHub pull request, or else it's never reported. |
-| `--exclude RULE` | Slack and GitHub only: events to skip, as a YAML mapping, such as `'{user: U0123BOT}'` or `"{text: '^\[op 1\]'}"`. Repeat it for more rules. See [Configuration](../README.md#configuration). |
+| `--thread TS` | `thread_ts`, to watch one thread |
+| `--follow-threads`, `--no-follow-threads` | [`follow_threads`](config.md#follow_threads), or takes it out |
+| `--discover-threads`, `--no-discover-threads` | `discover_threads` |
+| `--active-poll-interval DURATION` | `active_poll_interval` |
+| `--active-window DURATION` | `active_window` |
+| `--edit-window DURATION` | `edit_window` |
 
-For a source that's already watched, the options given replace its settings
-and the rest are kept; `--exclude`, `--include` and `--field` each replace
-the whole list. To reset a source,
-`remove` it and `add` it again. Its key is unchanged either way, so it keeps its
-place in the state file. The config is created if it doesn't exist.
+**`--follow-threads`** has the source follow threads with the defaults. If it does so already,
+its settings for that stay. To change those, such as `quiet_after` or `limit`, edit the
+config.
 
-## `defaults`
+A source can't both follow threads and discover them. To move from one to the other, give two
+options, such as `--follow-threads --no-discover-threads`. If [`defaults`](config.md#defaults)
+turns discovery on, `--follow-threads` is enough by itself. After `--no-follow-threads`, the
+source discovers threads again, unless you give `--no-discover-threads` too.
+
+### add github
 
 ```console
-$ botwatch defaults --config CONFIG slack --exclude '{user: U0123BOT}'
+$ botwatch add --config watch.yaml github octo-org/octo-repo#26 \
+    --exclude '{user: octo-bot}'
+added github:octo-org/octo-repo#26
+```
+
+`TARGET` is the pull request, as `octo-org/octo-repo#26` or its URL. It takes only
+the [shared options](#shared-options). See [`github`](config.md#github).
+
+### add file
+
+```console
+$ botwatch add --config watch.yaml file /home/me/agent/session.jsonl \
+    --include type=assistant --include stop_reason=end_turn \
+    --field uuid --field text --delay 60s
+added file:/home/me/agent/session.jsonl
+```
+
+`TARGET` is the file's path. A relative one is made absolute, and the file needn't
+exist yet. The options set the keys of a [`file`](config.md#file) source.
+
+| Option | Sets |
+| --- | --- |
+| `--max-line BYTES` | `max_line` |
+
+### add git
+
+```console
+$ botwatch add --config watch.yaml git src --ref main
+added git:/home/me/src#refs/heads/main
+```
+
+`TARGET` is the repository's path. A relative one is made absolute. See
+[`git`](config.md#git).
+
+| Option | Sets |
+| --- | --- |
+| `--ref REF` | `ref`. Required, even to change a source that's already there. |
+
+A short name, such as `main`, is looked up in the repository. For a ref that
+doesn't exist yet, give the full name, such as `refs/heads/release`.
+
+### add pubsub
+
+```console
+$ botwatch add --config watch.yaml pubsub projects/my-project/subscriptions/my-agent-alerts \
+    --topic projects/my-project/topics/monitoring-alerts \
+    --include data.incident.state=open
+added pubsub:projects/my-project/subscriptions/my-agent-alerts
+```
+
+`TARGET` is the subscription's full name. The options set the keys of a
+[`pubsub`](config.md#pubsub) source.
+
+| Option | Sets |
+| --- | --- |
+| `--topic TOPIC` | `topic` |
+| `--max-message BYTES` | `max_message` |
+
+### add gcp_iam
+
+```console
+$ botwatch add --config watch.yaml gcp_iam buckets/my-bucket \
+    --member user:alice@example.com --start-after '[]'
+added gcp_iam:buckets/my-bucket#user:alice@example.com
+```
+
+`TARGET` is `projects/PROJECT_ID` or `buckets/BUCKET`. See
+[`gcp_iam`](config.md#gcp_iam).
+
+| Option | Sets |
+| --- | --- |
+| `--member PRINCIPAL` | `member` |
+
+`--start-after` takes a YAML list of bindings, such as
+`'[{role: roles/viewer, member: "user:alice@example.com", condition: null}]'`.
+
+### add command
+
+```console
+$ botwatch add --config watch.yaml command deploy-status --poll-interval 5m -- \
+    cat /home/me/deploy/status.txt
+added command:deploy-status
+$ botwatch add --config watch.yaml command ci-runs --format json --id-field databaseId \
+    --include conclusion=failure -- \
+    gh run list --json databaseId,conclusion --jq '.[]'
+added command:ci-runs
+```
+
+`TARGET` is a name of your choice. The command goes last, after `--`, and is
+required for a new source. The options set the keys of a
+[`command`](config.md#command) source.
+
+| Option | Sets |
+| --- | --- |
+| `-- COMMAND [ARG]...` | `argv`, and `cwd` too: see below |
+| `--cwd DIR` | `cwd`. A relative path is made absolute. |
+| `--mode poll\|stream` | `mode` |
+| `--format text\|json` | `format` |
+| `--id-field PATH` | `id_field` |
+| `--env NAME=VALUE` | `env`. Repeat it for each variable. Together they replace the whole set. |
+| `--timeout DURATION` | `timeout` |
+| `--max-output BYTES` | `max_output` |
+| `--max-line BYTES` | `max_line` |
+
+Whenever you give a command, it's set to run in `--cwd`, or else in the directory
+you're in now.
+
+For a json poll, `--start-after` takes a JSON list of ids, such as `'["7301"]'` or
+`'[]'`.
+
+## defaults
+
+```console
+$ botwatch defaults --config watch.yaml slack \
+    --exclude '{bot_id: B0123BOT}' --quiet-after 3d
 updated defaults for slack
 ```
 
-Sets the defaults for every source of a type, `slack`, `github`, `file`,
-`git`, `pubsub`, `gcp_iam` or `command`, and prints `updated` or `unchanged`.
-A default poll interval, active poll interval, active window, edit window,
-delay, command timeout or largest Pub/Sub payload applies to each source that
-doesn't set its own, a command's poll interval and timeout to polls only,
-`--discover-threads` (or `--no-discover-threads`) applies to each Slack top
-level that doesn't set its own, `--quiet-after` applies to each GitHub, file,
-git, Pub/Sub, `gcp_iam` and command source, and each Slack thread, that doesn't set its
-own, so a top
-level that discovers threads is never reported quiet unless it sets its own,
-and default exclude rules apply ahead of each Slack or GitHub source's own.
-File and git defaults take only `--poll-interval`, `--delay` and
-`--quiet-after`, `gcp_iam` defaults only `--poll-interval` and
-`--quiet-after`, command defaults only `--poll-interval`, `--timeout`,
-`--delay` and `--quiet-after`, and Pub/Sub defaults only `--delay`, `--max-message` and
-`--quiet-after`: a default include rule would widen each source, since its
-rules are OR'd. As with `add`, the
-options given replace those settings and the rest are kept, and the config is
-created if it doesn't exist. `--reset` drops the type's defaults first, so `--reset`
-alone clears them.
+Changes the config's [`defaults`](config.md#defaults) for one type, creating the
+file if needed, and prints `updated` or `unchanged`. The options you give replace
+those defaults, and the rest stay as they are.
 
-## `remove`
+| Option | For |
+| --- | --- |
+| `--reset` | every type. Clears the type's defaults first, so on its own it removes them all. |
+| `--quiet-after DURATION` | every type |
+| `--poll-interval DURATION` | all but `pubsub` |
+| `--delay DURATION` | `file`, `git`, `pubsub`, `command` |
+| `--exclude RULE` | `slack`, `github` |
+| `--discover-threads`, `--no-discover-threads` | `slack` |
+| `--active-poll-interval DURATION` | `slack` |
+| `--active-window DURATION` | `slack` |
+| `--edit-window DURATION` | `slack` |
+| `--max-message BYTES` | `pubsub` |
+| `--timeout DURATION` | `command` |
+
+## remove
 
 ```console
-$ botwatch remove --config CONFIG KEY…
+$ botwatch remove --config watch.yaml slack:C0123456789/1785600000.000200
 removed slack:C0123456789/1785600000.000200
 ```
 
-Stops watching the sources with these keys, as `add` and `show` print them.
-Prints `removed` and each key removed; a key that isn't watched is reported on
-stderr and isn't an error. The next run drops their entries from the state file,
-but keeps the events they reported until they're acknowledged. A removed
-thread's position first seeds its conversation's top level, if that discovers
-threads, so a reply posted in the meantime is still announced.
+Removes the sources with these [keys](config.md#top-level) from the config. A key
+that isn't there is noted on stderr, and the command still exits 0.
 
-`add`, `defaults` and `remove` rewrite the config atomically, keeping just the
-settings it gives, so comments and formatting in it are lost. A `.json` config stays JSON.
-They hold a lock on its directory, so edits made at the same time all land.
-An edit that would leave a config that doesn't load, such as a Pub/Sub source
-on the doorbell's subscription, exits 2 and saves nothing.
+The next run forgets where the source had got to. A [wait](#wait) that's under way goes on
+watching it for 30 seconds, and then starts that run. Events it has already reported
+are still written until you acknowledge them.
 
-## `show`
+After you remove a thread, a source on the same conversation with
+[`discover_threads`](config.md#slack) reports any reply that comes after the last
+one you were shown. A source with [`follow_threads`](config.md#follow_threads) goes on
+watching the thread instead, until it's quiet.
+
+## show
 
 ```console
 $ botwatch show --config CONFIG [--state STATE] [--json]
-quiet_timeout 55m, linger 5s, ack explicit
-defaults for slack: {"exclude": [{"user": "U0123BOT"}], "quiet_after": "72h"}
-  slack:C0123456789                    every 30s, 10s while active, edits within 15m, discovers threads  after 2026-08-01 16:02:03 UTC, 12 threads recorded, quiet since 2026-08-01 16:02:05 UTC
-  slack:C0123456789/1785600000.000200  every 15s, 10s while active, edits within 15m, reported quiet after 72h  after 2026-07-20 09:14:00 UTC, quiet since 2026-07-20 09:14:02 UTC, last reported 2026-07-26 10:00:00 UTC
-2 events awaiting acknowledgement, the oldest seq 1785600200041: slack.message_posted from slack:C0123456789 at 2026-08-01 16:02:03 UTC
+```
+
+Checks that the config loads, and lists its sources with the settings they run
+with, [defaults](config.md#defaults) included. It contacts nothing, and doesn't run
+the commands that print [tokens](config.md#tokens), so it can't tell whether a token
+works.
+
+| Option | Meaning |
+| --- | --- |
+| `--config CONFIG` | The config to check. Required. |
+| `--state STATE` | Also show where each source is up to, and what's waiting to be acknowledged. |
+| `--json` | Print one JSON object instead of the table. |
+
+```console
+$ botwatch show --config watch.yaml --state state.yaml
+quiet_timeout 20m, linger 5s, ack explicit
+defaults for slack: {"exclude": [{"bot_id": "B0123BOT"}], "quiet_after": "72h"}
+  slack:C0123456789                    every 30s, 10s while active, edits within 15m, discovers threads  after 2026-08-01 16:02:03 UTC, 1 thread recorded, quiet since 2026-08-01 16:02:13 UTC
+  slack:C0123456789/1785600000.000200  every 30s, 10s while active, edits within 15m, reported quiet after 72h  after 2026-08-01 16:00:00 UTC, quiet since 2026-08-01 16:02:01 UTC
+1 event awaiting acknowledgement, the oldest seq 1785600121040: slack.message_posted from slack:C0123456789 at 2026-08-01 16:02:03 UTC
 In state.yaml but no longer configured, dropped on the next run:
-  slack:C0OLD
+  github:octo-org/octo-repo#26
 ```
 
-Validates the config, and the state file if given, and lists the defaults set
-and the doorbell, if any, set through the `doorbell` key or as a ring source,
-with its subscription, its topic, if any, and its safety net, then each
-source with the poll interval it runs at, or for a Pub/Sub source `pulled`
-and the topic it's created on, if any, or for a command stream `streamed`, how long it reports edits, whether
-it discovers threads, its delay, and after how long it's reported quiet, its
-type's defaults applied, and, given the state, how far it has got, such as
-`at byte 1234, 1 rewind` for a file, `at
-1a2b3c4d5e6f` for a git ref, or `from 2026-08-01 16:00:00 UTC, 3 seen lately`
-for a subscription, `knowing 2 bindings` for an IAM policy, or `knowing 3
-ids` for a command's `json` poll, `after s=1a2b` for its stream, or `knowing
-its output 0123456789ab` for its text poll, with `, 2 changes` once a poll
-has reported a change, with when it
-started holding events, if it is,
-and a discovering source's count of recorded threads, since
-when it has been quiet and when it was last reported quiet, and how many
-events await acknowledgement, with the oldest. It also
-lists state entries for sources no longer configured. A state file that
-doesn't exist yet is noted on stderr.
+A thread that a source [follows](config.md#follow_threads) isn't in the config. With
+`--state`, it's listed below that source, marked `followed`. It runs with that source's
+settings:
 
-With `--json` it prints one JSON object instead:
-
-```json
-{
-  "quiet_timeout": "55m",
-  "linger": "5s",
-  "ack": "explicit",
-  "defaults": {
-    "slack": {"poll_interval": null, "exclude": [{"user": "U0123BOT", "bot_id": null, "username": null, "text": null}], "active_poll_interval": null, "active_window": null, "edit_window": null, "discover_threads": null, "quiet_after": "72h"},
-    "github": {"poll_interval": null, "exclude": [], "quiet_after": null},
-    "file": {"poll_interval": null, "delay": null, "quiet_after": null},
-    "git": {"poll_interval": null, "delay": null, "quiet_after": null},
-    "pubsub": {"delay": null, "max_message": null, "quiet_after": null},
-    "gcp_iam": {"poll_interval": null, "quiet_after": null},
-    "command": {"poll_interval": null, "timeout": null, "delay": null, "quiet_after": null}
-  },
-  "doorbell": null,
-  "ring": null,
-  "sources": [
-    {
-      "key": "slack:C0123456789",
-      "config": {"type": "slack", "conversation": "C0123456789", "thread_ts": null, "poll_interval": "30s", "active_poll_interval": "10s", "active_window": "10m", "edit_window": "15m", "exclude": [{"user": "U0123BOT", "bot_id": null, "username": null, "text": null}], "start_after": null, "discover_threads": true, "quiet_after": null},
-      "state": {"type": "slack", "after": "1785600123.000100", "reported": {"1785600123.000100": null}, "threads": {"1785600123.000100": "1785600123.000100"}},
-      "active": {"at": "2026-08-01T16:02:05.120Z"}
-    }
-  ],
-  "unconfigured_state": ["slack:C0OLD"],
-  "buffered": 2,
-  "oldest_buffered": {"seq": 1785600200041, "source": "slack:C0123456789", "event": {"type": "slack.message_posted", "id": "1785600123.000100", …}}
-}
+```console
+$ botwatch show --config watch.yaml --state state.yaml
+quiet_timeout 20m, linger 5s, ack explicit
+  slack:C0123456789                    every 30s, 10s while active, edits within 15m, follows threads  after 2026-08-01 16:02:03 UTC, quiet since 2026-08-01 16:02:13 UTC
+  slack:C0123456789/1785600000.000200  followed  after 2026-08-01 16:02:01 UTC
+no events awaiting acknowledgement
 ```
 
-`doorbell` is the `doorbell` key as written, and `ring` the doorbell as it
-runs, a ring source with `type`, `subscription`, `topic`, `rings` and
-`safety_net`, from either form, or `null` without one. A source's `config` is
-as it runs, so its `exclude` leads with its type's default rules; don't
-repeat those in `add --exclude`. `state` is `null` for a source with no saved
-state, or when no `--state` is given. A Slack state's
-`reported` lists the messages it's still watching for edits, `threads` a
-discovering source's records, the newest `ts` in each unwatched thread that
-the caller has been told about, and `unchecked` the seeded threads whose
-check is pending; each is left out when empty. A file state's `offset`,
-`device`, `inode`, hashes, `rewinds`, `pending_rewind` and `held_since`, and a
-git state's `cursor`, `moves` and `held_since`, and a Pub/Sub state's
-`started`, `held_since` and `seen`, the messages it reported lately by ID,
-with when, a `gcp_iam` state's `bindings` and `changes`, and a command
-state's `command`, `output`, `ids`, `cursor`, `changes` and `held_since`, are
-as the design describes for [files](design.md#the-file-source),
-[git](design.md#the-git-source), [Pub/Sub](design.md#the-pubsub-source),
-[IAM policies](design.md#the-gcp_iam-source) and
-[commands](design.md#the-command-source); `seen` is left out while empty, and
-`held_since`, a file's `device`, `inode`, hashes and `pending_rewind`, and a
-command's `command`, `output`, `ids` and `cursor`, are left out while
-unset. `active` is when the source
-was last active, `at`, and when it was last reported quiet, `reported`, left
-out until it is, or `null` until a run has saved the source's activity.
-`buffered` counts the events awaiting acknowledgement, and `oldest_buffered`
-is the oldest, or `null`, with `"replayed": true` once a run that replayed it
-has ended normally.
+After the settings comes where the source is up to:
+
+| Source | Such as |
+| --- | --- |
+| `slack`, `github` | `after 2026-08-01 16:02:03 UTC` |
+| `file` | `at byte 1834` |
+| `git` | `at ffd9a2786993` |
+| `pubsub` | `from 2026-08-01 16:00:00 UTC, 3 seen lately` |
+| `gcp_iam` | `knowing 2 bindings` |
+| `command`, text poll | `knowing its output 87695fdac817, 1 change` |
+| `command`, json poll | `knowing 3 ids` |
+| `command`, stream | `after o-2` |
+| any source that no run has saved | `starts from now on its next run`, or from its `start_after` |
+
+### JSON output
+
+`show --json` prints an object with these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `quiet_timeout`, `linger`, `ack` | The top-level settings. |
+| `tokens` | The command that prints the token for `slack` and for `github`, or `null`. |
+| `defaults` | Every type's defaults. One that isn't set is `null`, or `[]` for `exclude`. |
+| `doorbell` | The doorbell's settings, or `null`. |
+| `sources` | One object per source, below. |
+| `followed` | One object per [followed thread](config.md#follow_threads), with its `key`, the key of the source that follows it (`followed_by`) and its `state`. Empty without `--state`. |
+| `unconfigured_state` | The keys of sources that are in the state file but neither in the config nor followed. |
+| `buffered` | How many events are waiting to be acknowledged: [the tray](guide/delivery.md). |
+| `oldest_buffered` | The oldest of them, with its `seq`, `source` and `event`, and `replayed` once it has had its one [wake as a replay](events.md#what-wakes-the-agent). `null` if there are none. |
+
+Each source has:
+
+| Field | Meaning |
+| --- | --- |
+| `key` | Its key. |
+| `config` | Its settings as it runs, so `exclude` starts with the type's default rules. Don't repeat those in `add --exclude`. A rule has only the fields it sets. |
+| `state` | What the state file holds for it, or `null`. Its fields differ by type, and [the design](design.md) describes them. |
+| `active` | When it last had events (`at`), and when it was last reported quiet (`reported`, left out until it is). `null` until a run has saved it. |
+
+## Files
+
+| File | What it is |
+| --- | --- |
+| `CONFIG` | [What to watch](config.md). Only `add`, `defaults` and `remove` write it. |
+| `STATE` | Where each source got to, which are broken, the events not yet acknowledged, and what the last wait wrote for whom, in YAML. Only a run or a wait writes it. |
+| `STATE.lock` | Marks the state file as in use, and by which process. Leave it there: it's meant to stay when nothing is running, and it's empty then. |
+| `STATE.github.json` | What the GitHub sources last read, so that the next run asks GitHub only for what has changed. It holds text from pull requests, so only you can read it. You can delete it at any time: the next run then reads each pull request in full. |
+| `STATE.0x` | A copy of a state file from botwatch 0.x, kept when a 1.0 run converts it. |
+
+- **Give each agent its own state file.** Two runs can't share one, nor can two waits.
+- **Don't edit it.** A run that finds its state file changed exits 2, and so does a wait.
+- **It holds message text,** for the events you haven't acknowledged, so keep it
+  as private as what you watch.
+- **If you delete it,** what your agent hadn't acknowledged is gone, and every source
+  starts again: from now, or from its [`start_after`](config.md#start_after), which
+  brings back old events as if they were new. One that's empty or cut short is an error,
+  since botwatch never leaves it like that.
+
+Edits to the config are safe to make at the same time: `add`, `defaults` and
+`remove` wait for each other. The design describes how a run
+[saves](design.md#the-run), [locks](design.md#the-lock) and
+[converts](design.md#migrating-from-0x) its state file.
+
+## Environment
+
+| Variable | Meaning |
+| --- | --- |
+| `SLACK_TOKEN` | The token that [`slack`](config.md#slack) sources read with. Required if there are any, unless [a command](config.md#tokens) prints it. |
+| `GITHUB_TOKEN` | The token that [`github`](config.md#github) sources read with. Required if there are any, unless [a command](config.md#tokens) prints it. |
+| `BOTWATCH_LOG` | How much to log on stderr: `error`, `warn` (the default), `info`, `debug` or `trace`. |
+
+`run`, `wait` and `peek` need the tokens, and an empty one counts as unset. The other
+commands don't. If the config names a command for a token, the variable is ignored.
+
+A stream's command also gets `BOTWATCH_CURSOR`, and `BOTWATCH_ONCE` in a peek. See
+[`command`](config.md#command).
+
+### Google credentials
+
+[`pubsub`](config.md#pubsub) and [`gcp_iam`](config.md#gcp_iam) sources and the
+[doorbell](config.md#doorbell) use Google's Application Default Credentials. The
+quickest way to get them is `gcloud auth application-default login`. botwatch
+takes the first of these that it finds:
+
+1. The file that `GOOGLE_APPLICATION_CREDENTIALS` names. If this is set, it looks
+   nowhere else.
+2. gcloud's `application_default_credentials.json`, in `CLOUDSDK_CONFIG` or
+   `~/.config/gcloud`.
+3. The metadata server, on Google Cloud. `GCE_METADATA_HOST` overrides its
+   address.
+
+A credentials file must have the type `authorized_user`, as gcloud writes, or
+`service_account`. Others, such as `external_account`, aren't supported.
+
+botwatch asks for the `pubsub` scope for Pub/Sub, and `cloud-platform` for
+`gcp_iam`. Your permissions still limit what it can read.
 
 ## Test settings
 
-These point botwatch at fakes of the APIs it calls, for black-box tests of the
-`botwatch` command. They're **not for production use**: botwatch sends its
-tokens and credentials wherever they point.
+These point botwatch at stand-ins for the APIs it calls, for testing.
 
-| Environment | Meaning |
+> [!WARNING]
+> botwatch sends your tokens and credentials wherever these point.
+
+| Variable | Replaces |
 | --- | --- |
-| `BOTWATCH_SLACK_API_URL` | The Slack Web API's base URL, in place of `https://slack.com/api/`. |
-| `BOTWATCH_GITHUB_API_URL` | The GitHub REST API's, in place of `https://api.github.com/`. |
-| `BOTWATCH_PUBSUB_API_URL` | The Pub/Sub REST API's, for Pub/Sub sources and the doorbell, in place of `https://pubsub.googleapis.com/v1/`. |
-| `BOTWATCH_RESOURCE_MANAGER_API_URL` | Resource Manager's, for a `gcp_iam` source on a project, in place of `https://cloudresourcemanager.googleapis.com/v3/`. |
-| `BOTWATCH_STORAGE_API_URL` | The Cloud Storage JSON API's, for a `gcp_iam` source on a bucket, in place of `https://storage.googleapis.com/storage/v1/`. |
+| `BOTWATCH_SLACK_API_URL` | `https://slack.com/api/` |
+| `BOTWATCH_GITHUB_API_URL` | `https://api.github.com/` |
+| `BOTWATCH_PUBSUB_API_URL` | `https://pubsub.googleapis.com/v1/`, for `pubsub` sources and the doorbell |
+| `BOTWATCH_RESOURCE_MANAGER_API_URL` | `https://cloudresourcemanager.googleapis.com/v3/`, for `gcp_iam` sources on projects |
+| `BOTWATCH_STORAGE_API_URL` | `https://storage.googleapis.com/storage/v1/`, for `gcp_iam` sources on buckets |
+| `BOTWATCH_RETRY_BACKOFF` | `1s`, the wait before the first retry of a Slack, GitHub or Google Cloud IAM call when the API is failing. Each later wait doubles, and the call gives up after the fifth retry. |
 
-Each is the base URL the API's paths are appended to, with or without a
-trailing slash, such as `http://127.0.0.1:8080/`. Unset or empty, botwatch
-calls the API itself. `run` and `peek` read them.
+A URL can end with a slash or not. `run`, `wait` and `peek` read these, and an empty one
+counts as unset.
 
-**Credentials.** Application Default Credentials can come from a fake too:
-point `GOOGLE_APPLICATION_CREDENTIALS` at a service account key file, with
-any RSA key the test generates, whose `token_uri` is the fake's token
-endpoint. botwatch signs a JWT with the key and exchanges it there for the
-token it sends. An `authorized_user` file won't do, since google-auth sends
-its refresh to Google's token endpoint whatever the file's `token_uri` says.
-
-**Durations.** Every duration takes milliseconds, such as `50ms`.
+**Stand-in Google credentials.** Point `GOOGLE_APPLICATION_CREDENTIALS` at a
+service account key file with any RSA key and your own `token_uri`. botwatch signs
+a request with the key, and gets its token there. A user's credentials file won't
+do, since its token always comes from Google.
