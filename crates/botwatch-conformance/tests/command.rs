@@ -296,7 +296,11 @@ fn command_fails_its_source_when_its_program_is_missing() {
         assert_eq!(records[0].source, KEY);
         assert!(records[0].wake);
         assert!(!records[0].replay);
-        assert!(records[0].event["error"].is_string());
+
+        let error = records[0].event["error"].as_str().expect("an error");
+        let expected = format!("cannot start {}: No such file", missing.display());
+
+        assert!(error.starts_with(&expected), "{error}");
     });
 }
 
