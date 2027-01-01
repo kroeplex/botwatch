@@ -302,6 +302,27 @@ fn command_fails_its_source_when_its_program_is_missing() {
 
 #[test]
 #[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn command_that_cannot_enter_its_directory_names_it() {
+    Harness::test(|harness| {
+        let file = harness.write("status.txt", "pending\n");
+
+        for cwd in [harness.path("deleted"), file] {
+            let mut source = printing(harness, "status.txt");
+            source["cwd"] = serde_json::json!(cwd);
+
+            let finished = harness.watch_alone(&source, config::AWAKE);
+
+            let records = finished.records();
+            let error = records[0].event["error"].as_str().expect("an error");
+
+            assert_eq!(records[0].kind(), "botwatch.source_failed");
+            assert!(error.contains(cwd.to_str().expect("UTF-8")), "{error}");
+        }
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
 fn command_whose_argv_changes_starts_afresh_keeping_its_count_of_changes() {
     Harness::test(|harness| {
         let path = harness.write("status.txt", "pending\n");

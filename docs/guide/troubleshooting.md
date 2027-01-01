@@ -382,8 +382,11 @@ why it failed:
 - `…: fatal: not a git repository …`\
   Point `repo` at the top of a working tree, or at its git directory.
 - `cannot start gitt: No such file or directory`\
-  The program isn't on botwatch's `PATH`, or is misspelled. Try its full path. Or the
-  source's `cwd` doesn't exist.
+  The program isn't on botwatch's `PATH`, or is misspelled. Try its full path.
+- `cannot start git: cannot enter its directory /home/me/fix-login: No such file or directory`\
+  The source's [`cwd`](../config.md#command) is gone, such as a git worktree that you've
+  deleted. `botwatch add command` saves the directory that you run it in. Add the source again
+  from one that stays, or with `--cwd`.
 - `… does not exist, and no topic is given to create it on`\
   Create the Pub/Sub subscription, or set its [`topic`](../config.md#pubsub).
 - `buckets/my-bucket: HTTP 403: …`\
