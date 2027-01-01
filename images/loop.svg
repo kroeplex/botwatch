@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="620" height="480" viewBox="0 0 480 372" role="img" aria-labelledby="title">
+  <title id="title">The loop around botwatch</title>
+  <style>
+    :root { --bg: #f5f7f9; --panel: #ffffff; --ink: #1c2935; --muted: #586878; --line: #c3ced8; --watch: #0b6b62; --watch-soft: #cfe9e5; --wake: #b45309; --wake-text: #92400e; --wake-soft: #fbe3bd; --idle: #dde4ea; --bad: #b3372a; --bad-soft: #f8d9d4; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #18222b; --panel: #111920; --ink: #e3eaf0; --muted: #9aabba; --line: #3d4e5c; --watch: #6fd3c6; --watch-soft: #1f4a48; --wake: #f0b04e; --wake-text: #f0b04e; --wake-soft: #59401a; --idle: #2a3843; --bad: #f08d80; --bad-soft: #55302c; }
+    }
+    text { font: 14px system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; fill: var(--ink); }
+    .title { font-size: 15px; font-weight: 650; }
+    .note { fill: var(--muted); paint-order: stroke; stroke: var(--bg); stroke-width: 6px; stroke-linejoin: round; }
+    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+    .watch { fill: var(--watch); }
+    .wake { fill: var(--wake-text); }
+    .bad { fill: var(--bad); }
+    .mid { text-anchor: middle; }
+    .end { text-anchor: end; }
+  </style>
+  <defs>
+    <marker id="world" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--muted)"/></marker>
+    <marker id="teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--watch)"/></marker>
+    <marker id="amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--wake)"/></marker>
+  </defs>
+  <rect width="480" height="372" rx="12" fill="var(--bg)"/>
+
+  <!-- What's watched. -->
+  <rect x="28" y="24" width="424" height="60" rx="8" fill="var(--panel)" stroke="var(--line)"/>
+  <text class="title mid" x="240" y="49">What you watch</text>
+  <text class="note mid" x="240" y="70" style="stroke: var(--panel)">Slack, pull requests, files, any command</text>
+
+  <!-- botwatch reads it, and keeps its place. -->
+  <path d="M240 84V146" stroke="var(--watch)" stroke-width="2" marker-end="url(#teal)"/>
+  <text class="watch" x="252" y="120">only reads</text>
+  <rect x="164" y="148" width="152" height="56" rx="8" fill="var(--watch-soft)" stroke="var(--watch)"/>
+  <text class="title mid watch" x="240" y="173">botwatch</text>
+  <text class="mid watch" x="240" y="192">waiting</text>
+  <path d="M320 176H358" stroke="var(--muted)" stroke-width="1.500" marker-start="url(#world)" marker-end="url(#world)"/>
+  <rect x="362" y="154" width="90" height="44" rx="8" fill="var(--panel)" stroke="var(--line)"/>
+  <text class="mid" x="407" y="181">state file</text>
+
+  <!-- The wake, and the next run. -->
+  <path d="M212 204V288" stroke="var(--wake)" stroke-width="2" marker-end="url(#amber)"/>
+  <text class="wake end" x="202" y="238">prints events</text>
+  <text class="wake end" x="202" y="257">and exits</text>
+  <path d="M268 290V206" stroke="var(--watch)" stroke-width="2" marker-end="url(#teal)"/>
+  <text class="watch" x="280" y="238">runs it again,</text>
+  <text class="watch" x="280" y="257">with <tspan class="code">--ack</tspan></text>
+  <rect x="164" y="290" width="152" height="56" rx="8" fill="var(--wake-soft)" stroke="var(--wake)"/>
+  <text class="title mid wake" x="240" y="315">your agent</text>
+  <text class="mid wake" x="240" y="334">reads and acts</text>
+
+  <!-- The answer goes round botwatch. -->
+  <path d="M164 318H64a8 8 0 0 1 -8 -8V88" fill="none" stroke="var(--wake)" stroke-width="2" marker-end="url(#amber)"/>
+  <text class="wake" x="68" y="112">answers with</text>
+  <text class="wake" x="68" y="131">its own tools</text>
+</svg>
