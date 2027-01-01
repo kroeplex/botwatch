@@ -15,7 +15,7 @@ source](#build-it-from-source).
    picks the file for your machine and downloads it to a temporary directory.
 
    ```bash
-   tag=1.0.0-rc.1
+   tag=1.0.0
    case "$(uname -sm)" in
      "Darwin arm64") target=aarch64-apple-darwin ;;
      "Linux x86_64") target=x86_64-unknown-linux-gnu ;;

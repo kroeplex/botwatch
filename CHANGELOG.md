@@ -9,6 +9,18 @@
 
 ## [Unreleased]
 
+## <span id="1-0-0" /> [1.0.0](https://github.com/kroeplex/botwatch/compare/0.16.0...1.0.0) - 2027-01-01
+
+### Changes
+
+* Reserve RFC 0026 - Rewrite botwatch in Rust
+* Propose rewriting botwatch in Rust (RFC 0026) ([#69](https://github.com/kroeplex/botwatch/pull/69))
+* Let a black-box test point botwatch at fake APIs ([#70](https://github.com/kroeplex/botwatch/pull/70))
+* Make the run spec's checks hold on a loaded machine ([#83](https://github.com/kroeplex/botwatch/pull/83))
+* Point newcomers to the 1.0 beta and its user guide ([#104](https://github.com/kroeplex/botwatch/pull/104))
+* Run CI and release jobs again when GitHub had no runner for them ([#130](https://github.com/kroeplex/botwatch/pull/130))
+* Replace the Python version with botwatch 1.0, a single binary written in Rust ([#137](https://github.com/kroeplex/botwatch/pull/137))
+
 ### What's new
 
 #### One binary, and a wait that looks after itself
