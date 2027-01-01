@@ -120,6 +120,14 @@ pub enum CommandError {
         error: std::io::Error,
     },
 
+    /// The command couldn't be started in its directory, such as one that's been deleted.
+    #[error("cannot start {program}: cannot enter its directory {}: {error}", cwd.display())]
+    Directory {
+        program: String,
+        cwd: PathBuf,
+        error: std::io::Error,
+    },
+
     /// A run that exited non-zero, outlasted its timeout or printed too much, with the last
     /// line it printed to stderr.
     #[error("{0}")]
@@ -1222,6 +1230,22 @@ fn tie_to_botwatch(command: &mut Command) {
     }
 }
 
+/// Why `invocation`'s command couldn't be started, when the system said only `error`, which
+/// is the same for a program and a directory that don't exist.
+fn explain(invocation: &Invocation, error: std::io::Error) -> CommandError {
+    let program = invocation.program.clone();
+
+    // Unlike the directory's own path, this one can be read only by who can enter it.
+    match std::fs::metadata(invocation.cwd.join(".")) {
+        Ok(_) => CommandError::Spawn { program, error },
+        Err(error) => CommandError::Directory {
+            program,
+            cwd: invocation.cwd.clone(),
+            error,
+        },
+    }
+}
+
 /// Starts the command, without a shell, in a process group of its own, with stdin from
 /// `/dev/null`, and botwatch's environment with `env` merged over it and `own` set among
 /// botwatch's own variables, such as `BOTWATCH_CURSOR`. On Linux, it's sent SIGTERM if
@@ -1249,10 +1273,7 @@ fn spawn(invocation: &Invocation, own: &[(&str, String)]) -> Result<Child, Comma
     #[cfg(target_os = "linux")]
     tie_to_botwatch(&mut command);
 
-    command.spawn().map_err(|error| CommandError::Spawn {
-        program: invocation.program.clone(),
-        error,
-    })
+    command.spawn().map_err(|error| explain(invocation, error))
 }
 
 /// Starts the command as [`spawn`] does, forwarding its stderr from a task of its own, which

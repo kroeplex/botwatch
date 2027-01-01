@@ -296,7 +296,32 @@ fn command_fails_its_source_when_its_program_is_missing() {
         assert_eq!(records[0].source, KEY);
         assert!(records[0].wake);
         assert!(!records[0].replay);
-        assert!(records[0].event["error"].is_string());
+
+        let error = records[0].event["error"].as_str().expect("an error");
+        let expected = format!("cannot start {}: No such file", missing.display());
+
+        assert!(error.starts_with(&expected), "{error}");
+    });
+}
+
+#[test]
+#[ignore = "needs a botwatch binary: BOTWATCH_BIN=PATH cargo test -- --include-ignored"]
+fn command_that_cannot_enter_its_directory_names_it() {
+    Harness::test(|harness| {
+        let file = harness.write("status.txt", "pending\n");
+
+        for cwd in [harness.path("deleted"), file] {
+            let mut source = printing(harness, "status.txt");
+            source["cwd"] = serde_json::json!(cwd);
+
+            let finished = harness.watch_alone(&source, config::AWAKE);
+
+            let records = finished.records();
+            let error = records[0].event["error"].as_str().expect("an error");
+
+            assert_eq!(records[0].kind(), "botwatch.source_failed");
+            assert!(error.contains(cwd.to_str().expect("UTF-8")), "{error}");
+        }
     });
 }
 

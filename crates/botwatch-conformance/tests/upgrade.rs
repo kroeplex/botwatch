@@ -402,7 +402,7 @@ fn a_wait_that_has_moved_has_its_heartbeat_when_it_was_due() {
         let waiting = start(
             harness,
             &program,
-            &["--heartbeat", "9s", "--heartbeat-by", "1h"],
+            &["--heartbeat", "15s", "--heartbeat-by", "1h"],
         );
 
         let settled = Instant::now();
@@ -413,10 +413,10 @@ fn a_wait_that_has_moved_has_its_heartbeat_when_it_was_due() {
 
         finished.assert_code(124);
         assert_eq!(count_starts(harness), (1, 1));
-        assert!(finished.elapsed >= Duration::from_secs(9));
+        assert!(finished.elapsed >= Duration::from_secs(15));
 
-        // Counted from the move, it would come 13 seconds in at the earliest.
-        assert!(ended < Duration::from_secs(13));
+        // Counted from the move, it would come 19 seconds in at the earliest.
+        assert!(ended < Duration::from_secs(19));
     });
 }
 

@@ -344,9 +344,10 @@ give each agent [its own state file](many-agents.md).
 
 One source can't be watched. That [wakes the agent once](runs.md#when-a-source-breaks).
 The rest carry on, and the next run tries it again. Once it's fixed, a source that
-worked before picks up where it left off, with whatever happened in between. To see at
-once whether a fix worked, [use `peek`](runs.md#check-a-fix-with-peek). The `error` says
-why it failed:
+worked before picks up where it left off, with whatever happened in between. But if the fix
+changes what it watches or runs, such as a command's `argv` or `cwd`, it starts afresh, so
+check for yourself what happened meanwhile. To see at once whether a fix worked, [use
+`peek`](runs.md#check-a-fix-with-peek). The `error` says why it failed:
 
 - `conversations.history: not_in_channel`\
   Invite the app to the Slack channel.
@@ -382,8 +383,12 @@ why it failed:
 - `…: fatal: not a git repository …`\
   Point `repo` at the top of a working tree, or at its git directory.
 - `cannot start gitt: No such file or directory`\
-  The program isn't on botwatch's `PATH`, or is misspelled. Try its full path. Or the
-  source's `cwd` doesn't exist.
+  The program isn't on botwatch's `PATH`, or is misspelled. Try its full path.
+- `cannot start git: cannot enter its directory /home/me/fix-login: No such file or directory`\
+  The source's [`cwd`](../config.md#command) is gone, such as a git worktree that you've
+  deleted. `botwatch add command` saves the directory that you run it in. If the command needs
+  nothing from there, make the directory again, and the source keeps its place. Otherwise, add
+  the source again from a directory that stays, or with `--cwd`.
 - `… does not exist, and no topic is given to create it on`\
   Create the Pub/Sub subscription, or set its [`topic`](../config.md#pubsub).
 - `buckets/my-bucket: HTTP 403: …`\
