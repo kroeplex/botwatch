@@ -11,8 +11,10 @@
 ## more than one run checks that 1.0.0 goes on from what this version has saved,
 ## without losing or repeating an event.
 ##
-## If one fails, see "What a later version may add" in `docs/design.md`. Leave a test
-## out here only if this version breaks what it checks on purpose.
+## If one fails, see "What a later version may add" in `docs/design.md`. A test that
+## starts botwatch only once doesn't check going back: if a later version changes what
+## it expects, such as the words of an error, leave it out with `--skip <name>` in
+## `_run_tests`.
 ##
 
 set -euo pipefail
@@ -31,12 +33,16 @@ _TESTS=(
 _export_earlier() {
   ##
   ## Put the earlier version's source in `_DIR`, from its tag, fetching the tag if
-  ## this clone doesn't have it.
+  ## this clone doesn't have it. Its tests refuse a field that they don't know in a
+  ## record, which any version may add, so drop that.
   ##
+  local -r record="crates/botwatch-conformance/src/record.rs"
   git rev-parse --quiet --verify "refs/tags/${_EARLIER}" > /dev/null \
     || git fetch --depth 1 origin "refs/tags/${_EARLIER}:refs/tags/${_EARLIER}"
   mkdir -p "${_DIR}/${_EARLIER}"
   git archive "refs/tags/${_EARLIER}" | tar -x -C "${_DIR}/${_EARLIER}"
+  git show "refs/tags/${_EARLIER}:${record}" \
+    | sed '/deny_unknown_fields/d' > "${_DIR}/${_EARLIER}/${record}"
 }
 
 _write_stand_in() {
@@ -44,7 +50,10 @@ _write_stand_in() {
   ## Write the program that the tests run, which goes on as either version. Each test
   ## has a directory of its own, so that's what its runs are counted by.
   ##
-  cat > "$1" << 'STAND_IN'
+  ## It's moved into place, since macOS may kill a program that has been rewritten in
+  ## place after it last ran.
+  ##
+  cat > "$1.new" << 'STAND_IN'
 #!/usr/bin/env bash
 set -euo pipefail
 runs="${GOING_BACK_RUNS}/${PWD//\//_}"
@@ -58,7 +67,8 @@ if ((run % 2)); then
 fi
 exec "${GOING_BACK_TO}" "$@"
 STAND_IN
-  chmod +x "$1"
+  chmod +x "$1.new"
+  mv "$1.new" "$1"
 }
 
 _run_tests() {
@@ -85,4 +95,6 @@ _main() {
   _run_tests "$@"
 }
 
-_main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  _main "$@"
+fi

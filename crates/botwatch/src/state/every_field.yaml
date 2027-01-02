@@ -21,6 +21,13 @@ sources:
       reason: truncated
       time: 2026-08-01T16:00:00.000Z
     held_since: 2026-08-01T16:00:00.000Z
+  file:/home/me/app.jsonl:
+    type: file
+    offset: 0
+    rewinds: 0
+    pending_rewind:
+      reason: replaced
+      time: 2026-08-01T16:00:00.000Z
   gcp_iam:buckets/my-bucket:
     type: gcp_iam
     bindings:
@@ -51,6 +58,18 @@ sources:
           started_at: 2026-08-01T16:01:30.000Z
           finished_at: 2026-08-01T16:01:40.000Z
     checks_reports: 7
+  github:octo-org/octo-repo#27:
+    type: github
+    after: 2026-08-01T16:00:00.000Z
+    checks:
+      head: 6dcb09b5b57875f334f61aebed695e2e4193db5e
+      conclusion: success
+  github:octo-org/octo-repo#28:
+    type: github
+    after: 2026-08-01T16:00:00.000Z
+    checks:
+      head: 6dcb09b5b57875f334f61aebed695e2e4193db5e
+      conclusion: cancelled
   pubsub:projects/my-project/subscriptions/botwatch-alerts:
     type: pubsub
     started: 2026-08-01T16:00:00.000Z
@@ -81,6 +100,9 @@ failures:
     unconnected: true
     woke_at: 2026-08-01T16:30:00.000Z
     start_after: 0
+  file:/home/me/session.jsonl:
+    told: failed
+    owed: wake
 buffer:
 - seq: 1785600200041
   source: command:ci-status

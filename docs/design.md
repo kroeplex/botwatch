@@ -345,7 +345,8 @@ a source's own update moves its saved state.
   since nobody can go back from it with the same file. Two checks hold it to this:
   a unit test that it writes each of 1.0.0's fields as 1.0.0 did, and
   `scripts/test_going_back`, which runs 1.0.0's conformance tests on both versions
-  in turns. A run refuses a `version` it doesn't know. A 0.x file has no
+  in turns. Neither notices a field or a value that's new, so look out for those
+  in review. A run refuses a `version` it doesn't know. A 0.x file has no
   `version`, and nothing adds to its format, so any unknown field at the top of
   one is refused: the file could be anything, and a run would replace it.
 

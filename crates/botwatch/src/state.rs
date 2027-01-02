@@ -873,9 +873,10 @@ mod tests {
     use crate::pubsub::PubsubState;
     use crate::slack;
     use crate::slack::state::SlackState;
-    use crate::source::untag_state;
+    use crate::source;
 
-    /// A state file with every field that 1.0.0 writes, in every type of source.
+    /// A state file with every field that 1.0.0 writes, in every type of source, and each
+    /// value of those with a fixed set.
     const EVERY_FIELD: &str = include_str!("state/every_field.yaml");
 
     /// A state file as botwatch 1.0 writes it.
@@ -1013,7 +1014,7 @@ generation: 1234567812345e67
     /// `stored`, a source's state, as a source of its type reads it and then saves it.
     fn save_again(stored: &Value) -> Value {
         fn save<S: DeserializeOwned + Serialize>(kind: &str, stored: &Value) -> Value {
-            let state: Option<S> = untag_state(kind, Some(stored)).unwrap();
+            let state: Option<S> = source::untag_state(kind, Some(stored)).unwrap();
 
             serde_json::to_value(state.unwrap()).unwrap()
         }
@@ -1043,6 +1044,14 @@ generation: 1234567812345e67
                         Some(after) => find_lost(&path, before, after),
                         None => vec![path],
                     }
+                })
+                .collect(),
+            (Value::Array(before), Value::Array(after)) if before.len() == after.len() => before
+                .iter()
+                .zip(after)
+                .enumerate()
+                .flat_map(|(index, (before, after))| {
+                    find_lost(&format!("{path}/{index}"), before, after)
                 })
                 .collect(),
             (before, after) if before == after => Vec::new(),
