@@ -342,10 +342,13 @@ a source's own update moves its saved state.
   later version raises the file's `version`, in the files that need it, if it
   adds a field whose loss could cost an event, or if it leaves out a known field,
   writes it in another way, or gives it a new value. Its deployment notes say so,
-  since nobody can go back from it with the same file. A run refuses a `version`
-  it doesn't know. A 0.x file has no `version`, and nothing adds to its format,
-  so any unknown field at the top of one is refused: the file could be anything,
-  and a run would replace it.
+  since nobody can go back from it with the same file. Two checks hold it to this:
+  a unit test that it writes each of 1.0.0's fields as 1.0.0 did, and
+  `scripts/test_going_back`, which runs 1.0.0's conformance tests on both versions
+  in turns. Neither notices a field or a value that's new, so look out for those
+  in review. A run refuses a `version` it doesn't know. A 0.x file has no
+  `version`, and nothing adds to its format, so any unknown field at the top of
+  one is refused: the file could be anything, and a run would replace it.
 
 Before each save, the store checks that the file still holds, byte for byte,
 what it last read or wrote, which holds the generation. If it doesn't, the

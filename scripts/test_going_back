@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+##
+## `scripts/test_going_back`: Check that a user can go back from this version to
+## 1.0.0 with the same state file.
+##
+## Usage:
+##   scripts/test_going_back [args...]   with `args` for the tests, such as a name
+##
+## It runs 1.0.0's own conformance tests, on this version and 1.0.0 in turns: a
+## test's first run is this version, its second 1.0.0, and so on. So each test with
+## more than one run checks that 1.0.0 goes on from what this version has saved,
+## without losing or repeating an event.
+##
+## If one fails, see "What a later version may add" in `docs/design.md`. A test that
+## starts botwatch only once doesn't check going back: if a later version changes what
+## it expects, such as the words of an error, leave it out with `--skip <name>` in
+## `_run_tests`.
+##
+
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/base.sh"
+
+_EARLIER="1.0.0"
+_DIR="${BASE__ROOT_DIR}/target/going_back"
+
+## The tests of what a run saves. `upgrade` isn't one of them: it copies the program
+## that it tests, which here is a script that stands in for two.
+_TESTS=(
+  ack command defaults doorbell file gcp_iam git github migration peek pubsub quiet
+  run slack state stream wait
+)
+
+_export_earlier() {
+  ##
+  ## Put the earlier version's source in `_DIR`, from its tag, fetching the tag if
+  ## this clone doesn't have it. Its tests refuse a field that they don't know in a
+  ## record, which any version may add, so drop that.
+  ##
+  local -r record="crates/botwatch-conformance/src/record.rs"
+  git rev-parse --quiet --verify "refs/tags/${_EARLIER}" > /dev/null \
+    || git fetch --depth 1 origin "refs/tags/${_EARLIER}:refs/tags/${_EARLIER}"
+  mkdir -p "${_DIR}/${_EARLIER}"
+  git archive "refs/tags/${_EARLIER}" | tar -x -C "${_DIR}/${_EARLIER}"
+  git show "refs/tags/${_EARLIER}:${record}" \
+    | sed '/deny_unknown_fields/d' > "${_DIR}/${_EARLIER}/${record}"
+}
+
+_write_stand_in() {
+  ##
+  ## Write the program that the tests run, which goes on as either version. Each test
+  ## has a directory of its own, so that's what its runs are counted by.
+  ##
+  ## It's moved into place, since macOS may kill a program that has been rewritten in
+  ## place after it last ran.
+  ##
+  cat > "$1.new" << 'STAND_IN'
+#!/usr/bin/env bash
+set -euo pipefail
+runs="${GOING_BACK_RUNS}/${PWD//\//_}"
+mkdir -p "${runs}"
+run=1
+until mkdir "${runs}/${run}" 2> /dev/null; do
+  run=$((run + 1))
+done
+if ((run % 2)); then
+  exec "${GOING_BACK_FROM}" "$@"
+fi
+exec "${GOING_BACK_TO}" "$@"
+STAND_IN
+  chmod +x "$1.new"
+  mv "$1.new" "$1"
+}
+
+_run_tests() {
+  local test targets=()
+  for test in "${_TESTS[@]}"; do
+    targets+=(--test "${test}")
+  done
+
+  rm -rf "${_DIR}/runs"
+  GOING_BACK_RUNS="${_DIR}/runs" \
+    GOING_BACK_FROM="${BASE__ROOT_DIR}/target/debug/botwatch" \
+    GOING_BACK_TO="${_DIR}/${_EARLIER}/target/debug/botwatch" \
+    BOTWATCH_BIN="${_DIR}/stand_in" \
+    cargo test --manifest-path "${_DIR}/${_EARLIER}/Cargo.toml" \
+    -p botwatch-conformance --no-fail-fast "${targets[@]}" -- --include-ignored "$@"
+}
+
+_main() {
+  cd "${BASE__ROOT_DIR}"
+  _export_earlier
+  _write_stand_in "${_DIR}/stand_in"
+  cargo build -p botwatch-cli
+  cargo build --manifest-path "${_DIR}/${_EARLIER}/Cargo.toml" -p botwatch-cli
+  _run_tests "$@"
+}
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  _main "$@"
+fi

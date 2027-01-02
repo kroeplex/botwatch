@@ -52,6 +52,16 @@ jobs:
       - name: Run the conformance suite against the botwatch binary
         run: BOTWATCH_BIN=target/debug/botwatch cargo test -p botwatch-conformance -- --include-ignored
 
+  going_back:
+    name: going back to 1.0.0
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run 1.0.0's conformance tests on this version and 1.0.0 in turns
+        run: ./scripts/test_going_back
+
   spec:
     name: design specs
     runs-on: ubuntu-24.04
