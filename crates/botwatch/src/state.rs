@@ -857,6 +857,27 @@ impl Lock {
 mod tests {
     use super::*;
 
+    use serde::de::DeserializeOwned;
+
+    use crate::command;
+    use crate::command::CommandState;
+    use crate::file;
+    use crate::file::FileState;
+    use crate::gcp_iam;
+    use crate::gcp_iam::IamState;
+    use crate::git;
+    use crate::git::GitState;
+    use crate::github;
+    use crate::github::GitHubState;
+    use crate::pubsub;
+    use crate::pubsub::PubsubState;
+    use crate::slack;
+    use crate::slack::state::SlackState;
+    use crate::source::untag_state;
+
+    /// A state file with every field that 1.0.0 writes, in every type of source.
+    const EVERY_FIELD: &str = include_str!("state/every_field.yaml");
+
     /// A state file as botwatch 1.0 writes it.
     const STATE: &str = r#"version: 1
 sources:
@@ -987,6 +1008,66 @@ generation: 1234567812345e67
                 "{text:?}: {read:?}"
             );
         }
+    }
+
+    /// `stored`, a source's state, as a source of its type reads it and then saves it.
+    fn save_again(stored: &Value) -> Value {
+        fn save<S: DeserializeOwned + Serialize>(kind: &str, stored: &Value) -> Value {
+            let state: Option<S> = untag_state(kind, Some(stored)).unwrap();
+
+            serde_json::to_value(state.unwrap()).unwrap()
+        }
+
+        match stored["type"].as_str().unwrap() {
+            kind @ command::TYPE => save::<CommandState>(kind, stored),
+            kind @ file::TYPE => save::<FileState>(kind, stored),
+            kind @ gcp_iam::TYPE => save::<IamState>(kind, stored),
+            kind @ git::TYPE => save::<GitState>(kind, stored),
+            kind @ github::TYPE => save::<GitHubState>(kind, stored),
+            kind @ pubsub::TYPE => save::<PubsubState>(kind, stored),
+            kind @ slack::TYPE => save::<SlackState>(kind, stored),
+            kind => panic!("no such type: {kind}"),
+        }
+    }
+
+    /// The path of each field in `before`, which is at `path`, that `after` lacks or has with
+    /// another value.
+    fn find_lost(path: &str, before: &Value, after: &Value) -> Vec<String> {
+        match (before, after) {
+            (Value::Object(before), Value::Object(after)) => before
+                .iter()
+                .flat_map(|(name, before)| {
+                    let path = format!("{path}/{name}");
+
+                    match after.get(name) {
+                        Some(after) => find_lost(&path, before, after),
+                        None => vec![path],
+                    }
+                })
+                .collect(),
+            (before, after) if before == after => Vec::new(),
+            (_before, _after) => vec![path.to_owned()],
+        }
+    }
+
+    /// So that going back to 1.0.0 works. A later version that has to write one of these in
+    /// another way, or leave it out, raises [`VERSION`].
+    #[test]
+    fn every_field_of_1_0_0_is_still_written_as_it_was() {
+        let before: Value = yaml::parse(EVERY_FIELD).unwrap();
+        let file = StateFile::parse(EVERY_FIELD).unwrap();
+        let after: Value = yaml::parse(&file.to_yaml().unwrap()).unwrap();
+
+        let mut lost = find_lost("", &before, &after);
+
+        for (key, stored) in &file.sources {
+            let mut saved = save_again(stored);
+            saved["type"] = stored["type"].clone();
+
+            lost.extend(find_lost(key, stored, &saved));
+        }
+
+        assert_eq!(lost, Vec::<String>::new());
     }
 
     #[test]
